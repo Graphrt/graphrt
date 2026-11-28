@@ -181,7 +181,10 @@ pub async fn list_lessons(
         Err(refused) => return refused,
     };
     let user = match (query.string("user"), shared) {
-        (Some(user), _) => UserFilter::User(user),
+        (Some(user), _) => match owner_user(store, &agent, &user) {
+            Ok(user) => UserFilter::User(user),
+            Err(error) => return learn_error(&error),
+        },
         (None, true) => UserFilter::AgentWide,
         (None, false) => UserFilter::Any,
     };
@@ -211,7 +214,11 @@ pub async fn add_lesson(
         Ok(store) => store,
         Err(refused) => return refused,
     };
-    let new = NewLesson { agent, user: body.user, kind: body.kind, text: body.text };
+    let user = match body.user.as_deref().map(|user| owner_user(store, &agent, user)).transpose() {
+        Ok(user) => user,
+        Err(error) => return learn_error(&error),
+    };
+    let new = NewLesson { agent, user, kind: body.kind, text: body.text };
     match store.add(new, actor(body.actor.as_ref())) {
         Ok(lesson) => (StatusCode::CREATED, Json(lesson_json(&lesson))).into_response(),
         Err(error) => learn_error(&error),
@@ -279,7 +286,8 @@ pub async fn forget(
         Err(refused) => return refused,
     };
     let what = match (body.user, body.run_id) {
-        (Some(user), None) => Forget::User(user),
+        // A scoped id forgets what its id without the source kept too.
+        (Some(user), None) => Forget::User(graphrt_core::memory::owner_named_user(&user)),
         (None, Some(run)) => Forget::Run(run),
         _ => return error_response(StatusCode::BAD_REQUEST, "pass exactly one of `user` or `run_id`"),
     };
@@ -406,6 +414,21 @@ pub async fn audit(State(state): State<Arc<AppState>>, UrlPath(agent): UrlPath<S
     }
 }
 
+/// The user an owner means by `user` (see [`graphrt_core::memory::owner_named_user`]):
+/// a scoped id as it is, any other id as one the owner names (`api/<id>`). An
+/// id named with its source first takes over the lessons its id without the
+/// source kept: the owner says whose they are. A bare id moves nothing.
+///
+/// # Errors
+/// When the lessons cannot be moved.
+pub(crate) fn owner_user(store: &LessonStore, agent: &str, user: &str) -> Result<String, graphrt_learn::Error> {
+    let named = graphrt_core::memory::owner_named_user(user);
+    if graphrt_core::memory::UserSource::split(user).is_some() {
+        store.adopt(agent, &named, "owner")?;
+    }
+    Ok(named)
+}
+
 /// Feedback on a run, as the learner records it.
 #[cfg_attr(not(feature = "scores"), allow(dead_code))]
 #[derive(Debug)]
@@ -437,14 +460,19 @@ pub(crate) fn capture_feedback(state: &AppState, signal: &FeedbackSignal<'_>) {
     }
     let learner = Learner::new(Arc::clone(store));
     for agent in agents {
+        // The author's lessons are scoped as their runs are: a verified author is
+        // `user/<sub>`, an id the key holder named is `api/<id>`.
+        let author = signal
+            .author
+            .map(|author| graphrt_core::memory::UserSource::of_caller(signal.authenticated).scoped(author));
         let observation = Observation {
             agent,
-            user: signal.author.map(str::to_owned),
+            user: author.clone(),
             run_id: signal.run_id.to_owned(),
             kind: ObservationKind::Feedback {
                 value: signal.value,
                 comment: signal.comment.map(str::to_owned),
-                author: signal.author.map(str::to_owned),
+                author,
                 authenticated: signal.authenticated,
             },
             excerpt: None,

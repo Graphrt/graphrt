@@ -116,8 +116,9 @@ impl Agent {
         let state = Arc::new(state.with_gateway_agent(config.map(|config| Arc::new(GatewayAgent::new(config)))));
         let agent = Self { app: router(Arc::clone(&state), 1 << 20), state, model, root };
         // The owner's setup, before any run: a keyless agent is still on loopback here.
+        // The users are the ones the gateway verifies: `user/<sub>`.
         for (user, text) in [(SARI, FOR_SARI), (BUDI, FOR_BUDI)] {
-            let lesson = json!({ "text": text, "user": user });
+            let lesson = json!({ "text": text, "user": format!("user/{user}") });
             let (status, added) = agent.call(Method::POST, LESSONS, api_key, Some(&lesson)).await;
             assert_eq!(status, StatusCode::CREATED, "{added}");
         }
@@ -419,11 +420,16 @@ async fn a_gateway_that_names_the_user_wins_over_the_sys_the_client_sent() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(agent.model_calls(), calls);
 
-    // A deployment API key at the gateway (`caller: key`): `sys` is the caller's, as with this agent's own key.
+    // A deployment API key at the gateway (`caller: key`): `sys` is the caller's, as with this agent's
+    // own key, and the user it names is `api/<id>`, never the verified user of the same id.
     let mut by_key = run_for(BUDI);
     by_key["caller"] = json!("key");
     agent.send(from_gateway("run-3", &by_key)).await;
-    assert!(agent.last_prompt().contains(FOR_BUDI));
+    assert!(!agent.last_prompt().contains(FOR_BUDI), "the key holder's `user-budi` is not the verified one");
+    let lesson = json!({ "text": "Budi of the backend wants short answers.", "user": BUDI });
+    agent.call(Method::POST, LESSONS, Some(API_KEY), Some(&lesson)).await;
+    agent.send(from_gateway("run-4", &by_key)).await;
+    assert!(agent.last_prompt().contains("short answers"), "a bare id the owner names is the key holder's");
 }
 
 /// `POST /internal/v1/runs/{run_id}/feedback` as the gateway signs it.
@@ -476,7 +482,7 @@ async fn feedback_the_gateway_forwards_for_the_runs_verified_user_is_their_own_w
     let report = agent.distill().await;
     let lesson = &report["lessons"][0];
     assert_eq!((lesson["trust"].as_str(), lesson["status"].as_str()), (Some("user"), Some("approved")), "{lesson}");
-    assert_eq!(lesson["user"], SARI, "{lesson}");
+    assert_eq!(lesson["user"], format!("user/{SARI}"), "a verified author's lesson is scoped to her: {lesson}");
     agent.send(from_gateway("run-sari-2", &run_for(SARI))).await;
     assert!(agent.last_prompt().contains(LOOK_UP), "her next run reads it");
     agent.send(from_gateway("run-budi", &run_for(BUDI))).await;

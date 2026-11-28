@@ -46,7 +46,7 @@ skills = []
 # The `learning` field of the `agent` node: approved lessons read into the system prompt
 # (needs a `graphrt_core::learning::Lessons` service, for example from graphrt-learn). Off
 # by default: without it the node refuses a document that sets `learning`.
-learning = []
+learning = ["graphrt-core/memory"]
 # The `context_window` setting of the `agent` and `llm` nodes: a conversation that
 # outgrows the model's context window is trimmed (old tool results, then the oldest
 # turns, optionally with a rolling summary) instead of failing the node. Off by

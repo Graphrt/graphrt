@@ -139,10 +139,11 @@ async fn ready_scope(
     Ok(scope)
 }
 
-/// The id lessons know `user` (as a request names it) by: `sys.user_id` of its runs.
+/// The user lessons know `user` (as a request names it) by: the same scoped
+/// id as memory. The lesson store also reaches what the id without its source kept.
 #[cfg(feature = "learning")]
 fn lesson_user(user: &str) -> String {
-    graphrt_core::memory::run_user_id(&graphrt_core::memory::owner_named_user(user)).to_owned()
+    graphrt_core::memory::owner_named_user(user)
 }
 
 fn owner(actor: Option<&str>) -> MemorySource {

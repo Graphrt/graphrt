@@ -78,8 +78,12 @@ fn feedback_becomes_a_proposal_that_the_owner_reviews() {
     assert!(distilled.status.success(), "{}", stderr(&distilled));
     assert!(text.contains("read 1 signal(s), recorded 1 lesson(s)"), "{text}");
     assert!(text.contains("[proposed]  Look the order up before answering."), "{text}");
-    assert!(text.contains("applies to: user sari@example.com"), "{text}");
-    assert!(text.contains("From feedback by sari@example.com on run run-81. (a verified user's own words)"), "{text}");
+    // A verified author is `user/<sub>`, as her runs are scoped.
+    assert!(text.contains("applies to: user user/sari@example.com"), "{text}");
+    assert!(
+        text.contains("From feedback by user/sari@example.com on run run-81. (a verified user's own words)"),
+        "{text}"
+    );
 
     let proposals = scratch.json(&["list", "support-bot", "--status", "proposed"]);
     let id = proposals[0]["id"].as_str().unwrap().to_owned();
@@ -99,7 +103,10 @@ fn feedback_becomes_a_proposal_that_the_owner_reviews() {
         assert!(audit.contains(action), "{action} missing from {audit}");
     }
 
-    let forgotten = scratch.json(&["forget", "support-bot", "--user", "sari@example.com"]);
+    // The bare id is the owner's own `api/` user, not the verified author.
+    let other = scratch.json(&["forget", "support-bot", "--user", "sari@example.com"]);
+    assert_eq!(other["removed"], 0);
+    let forgotten = scratch.json(&["forget", "support-bot", "--user", "user/sari@example.com"]);
     assert_eq!(forgotten["removed"], 1);
 }
 

@@ -1005,8 +1005,15 @@ impl AgentNode {
         let Some(learning) = &self.learning else { return Ok(String::new()) };
         let lessons = ctx.require_service::<Lessons>("lesson source (graphrt_core::learning::Lessons)")?;
         let user = learning.user.as_ref().map(|user| user.render(&ctx.pool)).filter(|user| !user.trim().is_empty());
-        let scope = LessonScope { agent: learning.agent.clone(), user };
-        let notes = lessons.0.notes(&scope).await.map_err(|e| NodeError::fatal(e.kind, e.to_string()))?;
+        // Scoped as memory is: the same id from two sources is two users.
+        let run_user = crate::user_scope::run_user(ctx, user, "invalid_learning_scope", "learning")?;
+        let scope = LessonScope { agent: learning.agent.clone(), user: run_user.user };
+        let failed = |e: graphrt_core::learning::LearningError| NodeError::fatal(e.kind, e.to_string());
+        // Lessons kept under the id without its source move to it, for a source the host named.
+        if run_user.host_named {
+            lessons.0.adopt(&scope, "agent").await.map_err(failed)?;
+        }
+        let notes = lessons.0.notes(&scope).await.map_err(failed)?;
         if !notes.is_empty() {
             ctx.progress("lessons_applied", Value::from_json(json!({"agent": scope.agent, "ids": notes.ids})));
         }

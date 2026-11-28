@@ -128,10 +128,9 @@ pub async fn memory(args: MemoryCmdArgs) -> Result<u8, CliError> {
         }
         MemoryCommand::ForgetUser { agent, user } => {
             let notes = store.erase_user(&scope(agent, Some(user.clone())), &source).await.map_err(failed)?;
-            // Lessons know the user by `sys.user_id`, the id without its source.
+            // Lessons are scoped as memory is, and the store also forgets what the bare id kept.
             let named = graphrt_core::memory::owner_named_user(user);
-            let lesson_user = graphrt_core::memory::run_user_id(&named);
-            let lessons = forget_lessons(args.learning_dir.clone(), agent, lesson_user, &source.actor)?;
+            let lessons = forget_lessons(args.learning_dir.clone(), agent, &named, &source.actor)?;
             let said = match lessons {
                 Some(lessons) => format!("erased {notes} note(s) and {lessons} lesson(s) of that user"),
                 None => format!("erased {notes} note(s) of that user (no lesson store found to erase lessons from)"),

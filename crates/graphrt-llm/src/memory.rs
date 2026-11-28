@@ -24,7 +24,7 @@ use futures::future::BoxFuture;
 use graphrt_core::dsl::NodeDoc;
 use graphrt_core::memory::{
     ForgetTarget, Memories, MemoryBank, MemoryDefaults, MemoryHit, MemoryKind, MemoryQuery, MemoryScope, MemorySource,
-    MemoryStatus, MemoryTrust, NewMemory, USER_SOURCE_VAR, UserSource, WritePolicy,
+    MemoryStatus, MemoryTrust, NewMemory, WritePolicy,
 };
 use graphrt_core::node::ConfigError;
 use graphrt_core::redact::SecretSet;
@@ -264,21 +264,6 @@ fn text_of(ctx: &NodeContext, name: &str) -> Option<String> {
     Some(template.render(&ctx.pool)).filter(|text| !text.trim().is_empty())
 }
 
-/// Where the user of the run comes from: `sys.user_source`, which the host
-/// sets over anything a client sent. `None` when the host named none (an app
-/// that embeds the runtime, a run paused before sources): its user is `api`.
-///
-/// @throws NodeError - `memory_scope` (fatal) for a word that names no source:
-///   a host that sets it wrongly must not fall back to a shared scope.
-fn user_source(ctx: &NodeContext) -> Result<Option<UserSource>, NodeError> {
-    match text_of(ctx, USER_SOURCE_VAR) {
-        None => Ok(None),
-        Some(word) => UserSource::parse(word.trim()).map(Some).ok_or_else(|| {
-            NodeError::fatal("memory_scope", "long_term_memory: `sys.user_source` must be `user`, `api` or `channel`")
-        }),
-    }
-}
-
 impl Shared {
     /// Before the first use of the scope in this run: take over the notes kept
     /// under the user's id without its source.
@@ -331,15 +316,10 @@ impl RunMemory {
             })?,
         };
         let user = Some(config.user.render(&ctx.pool)).filter(|user| !user.trim().is_empty());
-        // The host's source holds for the user it named (`sys.user_id`). Any
-        // other id the configuration renders (an input, say) is a name the
-        // caller chose: `api`, never `user` or `channel`.
-        let named = user_source(ctx)?;
-        let host_user = user.is_some() && user == text_of(ctx, "user_id");
-        let source = named.filter(|_| host_user).unwrap_or(UserSource::Api);
+        let run_user = crate::user_scope::run_user(ctx, user, "memory_scope", "long_term_memory")?;
         // Old notes move only for a source the host named, never for a guess.
-        let adopt = named.is_some() && host_user;
-        let user = user.map(|id| source.scoped(&id));
+        let adopt = run_user.host_named;
+        let user = run_user.user;
         let scope = MemoryScope { tenant: defaults.tenant, agent, user };
         scope.validate().map_err(|e| NodeError::fatal(e.kind, format!("long_term_memory: {}", e.message)))?;
         let source = MemorySource {

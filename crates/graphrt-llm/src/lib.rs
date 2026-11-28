@@ -58,6 +58,8 @@ pub mod text_model;
 pub mod types;
 #[cfg(feature = "typesafe")]
 pub mod typesafe;
+#[cfg(any(feature = "memory", feature = "learning"))]
+pub(crate) mod user_scope;
 
 #[cfg(feature = "http")]
 mod http;

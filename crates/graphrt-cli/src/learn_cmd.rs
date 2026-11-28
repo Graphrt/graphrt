@@ -28,7 +28,7 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
     match args.command {
         LearnCommand::List { agent, user, shared, status } => {
             let user = match (user, shared) {
-                (Some(user), _) => UserFilter::User(user),
+                (Some(user), _) => UserFilter::User(owner_user(&store, &agent, &user)?),
                 (None, true) => UserFilter::AgentWide,
                 (None, false) => UserFilter::Any,
             };
@@ -37,6 +37,7 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
             print_lessons(&lessons, json, &mut out)
         }
         LearnCommand::Add { agent, text, user, kind } => {
+            let user = user.map(|user| owner_user(&store, &agent, &user)).transpose()?;
             let lesson = store.add(NewLesson { agent, user, kind: kind_of(kind), text }, actor).map_err(failed)?;
             print_lesson(&lesson, json, &mut out)
         }
@@ -57,7 +58,8 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
         }
         LearnCommand::Forget { agent, user, run } => {
             let what = match (user, run) {
-                (Some(user), _) => Forget::User(user),
+                // A scoped id forgets what its id without the source kept too.
+                (Some(user), _) => Forget::User(graphrt_core::memory::owner_named_user(&user)),
                 (None, Some(run)) => Forget::Run(run),
                 (None, None) => return Err(CliError::usage("pass `--user <USER>` or `--run <RUN_ID>`")),
             };
@@ -65,6 +67,8 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
             print_done(json!({"removed": removed}), &format!("removed {removed} lesson(s)"), json, &mut out)
         }
         LearnCommand::Feedback { agent, run, comment, user, authenticated } => {
+            // Scoped as the author's runs are: `user/<sub>` when verified, else `api/<id>`.
+            let user = user.map(|user| graphrt_core::memory::UserSource::of_caller(authenticated).scoped(&user));
             let observation = Observation {
                 agent,
                 user: user.clone(),
@@ -309,4 +313,15 @@ fn print_audit(entries: &[AuditEntry], json: bool, out: &mut impl Write) -> Resu
             .map_err(io_error)?;
     }
     Ok(EXIT_OK)
+}
+
+/// The user the owner means by `user`: a scoped id (`channel/shop:42`) as it
+/// is, after taking over the lessons its id without the source kept, any
+/// other id as one the owner names (`api/<id>`).
+fn owner_user(store: &graphrt_learn::LessonStore, agent: &str, user: &str) -> Result<String, CliError> {
+    let named = graphrt_core::memory::owner_named_user(user);
+    if graphrt_core::memory::UserSource::split(user).is_some() {
+        store.adopt(agent, &named, "owner").map_err(failed)?;
+    }
+    Ok(named)
 }

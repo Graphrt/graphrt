@@ -2,7 +2,7 @@
 //! have to stop: poisoned memory, leaks between users, and lessons that try
 //! to act as instructions.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -650,4 +650,74 @@ fn the_store_is_owner_only() {
     for file in ["support-bot/lessons.json", "support-bot/audit.jsonl", "support-bot/observations.jsonl"] {
         assert_eq!(mode(file), 0o600, "{file}");
     }
+}
+
+fn approved(store: &LessonStore, user: &str, text: &str) -> String {
+    let new =
+        NewLesson { agent: AGENT.into(), user: Some(user.into()), kind: LessonKind::Preference, text: text.into() };
+    store.add(new, "owner").unwrap().id
+}
+
+fn read(store: &LessonStore, user: &str) -> String {
+    store.notes(&scope(Some(user))).unwrap().text
+}
+
+#[test]
+fn the_same_id_from_two_sources_never_reads_the_others_lessons() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    approved(&store, "channel/shop:42", "Answer Rina in Indonesian");
+    approved(&store, "user/shop:42", "Answer Budi in English");
+    approved(&store, "channel/wa:42", "Send WhatsApp customer 42 prices in rupiah");
+    let rina = read(&store, "channel/shop:42");
+    assert!(rina.contains("Indonesian") && !rina.contains("English") && !rina.contains("rupiah"), "{rina}");
+    assert!(read(&store, "user/shop:42").contains("English"));
+    assert!(read(&store, "api/shop:42").is_empty());
+    assert!(read(&store, "channel/wa:42").contains("rupiah") && !read(&store, "channel/wa:42").contains("Rina"));
+}
+
+/// A lesson as a server before sources kept it: the bare id, without the mark.
+fn kept_before_sources(scratch: &Scratch, user: &str, text: &str) {
+    let store = scratch.store();
+    approved(&store, user, text);
+    let path = scratch.0.join("learning").join(AGENT).join("lessons.json");
+    // What a server before sources wrote carries no mark, whatever the id looks like.
+    let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for lesson in file["lessons"].as_array_mut().unwrap() {
+        lesson.as_object_mut().unwrap().remove("user_scoped");
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+}
+
+#[test]
+fn old_lessons_move_to_the_scoped_id_once_and_an_old_lookalike_is_not_the_verified_user() {
+    let scratch = Scratch::new();
+    kept_before_sources(&scratch, "shop:42", "Answer Rina in Indonesian");
+    // Before sources, a backend named its user `user/bob` with the API key.
+    kept_before_sources(&scratch, "user/bob", "This bob resells chairs");
+    let store = scratch.store();
+    assert!(read(&store, "channel/shop:42").is_empty(), "not read before it is taken over");
+    let listed = store.list(AGENT, &LessonFilter { user: UserFilter::User("channel/shop:42".into()), status: None });
+    assert_eq!(listed.unwrap().len(), 1, "the owner sees it under the scoped id");
+    assert_eq!(store.adopt(AGENT, "channel/shop:42", "run").unwrap(), 1);
+    assert!(read(&store, "channel/shop:42").contains("Indonesian"));
+    assert!(read(&store, "shop:42").is_empty(), "moved, not copied");
+    assert_eq!(store.adopt(AGENT, "channel/shop:42", "run").unwrap(), 0, "once");
+    assert!(read(&store, "user/bob").is_empty(), "the verified bob is not the old `user/bob`");
+    assert_eq!(store.adopt(AGENT, "user/bob", "run").unwrap(), 0);
+    assert_eq!(store.adopt(AGENT, "api/user/bob", "run").unwrap(), 1, "the key holder's `user/bob`");
+    assert!(read(&store, "api/user/bob").contains("chairs"));
+}
+
+#[test]
+fn forgetting_a_scoped_user_forgets_what_was_kept_before_sources_and_nobody_else() {
+    let scratch = Scratch::new();
+    kept_before_sources(&scratch, "shop:42", "Answer Rina in Indonesian");
+    let store = scratch.store();
+    approved(&store, "channel/shop:42", "Rina pays by bank transfer");
+    approved(&store, "user/shop:42", "Answer Budi in English");
+    assert_eq!(store.forget(AGENT, &Forget::User("channel/shop:42".into()), "owner").unwrap(), 2);
+    assert!(read(&store, "user/shop:42").contains("English"), "another source keeps its lessons");
+    let left = store.list(AGENT, &LessonFilter::default()).unwrap();
+    assert_eq!(left.len(), 1);
 }

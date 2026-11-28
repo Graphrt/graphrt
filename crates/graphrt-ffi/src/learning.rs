@@ -166,6 +166,8 @@ mod imp {
         kind: LessonKind,
         text: String,
     ) -> Result<LessonInfo, GraphrtError> {
+        // The app names its users (`api/<id>`, as its runs are scoped), or passes a scoped id.
+        let user = user.as_deref().map(graphrt_core::memory::owner_named_user);
         let new = NewLesson { agent, user, kind: kind_of(kind), text };
         store.add(new, ACTOR).map(info).map_err(failed)
     }
@@ -173,12 +175,12 @@ mod imp {
     pub(crate) fn propose(store: &LessonStore, proposal: LessonProposal) -> Result<LessonInfo, GraphrtError> {
         let proposal = Proposal {
             agent: proposal.agent,
-            subject_user: proposal.user,
+            subject_user: proposal.user.as_deref().map(graphrt_core::memory::owner_named_user),
             kind: kind_of(proposal.kind),
             text: proposal.text,
             signal: Signal::Feedback,
             run_id: proposal.run_id,
-            author: proposal.author,
+            author: proposal.author.as_deref().map(graphrt_core::memory::owner_named_user),
             author_authenticated: proposal.author_authenticated,
             evidence: proposal.evidence,
         };

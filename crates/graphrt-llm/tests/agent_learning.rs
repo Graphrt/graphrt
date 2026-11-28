@@ -37,10 +37,12 @@ impl World {
         }
     }
 
+    /// A lesson the owner wrote for `user`, an id the owner names (`api/<id>`,
+    /// the scope of a run whose host names no source), or a scoped id as it is.
     fn teach(&self, user: Option<&str>, text: &str) -> String {
         let new = NewLesson {
             agent: AGENT.into(),
-            user: user.map(str::to_owned),
+            user: user.map(graphrt_core::memory::owner_named_user),
             kind: LessonKind::Preference,
             text: text.into(),
         };
@@ -49,6 +51,17 @@ impl World {
 
     /// Run the agent for `user` and return the system prompt the model saw.
     async fn system_prompt(&self, node: &AgentNode, user: Option<&str>, with_lessons: bool) -> String {
+        self.prompt_from(node, user, None, with_lessons).await
+    }
+
+    /// [`World::system_prompt`] of a run whose host says the user comes from `source`.
+    async fn prompt_from(
+        &self,
+        node: &AgentNode,
+        user: Option<&str>,
+        source: Option<&str>,
+        with_lessons: bool,
+    ) -> String {
         self.model.push(MockModel::text("ok"));
         let mut services =
             Services::new().with(ModelRegistry::new().with("openai", Arc::clone(&self.model) as Arc<dyn ChatModel>));
@@ -59,6 +72,9 @@ impl World {
         pool.insert("sys", "query", Value::from("Where is my order?"));
         if let Some(user) = user {
             pool.insert("sys", "user_id", Value::from(user));
+        }
+        if let Some(source) = source {
+            pool.insert("sys", "user_source", Value::from(source));
         }
         let events = Arc::clone(&self.events);
         let ctx = NodeContext::for_test("agent", pool)
@@ -149,6 +165,50 @@ async fn a_run_gets_its_own_users_lessons_only() {
     let shared_only = agent(json!({"learning": {"agent": AGENT}}));
     let prompt = world.system_prompt(&shared_only, Some("sari"), true).await;
     assert!(!prompt.contains("Jalan Melati"), "{prompt}");
+}
+
+#[tokio::test]
+async fn the_same_customer_number_on_two_channels_or_a_login_reads_only_its_own_lessons() {
+    let world = World::new();
+    world.teach(Some("channel/telegram:42"), "Rina wants answers in Indonesian.");
+    world.teach(Some("channel/whatsapp:42"), "This customer pays in rupiah.");
+    world.teach(Some("user/telegram:42"), "Budi wants answers in English.");
+    let node = learning_agent();
+    let telegram = world.prompt_from(&node, Some("telegram:42"), Some("channel"), true).await;
+    assert!(telegram.contains("Indonesian") && !telegram.contains("rupiah") && !telegram.contains("English"));
+    let login = world.prompt_from(&node, Some("telegram:42"), Some("user"), true).await;
+    assert!(login.contains("English") && !login.contains("Indonesian"), "{login}");
+    let whatsapp = world.prompt_from(&node, Some("whatsapp:42"), Some("channel"), true).await;
+    assert!(whatsapp.contains("rupiah") && !whatsapp.contains("Indonesian"), "{whatsapp}");
+    // The key holder naming the same text, and a forged source the host would have overwritten.
+    let api = world.prompt_from(&node, Some("telegram:42"), None, true).await;
+    assert!(!api.contains("Indonesian") && !api.contains("English"), "{api}");
+}
+
+#[tokio::test]
+async fn a_run_whose_host_names_the_source_takes_over_lessons_kept_before_sources() {
+    let world = World::new();
+    // A lesson as a server before sources wrote it: the bare id.
+    let new = NewLesson {
+        agent: AGENT.into(),
+        user: Some("shop:42".into()),
+        kind: LessonKind::Preference,
+        text: "Rina wants answers in Indonesian.".into(),
+    };
+    world.store.add(new, "owner").unwrap();
+    let node = learning_agent();
+    // A run without a source moves nothing.
+    let unnamed = world.prompt_from(&node, Some("shop:42"), None, true).await;
+    assert!(!unnamed.contains("Indonesian"), "{unnamed}");
+    let channel = world.prompt_from(&node, Some("shop:42"), Some("channel"), true).await;
+    assert!(channel.contains("Indonesian"), "{channel}");
+    let filter = graphrt_learn::LessonFilter {
+        user: graphrt_learn::UserFilter::User("channel/shop:42".into()),
+        ..Default::default()
+    };
+    let moved = world.store.list(AGENT, &filter).unwrap();
+    assert_eq!(moved[0].user.as_deref(), Some("channel/shop:42"));
+    assert!(moved[0].user_scoped);
 }
 
 #[tokio::test]

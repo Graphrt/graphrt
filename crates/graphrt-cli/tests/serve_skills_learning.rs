@@ -358,9 +358,9 @@ async fn feedback_on_a_run_becomes_a_proposal_only_after_distilling() {
     let lesson = &report["lessons"][0];
     assert_eq!((lesson["status"].as_str(), lesson["trust"].as_str()), (Some("proposed"), Some("derived")));
     assert_eq!(lesson["text"], "Look the order up first.");
-    assert_eq!(lesson["user"], "sari@example.com");
+    assert_eq!(lesson["user"], "api/sari@example.com", "a label is the key holder's own user");
     assert_eq!(lesson["origin"]["run_id"], run_id.as_str());
-    assert_eq!(lesson["origin_sentence"], format!("From feedback by sari@example.com on run {run_id}."));
+    assert_eq!(lesson["origin_sentence"], format!("From feedback by api/sari@example.com on run {run_id}."));
 
     let (_, forgotten) = server.post("/v1/learning/support-bot/forget", &json!({ "run_id": run_id })).await;
     assert_eq!(forgotten["removed"], 1);

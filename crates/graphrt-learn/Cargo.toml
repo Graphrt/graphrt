@@ -13,7 +13,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-graphrt-core = { workspace = true }
+# `memory`: the user sources (`UserSource`) lessons are scoped with, as memory is.
+graphrt-core = { workspace = true, features = ["memory"] }
 graphrt-skill = { workspace = true }
 futures.workspace = true
 thiserror.workspace = true
