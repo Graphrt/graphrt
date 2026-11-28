@@ -275,3 +275,34 @@ async fn learning_needs_a_lesson_service_and_a_valid_scope() {
     );
     assert!(AgentNode::from_doc(&unknown).is_err(), "a misspelled key is an error, not a silently shared scope");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_store_that_cannot_be_written_still_serves_the_run_and_says_old_lessons_did_not_move() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = World::new();
+    world.teach(Some("user/sari"), "Call her Bu Sari.");
+    let old = NewLesson {
+        agent: AGENT.into(),
+        user: Some("sari".into()),
+        kind: LessonKind::Preference,
+        text: "Answer Sari in Indonesian.".into(),
+    };
+    world.store.add(old, "owner").unwrap();
+    let dir = world.root.join("learning").join(AGENT);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = std::fs::File::create(dir.join("probe")).is_ok();
+    let prompt = world.prompt_from(&learning_agent(), Some("sari"), Some("user"), true).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable {
+        return; // Root writes anyway: nothing to check.
+    }
+    assert!(prompt.contains("Bu Sari"), "the run read its own lessons: {prompt}");
+    let not_moved = world
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, Event::NodeProgress { name, .. } if name == "lessons_not_moved"));
+    assert!(not_moved, "the run says the old lessons did not move");
+}

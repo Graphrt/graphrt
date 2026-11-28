@@ -117,11 +117,14 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     }
     // The operator names the run's user: `api/<id>` (memory, lessons), unless
     // `--sys user_source=...` says where the user comes from.
+    // Never on a resume: the run keeps the source it started with.
     #[cfg(any(feature = "memory", feature = "learning"))]
-    input
-        .sys
-        .entry(graphrt_core::memory::USER_SOURCE_VAR.to_owned())
-        .or_insert_with(|| Value::from(graphrt_core::memory::UserSource::Api.as_str()));
+    if args.resume.is_none() {
+        input
+            .sys
+            .entry(graphrt_core::memory::USER_SOURCE_VAR.to_owned())
+            .or_insert_with(|| Value::from(graphrt_core::memory::UserSource::Api.as_str()));
+    }
     input.env = setup::workflow_env(&graph, &options);
     if let Some(path) = &args.resume {
         input.resume = Some(load_resume(path, &args.resume_input)?);

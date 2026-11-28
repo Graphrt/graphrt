@@ -628,7 +628,14 @@ impl LessonStore {
         let dir = self.agent_dir(agent);
         private_fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
         let path = dir.join(".lock");
-        let file = private_fs::append_file(&path).map_err(|e| Error::io(&path, &e))?;
+        // Read and write, never append only: Windows refuses to lock a file opened to append.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| Error::io(&path, &e))?;
         file.lock().map_err(|e| Error::io(&path, &e))?;
         Ok(AgentLock(file))
     }

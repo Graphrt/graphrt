@@ -181,10 +181,8 @@ pub async fn list_lessons(
         Err(refused) => return refused,
     };
     let user = match (query.string("user"), shared) {
-        (Some(user), _) => match owner_user(store, &agent, &user) {
-            Ok(user) => UserFilter::User(user),
-            Err(error) => return learn_error(&error),
-        },
+        // A list never moves anything: it shows what the id without its source kept too.
+        (Some(user), _) => UserFilter::User(graphrt_core::memory::owner_named_user(&user)),
         (None, true) => UserFilter::AgentWide,
         (None, false) => UserFilter::Any,
     };

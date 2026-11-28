@@ -71,7 +71,7 @@
 //! error.
 //!
 //! Progress events: `agent_step`, `agent_thought`, `tool_call`, `tool_result`,
-//! `tool_denied`, `skill_tool_unavailable`, `lessons_applied`, `context_trimmed`. Outputs: `text`, `tool_calls`
+//! `tool_denied`, `skill_tool_unavailable`, `lessons_applied`, `lessons_not_moved`, `context_trimmed`. Outputs: `text`, `tool_calls`
 //! (`[{name, provider, tool, arguments, result, is_error, images}]`), `ui` (the UI blocks of
 //! successful tool results, see [`graphrt_core::ui`]; never sent to the model), `files` (feature
 //! `tool-files`: the files successful tool results returned, see

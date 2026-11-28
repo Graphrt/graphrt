@@ -28,7 +28,8 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
     match args.command {
         LearnCommand::List { agent, user, shared, status } => {
             let user = match (user, shared) {
-                (Some(user), _) => UserFilter::User(owner_user(&store, &agent, &user)?),
+                // A list never moves anything: it shows what the id without its source kept too.
+                (Some(user), _) => UserFilter::User(graphrt_core::memory::owner_named_user(&user)),
                 (None, true) => UserFilter::AgentWide,
                 (None, false) => UserFilter::Any,
             };
