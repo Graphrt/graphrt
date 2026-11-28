@@ -291,14 +291,14 @@ impl LessonStore {
                 audit.push(entry(actor, "approve", Some(&existing), None));
                 return Ok(lesson.clone());
             }
-            check_room(file, new.user.as_deref())?;
+            check_room(file, new.user.as_deref(), new.user.as_deref().is_none_or(is_scoped))?;
             let (risk, risk_reasons) = assess_risk(&text);
             let now = now_ms();
             let lesson = Lesson {
                 id: new_id(&new.agent, &text),
                 agent: new.agent.clone(),
                 user: new.user.clone(),
-                user_scoped: new.user.as_deref().is_some_and(is_scoped),
+                ids_scoped: new.user.as_deref().is_none_or(is_scoped),
                 kind: new.kind,
                 text: text.clone(),
                 status: LessonStatus::Approved,
@@ -348,7 +348,7 @@ impl LessonStore {
             let now = now_ms();
             let approved = file.policy.approves_automatically(trust, risk, own_words);
             if approved {
-                check_room(file, proposal.subject_user.as_deref())?;
+                check_room(file, proposal.subject_user.as_deref(), scoped_ids(&proposal))?;
             } else {
                 let open = file.lessons.iter().filter(|l| l.status == LessonStatus::Proposed).count();
                 if open >= file.policy.max_open_proposals {
@@ -359,7 +359,7 @@ impl LessonStore {
                 id: new_id(&proposal.agent, &text),
                 agent: proposal.agent.clone(),
                 user: proposal.subject_user.clone(),
-                user_scoped: proposal.subject_user.as_deref().is_some_and(is_scoped),
+                ids_scoped: scoped_ids(&proposal),
                 kind: proposal.kind,
                 text: text.clone(),
                 status: if approved { LessonStatus::Approved } else { LessonStatus::Proposed },
@@ -396,7 +396,7 @@ impl LessonStore {
             let (status, action) = match (decision, current.status) {
                 (Decision::Approve, LessonStatus::Approved) => return Ok(current),
                 (Decision::Approve, _) => {
-                    check_room(file, current.user.as_deref())?;
+                    check_room(file, current.user.as_deref(), current.ids_scoped)?;
                     (LessonStatus::Approved, "approve")
                 }
                 (Decision::Reject, LessonStatus::Proposed) => (LessonStatus::Rejected, "reject"),
@@ -449,11 +449,10 @@ impl LessonStore {
             let current = file.lessons.iter().find(|l| l.id == id).cloned().ok_or_else(|| not_found(agent, id))?;
             let Some(from_user) = current.user else { return Ok(current) };
             if current.status == LessonStatus::Approved {
-                check_room(file, None)?;
+                check_room(file, None, true)?;
             }
             let lesson = existing_mut(file, id)?;
             lesson.user = None;
-            lesson.user_scoped = false;
             lesson.decided_by = Some(actor.to_owned());
             lesson.updated_at_ms = now_ms();
             audit.push(entry(actor, "promote", Some(id), Some(format!("was a lesson of user {from_user}"))));
@@ -491,11 +490,7 @@ impl LessonStore {
             file.lessons.retain(|lesson| match what {
                 // A scoped id also loses what is kept under its id without the source.
                 Forget::User(user) => {
-                    let bare = graphrt_core::memory::legacy_user(user);
-                    let authored = |id: &str| id == user.as_str() || Some(id) == bare;
-                    !owned_by(lesson, user)
-                        && !kept_before_sources_by(lesson, user)
-                        && !lesson.origin.author.as_deref().is_some_and(authored)
+                    !owned_by(lesson, user) && !kept_before_sources_by(lesson, user) && !authored_by(lesson, user)
                 }
                 Forget::Run(run) => lesson.origin.run_id.as_deref() != Some(run.as_str()),
             });
@@ -521,7 +516,10 @@ impl LessonStore {
         let Some(bare) = graphrt_core::memory::legacy_user(user) else { return Ok(0) };
         let old = |lesson: &Lesson| {
             kept_before_sources_by(lesson, user)
-                || (!lesson.user_scoped && lesson.origin.author.as_deref() == Some(bare) && lesson.user.is_none())
+                || (!lesson.ids_scoped
+                    && lesson.user.is_none()
+                    && lesson.origin.signal != Signal::Manual
+                    && lesson.origin.author.as_deref() == Some(bare))
         };
         // Read first: a run with nothing to move writes nothing.
         if !self.read_cached(agent)?.lessons.iter().any(&old) {
@@ -532,11 +530,11 @@ impl LessonStore {
             for lesson in file.lessons.iter_mut().filter(|lesson| old(lesson)) {
                 if lesson.user.is_some() {
                     lesson.user = Some(user.to_owned());
-                    lesson.user_scoped = true;
                 }
-                if lesson.origin.author.as_deref() == Some(bare) {
+                if lesson.origin.signal != Signal::Manual && lesson.origin.author.as_deref() == Some(bare) {
                     lesson.origin.author = Some(user.to_owned());
                 }
+                lesson.ids_scoped = true;
                 moved += 1;
             }
             if moved > 0 {
@@ -609,6 +607,9 @@ impl LessonStore {
     ) -> Result<T, Error> {
         check_agent(agent)?;
         let _guard = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        // Runs write too (taking over old lessons), so other processes on the same
+        // directory (the CLI, another replica) are kept out while the file changes.
+        let _lock = self.lock_agent(agent)?;
         let mut file = self.read_file(agent)?;
         let mut audit = Vec::new();
         let now = now_ms();
@@ -620,6 +621,16 @@ impl LessonStore {
         self.write_file(agent, &file)?;
         self.append_audit(agent, &audit)?;
         Ok(result)
+    }
+
+    /// An OS lock on the agent's directory, released when dropped.
+    fn lock_agent(&self, agent: &str) -> Result<AgentLock, Error> {
+        let dir = self.agent_dir(agent);
+        private_fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
+        let path = dir.join(".lock");
+        let file = private_fs::append_file(&path).map_err(|e| Error::io(&path, &e))?;
+        file.lock().map_err(|e| Error::io(&path, &e))?;
+        Ok(AgentLock(file))
     }
 
     fn lessons_path(&self, agent: &str) -> PathBuf {
@@ -732,6 +743,15 @@ impl LessonSource for LessonStore {
     }
 }
 
+/// Holds [`LessonStore::lock_agent`] until dropped.
+struct AgentLock(std::fs::File);
+
+impl Drop for AgentLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn entry(actor: &str, action: &str, lesson_id: Option<&str>, detail: Option<String>) -> AuditEntry {
     AuditEntry {
         at_ms: now_ms(),
@@ -759,20 +779,39 @@ fn is_scoped(user: &str) -> bool {
 /// Whether `lesson` applies to `user`: the same id, kept the same way (a
 /// scoped id never matches an old lesson whose bare id reads like it).
 fn owned_by(lesson: &Lesson, user: &str) -> bool {
-    lesson.user.as_deref() == Some(user) && lesson.user_scoped == is_scoped(user)
+    lesson.user.as_deref() == Some(user) && lesson.ids_scoped == is_scoped(user)
+}
+
+/// Whether `user` gave the signal of `lesson`: its author, kept the same way,
+/// or the id without the source for a lesson kept before sources.
+fn authored_by(lesson: &Lesson, user: &str) -> bool {
+    // The author of a lesson typed in by hand is the actor who typed it, not a user.
+    if lesson.origin.signal == Signal::Manual {
+        return false;
+    }
+    let Some(author) = lesson.origin.author.as_deref() else { return false };
+    (author == user && lesson.ids_scoped == is_scoped(user))
+        || (!lesson.ids_scoped && graphrt_core::memory::legacy_user(user) == Some(author))
+}
+
+/// Whether the ids a proposal brings carry their source (`subject_user`,
+/// else `author`), as every writer since sources passes them.
+fn scoped_ids(proposal: &Proposal) -> bool {
+    proposal.subject_user.as_deref().or(proposal.author.as_deref()).is_none_or(is_scoped)
 }
 
 /// Whether `lesson` was kept before ids carried their source, under the id
 /// of the scoped `user` without its source.
 fn kept_before_sources_by(lesson: &Lesson, user: &str) -> bool {
-    !lesson.user_scoped
+    !lesson.ids_scoped
         && graphrt_core::memory::legacy_user(user).is_some_and(|bare| lesson.user.as_deref() == Some(bare))
 }
 
-/// Whether `lesson` is in the scope of `user` (`None`: the agent as a whole).
-fn same_scope(lesson: &Lesson, user: Option<&str>) -> bool {
+/// Whether `lesson` is in the scope of `user` kept the way `scoped` says
+/// (`None`: the agent as a whole).
+fn same_scope(lesson: &Lesson, user: Option<&str>, scoped: bool) -> bool {
     match user {
-        Some(user) => owned_by(lesson, user),
+        Some(_) => lesson.user.as_deref() == user && lesson.ids_scoped == scoped,
         None => lesson.user.is_none(),
     }
 }
@@ -783,16 +822,16 @@ fn same_text(file: &AgentFile, user: Option<&str>, text: &str) -> Option<String>
     let wanted = text.to_lowercase();
     file.lessons
         .iter()
-        .find(|lesson| same_scope(lesson, user) && lesson.text.to_lowercase() == wanted)
+        .find(|lesson| same_scope(lesson, user, user.is_none_or(is_scoped)) && lesson.text.to_lowercase() == wanted)
         .map(|lesson| lesson.id.clone())
 }
 
 /// Refuse another approved lesson when the scope is at the policy's limit.
-fn check_room(file: &AgentFile, user: Option<&str>) -> Result<(), Error> {
+fn check_room(file: &AgentFile, user: Option<&str>, scoped: bool) -> Result<(), Error> {
     let approved = file
         .lessons
         .iter()
-        .filter(|lesson| lesson.status == LessonStatus::Approved && same_scope(lesson, user))
+        .filter(|lesson| lesson.status == LessonStatus::Approved && same_scope(lesson, user, scoped))
         .count();
     if approved >= file.policy.max_lessons_per_scope {
         return Err(Error::Full { limit: file.policy.max_lessons_per_scope });

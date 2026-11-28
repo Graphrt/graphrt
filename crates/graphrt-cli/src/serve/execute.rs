@@ -333,7 +333,7 @@ pub(crate) async fn start_channel_turn(
     input.sys.insert("history".to_owned(), Value::from_json(conversation.history()));
     input.sys.insert("channel".to_owned(), Value::String(turn.channel.into()));
     // The id is `<channel name>:<customer id>`: memory keeps it apart from the same text of any other source.
-    #[cfg(feature = "memory")]
+    #[cfg(any(feature = "memory", feature = "learning"))]
     input.sys.insert(
         graphrt_core::memory::USER_SOURCE_VAR.to_owned(),
         Value::String(graphrt_core::memory::UserSource::Channel.as_str().into()),

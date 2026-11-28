@@ -65,7 +65,7 @@ sdk = ["default", "mobile-js", "skills", "learning", "files", "ui", "image", "sc
 bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
-graphrt-core = { workspace = true, features = ["yaml", "jinja", "tokio"] }
+graphrt-core = { workspace = true, features = ["yaml", "jinja", "tokio", "memory"] }
 graphrt-llm = { workspace = true, features = ["openai", "anthropic", "gemini", "bedrock", "typesafe"] }
 graphrt-http.workspace = true
 graphrt-wasm = { workspace = true, features = ["tokio"] }

@@ -180,7 +180,13 @@ mod imp {
             text: proposal.text,
             signal: Signal::Feedback,
             run_id: proposal.run_id,
-            author: proposal.author.as_deref().map(graphrt_core::memory::owner_named_user),
+            // A verified author is `user/<sub>`, as on a server; a scoped id stays as it is.
+            author: proposal.author.as_deref().map(|author| {
+                graphrt_core::memory::scoped_as(
+                    author,
+                    graphrt_core::memory::UserSource::of_caller(proposal.author_authenticated),
+                )
+            }),
             author_authenticated: proposal.author_authenticated,
             evidence: proposal.evidence,
         };

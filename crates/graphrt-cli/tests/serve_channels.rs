@@ -591,7 +591,7 @@ async fn a_telegram_message_is_answered_in_the_customers_own_conversation() {
     telegram.push(telegram.text_update(42, 1, "Halo"));
     until("the first answer", || telegram.sent_to("42").len() == 1).await;
     // A channel run says where its user comes from, for memory: the customer's id is of this channel.
-    let source = if cfg!(feature = "memory") { "channel" } else { "" };
+    let source = if cfg!(any(feature = "memory", feature = "learning")) { "channel" } else { "" };
     assert_eq!(telegram.sent_to("42")[0], format!("You said: Halo [telegram:42 ch-telegram-42 telegram]{source}"));
     assert!(!telegram.calls_of("sendChatAction").is_empty(), "the customer saw the bot typing");
 
@@ -950,7 +950,7 @@ async fn a_whatsapp_webhook_is_verified_signed_and_answered_once() {
         whatsapp.texts_to("6281234567890")[0],
         format!(
             "You said: Halo [whatsapp:6281234567890 ch-whatsapp-6281234567890 whatsapp]{}",
-            if cfg!(feature = "memory") { "channel" } else { "" }
+            if cfg!(any(feature = "memory", feature = "learning")) { "channel" } else { "" }
         )
     );
     // The customer's message was marked as read, with the typing sign.

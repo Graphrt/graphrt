@@ -129,12 +129,13 @@ pub struct Lesson {
     /// The one user the lesson applies to. `None`: every run of the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// `user` carries where the user comes from (`channel/shop:42`, see
-    /// [`graphrt_core::memory::UserSource`]). `false` for a lesson kept before
-    /// ids carried their source, whose `user` is the bare id: such a lesson is
-    /// never read as the scoped id that looks the same.
+    /// The ids of this lesson (`user`, `origin.author`) carry where the user
+    /// comes from (`channel/shop:42`, see [`graphrt_core::memory::UserSource`]).
+    /// `false` for a lesson kept before ids carried their source, whose ids
+    /// are bare: such a lesson is never read as the scoped id that looks the
+    /// same, and moves to it only by [`crate::LessonStore::adopt`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub user_scoped: bool,
+    pub ids_scoped: bool,
     /// What kind of thing it is.
     #[serde(default)]
     pub kind: LessonKind,
@@ -463,7 +464,7 @@ mod tests {
             id: "l1".into(),
             agent: "bot".into(),
             user: Some("sari@example.com".into()),
-            user_scoped: false,
+            ids_scoped: false,
             kind: LessonKind::Correction,
             text: "x".into(),
             status: LessonStatus::Proposed,

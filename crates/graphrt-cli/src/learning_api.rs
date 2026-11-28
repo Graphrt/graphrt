@@ -429,6 +429,12 @@ pub(crate) fn owner_user(store: &LessonStore, agent: &str, user: &str) -> Result
     Ok(named)
 }
 
+/// The scoped id of the author of feedback: a scoped id (`channel/shop:42`)
+/// as it is, any other `user/<id>` when the host verified them, else `api/<id>`.
+fn scoped_author(author: &str, authenticated: bool) -> String {
+    graphrt_core::memory::scoped_as(author, graphrt_core::memory::UserSource::of_caller(authenticated))
+}
+
 /// Feedback on a run, as the learner records it.
 #[cfg_attr(not(feature = "scores"), allow(dead_code))]
 #[derive(Debug)]
@@ -462,9 +468,7 @@ pub(crate) fn capture_feedback(state: &AppState, signal: &FeedbackSignal<'_>) {
     for agent in agents {
         // The author's lessons are scoped as their runs are: a verified author is
         // `user/<sub>`, an id the key holder named is `api/<id>`.
-        let author = signal
-            .author
-            .map(|author| graphrt_core::memory::UserSource::of_caller(signal.authenticated).scoped(author));
+        let author = signal.author.map(|author| scoped_author(author, signal.authenticated));
         let observation = Observation {
             agent,
             user: author.clone(),

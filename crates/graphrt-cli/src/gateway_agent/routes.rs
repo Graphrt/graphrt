@@ -215,7 +215,7 @@ struct Prepared {
 fn verified_user(body: &mut RunBody) -> Result<Option<String>, Response> {
     let verified = verified_user_id(body)?;
     // Where the user comes from, for their memory scope: the agent says it, never the client.
-    #[cfg(feature = "memory")]
+    #[cfg(any(feature = "memory", feature = "learning"))]
     {
         use graphrt_core::memory::{USER_SOURCE_VAR, UserSource};
         let source = UserSource::of_caller(verified.is_some());

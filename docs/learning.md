@@ -71,7 +71,9 @@ run ends, user gives feedback        (request path: one appended line)
 ```
 
 An agent without `learning` behaves exactly as before. A run with `learning`
-only reads: an `agent` node never writes a lesson.
+never writes a lesson. The one write a run makes is moving its own user's
+lessons kept before sources to their scoped id (see below), and a store it
+cannot write still serves the run.
 
 ## What keeps it safe
 
@@ -154,7 +156,8 @@ build their own from `origin.signal`, `origin.author`, `origin.run_id` and
 A run reads the lessons of its user scoped as its memory is: the id from
 `learning.user` (by default `sys.user_id`) with the source the host set in
 `sys.user_source`, `api` when it set none, and `api` for an id that is not
-`sys.user_id`. Feedback of a verified author is `user/<sub>`, of an id the API
+`sys.user_id`. `graphrt run` and the libraries an app embeds name their users
+`api` unless the caller passes `sys.user_source` itself. Feedback of a verified author is `user/<sub>`, of an id the API
 key holder names `api/<id>`. The owner names users the same way in `graphrt
 learn --user`, `?user=` and `{user}`: a scoped id as it is, any other id as
 `api/<id>`.
@@ -163,7 +166,7 @@ Lessons kept before sources hold the bare id. The first run of that user whose
 host names the source (or an owner request that names it) moves them to the
 scoped id, with an `adopt` line in the audit log. Until then a listing of the
 scoped id shows them, and forgetting the scoped id forgets them too. Each
-lesson marks whether its user is scoped (`user_scoped`), so an old bare id that
+lesson marks whether its ids are scoped (`ids_scoped`), so an old bare id that
 reads like a scoped one (`user/bob`, named with the API key) is never the
 verified `bob`'s.
 

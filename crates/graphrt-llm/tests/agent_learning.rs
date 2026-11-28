@@ -180,7 +180,7 @@ async fn the_same_customer_number_on_two_channels_or_a_login_reads_only_its_own_
     assert!(login.contains("English") && !login.contains("Indonesian"), "{login}");
     let whatsapp = world.prompt_from(&node, Some("whatsapp:42"), Some("channel"), true).await;
     assert!(whatsapp.contains("rupiah") && !whatsapp.contains("Indonesian"), "{whatsapp}");
-    // The key holder naming the same text, and a forged source the host would have overwritten.
+    // A run whose host named no source (the key holder naming the same text) is `api/`.
     let api = world.prompt_from(&node, Some("telegram:42"), None, true).await;
     assert!(!api.contains("Indonesian") && !api.contains("English"), "{api}");
 }
@@ -208,7 +208,7 @@ async fn a_run_whose_host_names_the_source_takes_over_lessons_kept_before_source
     };
     let moved = world.store.list(AGENT, &filter).unwrap();
     assert_eq!(moved[0].user.as_deref(), Some("channel/shop:42"));
-    assert!(moved[0].user_scoped);
+    assert!(moved[0].ids_scoped);
 }
 
 #[tokio::test]

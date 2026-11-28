@@ -68,7 +68,9 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
         }
         LearnCommand::Feedback { agent, run, comment, user, authenticated } => {
             // Scoped as the author's runs are: `user/<sub>` when verified, else `api/<id>`.
-            let user = user.map(|user| graphrt_core::memory::UserSource::of_caller(authenticated).scoped(&user));
+            let user = user.map(|user| {
+                graphrt_core::memory::scoped_as(&user, graphrt_core::memory::UserSource::of_caller(authenticated))
+            });
             let observation = Observation {
                 agent,
                 user: user.clone(),

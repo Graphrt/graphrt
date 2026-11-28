@@ -684,7 +684,7 @@ fn kept_before_sources(scratch: &Scratch, user: &str, text: &str) {
     // What a server before sources wrote carries no mark, whatever the id looks like.
     let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     for lesson in file["lessons"].as_array_mut().unwrap() {
-        lesson.as_object_mut().unwrap().remove("user_scoped");
+        lesson.as_object_mut().unwrap().remove("ids_scoped");
     }
     std::fs::write(&path, file.to_string()).unwrap();
 }
@@ -720,4 +720,40 @@ fn forgetting_a_scoped_user_forgets_what_was_kept_before_sources_and_nobody_else
     assert!(read(&store, "user/shop:42").contains("English"), "another source keeps its lessons");
     let left = store.list(AGENT, &LessonFilter::default()).unwrap();
     assert_eq!(left.len(), 1);
+}
+
+#[test]
+fn an_old_author_that_reads_like_a_scoped_one_is_not_that_user_for_forget_or_adopt() {
+    let scratch = Scratch::new();
+    // Before sources, the key holder named the author `user/bob` of a lesson for everyone.
+    let store = scratch.store();
+    let proposal = Proposal {
+        agent: AGENT.into(),
+        subject_user: None,
+        kind: LessonKind::Preference,
+        text: "Prices are in rupiah".into(),
+        signal: Signal::Feedback,
+        run_id: Some("run-1".into()),
+        author: Some("user/bob".into()),
+        author_authenticated: false,
+        evidence: None,
+    };
+    store.propose(proposal).unwrap();
+    let path = scratch.0.join("learning").join(AGENT).join("lessons.json");
+    let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for lesson in file["lessons"].as_array_mut().unwrap() {
+        lesson.as_object_mut().unwrap().remove("ids_scoped");
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+    let store = scratch.store();
+    // The verified bob's own lesson.
+    approved(&store, "user/bob", "Bob wants short answers");
+    assert_eq!(store.forget(AGENT, &Forget::User("user/bob".into()), "owner").unwrap(), 1, "only his own");
+    let left = store.list(AGENT, &LessonFilter::default()).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].origin.author.as_deref(), Some("user/bob"), "the old author's lesson stays");
+    approved(&store, "user/bob", "Bob wants short answers");
+    assert_eq!(store.adopt(AGENT, "user/bob", "run").unwrap(), 0, "not his");
+    assert_eq!(store.forget(AGENT, &Forget::User("api/user/bob".into()), "owner").unwrap(), 1, "the old author's");
+    assert!(read(&store, "user/bob").contains("short answers"), "the verified bob keeps his");
 }

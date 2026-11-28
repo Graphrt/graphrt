@@ -246,7 +246,7 @@ async fn attached_files(
 /// named. A client never sets it.
 fn run_sys(sys: serde_json::Map<String, serde_json::Value>, verified_user: Option<String>) -> IndexMap<String, Value> {
     let mut values = to_values(sys);
-    #[cfg(feature = "memory")]
+    #[cfg(any(feature = "memory", feature = "learning"))]
     {
         use graphrt_core::memory::{USER_SOURCE_VAR, UserSource};
         let source = UserSource::of_caller(verified_user.is_some());

@@ -1010,8 +1010,12 @@ impl AgentNode {
         let scope = LessonScope { agent: learning.agent.clone(), user: run_user.user };
         let failed = |e: graphrt_core::learning::LearningError| NodeError::fatal(e.kind, e.to_string());
         // Lessons kept under the id without its source move to it, for a source the host named.
-        if run_user.host_named {
-            lessons.0.adopt(&scope, "agent").await.map_err(failed)?;
+        // A store that cannot be written (a read only directory) still serves the run: the old
+        // lessons are not read then, and the run says so.
+        if run_user.host_named
+            && let Err(error) = lessons.0.adopt(&scope, "agent").await
+        {
+            ctx.progress("lessons_not_moved", Value::from_json(json!({"agent": scope.agent, "kind": error.kind})));
         }
         let notes = lessons.0.notes(&scope).await.map_err(failed)?;
         if !notes.is_empty() {

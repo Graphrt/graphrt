@@ -822,6 +822,12 @@ impl WorkflowHandle {
     fn base_input(&self, sys_json: &str) -> Result<RunInput, GraphrtError> {
         let mut input = RunInput::new();
         input.sys = parse_object(sys_json, "sys")?;
+        // The app is the host and names its own users: `api/<id>` (memory, lessons),
+        // unless it says where a user comes from itself.
+        input
+            .sys
+            .entry(graphrt_core::memory::USER_SOURCE_VAR.to_owned())
+            .or_insert_with(|| Value::from(graphrt_core::memory::UserSource::Api.as_str()));
         for decl in &self.graph.workflow().env {
             if let Some(value) = self.runtime.env.get(&decl.name) {
                 input.env.insert(decl.name.clone(), Value::from(value.as_str()));

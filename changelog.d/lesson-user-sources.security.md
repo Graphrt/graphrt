@@ -5,6 +5,10 @@
   verified author is `user/<sub>`, the owner's bare ids mean `api/<id>`.
   Lessons kept under a bare id move to the scoped id on the first run whose
   host names the source (audit `adopt`), and forgetting or erasing a scoped
-  id forgets them too. A lesson marks a scoped user (`user_scoped`), so an old
+  id forgets them too. A lesson marks scoped ids (`ids_scoped`), so an old
   bare id that reads like a scoped one is never that user's. See
   `docs/learning.md`.
+- `graphrt run` and the embedding libraries (mobile, desktop) name their run's
+  user `api` (`sys.user_source`) unless the caller sets it, so notes and
+  lessons kept before sources move to `api/<id>` on the next run instead of
+  staying out of reach.
