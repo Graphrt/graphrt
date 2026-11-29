@@ -235,6 +235,11 @@ pub struct ChatRequest {
     pub top_p: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// The most output the run's budget leaves for this call, set by the node
+    /// before the call. Providers ask for the lower of it and `max_tokens` (or
+    /// their own default), so it never raises an output limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +252,14 @@ pub struct ChatRequest {
 impl ChatRequest {
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self { model: model.into(), messages, ..Self::default() }
+    }
+
+    /// The output limit to send: the lower of `max_tokens` and `budget_max_tokens`.
+    pub fn output_limit(&self) -> Option<u32> {
+        match (self.max_tokens, self.budget_max_tokens) {
+            (Some(asked), Some(budget)) => Some(asked.min(budget)),
+            (asked, budget) => asked.or(budget),
+        }
     }
 
     /// Set the tools offered to the model.
@@ -367,6 +380,13 @@ pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatDelta, LlmError>> + S
 pub trait ChatModel: Send + Sync + fmt::Debug {
     /// Start a streaming chat completion.
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>>;
+
+    /// The output limit this model sends when a request sets none (a
+    /// providers file's `defaults.max_tokens`), so a node can tell whether the
+    /// run's budget or this default limits its call.
+    fn default_max_tokens(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// A fully collected response.
@@ -486,6 +506,28 @@ pub async fn collect(mut stream: ChatStream, mut on_delta: impl FnMut(ChatDelta)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "replay")]
+    #[test]
+    fn the_budget_left_never_changes_which_recording_is_replayed() {
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let mut capped = request.clone();
+        capped.budget_max_tokens = Some(300);
+        assert_eq!(crate::replay::cassette_key(&request).ok(), crate::replay::cassette_key(&capped).ok());
+    }
+
+    #[test]
+    fn the_budget_lowers_an_output_limit_and_never_raises_one() {
+        let mut request = ChatRequest::new("m", Vec::new());
+        assert_eq!(request.output_limit(), None);
+        request.budget_max_tokens = Some(300);
+        assert_eq!(request.output_limit(), Some(300));
+        // A limit of the node or of the providers file's defaults (filled into `max_tokens`) stays when lower.
+        request.max_tokens = Some(100);
+        assert_eq!(request.output_limit(), Some(100));
+        request.max_tokens = Some(1024);
+        assert_eq!(request.output_limit(), Some(300));
+    }
 
     fn stream(deltas: Vec<ChatDelta>) -> ChatStream {
         Box::pin(futures::stream::iter(deltas.into_iter().map(Ok)))

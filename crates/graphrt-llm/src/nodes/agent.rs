@@ -1223,16 +1223,26 @@ impl AgentNode {
             // A budget that does not afford another tool turn and the answer
             // after it gets one more turn without tools: an answer from what
             // the agent has.
-            let budget_low = !tools.is_empty() && !Self::budget_affords_another_turn(ctx, &state);
+            let mut budget_low = !tools.is_empty() && !Self::budget_affords_another_turn(ctx, &state);
             if budget_low {
                 ctx.progress("budget", Value::from_json(json!({"iteration": state.iteration, "final_turn": true})));
             }
-            let offer = TurnTools {
+            let mut offer = TurnTools {
                 offered: !tools.is_empty(),
                 final_turn: state.iteration >= self.config.max_iterations || budget_low,
                 answer_for_budget: budget_low,
             };
-            let mut turn = self.model_turn(ctx, model.as_ref(), &mut state, tools, offer).await?;
+            let mut turn = match self.model_turn(ctx, model.as_ref(), &mut state, tools, offer).await {
+                // The budget affords an answer but not a tool call: answer from what the agent has.
+                Err(error) if error.kind == crate::nodes::common::BUDGET_ANSWER_ONLY => {
+                    budget_low = true;
+                    offer.final_turn = true;
+                    offer.answer_for_budget = true;
+                    ctx.progress("budget", Value::from_json(json!({"iteration": state.iteration, "final_turn": true})));
+                    self.model_turn(ctx, model.as_ref(), &mut state, tools, offer).await?
+                }
+                turn => turn?,
+            };
             if offer.callable() && turn.response.tool_calls.is_empty() {
                 read_calls_written_as_text(&mut turn, &state, tools);
             }
@@ -1297,12 +1307,19 @@ impl AgentNode {
         } else {
             Vec::new()
         };
+        // Whether the budget limited the turn's output below the node's own limit.
+        let capped = std::sync::atomic::AtomicBool::new(false);
         let request = |messages: Vec<Message>, tools: Vec<ToolSpec>| -> Result<ChatRequest, NodeError> {
             let mut request = cfg.model.request(messages, &ctx.pool)?;
             if offer.offered {
                 request.tools = tools;
                 request.tool_choice = Some(if offer.callable() { ToolChoice::Auto } else { ToolChoice::None });
             }
+            // A turn that offers tools falls back to an answer when only the tool call does not fit.
+            capped.store(
+                crate::nodes::common::fit_budget(ctx, &cfg.model, &mut request, offer.callable())?,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             Ok(request)
         };
         ctx.progress(
@@ -1375,7 +1392,13 @@ impl AgentNode {
         }
         // A content-filtered or malformed turn is an error, never an empty "completed" answer.
         let finish = check_finish(&response)?;
-        Ok(Turn { response, streamed, finish, live: plan.live })
+        Ok(Turn {
+            response,
+            streamed,
+            finish,
+            live: plan.live,
+            capped: capped.load(std::sync::atomic::Ordering::Relaxed),
+        })
     }
 
     /// A turn without tool calls ends the loop: its text completes the answer.
@@ -1392,7 +1415,8 @@ impl AgentNode {
             turn.streamed = response.text.len();
         }
         let stop = if response.finish_reason == Some(FinishReason::Length) {
-            StopReason::Length
+            // Cut at the output the budget left: the budget ended it.
+            if turn.capped { StopReason::Budget } else { StopReason::Length }
         } else if let FinishCheck::Unknown(reason) = turn.finish {
             StopReason::Unrecognized(reason)
         } else if offer.offered && offer.final_turn {
@@ -1795,6 +1819,8 @@ struct Turn {
     streamed: usize,
     finish: FinishCheck,
     live: bool,
+    /// The budget limited the output below the node's own limit.
+    capped: bool,
 }
 
 /// The assistant message of a tool turn as it is kept in the history. Malformed

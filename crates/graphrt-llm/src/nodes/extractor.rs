@@ -186,8 +186,13 @@ impl ExtractorNode {
         }
 
         let model = model_for(&ctx, &cfg.model)?;
+        let capped = crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
         crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
+        // Parameters the budget cut short are not parameters.
+        if capped && response.finish_reason == Some(crate::types::FinishReason::Length) {
+            return Err(crate::nodes::common::cut_by_budget(&ctx, &cfg.model));
+        }
         let raw: Result<Map<String, Json>, String> = match response.tool_calls.iter().find(|c| c.name == EXTRACT_TOOL) {
             Some(call) => call.arguments_json().map_err(|e| format!("model returned invalid function arguments: {e}")),
             None => match extract_json_where(&response.text, Json::is_object) {

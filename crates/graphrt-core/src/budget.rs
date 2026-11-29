@@ -172,6 +172,15 @@ impl RunBudget {
         Err(NodeError::fatal("limit_exceeded", why))
     }
 
+    /// Stop the run for `why` (once), as a charge past a limit does: for a
+    /// node that finds the budget cannot afford its next call before making it.
+    pub fn refuse(&self, why: String) -> NodeError {
+        if !self.exceeded.swap(true, Ordering::AcqRel) {
+            (self.on_exceeded)(why.clone());
+        }
+        NodeError::fatal("limit_exceeded", why)
+    }
+
     /// Tokens left, `None` without a token limit.
     pub fn remaining_tokens(&self) -> Option<u64> {
         self.max_tokens.map(|max| max.saturating_sub(self.tokens.load(Ordering::Acquire)))

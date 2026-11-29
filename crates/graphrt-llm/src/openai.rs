@@ -326,7 +326,7 @@ pub(crate) fn build_body(req: &ChatRequest, config: &OpenAiConfig) -> Result<Jso
     if let Some(p) = req.top_p {
         body.insert("top_p".into(), json!(p));
     }
-    if let Some(max) = req.max_tokens {
+    if let Some(max) = req.output_limit() {
         let key = if config.use_max_completion_tokens { "max_completion_tokens" } else { "max_tokens" };
         body.insert(key.into(), json!(max));
     }

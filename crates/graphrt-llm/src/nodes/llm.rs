@@ -149,6 +149,8 @@ impl LlmNode {
         if messages.is_empty() {
             return Err(NodeError::invalid_input("prompt rendered to no messages"));
         }
+        // Whether the budget limited the call's output below the node's own limit.
+        let capped = std::sync::atomic::AtomicBool::new(false);
         let request = |messages: Vec<crate::types::Message>| -> Result<crate::types::ChatRequest, NodeError> {
             let mut request = cfg.model.request(messages, pool)?;
             if let Some(schema) = &self.schema {
@@ -161,6 +163,10 @@ impl LlmNode {
             if ctx.captures_content() {
                 report_request_messages(&ctx, &request.messages);
             }
+            capped.store(
+                crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             Ok(request)
         };
 
@@ -225,6 +231,7 @@ impl LlmNode {
         // Paid for whatever comes next, a broken answer too.
         crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
         let finish = check_finish(&response)?;
+        let cut_short = response.finish_reason == Some(crate::types::FinishReason::Length);
         let finish_reason = finish_reason_value(response.finish_reason.as_ref());
         let ChatResponse { text: answer, reasoning: model_reasoning, usage, warnings, .. } = response;
 
@@ -249,6 +256,9 @@ impl LlmNode {
         let mut warnings: Vec<Value> = warnings.into_iter().map(Value::from).collect();
         if let FinishCheck::Unknown(reason) = &finish {
             warnings.push(Value::from(format!("unrecognized finish reason `{reason}`")));
+        }
+        if capped.load(std::sync::atomic::Ordering::Relaxed) && cut_short {
+            warnings.push(Value::from("the answer was cut at the output the run's budget left"));
         }
         #[cfg(feature = "context")]
         if let Some(report) = trimmed {

@@ -133,6 +133,10 @@ impl AnthropicModel {
 }
 
 impl ChatModel for AnthropicModel {
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(DEFAULT_MAX_TOKENS)
+    }
+
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
             let body = build_body(&request)?;
@@ -246,7 +250,9 @@ pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
 
     let mut body = Map::new();
     body.insert("model".into(), json!(req.model));
-    body.insert("max_tokens".into(), json!(req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)));
+    // The budget's limit lowers the default too: the API requires a value.
+    let max_tokens = req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).min(req.budget_max_tokens.unwrap_or(u32::MAX));
+    body.insert("max_tokens".into(), json!(max_tokens));
     body.insert("stream".into(), json!(true));
     let system: Vec<&String> = system_parts.iter().filter(|s| !s.is_empty()).collect();
     if !system.is_empty() {
