@@ -670,3 +670,21 @@ async fn a_large_agent_needs_a_region_and_keeps_its_volume() {
     assert_eq!(result, Err(ErrorCode::InvalidInput));
     assert!(fake.state().volumes.is_empty());
 }
+
+#[tokio::test]
+async fn a_redeploy_names_the_secrets_of_earlier_deploys_for_the_bundle() {
+    let fake = FakeFly::start_empty().await;
+    let direct = direct(&fake);
+    let mut first = request("v1", 1_000);
+    first.secrets.insert("APP_TOKEN".into(), "app-value".into());
+    deploy(&direct, &first).await.1.unwrap();
+    // The second deploy repeats no `--secret`: the app still holds both.
+    let mut second = request("v2", 2_000);
+    second.secrets.clear();
+    deploy(&direct, &second).await.1.unwrap();
+    let state = fake.state();
+    let current = state.machines.iter().find(|machine| machine.metadata("graphrt_role") == Some("current")).unwrap();
+    let named = current.config["env"]["GRAPHRT_BUNDLE_ENV"].as_str().unwrap_or_default();
+    assert_eq!(named, "APP_TOKEN,OPENAI_API_KEY", "{named}");
+    assert_eq!(current.config["env"]["GRAPHRT_BUNDLE_ENV_CREDENTIALS"], named);
+}

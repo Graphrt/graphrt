@@ -13,6 +13,8 @@ pub mod body_drain;
 pub mod bundle_cmd;
 #[cfg(feature = "bundle")]
 pub mod bundle_env;
+#[cfg(feature = "bundle")]
+pub mod bundle_knowledge;
 #[cfg(all(feature = "skills", feature = "bundle"))]
 pub mod bundle_skills;
 pub mod catalog;

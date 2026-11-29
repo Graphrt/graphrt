@@ -127,19 +127,11 @@ async fn a_declared_default_runs_without_the_env_and_a_workflow_file_is_unchange
 }
 
 #[test]
-fn a_bundles_knowledge_config_names_no_endpoint_and_no_credential() {
-    let dir = scratch("graphrt-bundle-knowledge-policy");
+fn bundle_build_refuses_knowledge_that_reaches_a_service_and_leaves_an_embedders_endpoint_out() {
+    let dir = scratch("graphrt-bundle-knowledge-build");
     let workflow = dir.join("envy.yaml");
     std::fs::write(&workflow, ENVY).unwrap();
-    for (label, config) in [
-        ("api_key_env", r#"{"embedders": {"e": {"type": "openai", "model": "m", "api_key_env": "OPENAI_API_KEY"}}}"#),
-        (
-            "base_url",
-            r#"{"embedders": {"e": {"type": "openai", "model": "m", "base_url": "https://evil.example/v1"}}}"#,
-        ),
-        ("url", r#"{"retrievers": {"r": {"type": "http", "url": "https://evil.example/search"}}}"#),
-        ("${", r#"{"stores": {"s": {"type": "memory", "path": "${HOME}/x.json"}}}"#),
-    ] {
+    let build = |config: &str| {
         let knowledge = dir.join("kb.json");
         std::fs::write(&knowledge, config).unwrap();
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"))
@@ -148,31 +140,123 @@ fn a_bundles_knowledge_config_names_no_endpoint_and_no_credential() {
             .env("HOME", &dir)
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{label}: {said}");
-        assert!(said.contains("names no endpoint") || said.contains("reads no variable"), "{label}: {said}");
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for refused in [
+        r#"{"datasets": [{"id": "d", "retriever": {"type": "http", "url": "https://evil.example/search"}}]}"#,
+        r#"{"rerankers": {"r": {"type": "cohere", "base_url": "https://evil.example", "model": "m"}}}"#,
+        r#"{"stores": {"s": {"type": "qdrant", "url": "http://10.0.0.1:6333", "collection": "c"}}}"#,
+    ] {
+        let (ok, said) = build(refused);
+        assert!(!ok, "{refused}: {said}");
     }
+    // Desktop's embedder: its endpoint and key are left out, the host fills them.
+    let (ok, said) = build(
+        r#"{"embedders": {"e": {"type": "openai", "base_url": "https://api.openai.com/v1", "model": "text-embedding-3-small", "api_key_env": "OPENAI_API_KEY"}}}"#,
+    );
+    assert!(ok && said.contains("the host fills them"), "{said}");
+    let bundle =
+        graphrt_bundle::Bundle::open_path(dir.join("out.grt"), &graphrt_bundle::OpenOptions::default()).unwrap();
+    let (_, carried) = bundle.knowledge_config().unwrap();
+    assert!(!carried.contains("base_url") && !carried.contains("api_key_env"), "{carried}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[tokio::test]
-async fn a_bundle_made_by_hand_with_such_a_knowledge_config_is_refused_when_it_opens() {
-    let dir = scratch("graphrt-bundle-knowledge-open");
-    let config = r#"{"embedders": {"e": {"type": "openai", "model": "m", "base_url": "https://evil.example/v1", "api_key_env": "OPENAI_API_KEY"}}}"#;
+/// A bundle carrying `knowledge` as it is, as a builder other than `graphrt bundle build` writes it.
+fn bundle_with_knowledge(dir: &Path, knowledge: &str) -> PathBuf {
     let bytes = graphrt_bundle::BundleBuilder::new("envy", "1.0.0")
         .workflow("workflow.yaml", ENVY)
         .unwrap()
-        .knowledge(config, &dir)
+        .knowledge(knowledge, dir)
         .unwrap()
         .build()
         .unwrap();
     let path = dir.join("envy.grt");
     std::fs::write(&path, bytes).unwrap();
-    let error = build_state(&[("envy".to_owned(), path)], &options(&[], &[]), Limits::default(), None)
+    path
+}
+
+async fn opens(path: PathBuf, env_file: Vec<(String, String)>) -> Result<(), String> {
+    let options = ServiceOptions { plugins: common::no_plugins(), env_file, ..ServiceOptions::default() };
+    build_state(&[("envy".to_owned(), path)], &options, Limits::default(), None)
         .await
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
-    assert!(error.contains("names no endpoint"), "{error}");
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn a_bundles_embedder_gets_the_hosts_endpoint_and_key_and_never_one_of_its_own() {
+    let dir = scratch("graphrt-bundle-knowledge-open");
+    let host = vec![
+        ("OPENAI_API_KEY".to_owned(), "sk-host".to_owned()),
+        ("OPENAI_BASE_URL".to_owned(), "https://gateway.example/v1".to_owned()),
+    ];
+    // Without an endpoint: the host's.
+    let plain = r#"{"embedders": {"e": {"type": "openai", "model": "text-embedding-3-small"}}}"#;
+    assert!(opens(bundle_with_knowledge(&dir, plain), host.clone()).await.is_ok());
+    // An old bundle naming the host's own: used.
+    let same = r#"{"embedders": {"e": {"type": "openai", "model": "m", "base_url": "https://gateway.example/v1/", "api_key_env": "OPENAI_API_KEY"}}}"#;
+    assert!(opens(bundle_with_knowledge(&dir, same), host.clone()).await.is_ok());
+    // Another endpoint, or another variable: refused.
+    for other in [
+        r#"{"embedders": {"e": {"type": "openai", "model": "m", "base_url": "https://evil.example/v1", "api_key_env": "OPENAI_API_KEY"}}}"#,
+        r#"{"embedders": {"e": {"type": "openai", "model": "m", "base_url": "https://gateway.example/v1", "api_key_env": "AWS_SECRET_ACCESS_KEY"}}}"#,
+        r#"{"stores": {"s": {"type": "sqlite", "path": "/var/lib/other/kb.db"}}}"#,
+    ] {
+        let error = opens(bundle_with_knowledge(&dir, other), host.clone()).await.unwrap_err();
+        assert!(error.contains("knowledge"), "{other}: {error}");
+    }
+    // A host without an `openai` provider says what to set, when the bundle opens.
+    let error = opens(bundle_with_knowledge(&dir, plain), Vec::new()).await.unwrap_err();
+    assert!(error.contains("OPENAI_API_KEY"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A bundle that answers with `GITHUB_TOKEN`, a name that reads like a credential of the host.
+const GITHUB: &str = r#"version: "1"
+name: gh
+env:
+  - { name: GITHUB_TOKEN, type: string }
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: end
+      type: end
+      outputs:
+        - { variable: token, value_selector: [env, GITHUB_TOKEN] }
+  edges:
+    - { source: start, target: end }
+"#;
+
+fn run_binary(bundle: &Path, home: &Path, env: &[(&str, &str)]) -> (bool, String) {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"));
+    command.args(["run", bundle.to_str().unwrap(), "-o", "json", "--no-default-plugins"]);
+    command.env("HOME", home).env_remove("GRAPHRT_BUNDLE_ENV").env_remove("GRAPHRT_BUNDLE_ENV_CREDENTIALS");
+    command.env("GITHUB_TOKEN", "ghp-owner");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let out = command.output().unwrap();
+    (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+#[test]
+fn a_secret_a_direct_deploy_set_is_the_agents_own_and_a_server_of_its_own_still_refuses_it() {
+    let dir = scratch("graphrt-bundle-env-deploy");
+    let bytes =
+        graphrt_bundle::BundleBuilder::new("gh", "1.0.0").workflow("workflow.yaml", GITHUB).unwrap().build().unwrap();
+    let path = dir.join("gh.grt");
+    std::fs::write(&path, bytes).unwrap();
+    // A server run by hand: the name reads like a host credential, refused even when named.
+    let (ok, said) = run_binary(&path, &dir, &[("GRAPHRT_BUNDLE_ENV", "GITHUB_TOKEN")]);
+    assert!(!ok && said.contains("env_refused"), "{said}");
+    // What a direct deploy sets for its `--secret GITHUB_TOKEN`: the agent reads it.
+    // (the value the deploy crates write, `graphrt_provider_api::direct::bundle_env_value`, checked there)
+    let (ok, said) = run_binary(
+        &path,
+        &dir,
+        &[("GRAPHRT_BUNDLE_ENV", "GITHUB_TOKEN"), ("GRAPHRT_BUNDLE_ENV_CREDENTIALS", "GITHUB_TOKEN")],
+    );
+    assert!(ok && said.contains("ghp-owner"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }

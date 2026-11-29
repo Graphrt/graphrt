@@ -737,6 +737,9 @@ fn validate_request(request: &DeployRequest) -> Result<(), DirectError> {
     if let Some(bad) = request.secrets.keys().find(|name| !is_env_name(name)) {
         return Err(DirectError::invalid(format!("secret name {bad:?} is not a valid environment variable name")));
     }
+    if let Some(bad) = request.secrets.keys().find(|name| graphrt_provider_api::direct::is_bundle_env_var(name)) {
+        return Err(DirectError::invalid(format!("{bad} is set by graphrt deploy (the names of the secrets)")));
+    }
     if request.secrets.contains_key(API_KEY_ENV) {
         return Err(DirectError::invalid(format!("{API_KEY_ENV} is managed by graphrt deploy (use --rotate-api-key)")));
     }

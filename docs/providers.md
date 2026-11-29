@@ -192,9 +192,9 @@ bundle's file is built, so a bundle never adds a provider, never changes the
 endpoint, headers or credentials of one, and never reads a variable of the
 host. Its top level `prices` and the `prices` of its entries price the host's
 providers (by name or alias) for the models the host leaves unpriced. A price
-too low to be one (0, below a hundredth of the cheapest price the host gives a
-model of the same provider, or below 0.001 per million when the host prices
-none), or one for a provider the host does not have, is not used, and the host
+too low to be one (0 for both parts, or a part that is not 0 below a thousandth
+of the cheapest the host gives that part for the same provider, or below 0.001
+per million when the host prices none), or one for a provider the host does not have, is not used, and the host
 says so at start. A host that wants only its own prices passes
 `--no-bundle-prices` (or `GRAPHRT_BUNDLE_PRICES=off`). A bundle whose file is not a valid providers config, or has
 an invalid price, is refused when it is built and when it is opened.

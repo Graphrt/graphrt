@@ -349,15 +349,17 @@ impl LinkedWorkflow {
     /// The environment resolved against the workflow's declarations: defaults
     /// apply and a `secret` declaration makes a secret.
     pub(crate) fn resolved_env(&self) -> Result<Vec<(String, Value)>, String> {
-        #[cfg(feature = "bundle-env")]
-        if let Some(why) = self.refused_env.as_deref().and_then(RefusedEnv::failure) {
-            return Err(why);
-        }
         self.declared_env()
     }
 
-    /// [`LinkedWorkflow::resolved_env`] without the env the host refuses: what a
-    /// host checks when it links (a refused name fails the child run, not the link).
+    /// Why a child run cannot start: env it needs that the host refuses
+    /// (`env_refused`). A host checks it at the child's start, never when it
+    /// links (the link is fine, the child is not given what it needs).
+    #[cfg(feature = "bundle-env")]
+    pub(crate) fn refused(&self) -> Option<String> {
+        self.refused_env.as_deref().and_then(RefusedEnv::failure)
+    }
+
     fn declared_env(&self) -> Result<Vec<(String, Value)>, String> {
         root::resolve_decls(&self.graph.workflow().env, &self.env, true).map_err(|why| format!("environment: {why}"))
     }

@@ -170,6 +170,9 @@ pub(super) fn validate_request(request: &DeployRequest) -> Result<(), DirectErro
     if let Some(bad) = request.secrets.keys().find(|name| !is_env_name(name)) {
         return Err(DirectError::invalid(format!("secret name {bad:?} is not a valid environment variable name")));
     }
+    if let Some(bad) = request.secrets.keys().find(|name| graphrt_provider_api::direct::is_bundle_env_var(name)) {
+        return Err(DirectError::invalid(format!("{bad} is set by graphrt deploy (the names of the secrets)")));
+    }
     request.serve.validate().map_err(DirectError::invalid)?;
     if request.drop_store && request.serve.needs_store() {
         return Err(DirectError::invalid(
@@ -251,6 +254,8 @@ pub(super) fn machine_config_for(
             "GRAPHRT_DEPLOYMENT_VERSION": request.version,
             // The secrets of this deploy: a bundle reads only the env the host names.
             (graphrt_provider_api::direct::BUNDLE_ENV_VAR):
+                graphrt_provider_api::direct::bundle_env_value(request.secrets.keys().map(String::as_str)),
+            (graphrt_provider_api::direct::BUNDLE_ENV_CREDENTIALS_VAR):
                 graphrt_provider_api::direct::bundle_env_value(request.secrets.keys().map(String::as_str)),
         },
         "guest": { "cpu_kind": "shared", "cpus": cpus, "memory_mb": memory_mb },
@@ -463,6 +468,18 @@ mod tests {
         assert_eq!(config["metadata"]["graphrt_role"], "candidate");
         let encoded = config.to_string();
         assert!(!encoded.contains("sk-secret") && !encoded.contains("grk_x"), "{encoded}");
+    }
+
+    #[test]
+    fn the_secrets_of_a_deploy_are_named_for_the_bundle_as_its_own() {
+        let mut deploy = request(ServiceMode::ScaleToZero);
+        deploy.secrets.insert("GITHUB_TOKEN".into(), "ghp".into());
+        let config = new_machine_config(&deploy, "support", URL, None);
+        let names = graphrt_provider_api::direct::bundle_env_value(deploy.secrets.keys().map(String::as_str));
+        assert!(names.contains("GITHUB_TOKEN"), "{names}");
+        assert_eq!(config["env"][graphrt_provider_api::direct::BUNDLE_ENV_VAR], names.as_str());
+        assert_eq!(config["env"][graphrt_provider_api::direct::BUNDLE_ENV_CREDENTIALS_VAR], names.as_str());
+        assert!(!config.to_string().contains("ghp\""), "names only, never values");
     }
 
     #[test]

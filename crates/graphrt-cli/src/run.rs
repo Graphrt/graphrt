@@ -40,6 +40,8 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
     #[cfg(feature = "bundle")]
     let bundle_env = crate::bundle_env::allowed(&args.bundle_env, &env_file);
     #[cfg(feature = "bundle")]
+    let bundle_env_credentials = crate::bundle_env::allowed_credentials(&args.bundle_env_allow_credential, &env_file);
+    #[cfg(feature = "bundle")]
     let refuse_bundle_prices = args.no_bundle_prices || crate::bundle_env::prices_refused(&env_file);
     Ok(ServiceOptions {
         env_file,
@@ -73,7 +75,7 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
         #[cfg(not(feature = "bundle"))]
         bundle_env: Vec::new(),
         #[cfg(feature = "bundle")]
-        bundle_env_credentials: args.bundle_env_allow_credential.clone(),
+        bundle_env_credentials,
         #[cfg(not(feature = "bundle"))]
         bundle_env_credentials: Vec::new(),
         #[cfg(feature = "bundle")]
@@ -191,6 +193,7 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     if args.workflows.is_some() || from_bundle {
         let mut linked = indexmap::IndexMap::new();
         // The bundle's own workflows, then the files of `--workflows`.
+        #[cfg(feature = "bundle")]
         let carried_count = carried.len();
         let mut found: Vec<(String, Arc<graphrt_core::Graph>)> = carried;
         if let Some(dir) = &args.workflows {

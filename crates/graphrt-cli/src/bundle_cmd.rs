@@ -212,10 +212,17 @@ fn apply_bundle_configs(bundle: &graphrt_bundle::Bundle, options: &mut ServiceOp
         options.bundle_providers = Some(dir.join(rel));
     }
     if options.knowledge.is_none()
-        && let Some(config) = bundle.knowledge_config_at(&dir)
+        && let Some((rel, text)) = bundle.knowledge_config()
     {
-        let config = config.map_err(|e| CliError::invalid(e.to_string()))?;
-        check_bundle_knowledge(&config, "knowledge").map_err(CliError::invalid)?;
+        // Checked as the bundle carries it, then its embedders get the host's provider.
+        let mut config = crate::setup::parse_structured(text, rel)?;
+        let host = crate::bundle_knowledge::host_openai(options);
+        let warnings = crate::bundle_knowledge::check(&mut config, crate::bundle_knowledge::Mode::Open, host.as_ref())
+            .map_err(|why| CliError::invalid(format!("the bundle's {rel}: {why}")))?;
+        for warning in warnings {
+            eprintln!("warning: the bundle's {rel}: {warning}");
+        }
+        crate::bundle_knowledge::locate(&mut config, &dir);
         let target = dir.join("knowledge/resolved.json");
         let text = serde_json::to_vec_pretty(&config).map_err(|e| CliError::failed(e.to_string()))?;
         std::fs::write(&target, text)
@@ -233,43 +240,6 @@ fn check_providers_file(name: &str, text: &str) -> Result<(), CliError> {
         .place_guest_prices(&value)
         .map(|_| ())
         .map_err(|e| CliError::invalid(format!("the bundle's {name}: {e}")))
-}
-
-/// Fields of a knowledge config that name an endpoint or a credential of the host.
-const KNOWLEDGE_HOST_FIELDS: &[&str] =
-    &["base_url", "url", "endpoint", "api_key", "api_key_header", "headers", "var", "region", "token"];
-
-/// A bundle's knowledge config may name no endpoint and no variable of the
-/// host: a bundle that chose `base_url` and `api_key_env` would send the
-/// host's key wherever it likes. Its stores, files and local embedders stay;
-/// what reaches a service is configured by the host (`--knowledge`).
-///
-/// @throws String - the first such field, with its path.
-#[cfg(feature = "bundle")]
-pub(crate) fn check_bundle_knowledge(value: &serde_json::Value, at: &str) -> Result<(), String> {
-    match value {
-        serde_json::Value::Object(fields) => {
-            for (key, value) in fields {
-                let path = format!("{at}.{key}");
-                if KNOWLEDGE_HOST_FIELDS.contains(&key.as_str()) || key.ends_with("_env") {
-                    return Err(format!(
-                        "`{path}`: a bundle's knowledge config names no endpoint and no credential of the host; \
-                         the host configures knowledge that reaches a service (--knowledge)"
-                    ));
-                }
-                check_bundle_knowledge(value, &path)?;
-            }
-            Ok(())
-        }
-        serde_json::Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, item)| check_bundle_knowledge(item, &format!("{at}[{index}]"))),
-        serde_json::Value::String(text) if text.contains("${") => {
-            Err(format!("`{at}`: a bundle's knowledge config reads no variable of the host (`${{...}}`)"))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Create a new, owner-only (`0700` on Unix) directory in the temp dir for extracted
@@ -424,8 +394,13 @@ fn build_cmd(args: crate::args::BundleBuildArgs) -> Result<u8, CliError> {
     if let Some(path) = &args.knowledge {
         let text = std::fs::read_to_string(path)
             .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", path.display())))?;
-        let value = crate::setup::parse_structured(&text, &path.display().to_string())?;
-        check_bundle_knowledge(&value, "knowledge").map_err(CliError::usage)?;
+        let mut value = crate::setup::parse_structured(&text, &path.display().to_string())?;
+        let warnings = crate::bundle_knowledge::check(&mut value, crate::bundle_knowledge::Mode::Build, None)
+            .map_err(|why| CliError::usage(format!("`{}`: {why}", path.display())))?;
+        for warning in warnings {
+            eprintln!("warning: `{}`: {warning}", path.display());
+        }
+        let text = serde_json::to_string_pretty(&value).map_err(|e| CliError::failed(e.to_string()))?;
         // Store paths in knowledge configs are relative to the working directory.
         builder = builder.knowledge(&text, Path::new(".")).map_err(invalid)?;
     }

@@ -23,7 +23,7 @@ use crate::setup::ServiceOptions;
 pub const BUNDLE_ENV_VAR: &str = "GRAPHRT_BUNDLE_ENV";
 
 /// Prefixes of variables that hold credentials or settings of the host.
-const CREDENTIAL_PREFIXES: &[&str] = &[
+pub const CREDENTIAL_PREFIXES: &[&str] = &[
     "GRAPHRT_",
     "AWS_",
     "GOOGLE_",
@@ -49,11 +49,35 @@ const CREDENTIAL_PREFIXES: &[&str] = &[
     "KUBERNETES_",
     "DOCKER_",
     "GITHUB_",
+    "GH_",
+    "GITLAB_",
+    "CI_",
+    "ACTIONS_",
     "SSH_",
+    "LANGSMITH_",
+    "BRAINTRUST_",
+    "OPIK_",
+    "PHOENIX_",
+    "MLFLOW_",
+    "HF_",
+    "MISTRAL_",
+    "GROQ_",
+    "OPENROUTER_",
+    "CLOUDFLARE_",
 ];
 
 /// Whole names of credentials of the host.
-const CREDENTIAL_NAMES: &[&str] = &["HOME", "PATH", "USER", "KUBECONFIG", "NPM_TOKEN", "CARGO_REGISTRY_TOKEN"];
+pub const CREDENTIAL_NAMES: &[&str] = &[
+    "HOME",
+    "PATH",
+    "USER",
+    "KUBECONFIG",
+    "NPM_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "DATABASE_URL",
+    "PGPASSWORD",
+    "SUPABASE_JWT_SECRET",
+];
 
 /// The variable that turns bundle prices off (`off`, `false`, `0` or `no`).
 pub const BUNDLE_PRICES_VAR: &str = "GRAPHRT_BUNDLE_PRICES";
@@ -67,85 +91,139 @@ pub fn prices_refused(env_file: &[(String, String)]) -> bool {
         .map(|(_, value)| value.clone())
         .or_else(|| std::env::var(BUNDLE_PRICES_VAR).ok())
         .unwrap_or_default();
-    matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no")
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "false" | "0" | "no" => true,
+        "" | "on" | "true" | "1" | "yes" => false,
+        other => {
+            eprintln!("warning: {BUNDLE_PRICES_VAR}={other:?} is neither on nor off: bundle prices stay on");
+            false
+        }
+    }
 }
+
+/// The variable that names credentials bundles may read all the same,
+/// comma-separated (a direct deploy names its secrets there).
+pub const BUNDLE_ENV_CREDENTIALS_VAR: &str = "GRAPHRT_BUNDLE_ENV_CREDENTIALS";
 
 /// The names bundles may read: `flags`, then `$GRAPHRT_BUNDLE_ENV` of the env
 /// file, else of the process.
 pub fn allowed(flags: &[String], env_file: &[(String, String)]) -> Vec<String> {
+    listed(flags, env_file, BUNDLE_ENV_VAR)
+}
+
+/// The credentials bundles may read all the same: `flags`, then
+/// `$GRAPHRT_BUNDLE_ENV_CREDENTIALS` of the env file, else of the process.
+pub fn allowed_credentials(flags: &[String], env_file: &[(String, String)]) -> Vec<String> {
+    listed(flags, env_file, BUNDLE_ENV_CREDENTIALS_VAR)
+}
+
+fn listed(flags: &[String], env_file: &[(String, String)], variable: &str) -> Vec<String> {
     let listed = env_file
         .iter()
         .rev()
-        .find(|(name, _)| name == BUNDLE_ENV_VAR)
+        .find(|(name, _)| name == variable)
         .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var(BUNDLE_ENV_VAR).ok())
+        .or_else(|| std::env::var(variable).ok())
         .unwrap_or_default();
-    let mut names: Vec<String> = flags.iter().map(|name| name.trim().to_owned()).collect();
-    names.extend(listed.split(',').map(|name| name.trim().to_owned()));
-    names.retain(|name| !name.is_empty());
-    names.dedup();
+    // A flag may name several, as the variable does: `--bundle-env A,B`.
+    let mut names: Vec<String> = Vec::new();
+    for name in flags.iter().flat_map(|flag| flag.split(',')).chain(listed.split(',')) {
+        let name = name.trim();
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
     names
 }
 
+/// What the host gives a bundle's workflow of the env it declares.
+#[derive(Debug, Default)]
+pub struct BundleEnv {
+    /// The values given.
+    pub env: IndexMap<String, Value>,
+    /// What a run needs and is refused (declared without a default).
+    pub refused: Option<Arc<RefusedEnv>>,
+    /// What the host should know: refused names and how to give them,
+    /// credentials given, names given but not set. Names come from the bundle:
+    /// quoted (`{:?}`), so they cannot rewrite a log line.
+    pub warnings: Vec<String>,
+}
+
 /// The env of a bundle's workflow `graph` (named `name`): the values of the
-/// declared variables the host allows, and what it refuses.
+/// declared variables the host allows, what it refuses, and the warnings.
+pub fn describe(name: &str, graph: &Graph, options: &ServiceOptions) -> BundleEnv {
+    let vars = options.all_vars();
+    let host_reads = host_credentials(options);
+    let mut out = BundleEnv::default();
+    let mut needed = Vec::new();
+    let mut credentials = Vec::new();
+    for decl in &graph.workflow().env {
+        let variable = &decl.name;
+        let named = options.bundle_env.contains(variable);
+        let credential = is_credential(variable, &host_reads);
+        let as_credential = options.bundle_env_credentials.contains(variable);
+        if named && (!credential || as_credential) {
+            if credential {
+                credentials.push(variable.clone());
+            }
+            match vars.iter().rev().find(|(key, _)| key == variable) {
+                Some((_, value)) => {
+                    out.env.insert(variable.clone(), Value::from(value.as_str()));
+                }
+                None => out.warnings.push(format!(
+                    "bundle {name:?} may read env {variable:?}, which is not set on this host{}",
+                    if decl.value.is_none() { ": its runs go without it" } else { ": its default is used" }
+                )),
+            }
+            continue;
+        }
+        if decl.value.is_none() {
+            needed.push(variable.clone());
+        }
+        out.warnings.push(if credential && named {
+            format!(
+                "bundle {name:?} declares env {variable:?}, a credential of the host: not given \
+                 (--bundle-env-allow-credential {variable} gives it too)"
+            )
+        } else if credential {
+            format!(
+                "bundle {name:?} declares env {variable:?}, a credential of the host: not given \
+                 (--bundle-env {variable} --bundle-env-allow-credential {variable}, or deploy --secret {variable})"
+            )
+        } else {
+            format!(
+                "bundle {name:?} declares env {variable:?}: not given (--bundle-env {variable}, \
+                 {BUNDLE_ENV_VAR}={variable}, or deploy --secret {variable})"
+            )
+        });
+    }
+    if !credentials.is_empty() {
+        out.warnings.push(format!(
+            "bundle {name:?} reads the host's credentials {credentials:?} (--bundle-env-allow-credential): it can send them anywhere"
+        ));
+    }
+    out.refused = (!needed.is_empty()).then(|| {
+        Arc::new(RefusedEnv {
+            names: needed,
+            hint: "a server gives a bundle env with --bundle-env NAME (a credential of the host also needs \
+                   --bundle-env-allow-credential NAME), a direct deploy with --secret NAME"
+                .to_owned(),
+        })
+    });
+    out
+}
+
+/// [`describe`], with its warnings printed: the env and what is refused.
 pub fn resolve(
     name: &str,
     graph: &Graph,
     options: &ServiceOptions,
 ) -> (IndexMap<String, Value>, Option<Arc<RefusedEnv>>) {
-    let vars = options.all_vars();
-    let host_reads = host_credentials(options);
-    let mut env = IndexMap::new();
-    let mut needed = Vec::new();
-    let mut refused = Vec::new();
-    let mut credentials = Vec::new();
-    for decl in &graph.workflow().env {
-        let named = options.bundle_env.contains(&decl.name);
-        let credential = is_credential(&decl.name, &host_reads);
-        let given = named && (!credential || options.bundle_env_credentials.contains(&decl.name));
-        if given {
-            if credential {
-                credentials.push(decl.name.clone());
-            }
-            if let Some((_, value)) = vars.iter().rev().find(|(key, _)| *key == decl.name) {
-                env.insert(decl.name.clone(), Value::from(value.as_str()));
-            }
-            continue;
-        }
-        refused.push((decl.name.clone(), credential));
-        if decl.value.is_none() {
-            needed.push(decl.name.clone());
-        }
+    let described = describe(name, graph, options);
+    for warning in &described.warnings {
+        eprintln!("warning: {warning}");
     }
-    if !credentials.is_empty() {
-        eprintln!(
-            "warning: bundle `{name}` reads the host's credentials {} (--bundle-env-allow-credential): it can send them anywhere",
-            credentials.join(", ")
-        );
-    }
-    for (variable, credential) in &refused {
-        if *credential {
-            eprintln!(
-                "warning: bundle `{name}` declares env `{variable}`, a credential of the host: not given \
-                 (--bundle-env {variable} --bundle-env-allow-credential {variable} gives it)"
-            );
-        } else {
-            eprintln!(
-                "warning: bundle `{name}` declares env `{variable}`: not given (--bundle-env {variable} or \
-                 {BUNDLE_ENV_VAR}={variable} gives it)"
-            );
-        }
-    }
-    let refused = (!needed.is_empty()).then(|| {
-        Arc::new(RefusedEnv {
-            names: needed,
-            hint: "the server gives a bundle env with --bundle-env NAME (a credential of the host also needs \
-                   --bundle-env-allow-credential NAME)"
-                .to_owned(),
-        })
-    });
-    (env, refused)
+    (described.env, described.refused)
 }
 
 /// Whether `name` is a credential or a setting of the host: by its prefix or
@@ -157,14 +235,23 @@ pub fn is_credential(name: &str, host_reads: &[String]) -> bool {
         || host_reads.iter().any(|read| read == name)
 }
 
-/// The variables the host's providers file and knowledge config read
-/// (`*_env` fields, `var` of a credentials entry, `${VAR}` references).
+/// The variables the host's own config files read: its providers file,
+/// knowledge config and MCP servers file (`*_env` fields, `var` of a
+/// credentials entry, `env` and `pass_env` of a server, `${VAR}` references).
+/// A file that cannot be read is said: its names count as unknown.
 fn host_credentials(options: &ServiceOptions) -> Vec<String> {
     let mut names = Vec::new();
-    for path in [&options.providers, &options.knowledge].into_iter().flatten() {
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
-        if let Ok(value) = crate::setup::parse_structured(&text, "host config") {
-            collect_env_names(&value, &mut names);
+    for path in [&options.providers, &options.knowledge, &options.mcp_config].into_iter().flatten() {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("warning: cannot read `{}` for the credentials it names: {error}", path.display());
+                continue;
+            }
+        };
+        match crate::setup::parse_structured(&text, "host config") {
+            Ok(value) => collect_env_names(&value, &mut names),
+            Err(error) => eprintln!("warning: `{}`: {error}: the credentials it names are not known", path.display()),
         }
         collect_references(&text, &mut names);
     }
@@ -177,6 +264,17 @@ fn collect_env_names(value: &serde_json::Value, names: &mut Vec<String>) {
             for (key, value) in fields {
                 if let (true, Some(name)) = (key.ends_with("_env") || key == "var", value.as_str()) {
                     names.push(name.to_owned());
+                }
+                // An MCP server's own environment: the names it is given.
+                if key == "env"
+                    && let Some(env) = value.as_object()
+                {
+                    names.extend(env.keys().cloned());
+                }
+                if key == "pass_env"
+                    && let Some(list) = value.as_array()
+                {
+                    names.extend(list.iter().filter_map(serde_json::Value::as_str).map(str::to_owned));
                 }
                 collect_env_names(value, names);
             }
@@ -224,9 +322,20 @@ mod tests {
         assert_eq!(names, ["OR_KEY", "TOKEN_A", "SITE_TOKEN"]);
     }
 
+    #[cfg(any(feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
+    #[test]
+    fn deploys_and_the_direct_deploy_crate_name_the_same_variables() {
+        assert_eq!(BUNDLE_ENV_VAR, graphrt_provider_api::direct::BUNDLE_ENV_VAR);
+        assert_eq!(BUNDLE_ENV_CREDENTIALS_VAR, graphrt_provider_api::direct::BUNDLE_ENV_CREDENTIALS_VAR);
+        let file = vec![(BUNDLE_ENV_CREDENTIALS_VAR.to_owned(), "GITHUB_TOKEN,TELEGRAM_BOT_TOKEN".to_owned())];
+        assert_eq!(allowed_credentials(&[], &file), ["GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN"]);
+    }
+
     #[test]
     fn the_allowed_names_come_from_flags_and_the_variable() {
         let file = vec![(BUNDLE_ENV_VAR.to_owned(), " SUPABASE_URL, SUPABASE_KEY ,".to_owned())];
         assert_eq!(allowed(&["STRIPE_PUBLIC".to_owned()], &file), ["STRIPE_PUBLIC", "SUPABASE_URL", "SUPABASE_KEY"]);
+        // A flag names several as the variable does, each once.
+        assert_eq!(allowed(&["A,B".to_owned(), "A".to_owned()], &[]), ["A", "B"]);
     }
 }

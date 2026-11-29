@@ -255,6 +255,8 @@ fn compile(
     mut options: ServiceOptions,
     trust: &[String],
 ) -> Result<Vec<String>, String> {
+    #[allow(unused_mut)]
+    let mut env_warnings: Vec<String> = Vec::new();
     let graph = match format {
         Format::Yaml | Format::Json => {
             let text = std::str::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".to_owned())?;
@@ -274,11 +276,18 @@ fn compile(
                     crate::bundle_cmd::bundle_graph(&path, &mut options, &mut registry, trust)
                         .map_err(|error| error.to_string())
                 });
+            // What the server would not give it, said before it is served.
+            #[cfg(feature = "bundle")]
+            if let Ok(graph) = &built {
+                env_warnings = crate::bundle_env::describe(name, graph, &options).warnings;
+            }
             let _cleanup = std::fs::remove_dir_all(&dir);
             built?
         }
     };
-    Ok(graph.warnings().to_vec())
+    let mut warnings = graph.warnings().to_vec();
+    warnings.extend(env_warnings);
+    Ok(warnings)
 }
 
 /// ID token signatures, checked with the provider's JWKS (RS256, ES256),

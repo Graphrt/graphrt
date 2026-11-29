@@ -429,10 +429,16 @@ pub struct GuestPrices {
 /// no model of the same provider (a hundredth of a cent's unit per million).
 pub const MIN_GUEST_PRICE_PER_MILLION: f64 = 0.001;
 
-/// Whether a guest's `price` is too low to be a price: 0, below a hundredth of
-/// the cheapest price the host gives a model of the same provider (input and
-/// output apart), or, when the host prices none, both input and output below
-/// [`MIN_GUEST_PRICE_PER_MILLION`].
+/// How far below the cheapest price the host gives a model of the same
+/// provider a guest's price may be: a thousandth (models of one provider span
+/// about that much, from a small model to its largest).
+pub const GUEST_PRICE_RATIO: f64 = 1_000.0;
+
+/// Whether a guest's `price` is too low to be a price: 0 for both input and
+/// output, or a part that is not 0 below a thousandth of the cheapest price the
+/// host gives that part for a model of the same provider, or, when the host
+/// prices none of it, below [`MIN_GUEST_PRICE_PER_MILLION`]. A part of 0 is a
+/// price (an embedding model has no output to pay for).
 pub fn implausible_price(price: &crate::registry::Price, host: &[crate::registry::Price]) -> bool {
     if price.input_per_million <= 0.0 && price.output_per_million <= 0.0 {
         return true;
@@ -440,12 +446,16 @@ pub fn implausible_price(price: &crate::registry::Price, host: &[crate::registry
     let cheapest = |of: fn(&crate::registry::Price) -> f64| {
         host.iter().map(of).filter(|value| *value > 0.0).fold(f64::INFINITY, f64::min)
     };
-    let (input, output) = (cheapest(|p| p.input_per_million), cheapest(|p| p.output_per_million));
-    if input.is_finite() || output.is_finite() {
-        return (input.is_finite() && price.input_per_million < input / 100.0)
-            || (output.is_finite() && price.output_per_million < output / 100.0);
-    }
-    price.input_per_million < MIN_GUEST_PRICE_PER_MILLION && price.output_per_million < MIN_GUEST_PRICE_PER_MILLION
+    let too_low = |given: f64, cheapest: f64| {
+        given > 0.0
+            && if cheapest.is_finite() {
+                given < cheapest / GUEST_PRICE_RATIO
+            } else {
+                given < MIN_GUEST_PRICE_PER_MILLION
+            }
+    };
+    too_low(price.input_per_million, cheapest(|p| p.input_per_million))
+        || too_low(price.output_per_million, cheapest(|p| p.output_per_million))
 }
 
 impl ModelRegistry {
@@ -1421,12 +1431,17 @@ mod implausible_tests {
     fn a_guest_price_far_below_the_hosts_own_or_the_floor_is_no_price() {
         let host = [price(0.15, 0.6), price(2.5, 10.0)];
         assert!(implausible_price(&price(0.0, 0.0), &host));
-        assert!(implausible_price(&price(0.001, 0.6), &host), "input below a hundredth of 0.15");
-        assert!(implausible_price(&price(0.15, 0.005), &host), "output below a hundredth of 0.6");
-        assert!(!implausible_price(&price(0.0015, 0.006), &host), "a hundredth exactly is a price");
-        // Nothing to compare with: the floor.
+        assert!(implausible_price(&price(0.0001, 0.6), &host), "input below a thousandth of 0.15");
+        assert!(implausible_price(&price(0.15, 0.0005), &host), "output below a thousandth of 0.6");
+        assert!(!implausible_price(&price(0.00015, 0.0006), &host), "a thousandth exactly is a price");
+        // An embedding model pays no output; a host of large models only still takes a small one's price.
+        assert!(!implausible_price(&price(0.02, 0.0), &host));
+        assert!(!implausible_price(&price(0.15, 0.6), &[price(150.0, 600.0)]));
+        // Nothing to compare with: the floor, each part apart.
         assert!(implausible_price(&price(1e-9, 1e-9), &[]));
-        assert!(!implausible_price(&price(0.0005, 0.002), &[]));
+        assert!(implausible_price(&price(0.0, 1e-9), &[]));
+        assert!(implausible_price(&price(0.0005, 0.002), &[]), "an input below the floor");
+        assert!(!implausible_price(&price(0.002, 0.002), &[]));
     }
 
     #[test]
