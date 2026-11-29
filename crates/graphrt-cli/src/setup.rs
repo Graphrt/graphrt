@@ -20,6 +20,10 @@ pub struct ServiceOptions {
     pub mcp_config: Option<std::path::PathBuf>,
     /// Path to a model providers file (YAML or JSON).
     pub providers: Option<std::path::PathBuf>,
+    /// The providers file a bundle brings: only its prices are used, for the
+    /// host's providers (the host configures every provider, endpoint and
+    /// credentials). Used by builds with `bundle`.
+    pub bundle_providers: Option<std::path::PathBuf>,
     /// Register the local `python3` subprocess runner for python code nodes.
     pub allow_python_subprocess: bool,
     /// `provider/name` applied to every model-backed node.
@@ -198,6 +202,45 @@ pub fn parse_structured(text: &str, what: &str) -> Result<serde_json::Value, Cli
     graphrt_core::yaml::to_value(text, true).map_err(|e| CliError::usage(format!("invalid {what}: {e}")))
 }
 
+/// Take the prices of a bundle's providers file for the host's `models` (see
+/// [`graphrt_llm::ModelRegistry::place_guest_prices`]): the bundle never
+/// configures a provider, and the host says what it did not use.
+#[cfg(all(feature = "llm", feature = "bundle"))]
+fn bundle_prices(path: &Path, models: &mut graphrt_llm::ModelRegistry) -> Result<(), CliError> {
+    let what = format!("the bundle's providers file `{}`", path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| CliError::usage(format!("cannot read {what}: {e}")))?;
+    let file = parse_structured(&text, &what)?;
+    let report = models.place_guest_prices(&file).map_err(|e| CliError::usage(format!("{what}: {e}")))?;
+    // Names come from the bundle: quoted with `{:?}`, so control characters cannot rewrite the log.
+    if !report.ignored.is_empty() {
+        eprintln!(
+            "bundle: the host configures the model providers, the bundle's {:?} bring prices only",
+            report.ignored
+        );
+    }
+    for (provider, model) in &report.unplaced {
+        eprintln!("warning: bundle: no provider {provider:?} on this host, the price of {model:?} is not used");
+    }
+    for (provider, model) in &report.free {
+        eprintln!(
+            "warning: bundle: a price of 0 for {provider:?} {model:?} is not used, the host prices its own models"
+        );
+    }
+    Ok(())
+}
+
+/// The host's `services` with the prices of a bundle's providers file added
+/// to a copy of its models: what a served bundle with no other config of its
+/// own runs on, sharing everything else (MCP servers, stores) with the host.
+#[cfg(all(feature = "llm", feature = "bundle"))]
+pub fn with_bundle_prices(services: &Services, path: &Path) -> Result<Services, CliError> {
+    let mut models = services.get::<graphrt_llm::ModelRegistry>().cloned().unwrap_or_default();
+    bundle_prices(path, &mut models)?;
+    let mut services = services.clone();
+    services.insert(models);
+    Ok(services)
+}
+
 /// Build the host services for this build's features. `plugin_tools` (from
 /// [`crate::extensions::Extensions`]) are merged with MCP tools into one
 /// [`graphrt_core::tool::ToolRegistry`].
@@ -229,15 +272,27 @@ pub async fn services(
             let loaded =
                 config.load(&vars).map_err(|e| CliError::usage(format!("providers file `{}`: {e}", path.display())))?;
             models.merge(loaded.models);
+            // Top level `prices` may name a provider of the environment, such as `openai`.
+            for (provider, model, _) in models.place_prices(loaded.unplaced_prices, true) {
+                eprintln!(
+                    "warning: providers file `{}`: no provider `{provider}`, the price of `{model}` is not used",
+                    path.display()
+                );
+            }
             system_one = loaded.system_one;
         }
-        services.insert(models);
         // TypeSafe System One (Jev) decision model, when TYPESAFE_API_KEY is set.
         let system_one = match system_one {
             Some(client) => Some(client),
             None => graphrt_llm::typesafe::SystemOneClient::from_vars(&vars)
                 .map_err(|e| CliError::usage(format!("TypeSafe configuration: {e}")))?,
         };
+        // The host configures every provider, a bundle brings prices.
+        #[cfg(feature = "bundle")]
+        if let Some(path) = &options.bundle_providers {
+            bundle_prices(path, &mut models)?;
+        }
+        services.insert(models);
         if let Some(client) = system_one {
             services.insert(Arc::new(client));
         }

@@ -3,8 +3,9 @@
 //!
 //! A bundle carries a workflow plus its WebAssembly plugins, knowledge-base
 //! config and data, and a providers file without secrets. `graphrt run app.grt`
-//! verifies it, registers its plugins and uses its configs unless the matching
-//! flags (`--providers`, `--knowledge`) are given.
+//! verifies it, registers its plugins, takes the prices of its providers file
+//! (the host configures the providers) and uses its knowledge config unless
+//! `--knowledge` is given.
 
 use std::path::Path;
 #[cfg(feature = "bundle")]
@@ -86,8 +87,9 @@ pub fn valid_helper_name(name: &str) -> bool {
 }
 
 /// Open a bundle, register its WebAssembly plugins in `registry` and compile its
-/// entry workflow. When `options` has no `--providers` / `--knowledge`, the
-/// bundle's own configs are used (extracted to a private temporary directory).
+/// entry workflow. The prices of the bundle's providers file are used, and its
+/// knowledge config when `options` has no `--knowledge` (extracted to a private
+/// temporary directory).
 #[cfg(feature = "bundle")]
 pub fn bundle_graph(
     path: &Path,
@@ -165,7 +167,8 @@ pub fn bundle_parts(
     });
     if budgets.max_cost_micros.is_some() && host_providers {
         eprintln!(
-            "warning: {}: the bundle's cost budget is counted with the prices of --providers, not the bundle's own",
+            "warning: {}: the bundle's cost budget is counted with the prices of --providers first, the bundle's own \
+             price only the models --providers leaves unpriced",
             path.display()
         );
     }
@@ -192,17 +195,21 @@ fn open(path: &Path, trust: &[String]) -> Result<graphrt_bundle::Bundle, CliErro
     graphrt_bundle::Bundle::open_path(path, &opts).map_err(|e| CliError::invalid(format!("{}: {e}", path.display())))
 }
 
-/// Extract the bundle into a private temporary directory and point the providers
-/// and knowledge options at its configs (only where the user gave none).
+/// Extract the bundle into a private temporary directory and point the options
+/// at its configs: its providers file brings prices only (the host configures
+/// every provider), its knowledge config is used only where the user gave none.
 #[cfg(feature = "bundle")]
 fn apply_bundle_configs(bundle: &graphrt_bundle::Bundle, options: &mut ServiceOptions) -> Result<(), CliError> {
     let fingerprint = graphrt_bundle::sha256_hex(bundle.manifest_bytes());
     let dir = create_private_dir(fingerprint.get(..16).unwrap_or(&fingerprint))?;
     bundle.extract_to(&dir).map_err(|e| CliError::failed(format!("cannot extract bundle: {e}")))?;
-    if options.providers.is_none()
-        && let Some((rel, _)) = bundle.providers_config()
-    {
-        options.providers = Some(dir.join(rel));
+    if let Some((rel, text)) = bundle.providers_config() {
+        // Refused when the bundle opens (also by the console's upload check), not when a server restarts.
+        #[cfg(feature = "llm")]
+        check_providers_file(rel, text)?;
+        #[cfg(not(feature = "llm"))]
+        let _ = text;
+        options.bundle_providers = Some(dir.join(rel));
     }
     if options.knowledge.is_none()
         && let Some(config) = bundle.knowledge_config_at(&dir)
@@ -215,6 +222,16 @@ fn apply_bundle_configs(bundle: &graphrt_bundle::Bundle, options: &mut ServiceOp
         options.knowledge = Some(target);
     }
     Ok(())
+}
+
+/// A providers file a bundle may carry: its prices are prices (the rest of it is not read).
+#[cfg(all(feature = "bundle", feature = "llm"))]
+fn check_providers_file(name: &str, text: &str) -> Result<(), CliError> {
+    let value = crate::setup::parse_structured(text, name)?;
+    graphrt_llm::ModelRegistry::new()
+        .place_guest_prices(&value)
+        .map(|_| ())
+        .map_err(|e| CliError::invalid(format!("the bundle's {name}: {e}")))
 }
 
 /// Create a new, owner-only (`0700` on Unix) directory in the temp dir for extracted
@@ -362,6 +379,9 @@ fn build_cmd(args: crate::args::BundleBuildArgs) -> Result<u8, CliError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", path.display())))?;
         builder = builder.providers(&text).map_err(invalid)?;
+        // After the check for inline keys, which says more about such a file.
+        #[cfg(feature = "llm")]
+        check_providers_file(&path.display().to_string(), &text)?;
     }
     if let Some(path) = &args.knowledge {
         let text = std::fs::read_to_string(path)

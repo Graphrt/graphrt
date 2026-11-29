@@ -21,7 +21,7 @@ graphrt serve bundles/                                # serve every .grt (and .y
 | `workflows/` | The workflows its agents start as `subagents` |
 | `plugins/<name>/` | Plugins: WebAssembly plugins are portable; process / HTTP plugins are kept but flagged non-portable |
 | `knowledge/` | Knowledge-base config, plus prebuilt memory-store files it references |
-| `providers.json` | Model providers file — **never secrets** |
+| `providers.json` | Prices for the host's model providers (`providers.md`), **never secrets** |
 | `assets/` | Anything else (`--include dir`) |
 
 `graphrt bundle build` reads the workflow, finds node kinds this build does not
@@ -34,7 +34,7 @@ cannot spawn processes (phones) refuse such bundles.
 graphrt bundle build triage.yaml \
   --plugins ./plugins \                 # where to look for WebAssembly plugins
   --knowledge kb.yaml \                 # ships the config and its memory-store file
-  --providers providers.yaml \          # api_key_env only; inline keys are rejected
+  --providers providers.yaml \          # prices only; inline keys are rejected
   --include ./prompts \                 # copied under assets/prompts
   --bundle-version 1.2.0 \
   -o triage.grt
@@ -69,9 +69,12 @@ graphrt bundle build lead.yaml --providers providers.yaml \
 Cost is in the price unit of the bundled providers file (`prices` per model,
 see `providers.md`), in millionths, so `--max-cost-per-run` needs
 `--providers`. A budget of 0 is refused. A host that sets its own
-`--max-tokens-per-run` or `--max-cost-per-run` gets the lower of the two (a
-host whose `--providers` replace the bundle's counts the bundle's cost budget
-with its own prices, and says so at start). `graphrt bundle inspect` lists the
+`--max-tokens-per-run` or `--max-cost-per-run` gets the lower of the two. The
+bundle's providers file may carry only prices (`providers: []` and a top level
+`prices`, see `providers.md`): the host configures the endpoints and keys, and
+the bundle's prices count its cost budget. A price the host's `--providers`
+also gives is counted with the host's. Provider entries of the file are never
+built: the host configures every provider the bundle needs. `graphrt bundle inspect` lists the
 subagents and the budgets.
 
 A bundle with `limits` is format 2: a runtime that does not know budgets
@@ -128,13 +131,15 @@ Bundles never carry credentials:
 ## Running bundles
 
 - `graphrt run app.grt`: verifies the bundle, registers its WebAssembly plugins,
-  and uses its providers file and knowledge config unless `--providers` /
-  `--knowledge` are given (bundled configs are extracted to a private temporary
-  directory). A plugin already installed on the host with the same node kinds is
+  and uses its knowledge config unless `--knowledge` is given (bundled configs
+  are extracted to a private temporary directory). Its providers file brings
+  prices only: the host configures every provider, endpoint and credentials
+  (`providers.md`). A plugin already installed on the host with the same node kinds is
   used as is; bundled plugins never replace existing kinds.
 - `graphrt serve dir/`: serves every `.grt` file (named after its file stem) next
   to plain workflow files. Services (providers, knowledge, MCP) come from the
-  server's own flags.
+  server's own flags, the bundle's providers file brings prices as for
+  `graphrt run`.
 - Phones and other embedded hosts: `Runtime.loadBundle(bytes, trustedKeys)` in
   the Kotlin / Swift bindings (`load_bundle` in Rust). Bundles needing process or
   HTTP plugins are rejected there.

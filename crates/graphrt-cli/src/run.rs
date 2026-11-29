@@ -42,6 +42,7 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
         allow_private_network: args.allow_private_network,
         mcp_config: args.mcp.clone(),
         providers,
+        bundle_providers: None,
         allow_python_subprocess: args.allow_python_subprocess,
         model_override: args.model.clone(),
         knowledge: args.knowledge.clone(),

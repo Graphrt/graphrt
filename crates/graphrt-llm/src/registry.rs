@@ -228,6 +228,24 @@ impl ModelRegistry {
         self.providers.is_empty()
     }
 
+    /// Whether `name` resolves to a provider, as [`ModelRegistry::get`] resolves it.
+    pub fn has(&self, name: &str) -> bool {
+        self.resolve(name).is_some()
+    }
+
+    /// The name of the provider `name` resolves to, as [`ModelRegistry::get`]
+    /// resolves it: `name` itself, the target of an alias, or the provider of a
+    /// plugin-style identifier.
+    pub fn resolve<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if self.providers.contains_key(name) {
+            return Some(name);
+        }
+        if let Some(target) = self.aliases.get(name).filter(|target| self.providers.contains_key(target.as_str())) {
+            return Some(target);
+        }
+        plugin_provider(name).filter(|short| self.providers.contains_key(*short))
+    }
+
     /// Resolve a provider name: an exact name, then an alias, then a
     /// plugin-style `<org>/<provider>/<provider>` identifier.
     pub fn get(&self, name: &str) -> Result<Arc<dyn ChatModel>, LlmError> {

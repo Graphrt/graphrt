@@ -179,7 +179,8 @@ pub struct BundleBuildArgs {
     /// Knowledge base config to ship (memory store files it references are included).
     #[arg(long, value_name = "FILE")]
     pub knowledge: Option<PathBuf>,
-    /// Model providers file to ship (must not contain inline keys).
+    /// Providers file to ship: its prices count the bundle's cost budget, the host
+    /// configures the providers (must not contain inline keys).
     #[arg(long, value_name = "FILE")]
     pub providers: Option<PathBuf>,
     /// Directory copied under `assets/`. Repeatable.

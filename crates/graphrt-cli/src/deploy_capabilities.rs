@@ -40,7 +40,13 @@ fn agent_file() -> Value {
             "build": "graphrt bundle build <entry> --max-tokens-per-run N --max-cost-per-run AMOUNT",
             "combine": "lower",
         },
-        "prices": { "in": "bundle", "file": "providers (graphrt bundle build --providers FILE), `prices` per model" },
+        // The host keeps its endpoints and keys: a bundle's providers file brings prices.
+        "prices": {
+            "in": "bundle",
+            "file": "providers (graphrt bundle build --providers FILE), top level `prices` per provider and model",
+            "prices_only": true,
+            "format": { "providers": [], "prices": { "<provider>": { "<model>": { "input_per_million": 0, "output_per_million": 0 } } } },
+        },
         "memory": { "from": "long_term_memory of any agent node of the agent file", "needs": "store" },
     })
 }
@@ -217,5 +223,6 @@ mod tests {
         }
         assert_eq!(value["agent_file"]["limits"]["fields"], json!(["max_total_tokens", "max_cost_micros"]));
         assert_eq!(value["agent_file"]["limits"]["combine"], "lower");
+        assert_eq!(value["agent_file"]["prices"]["prices_only"], true);
     }
 }

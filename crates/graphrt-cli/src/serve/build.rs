@@ -91,11 +91,18 @@ pub async fn build_state(
                 &mut extensions.registry,
                 &options.trust_keys,
             )?;
-            // A bundle that ships its own providers or knowledge config (and the host gave
-            // none) runs on services built from it, so its knowledge-retrieval steps search
-            // the passages that came with it.
-            if bundle_options.knowledge != options.knowledge || bundle_options.providers != options.providers {
+            // A bundle that ships a knowledge config (and the host gave none) runs on
+            // services built from it, so its knowledge-retrieval steps search the passages
+            // that came with it. The prices of its providers file go on the models of
+            // either.
+            if bundle_options.knowledge != options.knowledge {
                 own_services = Some(Arc::new(setup::services(&bundle_options, extensions.tools.clone()).await?));
+            } else {
+                // Only prices: the host's services, with the bundle's prices on a copy of the models.
+                #[cfg(all(feature = "bundle", feature = "llm"))]
+                if let Some(path) = &bundle_options.bundle_providers {
+                    own_services = Some(Arc::new(setup::with_bundle_prices(&services, path)?));
+                }
             }
             #[cfg(feature = "skills")]
             {

@@ -161,13 +161,40 @@ Fields:
 | `api_key_env`, `api_key_optional` | all | Variable holding the key (Gemini key or token, Bedrock API key). |
 | `headers` | all | Extra headers (`${VAR}` allowed). |
 | `aliases`, `models`, `defaults` | all | Extra provider names, model-name aliases, default parameters. |
-| `prices` | all | Price per model name, `{gpt-5: {input_per_million: 1.25, output_per_million: 10}}`, in any unit (a currency). The run's cost budget (`--max-cost-per-run`) is charged with it after every model response. Without a price a model costs nothing. |
+| `prices` | all | Price per model name, `{gpt-5: {input_per_million: 1.25, output_per_million: 10}}`, in any unit (a currency). The run's cost budget (`--max-cost-per-run`) is charged with it after every model response. Under a cost budget, a model without a price is refused (`price_missing`) before it is called. |
 | `auth_header`, `query` | `openai` | Custom key header, query parameters. |
 | `auth` | `gemini` | `api-key` (default) or `bearer`. |
 | `region`, `access_key_id_env`, `secret_access_key_env`, `session_token_env` | `bedrock` | Region and SigV4 credentials. |
 | `cassettes`, `mode`, `upstream` | `replay` | Recorded responses: cassette directory (relative to the providers file), `replay` / `record` / `auto`, and the provider to record from. See [evals.md](evals.md#replay-deterministic-model-responses). |
 
 Unknown fields and fields that do not apply to the provider kind are errors.
+
+### Prices for providers of the environment
+
+A top level `prices` prices providers the file does not configure, such as
+the `openai` of `OPENAI_API_KEY`. A file may carry only prices:
+
+```yaml
+providers: []
+prices:
+  openai:
+    gpt-5-mini: { input_per_million: 0.25, output_per_million: 2 }
+```
+
+A price for a provider the host does not have is not used, and the host says
+so at start. A top level price wins over the `prices` of an entry.
+
+### A bundle's providers file
+
+A bundle's providers file brings prices only. The host configures every
+provider, from its environment or its own `--providers`: nothing of the
+bundle's file is built, so a bundle never adds a provider, never changes the
+endpoint, headers or credentials of one, and never reads a variable of the
+host. Its top level `prices` and the `prices` of its entries price the host's
+providers (by name or alias) for the models the host leaves unpriced. A price
+of 0, or one for a provider the host does not have, is not used, and the host
+says so at start. A bundle whose file is not a valid providers config, or has
+an invalid price, is refused when it is built and when it is opened.
 
 ## Dynamic credentials
 

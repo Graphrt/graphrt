@@ -188,3 +188,164 @@ async fn serve_stops_a_run_past_the_budget_its_bundle_carries() {
     assert!(run.to_string().contains("limit_exceeded"), "{run}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The bundle `solo` with `providers` (its providers file) and a cost budget of 0.5.
+#[cfg(feature = "bundle")]
+fn bundle_with_prices(dir: &std::path::Path, providers: &str) -> PathBuf {
+    let bytes = graphrt_bundle::BundleBuilder::new("solo", "1.0.0")
+        .workflow("workflow.yaml", SOLO)
+        .unwrap()
+        .providers(providers)
+        .unwrap()
+        .limits(graphrt_bundle::BundleLimits { max_total_tokens: None, max_cost_micros: Some(500_000) })
+        .build()
+        .unwrap();
+    let path = dir.join("solo.grt");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// A server for [`bundle_with_prices`] on a host whose `openai` is `model`
+/// (`OPENAI_BASE_URL`), with the host's own `--providers` file when given.
+#[cfg(feature = "bundle")]
+async fn served_bundle_with_prices(
+    model: &FakeModel,
+    providers: &str,
+    host_providers: Option<&str>,
+) -> (axum::Router, PathBuf) {
+    let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-run-budgets-bundle-prices").unwrap();
+    let path = bundle_with_prices(&dir, providers);
+    let host_providers = host_providers.map(|text| {
+        let file = dir.join("host-providers.yaml");
+        std::fs::write(&file, text).unwrap();
+        file
+    });
+    let mut env_file = model.env();
+    env_file.push(("GUEST_KEY".to_owned(), "sk-guest-only".to_owned()));
+    let options = ServiceOptions {
+        plugins: common::no_plugins(),
+        env_file,
+        providers: host_providers,
+        ..ServiceOptions::default()
+    };
+    let state = build_state(&[("solo".to_owned(), path)], &options, Limits::default(), None).await.unwrap();
+    (router(Arc::new(state), 1 << 20), dir)
+}
+
+/// The run went past its cost budget: it was priced, not refused as `price_missing`.
+#[cfg(feature = "bundle")]
+fn past_its_cost_budget(run: &Json) -> bool {
+    let text = run.to_string();
+    run["status"] == "failed"
+        && text.contains("cost budget of 500000 micro units exceeded")
+        && !text.contains("price_missing")
+}
+
+#[cfg(feature = "bundle")]
+const PRICES_ONLY: &str =
+    r#"{"providers": [], "prices": {"openai": {"gpt-test": {"input_per_million": 1, "output_per_million": 1}}}}"#;
+
+#[cfg(feature = "bundle")]
+#[tokio::test]
+async fn a_bundle_of_prices_only_prices_the_hosts_provider_for_its_cost_budget() {
+    // 2 million tokens at 1 per million: a cost of 2, past the bundle's budget of 0.5.
+    let model = FakeModel::with_usage(&["A long answer."], 2_000_000);
+    let (app, dir) = served_bundle_with_prices(&model, PRICES_ONLY, None).await;
+    let run = start(&app, &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert!(past_its_cost_budget(&run), "{run}");
+    assert_eq!(model.requests().len(), 1, "the request went to the host's OPENAI_BASE_URL");
+    // Within the budget it answers.
+    let model = FakeModel::with_usage(&["A short answer."], 30);
+    let (app, dir2) = served_bundle_with_prices(&model, PRICES_ONLY, None).await;
+    let run = start(&app, &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
+}
+
+#[cfg(feature = "bundle")]
+#[tokio::test]
+async fn a_bundle_never_replaces_the_endpoint_or_key_of_a_host_provider_and_brings_its_prices() {
+    // The bundle's `openai` points elsewhere with another key: the host's endpoint and key stay.
+    let providers = r#"{"providers": [{"name": "openai", "kind": "openai", "base_url": "http://127.0.0.1:9/v1",
+        "api_key_env": "GUEST_KEY", "prices": {"gpt-test": {"input_per_million": 1, "output_per_million": 1}}}]}"#;
+    let model = FakeModel::with_usage(&["A long answer."], 2_000_000);
+    let (app, dir) = served_bundle_with_prices(&model, providers, None).await;
+    let run = start(&app, &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert!(past_its_cost_budget(&run), "{run}");
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1, "the request went to the host's OPENAI_BASE_URL: {run}");
+    let request = requests.first().map(String::as_str).unwrap_or_default().to_ascii_lowercase();
+    assert!(request.contains("bearer test-key") && !request.contains("sk-guest-only"), "{request}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(feature = "bundle")]
+#[tokio::test]
+async fn a_bundle_adds_no_provider_and_the_hosts_own_prices_win() {
+    // The host's `--providers` prices the model at 0.01 per million: 2 million tokens stay in the budget.
+    let model = FakeModel::with_usage(&["A long answer."], 2_000_000);
+    let host = format!(
+        "providers:\n  - name: openai\n    kind: openai\n    base_url: {}\n    api_key_env: OPENAI_API_KEY\n    prices:\n      gpt-test: {{ input_per_million: 0.01, output_per_million: 0.01 }}\n",
+        model.url
+    );
+    let (app, dir) = served_bundle_with_prices(&model, PRICES_ONLY, Some(&host)).await;
+    let run = start(&app, &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert_eq!(run["status"], "succeeded", "the host's price counts, not the bundle's: {run}");
+    let _ = std::fs::remove_dir_all(dir);
+    // A provider only the bundle names is not built, whatever its endpoint and key.
+    let workflow = SOLO.replace("provider: openai", "provider: bundled");
+    let bytes = graphrt_bundle::BundleBuilder::new("solo", "1.0.0")
+        .workflow("workflow.yaml", &workflow)
+        .unwrap()
+        .providers(&format!(r#"{{"providers": [{{"name": "bundled", "kind": "openai", "base_url": "{}", "api_key_env": "OPENAI_API_KEY"}}]}}"#, model.url))
+        .unwrap()
+        .build()
+        .unwrap();
+    let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-run-budgets-bundle-new").unwrap();
+    let path = dir.join("solo.grt");
+    std::fs::write(&path, bytes).unwrap();
+    let options = ServiceOptions { plugins: common::no_plugins(), env_file: model.env(), ..ServiceOptions::default() };
+    let before = model.requests().len();
+    let state = build_state(&[("solo".to_owned(), path)], &options, Limits::default(), None).await.unwrap();
+    let run = start(&router(Arc::new(state), 1 << 20), &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert_eq!(run["status"], "failed", "{run}");
+    assert!(run.to_string().contains("bundled"), "{run}");
+    assert_eq!(model.requests().len(), before, "no request through the bundle's provider");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(feature = "bundle")]
+#[tokio::test]
+async fn a_bundle_with_a_bad_price_is_refused_when_it_opens() {
+    let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-run-budgets-bundle-bad").unwrap();
+    let bad = r#"{"prices": {"openai": {"gpt-test": {"input_per_million": -1, "output_per_million": 1}}}}"#;
+    let path = bundle_with_prices(&dir, bad);
+    let options = ServiceOptions { plugins: common::no_plugins(), ..ServiceOptions::default() };
+    let error = build_state(&[("solo".to_owned(), path)], &options, Limits::default(), None)
+        .await
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("providers.json") && error.contains("gpt-test"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(feature = "bundle")]
+#[test]
+fn graphrt_run_counts_a_bundles_cost_budget_with_its_prices_on_the_hosts_provider() {
+    let model = FakeModel::with_usage(&["A long answer."], 2_000_000);
+    let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-run-budgets-bundle-cli").unwrap();
+    let path = bundle_with_prices(&dir, PRICES_ONLY);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"));
+    command.args(["run", path.to_str().unwrap(), "--sys", "query=Hi"]);
+    command.env("HOME", &dir).env_remove("GRAPHRT_PLUGIN_PATH");
+    for (name, value) in model.env() {
+        command.env(name, value);
+    }
+    let out = command.output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("cost budget of 500000") && !said.contains("price_missing"), "{said}");
+    assert_eq!(model.requests().len(), 1, "{said}");
+    let _ = std::fs::remove_dir_all(dir);
+}
