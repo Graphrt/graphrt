@@ -48,6 +48,16 @@ fn agent_file() -> Value {
             "format": { "providers": [], "prices": { "<provider>": { "<model>": { "input_per_million": 0, "output_per_million": 0 } } } },
         },
         "memory": { "from": "long_term_memory of any agent node of the agent file", "needs": "store" },
+        // A bundle is foreign code: the host gives it env by name only.
+        "env": {
+            "in": "bundle",
+            "default": "refused",
+            "allowed_by": ["--bundle-env NAME", "GRAPHRT_BUNDLE_ENV (comma-separated)", "deploy --secret NAME (named for the bundle by the deploy)"],
+            "credentials": "refused unless also --bundle-env-allow-credential NAME (model keys, cloud credentials, GRAPHRT_*, channel tokens, variables of the host's providers file and knowledge config)",
+            "refused_needed": "a run fails at its start with env_refused",
+        },
+        "knowledge": { "in": "bundle", "names_no": ["endpoint (base_url, url)", "credential (api_key_env, *_env, headers, ${VAR})"] },
+        "prices_refused_by": ["--no-bundle-prices", "GRAPHRT_BUNDLE_PRICES=off"],
     })
 }
 
@@ -224,5 +234,6 @@ mod tests {
         assert_eq!(value["agent_file"]["limits"]["fields"], json!(["max_total_tokens", "max_cost_micros"]));
         assert_eq!(value["agent_file"]["limits"]["combine"], "lower");
         assert_eq!(value["agent_file"]["prices"]["prices_only"], true);
+        assert_eq!(value["agent_file"]["env"]["default"], "refused");
     }
 }

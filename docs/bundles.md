@@ -122,11 +122,41 @@ covers the whole bundle.
 
 Bundles never carry credentials:
 
-- providers files, knowledge configs and plugin manifests with inline secrets
-  (`api_key`, `token`, `password`, an `Authorization` header...) are rejected at
-  build time — reference environment variables (`api_key_env`, `${VAR}`) instead;
+- providers files and plugin manifests with inline secrets (`api_key`,
+  `token`, `password`, an `Authorization` header...) are rejected at build time;
 - workflow `env` declarations carry names only;
-- bundled WebAssembly plugins never receive plaintext secrets.
+- bundled WebAssembly plugins never receive plaintext secrets, env or network.
+
+A bundle is foreign code, so the host decides what of its own it gets. A bundle
+never chooses an endpoint or names a credential of the host:
+
+- **Env.** A variable a bundle's workflow declares gets its value only when the
+  host names it: `--bundle-env NAME` (repeatable) or `GRAPHRT_BUNDLE_ENV`
+  (comma-separated) on `graphrt serve` and `graphrt run`. A direct deploy names
+  the secrets it sets (`--secret`) there, so a deployed bundle reads them as
+  before. A credential of the host is refused even when named: model keys and
+  settings (`OPENAI_*`, `ANTHROPIC_*`, `GEMINI_*`...), cloud credentials
+  (`AWS_*`, `GOOGLE_*`, `AZURE_*`, `FLY_*`), `GRAPHRT_*`, channel tokens, and the
+  variables the host's own providers file and knowledge config read. The host
+  gives one all the same with `--bundle-env-allow-credential NAME` too, and is
+  warned that the bundle can send it anywhere. A variable not given stays
+  empty, the host says so at start with how to give it, and a run that needs
+  it (declared without a default) fails at its start with `env_refused`. A
+  workflow file on the host is the host's own and reads what it declares.
+- **Knowledge.** A bundle's knowledge config may carry its stores, files and
+  local embedders, and names no endpoint (`base_url`, `url`) and no credential
+  (`api_key_env`, any `*_env`, `headers`, `${VAR}`): it is refused at build time
+  and when the bundle opens. Knowledge that reaches a service is configured by
+  the host (`--knowledge`).
+- **Providers.** A bundle's providers file brings prices only (`providers.md`).
+  The host may refuse them too (`--no-bundle-prices`,
+  `GRAPHRT_BUNDLE_PRICES=off`): only its own prices count then, and under a cost
+  budget a model it does not price is refused (`price_missing`). A bundle price
+  too low to be one (0, below a hundredth of the cheapest price the host gives a
+  model of the same provider, or below 0.001 per million when the host prices
+  none) is not used, with a warning.
+- **Plugins, MCP, channels.** Only WebAssembly plugins load from a bundle, with
+  no env and no network. MCP servers and channels come from the host's flags.
 
 ## Running bundles
 

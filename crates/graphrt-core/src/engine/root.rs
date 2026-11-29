@@ -114,6 +114,11 @@ fn prepare_run(
     started_ms: u64,
 ) -> Result<(RunOrigin, HostValues, CarriedState), StartFailure> {
     let workflow = engine.graph.workflow();
+    // Env the host refuses this workflow: the run cannot do what it was written to.
+    #[cfg(feature = "bundle-env")]
+    if let Some(why) = engine.refused_env.as_deref().and_then(super::RefusedEnv::failure) {
+        return Err((why, "env_refused"));
+    }
     let env = resolve_decls(&workflow.env, &input.env, true).map_err(invalid_input)?;
     let conversation = resolve_decls(&workflow.conversation, &input.conversation, false).map_err(invalid_input)?;
     let (origin, carried) = match input.resume {

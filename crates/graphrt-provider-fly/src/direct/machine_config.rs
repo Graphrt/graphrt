@@ -249,6 +249,9 @@ pub(super) fn machine_config_for(
         "env": {
             "GRAPHRT_DEPLOYMENT": request.deployment,
             "GRAPHRT_DEPLOYMENT_VERSION": request.version,
+            // The secrets of this deploy: a bundle reads only the env the host names.
+            (graphrt_provider_api::direct::BUNDLE_ENV_VAR):
+                graphrt_provider_api::direct::bundle_env_value(request.secrets.keys().map(String::as_str)),
         },
         "guest": { "cpu_kind": "shared", "cpus": cpus, "memory_mb": memory_mb },
         "checks": {

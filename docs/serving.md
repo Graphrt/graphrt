@@ -8,6 +8,13 @@ paused runs by id — without the client keeping snapshots.
 graphrt serve examples/ --store ./runs --store-ttl-days 30
 ```
 
+A served bundle (`.grt`) is foreign code: its workflows read only the env the
+server names (`--bundle-env NAME`, repeatable, or `GRAPHRT_BUNDLE_ENV`,
+comma-separated), a credential of the server only with
+`--bundle-env-allow-credential NAME` too, and `--no-bundle-prices` counts only
+the server's own prices. A run that needs env the server did not give fails
+with `env_refused`. See [bundles.md](bundles.md#secrets).
+
 ## Run store
 
 | Option | Effect |

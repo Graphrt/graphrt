@@ -37,6 +37,10 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
     });
+    #[cfg(feature = "bundle")]
+    let bundle_env = crate::bundle_env::allowed(&args.bundle_env, &env_file);
+    #[cfg(feature = "bundle")]
+    let refuse_bundle_prices = args.no_bundle_prices || crate::bundle_env::prices_refused(&env_file);
     Ok(ServiceOptions {
         env_file,
         allow_private_network: args.allow_private_network,
@@ -64,6 +68,18 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
             ..args.plugins.options()
         },
         trust_keys: args.trust_key.clone(),
+        #[cfg(feature = "bundle")]
+        bundle_env,
+        #[cfg(not(feature = "bundle"))]
+        bundle_env: Vec::new(),
+        #[cfg(feature = "bundle")]
+        bundle_env_credentials: args.bundle_env_allow_credential.clone(),
+        #[cfg(not(feature = "bundle"))]
+        bundle_env_credentials: Vec::new(),
+        #[cfg(feature = "bundle")]
+        refuse_bundle_prices,
+        #[cfg(not(feature = "bundle"))]
+        refuse_bundle_prices: false,
         capture_content: false,
         skills_dir: None,
         learning_dir: None,
@@ -125,7 +141,24 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
             .entry(graphrt_core::memory::USER_SOURCE_VAR.to_owned())
             .or_insert_with(|| Value::from(graphrt_core::memory::UserSource::Api.as_str()));
     }
-    input.env = setup::workflow_env(&graph, &options);
+    // A bundle's workflows get only the env the host names (`crate::bundle_env`).
+    #[cfg(feature = "bundle")]
+    let is_bundle = bundled.is_some();
+    #[cfg(feature = "bundle")]
+    let mut refused = None;
+    #[cfg(feature = "bundle")]
+    if is_bundle {
+        let name = args.workflow.file_stem().and_then(|s| s.to_str()).unwrap_or("bundle");
+        let (env, needed) = crate::bundle_env::resolve(name, &graph, &options);
+        input.env = env;
+        refused = needed;
+    } else {
+        input.env = setup::workflow_env(&graph, &options);
+    }
+    #[cfg(not(feature = "bundle"))]
+    {
+        input.env = setup::workflow_env(&graph, &options);
+    }
     if let Some(path) = &args.resume {
         input.resume = Some(load_resume(path, &args.resume_input)?);
     } else if !args.resume_input.is_empty() {
@@ -144,6 +177,10 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     }
     #[allow(unused_mut)]
     let mut engine = Engine::new(graph.clone());
+    #[cfg(feature = "bundle")]
+    {
+        engine = engine.with_refused_env(refused);
+    }
     #[cfg(all(feature = "subagents", feature = "bundle"))]
     let carried = bundled.as_ref().map(|parts| parts.helpers.clone()).unwrap_or_default();
     #[cfg(all(feature = "subagents", not(feature = "bundle")))]
@@ -154,6 +191,7 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     if args.workflows.is_some() || from_bundle {
         let mut linked = indexmap::IndexMap::new();
         // The bundle's own workflows, then the files of `--workflows`.
+        let carried_count = carried.len();
         let mut found: Vec<(String, Arc<graphrt_core::Graph>)> = carried;
         if let Some(dir) = &args.workflows {
             for (name, path) in workflow_files(dir)? {
@@ -163,8 +201,16 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
                 ));
             }
         }
-        for (name, graph) in found {
-            let env = setup::workflow_env(&graph, &options);
+        for (index, (name, graph)) in found.into_iter().enumerate() {
+            // The bundle's own helpers come first and get only the env the host names.
+            #[cfg(feature = "bundle")]
+            let (env, refused) = if index < carried_count {
+                crate::bundle_env::resolve(&name, &graph, &options)
+            } else {
+                (setup::workflow_env(&graph, &options), None)
+            };
+            #[cfg(not(feature = "bundle"))]
+            let (env, _) = (setup::workflow_env(&graph, &options), index);
             // The run's services with the child's own memory scope (its workflow's name).
             #[allow(unused_mut)]
             let mut own = services.clone();
@@ -172,6 +218,8 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
             #[cfg(feature = "memory")]
             setup::with_memory_defaults(&mut own, &options, &name);
             let link = graphrt_core::engine::LinkedWorkflow::new(graph).with_env(env).with_services(Arc::new(own));
+            #[cfg(feature = "bundle")]
+            let link = link.with_refused_env(refused);
             if linked.insert(name.clone(), link).is_some() {
                 return Err(CliError::usage(format!("--workflows: two workflows are named `{name}`")));
             }

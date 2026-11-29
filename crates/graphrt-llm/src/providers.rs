@@ -419,9 +419,33 @@ pub struct GuestPrices {
     pub ignored: Vec<String>,
     /// Prices for a provider the host does not have: `(provider, model)`.
     pub unplaced: Vec<(String, String)>,
-    /// Prices of 0 for a model of the host, not used: `(provider, model)`. A
-    /// guest must not make the host's models free under the host's cost budget.
-    pub free: Vec<(String, String)>,
+    /// Prices too low to be prices, not used: `(provider, model)`. A guest must
+    /// not make the host's models free, or nearly, under the host's cost
+    /// budget (see [`implausible_price`]).
+    pub too_low: Vec<(String, String)>,
+}
+
+/// The least price per million tokens a guest may give when the host prices
+/// no model of the same provider (a hundredth of a cent's unit per million).
+pub const MIN_GUEST_PRICE_PER_MILLION: f64 = 0.001;
+
+/// Whether a guest's `price` is too low to be a price: 0, below a hundredth of
+/// the cheapest price the host gives a model of the same provider (input and
+/// output apart), or, when the host prices none, both input and output below
+/// [`MIN_GUEST_PRICE_PER_MILLION`].
+pub fn implausible_price(price: &crate::registry::Price, host: &[crate::registry::Price]) -> bool {
+    if price.input_per_million <= 0.0 && price.output_per_million <= 0.0 {
+        return true;
+    }
+    let cheapest = |of: fn(&crate::registry::Price) -> f64| {
+        host.iter().map(of).filter(|value| *value > 0.0).fold(f64::INFINITY, f64::min)
+    };
+    let (input, output) = (cheapest(|p| p.input_per_million), cheapest(|p| p.output_per_million));
+    if input.is_finite() || output.is_finite() {
+        return (input.is_finite() && price.input_per_million < input / 100.0)
+            || (output.is_finite() && price.output_per_million < output / 100.0);
+    }
+    price.input_per_million < MIN_GUEST_PRICE_PER_MILLION && price.output_per_million < MIN_GUEST_PRICE_PER_MILLION
 }
 
 impl ModelRegistry {
@@ -453,7 +477,8 @@ impl ModelRegistry {
     /// the providers this registry has and the models it does not price yet.
     /// Nothing of the file is built, so it never adds a provider, never
     /// changes the endpoint, headers or credentials of one, and never reads
-    /// a variable of the host. A price of 0 is not used.
+    /// a variable of the host. A price too low to be one is not used
+    /// ([`implausible_price`]).
     ///
     /// The file is read for its prices only: of an entry, `name`, `prices` and
     /// `models` (whose aliases a price follows, as in a host's file); every
@@ -506,10 +531,14 @@ impl ModelRegistry {
             .filter(|(provider, model, _)| !all.iter().any(|(p, m, _)| p == provider && m == model))
             .collect();
         all.extend(entry_only);
-        let (free, priced): (Vec<_>, Vec<_>) = all
-            .into_iter()
-            .partition(|(_, _, price)| price.input_per_million == 0.0 && price.output_per_million == 0.0);
-        report.free = free.into_iter().map(|(provider, model, _)| (provider, model)).collect();
+        // Compared with what the host itself prices, before any guest price lands.
+        let (too_low, priced): (Vec<_>, Vec<_>) = all.into_iter().partition(|(provider, _, price)| {
+            let name = self.resolve(provider).unwrap_or(provider.as_str());
+            let host: Vec<crate::registry::Price> =
+                self.prices.iter().filter(|(known, _, _)| known == name).map(|(_, _, price)| *price).collect();
+            implausible_price(price, &host)
+        });
+        report.too_low = too_low.into_iter().map(|(provider, model, _)| (provider, model)).collect();
         report.unplaced =
             self.place_prices(priced, false).into_iter().map(|(provider, model, _)| (provider, model)).collect();
         Ok(report)
@@ -1330,7 +1359,7 @@ mod guest_tests {
         );
         assert_eq!(models.price("openai", "gpt-new").map(|p| p.input_per_million), Some(2.0));
         assert!(models.price("openai", "gpt-free").is_none());
-        assert_eq!(report.free, [("openai".to_owned(), "gpt-free".to_owned())]);
+        assert_eq!(report.too_low, [("openai".to_owned(), "gpt-free".to_owned())]);
     }
 
     #[test]
@@ -1374,5 +1403,43 @@ mod guest_tests {
         assert_eq!(report.ignored, ["openai", "other"]);
         assert!(models.price("openai", "gpt-test").is_some());
         assert!(models.price("openai", "fast").is_some(), "a model alias of the entry follows its price");
+    }
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod implausible_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::registry::Price;
+
+    fn price(input: f64, output: f64) -> Price {
+        Price::new(input, output).unwrap()
+    }
+
+    #[test]
+    fn a_guest_price_far_below_the_hosts_own_or_the_floor_is_no_price() {
+        let host = [price(0.15, 0.6), price(2.5, 10.0)];
+        assert!(implausible_price(&price(0.0, 0.0), &host));
+        assert!(implausible_price(&price(0.001, 0.6), &host), "input below a hundredth of 0.15");
+        assert!(implausible_price(&price(0.15, 0.005), &host), "output below a hundredth of 0.6");
+        assert!(!implausible_price(&price(0.0015, 0.006), &host), "a hundredth exactly is a price");
+        // Nothing to compare with: the floor.
+        assert!(implausible_price(&price(1e-9, 1e-9), &[]));
+        assert!(!implausible_price(&price(0.0005, 0.002), &[]));
+    }
+
+    #[test]
+    fn a_guest_price_too_low_is_left_out_and_said() {
+        let vars = vec![("OPENAI_API_KEY".to_owned(), "sk".to_owned())];
+        let mut models = ModelRegistry::from_vars(&vars).unwrap();
+        models.set_price("openai", "gpt-big", price(2.5, 10.0));
+        let guest = serde_json::json!({"prices": {"openai": {
+            "gpt-mini": {"input_per_million": 0.15, "output_per_million": 0.6},
+            "gpt-cheat": {"input_per_million": 0.000001, "output_per_million": 0.000001}}}});
+        let report = models.place_guest_prices(&guest).unwrap();
+        assert!(models.price("openai", "gpt-mini").is_some());
+        assert!(models.price("openai", "gpt-cheat").is_none());
+        assert_eq!(report.too_low, [("openai".to_owned(), "gpt-cheat".to_owned())]);
     }
 }

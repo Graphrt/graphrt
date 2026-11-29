@@ -39,6 +39,15 @@ pub struct ServiceOptions {
     pub plugins: crate::extensions::PluginOptions,
     /// Public keys (hex) whose bundle signatures are trusted (`--trust-key`).
     pub trust_keys: Vec<String>,
+    /// Env variables bundles may read (`--bundle-env`, `$GRAPHRT_BUNDLE_ENV`).
+    /// Used by builds with `bundle`.
+    pub bundle_env: Vec<String>,
+    /// Credentials of the host bundles may read all the same
+    /// (`--bundle-env-allow-credential`). Used by builds with `bundle`.
+    pub bundle_env_credentials: Vec<String>,
+    /// Use no price of a bundle's providers file (`--no-bundle-prices`,
+    /// `$GRAPHRT_BUNDLE_PRICES=off`). Used by builds with `bundle`.
+    pub refuse_bundle_prices: bool,
     /// Ask nodes to report content (rendered messages, tool results...) because
     /// OpenTelemetry content capture is on.
     pub capture_content: bool,
@@ -221,9 +230,10 @@ fn bundle_prices(path: &Path, models: &mut graphrt_llm::ModelRegistry) -> Result
     for (provider, model) in &report.unplaced {
         eprintln!("warning: bundle: no provider {provider:?} on this host, the price of {model:?} is not used");
     }
-    for (provider, model) in &report.free {
+    for (provider, model) in &report.too_low {
         eprintln!(
-            "warning: bundle: a price of 0 for {provider:?} {model:?} is not used, the host prices its own models"
+            "warning: bundle: the price of {provider:?} {model:?} is too low to be one (0, or far below the host's own), \
+             and is not used"
         );
     }
     Ok(())
@@ -233,7 +243,11 @@ fn bundle_prices(path: &Path, models: &mut graphrt_llm::ModelRegistry) -> Result
 /// to a copy of its models: what a served bundle with no other config of its
 /// own runs on, sharing everything else (MCP servers, stores) with the host.
 #[cfg(all(feature = "llm", feature = "bundle"))]
-pub fn with_bundle_prices(services: &Services, path: &Path) -> Result<Services, CliError> {
+pub fn with_bundle_prices(services: &Services, path: &Path, refused: bool) -> Result<Services, CliError> {
+    if refused {
+        eprintln!("bundle: its prices are not used (--no-bundle-prices): only the host's own prices count");
+        return Ok(services.clone());
+    }
     let mut models = services.get::<graphrt_llm::ModelRegistry>().cloned().unwrap_or_default();
     bundle_prices(path, &mut models)?;
     let mut services = services.clone();
@@ -290,7 +304,11 @@ pub async fn services(
         // The host configures every provider, a bundle brings prices.
         #[cfg(feature = "bundle")]
         if let Some(path) = &options.bundle_providers {
-            bundle_prices(path, &mut models)?;
+            if options.refuse_bundle_prices {
+                eprintln!("bundle: its prices are not used (--no-bundle-prices): only the host's own prices count");
+            } else {
+                bundle_prices(path, &mut models)?;
+            }
         }
         services.insert(models);
         if let Some(client) = system_one {

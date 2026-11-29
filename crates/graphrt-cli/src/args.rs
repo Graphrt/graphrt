@@ -970,6 +970,23 @@ pub struct ServiceArgs {
     /// `$GRAPHRT_TRUSTED_KEYS` (comma-separated).
     #[arg(long = "trust-key", value_name = "HEX")]
     pub trust_key: Vec<String>,
+    /// Give bundles the env variable NAME their workflows declare (bundles get
+    /// none otherwise). Repeatable; also `$GRAPHRT_BUNDLE_ENV` (comma-separated).
+    #[cfg(feature = "bundle")]
+    #[arg(long = "bundle-env", value_name = "NAME")]
+    pub bundle_env: Vec<String>,
+    /// Give bundles NAME although it is a credential of the host (a model key,
+    /// a cloud credential, `GRAPHRT_*`): the bundle can send it anywhere.
+    /// Repeatable.
+    #[cfg(feature = "bundle")]
+    #[arg(long = "bundle-env-allow-credential", value_name = "NAME")]
+    pub bundle_env_allow_credential: Vec<String>,
+    /// Use no price of a bundle's providers file: only the host's own prices
+    /// count, and under a cost budget a model the host does not price is
+    /// refused (`price_missing`). Also `$GRAPHRT_BUNDLE_PRICES=off`.
+    #[cfg(feature = "bundle")]
+    #[arg(long = "no-bundle-prices")]
+    pub no_bundle_prices: bool,
     #[command(flatten)]
     pub plugins: PluginArgs,
 }

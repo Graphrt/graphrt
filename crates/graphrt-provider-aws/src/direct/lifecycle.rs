@@ -24,8 +24,9 @@ use crate::rest::is_conflict;
 pub type Progress<'a> = &'a mut (dyn FnMut(StepEvent) + Send);
 
 /// Environment names the deployer manages itself (not carried over as secrets).
-const MANAGED_ENV: [&str; 8] = [
+const MANAGED_ENV: [&str; 9] = [
     HOLD_ENV,
+    graphrt_provider_api::direct::BUNDLE_ENV_VAR,
     "GRAPHRT_DEPLOYMENT",
     "GRAPHRT_DEPLOYMENT_VERSION",
     "AWS_LWA_PORT",
@@ -1162,7 +1163,10 @@ fn serve_command(flags: &[String]) -> Vec<String> {
 
 fn full_environment(secrets: &BTreeMap<String, String>, deployment: &str, version: &str) -> BTreeMap<String, String> {
     let mut environment = secrets.clone();
+    // The secrets of this function: a bundle reads only the env the host names.
+    let bundle_env = graphrt_provider_api::direct::bundle_env_value(secrets.keys().map(String::as_str));
     for (key, value) in [
+        (graphrt_provider_api::direct::BUNDLE_ENV_VAR, bundle_env),
         ("GRAPHRT_DEPLOYMENT", deployment.to_owned()),
         ("GRAPHRT_DEPLOYMENT_VERSION", version.to_owned()),
         ("AWS_LWA_PORT", AGENT_PORT.to_string()),

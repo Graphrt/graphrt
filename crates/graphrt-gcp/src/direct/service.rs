@@ -85,6 +85,11 @@ pub(super) fn render_template(plan: &RevisionPlan<'_>) -> Value {
             "valueSource": { "secretKeyRef": { "secret": secret.id, "version": "latest" } },
         }));
     }
+    // The secrets of this revision: a bundle reads only the env the host names.
+    env.push(json!({
+        "name": graphrt_provider_api::direct::BUNDLE_ENV_VAR,
+        "value": graphrt_provider_api::direct::bundle_env_value(plan.secrets.iter().map(|secret| secret.env.as_str())),
+    }));
     let mut volumes = vec![json!({
         "name": "agent",
         "gcs": { "bucket": plan.bucket, "readOnly": true, "mountOptions": [format!("only-dir={AGENTS_PREFIX}{}", plan.agent_dir)] },
