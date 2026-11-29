@@ -187,6 +187,11 @@ never chooses an endpoint or names a credential of the host:
   prices only: the host configures every provider, endpoint and credentials
   (`providers.md`). A plugin already installed on the host with the same node kinds is
   used as is; bundled plugins never replace existing kinds.
+- A bundle runs the workflows it carries, and only those: an agent of a bundle
+  never reaches a workflow of the host by a subagent name. `graphrt run
+  app.grt --workflows DIR` is refused (`--workflows` is for `graphrt bundle
+  build`, and for plain workflow files), and `graphrt serve` links a bundle's
+  agents to the bundle's own workflows.
 - `graphrt serve dir/`: serves every `.grt` file (named after its file stem) next
   to plain workflow files. Services (providers, knowledge, MCP) come from the
   server's own flags, the bundle's providers file brings prices as for

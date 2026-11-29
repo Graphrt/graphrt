@@ -22,62 +22,7 @@ use crate::setup::ServiceOptions;
 /// The variable that lists the env bundles may read, comma-separated.
 pub const BUNDLE_ENV_VAR: &str = "GRAPHRT_BUNDLE_ENV";
 
-/// Prefixes of variables that hold credentials or settings of the host.
-pub const CREDENTIAL_PREFIXES: &[&str] = &[
-    "GRAPHRT_",
-    "AWS_",
-    "GOOGLE_",
-    "GCP_",
-    "GCLOUD_",
-    "AZURE_",
-    "FLY_",
-    "OPENAI_",
-    "ANTHROPIC_",
-    "GEMINI_",
-    "BEDROCK_",
-    "TYPESAFE_",
-    "OLLAMA_",
-    "COHERE_",
-    "QDRANT_",
-    "LANGFUSE_",
-    "OTEL_",
-    "TELEGRAM_",
-    "SLACK_",
-    "WHATSAPP_",
-    "TEAMS_",
-    "MICROSOFT_",
-    "KUBERNETES_",
-    "DOCKER_",
-    "GITHUB_",
-    "GH_",
-    "GITLAB_",
-    "CI_",
-    "ACTIONS_",
-    "SSH_",
-    "LANGSMITH_",
-    "BRAINTRUST_",
-    "OPIK_",
-    "PHOENIX_",
-    "MLFLOW_",
-    "HF_",
-    "MISTRAL_",
-    "GROQ_",
-    "OPENROUTER_",
-    "CLOUDFLARE_",
-];
-
-/// Whole names of credentials of the host.
-pub const CREDENTIAL_NAMES: &[&str] = &[
-    "HOME",
-    "PATH",
-    "USER",
-    "KUBECONFIG",
-    "NPM_TOKEN",
-    "CARGO_REGISTRY_TOKEN",
-    "DATABASE_URL",
-    "PGPASSWORD",
-    "SUPABASE_JWT_SECRET",
-];
+pub use graphrt_core::bundle_env::{CREDENTIAL_NAMES, CREDENTIAL_PREFIXES, is_credential};
 
 /// The variable that turns bundle prices off (`off`, `false`, `0` or `no`).
 pub const BUNDLE_PRICES_VAR: &str = "GRAPHRT_BUNDLE_PRICES";
@@ -226,15 +171,6 @@ pub fn resolve(
     (described.env, described.refused)
 }
 
-/// Whether `name` is a credential or a setting of the host: by its prefix or
-/// whole name, or a variable the host's own providers file or knowledge config
-/// reads (`host_reads`).
-pub fn is_credential(name: &str, host_reads: &[String]) -> bool {
-    CREDENTIAL_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-        || CREDENTIAL_NAMES.contains(&name)
-        || host_reads.iter().any(|read| read == name)
-}
-
 /// The variables the host's own config files read: its providers file,
 /// knowledge config and MCP servers file (`*_env` fields, `var` of a
 /// credentials entry, `env` and `pass_env` of a server, `${VAR}` references).
@@ -250,51 +186,12 @@ fn host_credentials(options: &ServiceOptions) -> Vec<String> {
             }
         };
         match crate::setup::parse_structured(&text, "host config") {
-            Ok(value) => collect_env_names(&value, &mut names),
+            Ok(value) => graphrt_core::bundle_env::collect_env_names(&value, &mut names),
             Err(error) => eprintln!("warning: `{}`: {error}: the credentials it names are not known", path.display()),
         }
-        collect_references(&text, &mut names);
+        graphrt_core::bundle_env::collect_references(&text, &mut names);
     }
     names
-}
-
-fn collect_env_names(value: &serde_json::Value, names: &mut Vec<String>) {
-    match value {
-        serde_json::Value::Object(fields) => {
-            for (key, value) in fields {
-                if let (true, Some(name)) = (key.ends_with("_env") || key == "var", value.as_str()) {
-                    names.push(name.to_owned());
-                }
-                // An MCP server's own environment: the names it is given.
-                if key == "env"
-                    && let Some(env) = value.as_object()
-                {
-                    names.extend(env.keys().cloned());
-                }
-                if key == "pass_env"
-                    && let Some(list) = value.as_array()
-                {
-                    names.extend(list.iter().filter_map(serde_json::Value::as_str).map(str::to_owned));
-                }
-                collect_env_names(value, names);
-            }
-        }
-        serde_json::Value::Array(items) => items.iter().for_each(|item| collect_env_names(item, names)),
-        _ => {}
-    }
-}
-
-/// `${VAR}` references in `text`.
-fn collect_references(text: &str, names: &mut Vec<String>) {
-    let mut rest = text;
-    while let Some(start) = rest.find("${") {
-        let after = rest.get(start + 2..).unwrap_or_default();
-        let Some(end) = after.find('}') else { break };
-        if let Some(name) = after.get(..end) {
-            names.push(name.to_owned());
-        }
-        rest = after.get(end..).unwrap_or_default();
-    }
 }
 
 #[cfg(test)]
@@ -314,11 +211,11 @@ mod tests {
     #[test]
     fn host_configs_name_the_variables_they_read() {
         let mut names = Vec::new();
-        collect_env_names(
+        graphrt_core::bundle_env::collect_env_names(
             &serde_json::json!({"providers": [{"api_key_env": "OR_KEY"}], "credentials": {"x": {"var": "TOKEN_A"}}}),
             &mut names,
         );
-        collect_references("headers: { X: \"${SITE_TOKEN}\" }", &mut names);
+        graphrt_core::bundle_env::collect_references("headers: { X: \"${SITE_TOKEN}\" }", &mut names);
         assert_eq!(names, ["OR_KEY", "TOKEN_A", "SITE_TOKEN"]);
     }
 

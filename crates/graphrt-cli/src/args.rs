@@ -996,7 +996,8 @@ pub struct RunArgs {
     /// Workflow document (.yaml, .yml or .json) or bundle (.grt).
     pub workflow: PathBuf,
     /// Workflows the run's agents may start as `subagents` (a file or a
-    /// directory, as `graphrt serve` takes them), by their file name.
+    /// directory, as `graphrt serve` takes them), by their file name. Not with
+    /// a bundle: it runs the workflows it carries (`graphrt bundle build --workflows`).
     #[cfg(feature = "subagents")]
     #[arg(long, value_name = "PATH")]
     pub workflows: Option<PathBuf>,

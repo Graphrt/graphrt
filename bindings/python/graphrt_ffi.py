@@ -615,6 +615,10 @@ def _uniffi_check_api_checksums(lib):
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_graphrt_ffi_checksum_method_toolprovider_call_tool() != 10940:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    if lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_credential() != 27508:
+        raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    if lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_env() != 21985:
+        raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_catalog_json() != 16429:
         raise InternalError("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     if lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_document_json() != 20016:
@@ -795,6 +799,12 @@ _UniffiLib.uniffi_graphrt_ffi_checksum_constructor_runtime_new.restype = ctypes.
 _UniffiLib.uniffi_graphrt_ffi_checksum_method_toolprovider_call_tool.argtypes = (
 )
 _UniffiLib.uniffi_graphrt_ffi_checksum_method_toolprovider_call_tool.restype = ctypes.c_uint16
+_UniffiLib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_credential.argtypes = (
+)
+_UniffiLib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_credential.restype = ctypes.c_uint16
+_UniffiLib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_env.argtypes = (
+)
+_UniffiLib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_env.restype = ctypes.c_uint16
 _UniffiLib.uniffi_graphrt_ffi_checksum_method_workflowhandle_catalog_json.argtypes = (
 )
 _UniffiLib.uniffi_graphrt_ffi_checksum_method_workflowhandle_catalog_json.restype = ctypes.c_uint16
@@ -1092,6 +1102,18 @@ _UniffiLib.uniffi_graphrt_ffi_fn_method_toolprovider_call_tool.argtypes = (
     _UniffiRustBuffer,
 )
 _UniffiLib.uniffi_graphrt_ffi_fn_method_toolprovider_call_tool.restype = ctypes.c_uint64
+_UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_credential.argtypes = (
+    ctypes.c_uint64,
+    _UniffiRustBuffer,
+    ctypes.POINTER(_UniffiRustCallStatus),
+)
+_UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_credential.restype = None
+_UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_env.argtypes = (
+    ctypes.c_uint64,
+    _UniffiRustBuffer,
+    ctypes.POINTER(_UniffiRustCallStatus),
+)
+_UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_env.restype = None
 _UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_catalog_json.argtypes = (
     ctypes.c_uint64,
     ctypes.POINTER(_UniffiRustCallStatus),
@@ -5305,6 +5327,23 @@ class WorkflowHandleProtocol(typing.Protocol):
     A compiled workflow, ready to run any number of times concurrently.
 """
     
+    def allow_credential(self, names: typing.List[str]) -> None:
+        """
+        Give a bundle `names` although they read like credentials of the app:
+        with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+"""
+        raise NotImplementedError
+    def allow_env(self, names: typing.List[str]) -> None:
+        """
+        Give a bundle the app's env variables `names` (from the runtime's `env`).
+        A bundle gets none otherwise: it is foreign code, also when the app
+        downloaded it. Names that read like a credential of the app (a model
+        key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+        knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+        A run that needs a variable it was not given fails with `env_refused`.
+        A workflow of the app's own (`load_workflow`) reads every variable it declares.
+"""
+        raise NotImplementedError
     def catalog_json(self, ) -> str:
         """
         Descriptors of the node kinds this workflow uses, as a JSON array.
@@ -5379,6 +5418,49 @@ class WorkflowHandle(WorkflowHandleProtocol):
         inst = cls.__new__(cls)
         inst._handle = handle
         return inst
+    def allow_credential(self, names: typing.List[str]) -> None:
+        """
+        Give a bundle `names` although they read like credentials of the app:
+        with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+"""
+        
+        _UniffiFfiConverterSequenceString.check_lower(names)
+        _uniffi_lowered_args = (
+            self._uniffi_clone_handle(),
+            _UniffiFfiConverterSequenceString.lower(names),
+        )
+        _uniffi_lift_return = lambda val: None
+        _uniffi_error_converter = None
+        _uniffi_ffi_result = _uniffi_rust_call_with_error(
+            _uniffi_error_converter,
+            _UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_credential,
+            *_uniffi_lowered_args,
+        )
+        return _uniffi_lift_return(_uniffi_ffi_result)
+    def allow_env(self, names: typing.List[str]) -> None:
+        """
+        Give a bundle the app's env variables `names` (from the runtime's `env`).
+        A bundle gets none otherwise: it is foreign code, also when the app
+        downloaded it. Names that read like a credential of the app (a model
+        key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+        knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+        A run that needs a variable it was not given fails with `env_refused`.
+        A workflow of the app's own (`load_workflow`) reads every variable it declares.
+"""
+        
+        _UniffiFfiConverterSequenceString.check_lower(names)
+        _uniffi_lowered_args = (
+            self._uniffi_clone_handle(),
+            _UniffiFfiConverterSequenceString.lower(names),
+        )
+        _uniffi_lift_return = lambda val: None
+        _uniffi_error_converter = None
+        _uniffi_ffi_result = _uniffi_rust_call_with_error(
+            _uniffi_error_converter,
+            _UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_env,
+            *_uniffi_lowered_args,
+        )
+        return _uniffi_lift_return(_uniffi_ffi_result)
     def catalog_json(self, ) -> str:
         """
         Descriptors of the node kinds this workflow uses, as a JSON array.

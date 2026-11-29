@@ -84,3 +84,60 @@ fn process_plugins_and_corrupt_bundles_are_rejected() {
     }
     assert!(matches!(rt.load_bundle(b"not a zip".to_vec(), Vec::new()), Err(GraphrtError::InvalidWorkflow { .. })));
 }
+
+/// A workflow that answers with the env it declares: `APP_TOKEN` (the app's
+/// own secret) and `OPENAI_API_KEY` (a credential of the app), neither with a default.
+const ENVY: &str = r#"
+env:
+  - { name: APP_TOKEN, type: string }
+  - { name: OPENAI_API_KEY, type: string }
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: end
+      type: end
+      outputs:
+        - { variable: app, value_selector: [env, APP_TOKEN] }
+        - { variable: key, value_selector: [env, OPENAI_API_KEY] }
+  edges:
+    - { source: start, target: end }
+"#;
+
+fn envy_runtime() -> Arc<Runtime> {
+    Runtime::new(r#"{"env": {"APP_TOKEN": "app-secret", "OPENAI_API_KEY": "sk-app"}}"#.into()).unwrap()
+}
+
+fn run_envy(wf: &graphrt_ffi::WorkflowHandle) -> serde_json::Value {
+    let run = wf.run("{}".into(), "{}".into(), Arc::new(Quiet)).unwrap();
+    serde_json::from_str(&run.wait_json(10_000).expect("finished")).unwrap()
+}
+
+#[test]
+fn a_bundle_reads_none_of_the_apps_env_until_the_app_allows_it() {
+    let rt = envy_runtime();
+    let bundle = BundleBuilder::new("envy", "1.0.0").workflow("workflow.yaml", ENVY).unwrap().build().unwrap();
+    let wf = rt.clone().load_bundle(bundle, Vec::new()).unwrap();
+    let refused = run_envy(&wf);
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(refused["error_type"], "env_refused", "{refused}");
+    assert!(refused["error"].as_str().unwrap_or_default().contains("allow_env"), "{refused}");
+    assert!(!refused.to_string().contains("app-secret") && !refused.to_string().contains("sk-app"));
+    // The app's secret allowed, the model key named too but not as a credential: still refused.
+    wf.allow_env(vec!["APP_TOKEN".into(), "OPENAI_API_KEY".into()]);
+    let credential = run_envy(&wf);
+    assert_eq!(credential["error_type"], "env_refused", "{credential}");
+    assert!(credential["error"].as_str().unwrap_or_default().contains("OPENAI_API_KEY"), "{credential}");
+    wf.allow_credential(vec!["OPENAI_API_KEY".into()]);
+    let given = run_envy(&wf);
+    assert_eq!(given["status"], "succeeded", "{given}");
+    assert_eq!(given["outputs"]["app"], "app-secret");
+    assert_eq!(given["outputs"]["key"], "sk-app");
+}
+
+#[test]
+fn a_workflow_of_the_apps_own_reads_what_it_declares() {
+    let wf = envy_runtime().load_workflow(ENVY.into()).unwrap();
+    let ran = run_envy(&wf);
+    assert_eq!(ran["status"], "succeeded", "{ran}");
+    assert_eq!(ran["outputs"]["key"], "sk-app");
+}

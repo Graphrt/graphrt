@@ -441,6 +441,31 @@ credentials are always in.
 | `graphrt serve`, the gateway, deployments | they listen on ports for other clients. To use a deployed agent from a phone, see [web.md](web.md) |
 | Bundles with process or HTTP plugins | `loadBundle` refuses them for the reasons above. WebAssembly plugins load |
 
+### Bundles and the app's env
+
+A bundle (`loadBundle`) is foreign code, also one the app downloaded from its
+own server: it reads none of the runtime's `env` until the app says so, by name.
+
+```kotlin
+val agent = runtime.loadBundle(bytes, trustedKeys)
+agent.allowEnv(listOf("SUPABASE_URL", "SUPABASE_ANON_KEY"))
+```
+
+```swift
+let agent = try runtime.loadBundle(bundle: bytes, trustedKeys: trustedKeys)
+agent.allowEnv(names: ["SUPABASE_URL", "SUPABASE_ANON_KEY"])
+```
+
+A name that reads like a credential of the app is refused even when allowed:
+model keys and settings (`OPENAI_*`, `ANTHROPIC_*`, `GEMINI_*`...), cloud
+credentials (`AWS_*`, `GOOGLE_*`, `AZURE_*`), `GRAPHRT_*`, and the variables the
+runtime's own `providers`, `knowledge` and `mcp_servers` config read. The app
+gives one all the same with `allowCredential` too, knowing the bundle can send
+it anywhere. A run that needs a variable it was not given (declared without a
+default) fails at its start with `env_refused`, naming the variable and
+`allow_env`. A workflow of the app's own (`loadWorkflow`) reads every variable
+it declares, as before. Bundled WebAssembly plugins get no env and no network.
+
 ## Credentials
 
 Never ship a provider key in an app: anything in an APK or IPA can be

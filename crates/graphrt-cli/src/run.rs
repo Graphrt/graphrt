@@ -110,6 +110,15 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     #[cfg(feature = "bundle")]
     let mut bundled: Option<crate::bundle_cmd::BundleParts> = None;
     let graph = if crate::bundle_cmd::is_bundle(&args.workflow) {
+        // A bundle runs the workflows it carries, never the host's: an agent of a
+        // bundle that lists a subagent must not reach a host file of that name.
+        #[cfg(feature = "subagents")]
+        if args.workflows.is_some() {
+            return Err(CliError::usage(
+                "--workflows links workflow files to a workflow file; a bundle carries the workflows of its \
+                 subagents (graphrt bundle build --workflows DIR) and runs those only",
+            ));
+        }
         let trust = &args.services.trust_key;
         #[cfg(feature = "bundle")]
         {
@@ -238,6 +247,12 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
         && !from_bundle
         && let Some(name) = setup::listed(&graph).first()
     {
+        if crate::bundle_cmd::is_bundle(&args.workflow) {
+            return Err(CliError::invalid(format!(
+                "an agent lists subagent `{name}`, which the bundle does not carry: build it again with \
+                 `graphrt bundle build --workflows DIR`"
+            )));
+        }
         return Err(CliError::usage(format!(
             "an agent lists subagent `{name}`: pass the folder of its workflow with `--workflows DIR`"
         )));

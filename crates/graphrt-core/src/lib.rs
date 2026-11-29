@@ -14,6 +14,8 @@
 //! [`node::Services`] and [`node::Registry`].
 
 pub mod budget;
+#[cfg(feature = "bundle-env")]
+pub mod bundle_env;
 pub mod catalog;
 pub mod child_env;
 pub mod condition;

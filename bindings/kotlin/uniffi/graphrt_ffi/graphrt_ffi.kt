@@ -844,6 +844,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_graphrt_ffi_checksum_method_runtime_set_skill_enabled(
     ): Int
+    external fun uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_credential(
+    ): Int
+    external fun uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_env(
+    ): Int
     external fun uniffi_graphrt_ffi_checksum_method_workflowhandle_catalog_json(
     ): Int
     external fun uniffi_graphrt_ffi_checksum_method_workflowhandle_document_json(
@@ -989,6 +993,10 @@ internal object UniffiLib {
     external fun uniffi_graphrt_ffi_fn_clone_workflowhandle(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_graphrt_ffi_fn_free_workflowhandle(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_graphrt_ffi_fn_method_workflowhandle_allow_credential(`ptr`: Long,`names`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_graphrt_ffi_fn_method_workflowhandle_allow_env(`ptr`: Long,`names`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_graphrt_ffi_fn_method_workflowhandle_catalog_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1265,6 +1273,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_graphrt_ffi_checksum_method_runtime_set_skill_enabled() and 0xFFFF) != 14364) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_credential() and 0xFFFF) != 27508) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_env() and 0xFFFF) != 21985) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_graphrt_ffi_checksum_method_workflowhandle_catalog_json() and 0xFFFF) != 16429) {
@@ -4920,6 +4934,23 @@ public object FfiConverterTypeToolProvider: FfiConverter<ToolProvider, Long> {
 public interface WorkflowHandleInterface {
     
     /**
+     * Give a bundle `names` although they read like credentials of the app:
+     * with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+     */
+    fun `allowCredential`(`names`: List<kotlin.String>)
+    
+    /**
+     * Give a bundle the app's env variables `names` (from the runtime's `env`).
+     * A bundle gets none otherwise: it is foreign code, also when the app
+     * downloaded it. Names that read like a credential of the app (a model
+     * key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+     * knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+     * A run that needs a variable it was not given fails with `env_refused`.
+     * A workflow of the app's own (`load_workflow`) reads every variable it declares.
+     */
+    fun `allowEnv`(`names`: List<kotlin.String>)
+    
+    /**
      * Descriptors of the node kinds this workflow uses, as a JSON array.
      */
     fun `catalogJson`(): kotlin.String
@@ -5071,6 +5102,45 @@ open class WorkflowHandle: Disposable, AutoCloseable, WorkflowHandleInterface
             UniffiLib.uniffi_graphrt_ffi_fn_clone_workflowhandle(handle, status)
         }
     }
+
+    
+    /**
+     * Give a bundle `names` although they read like credentials of the app:
+     * with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+     */override fun `allowCredential`(`names`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_credential(
+        it,
+        
+        FfiConverterSequenceString.lower(`names`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Give a bundle the app's env variables `names` (from the runtime's `env`).
+     * A bundle gets none otherwise: it is foreign code, also when the app
+     * downloaded it. Names that read like a credential of the app (a model
+     * key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+     * knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+     * A run that needs a variable it was not given fails with `env_refused`.
+     * A workflow of the app's own (`load_workflow`) reads every variable it declares.
+     */override fun `allowEnv`(`names`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_graphrt_ffi_fn_method_workflowhandle_allow_env(
+        it,
+        
+        FfiConverterSequenceString.lower(`names`),_status)
+}
+    }
+    
+    
 
     
     /**

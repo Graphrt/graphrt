@@ -2618,6 +2618,23 @@ public func FfiConverterTypeToolProvider_lower(_ value: ToolProvider) -> UInt64 
 public protocol WorkflowHandleProtocol: AnyObject, Sendable {
     
     /**
+     * Give a bundle `names` although they read like credentials of the app:
+     * with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+     */
+    func allowCredential(names: [String]) 
+    
+    /**
+     * Give a bundle the app's env variables `names` (from the runtime's `env`).
+     * A bundle gets none otherwise: it is foreign code, also when the app
+     * downloaded it. Names that read like a credential of the app (a model
+     * key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+     * knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+     * A run that needs a variable it was not given fails with `env_refused`.
+     * A workflow of the app's own (`load_workflow`) reads every variable it declares.
+     */
+    func allowEnv(names: [String]) 
+    
+    /**
      * Descriptors of the node kinds this workflow uses, as a JSON array.
      */
     func catalogJson()  -> String
@@ -2719,6 +2736,37 @@ open class WorkflowHandle: WorkflowHandleProtocol, @unchecked Sendable {
 
     
 
+    
+    /**
+     * Give a bundle `names` although they read like credentials of the app:
+     * with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+     */
+open func allowCredential(names: [String])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_graphrt_ffi_fn_method_workflowhandle_allow_credential(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(names),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Give a bundle the app's env variables `names` (from the runtime's `env`).
+     * A bundle gets none otherwise: it is foreign code, also when the app
+     * downloaded it. Names that read like a credential of the app (a model
+     * key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+     * knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+     * A run that needs a variable it was not given fails with `env_refused`.
+     * A workflow of the app's own (`load_workflow`) reads every variable it declares.
+     */
+open func allowEnv(names: [String])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_graphrt_ffi_fn_method_workflowhandle_allow_env(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(names),uniffiCallStatus
+    )
+}
+}
     
     /**
      * Descriptors of the node kinds this workflow uses, as a JSON array.
@@ -5659,6 +5707,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graphrt_ffi_checksum_method_runtime_set_skill_enabled() != 14364) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_credential() != 27508) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_graphrt_ffi_checksum_method_workflowhandle_allow_env() != 21985) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graphrt_ffi_checksum_method_workflowhandle_catalog_json() != 16429) {
