@@ -12,7 +12,7 @@ graphrt deploy capabilities --json
   "type": "result",
   "action": "capabilities",
   "schema_version": 1,
-  "graphrt": "0.6.4",
+  "graphrt": "0.6.5",
   "targets": [
     {
       "target": "lambda",
