@@ -53,14 +53,14 @@ idle_anon_mib = 0.75
 # about 5 %. macOS grows in 16 KiB __TEXT pages (+48.9 KiB measured), so its
 # default allows up to the next page boundary instead.
 #
-# Measured again 2026-11-29: +77.5 KiB aarch64-linux (CI), +88.2 KiB
-# x86_64-linux. Since 2026-11-22 the gateway agent decodes and applies the
-# `limits` of a run request (a token and cost budget per run, #188:
-# `gateway_agent::routes::dispatch` +640 B and `body::run` +124 B against the
-# commit before), and min-size outlining moved about 0.4 KiB more between the
-# two builds (`OUTLINED_FUNCTION_*` gained and lost 100 to 200 B each). No part
-# of it can be left out without dropping run budgets through a gateway, so
-# aarch64-linux takes the same 5 % over the new measure; x86_64 still fits.
+# On Linux the delta also moves in 4 KiB steps: ring's P-256 table
+# (`ecp_nistz256_precomputed`) is page aligned inside .rodata, and the read
+# only data before it decides on which page it starts. On 2026-11-29 aarch64
+# CI measured +77.5 KiB on main and +73.5 KiB a few commits earlier, while
+# the code the feature adds had grown by 92 bytes: the table had moved by one
+# page. Trimming the signed request dispatch (one boxed ready future instead
+# of one per endpoint, no Vec of path segments, the protocol header compared
+# and sent as text) took about 1 KiB off: +76.7 KiB in a local zig build.
 [[build]]
 name = "agent-slim-gateway"
 features = "serve,llm,plugins,trust-gateway"

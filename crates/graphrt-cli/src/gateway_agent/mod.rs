@@ -49,6 +49,10 @@ use crate::serve::AppState;
 
 /// The protocol version this agent speaks.
 pub const PROTOCOL_VERSION: u32 = 1;
+/// [`PROTOCOL_VERSION`] as the text of the protocol header. Requests are
+/// checked against the text and responses carry it as is, so the agent needs
+/// no integer parser or formatter for the header.
+const PROTOCOL_VERSION_TEXT: &str = "1";
 /// Protocol header, sent on every internal response and required on requests.
 pub const PROTOCOL_HEADER: &str = "graphrt-protocol";
 /// Environment variable holding the gateway keys (`kid:hexsecret[,kid:hexsecret]`).
@@ -278,14 +282,14 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request) -> Respons
             Err(refused) => refused,
         },
     };
-    response.headers_mut().insert(PROTOCOL_HEADER, HeaderValue::from(PROTOCOL_VERSION));
+    response.headers_mut().insert(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION_TEXT));
     response
 }
 
 async fn verified(agent: &GatewayAgent, request: Request) -> Result<Verified, Response> {
     let (parts, body) = request.into_parts();
     let protocol = header_text(&parts.headers, PROTOCOL_HEADER);
-    if protocol.and_then(|p| p.trim().parse::<u32>().ok()) != Some(PROTOCOL_VERSION) {
+    if protocol.map(str::trim) != Some(PROTOCOL_VERSION_TEXT) {
         return Err(protocol_error(StatusCode::BAD_REQUEST, "unsupported_protocol", "Graphrt-Protocol must be 1"));
     }
     let body = axum::body::to_bytes(body, agent.config.max_body_bytes)
@@ -324,4 +328,14 @@ async fn verified(agent: &GatewayAgent, request: Request) -> Result<Verified, Re
 /// The `/internal/v1` routes, signature-checked.
 pub(crate) fn router() -> axum::Router<Arc<AppState>> {
     axum::Router::new().route("/internal/v1/{*endpoint}", axum::routing::any(handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_protocol_header_text_is_the_protocol_version() {
+        assert_eq!(PROTOCOL_VERSION_TEXT, PROTOCOL_VERSION.to_string());
+    }
 }
