@@ -595,8 +595,9 @@ it. The call's input is estimated (about four characters a token, its tool
 definitions included), and the call asks for no more output (`max_tokens`,
 never raised above what the node set) than the tokens left and what the cost
 left buys at the model's output price once the input is paid. A call whose
-input alone leaves less than 16 output tokens is not made: the node fails
-with `limit_exceeded` and the run stops. So a run passes its budget by at most:
+input alone leaves less than 16 output tokens (128 when it offers tools to
+call, since providers refuse a tool call cut short) is not made: the node
+fails with `limit_exceeded` and the run stops. So a run passes its budget by at most:
 
 - the error of the input estimate of its last call (text in a language or
   script the estimate counts poorly, images, which it does not count);

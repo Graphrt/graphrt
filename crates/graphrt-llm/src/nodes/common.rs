@@ -16,7 +16,7 @@ use serde_json::Value as Json;
 use crate::registry::ModelRegistry;
 use crate::types::{
     ChatDelta, ChatModel, ChatRequest, ChatResponse, ContentPart, FinishReason, Message, RESERVED_EXTRA_KEYS, Role,
-    collect,
+    ToolChoice, collect,
 };
 
 /// Literal placeholder replaced by the configured context value.
@@ -672,6 +672,11 @@ pub(crate) fn report_missing_price(ctx: &NodeContext, model: &ModelConfig) -> bo
 /// before the call instead of paying for an answer cut short.
 pub(crate) const MIN_CALL_OUTPUT_TOKENS: u64 = 16;
 
+/// The least output a call that offers tools is made for: a tool call cut
+/// short is refused by providers (OpenAI: "Could not finish the tool call
+/// because max_tokens was reached"), so the run stops before it instead.
+pub(crate) const MIN_TOOL_CALL_OUTPUT_TOKENS: u64 = 128;
+
 /// Output limits above this are not set from the budget: many models refuse a
 /// `max_tokens` past their own output limit, and with this much left one
 /// answer passes the budget by at most its excess over what is left.
@@ -681,7 +686,8 @@ pub(crate) const MAX_BUDGET_OUTPUT_CAP: u64 = 4096;
 /// is estimated (about four characters a token), and its output is capped
 /// (`max_tokens`, never raised) to the tokens left and to what the cost left
 /// buys at `model`'s output price, once the input is paid. A call whose
-/// estimated input leaves less than [`MIN_CALL_OUTPUT_TOKENS`] is not made.
+/// estimated input leaves less than [`MIN_CALL_OUTPUT_TOKENS`] (or
+/// [`MIN_TOOL_CALL_OUTPUT_TOKENS`] when it offers tools to call) is not made.
 ///
 /// @throws NodeError - `limit_exceeded`: the budget does not afford the call; the run stops.
 pub(crate) fn fit_budget(ctx: &NodeContext, model: &ModelConfig, request: &mut ChatRequest) -> Result<(), NodeError> {
@@ -709,7 +715,9 @@ pub(crate) fn fit_budget(ctx: &NodeContext, model: &ModelConfig, request: &mut C
         output = Some(output.map_or(affordable, |tokens| tokens.min(affordable)));
     }
     let Some(output) = output else { return Ok(()) };
-    if output < MIN_CALL_OUTPUT_TOKENS {
+    let calls_tools = !request.tools.is_empty() && !matches!(request.tool_choice, Some(ToolChoice::None));
+    let least = if calls_tools { MIN_TOOL_CALL_OUTPUT_TOKENS } else { MIN_CALL_OUTPUT_TOKENS };
+    if output < least {
         return Err(budget.refuse(format!(
             "the run's budget does not afford another call to `{}/{}`: its input is about {input} tokens, \
              and what is left buys {output} output tokens",
@@ -724,7 +732,8 @@ pub(crate) fn fit_budget(ctx: &NodeContext, model: &ModelConfig, request: &mut C
 }
 
 /// About how many tokens `request` sends: its text, tool calls and tool
-/// specs at four characters a token, plus a few for each message.
+/// specs at four characters a token, plus a few for each message, with a
+/// margin (a tenth and 8 tokens) so a call usually ends within the budget.
 fn estimate_input_tokens(request: &ChatRequest) -> u64 {
     let mut chars: usize = 0;
     for message in &request.messages {
@@ -737,7 +746,8 @@ fn estimate_input_tokens(request: &ChatRequest) -> u64 {
         chars = chars.saturating_add(serde_json::to_string(&request.tools).map_or(0, |text| text.len()));
     }
     let messages = u64::try_from(request.messages.len()).unwrap_or(u64::MAX);
-    u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX).saturating_add(messages.saturating_mul(4))
+    let estimate = u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX).saturating_add(messages.saturating_mul(4));
+    estimate.saturating_add(estimate / 10).saturating_add(8)
 }
 
 /// Charge one model response of a node that tracks its turns, at its price.

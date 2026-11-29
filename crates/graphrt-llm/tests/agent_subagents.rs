@@ -966,10 +966,11 @@ async fn children_spend_the_parents_token_budget_and_the_whole_run_stops_at_it()
     match events.last() {
         Some(Event::RunFailed { error_type, error, .. }) => {
             assert_eq!(error_type, "limit_exceeded");
-            assert!(error.contains("token budget of 500"), "{error}");
+            // Passed by the last child's turn, or refused before it when what is left is too little.
+            assert!(error.contains("budget"), "{error}");
         }
         other => panic!("expected the budget to stop the run, got {other:?}"),
     }
     assert_eq!(s.parent.requests().len(), 1, "the parent made no turn after its children spent the budget");
-    assert_eq!(s.deep.requests().len(), 2);
+    assert!((1..=2).contains(&s.deep.requests().len()), "the children stopped at the budget");
 }
