@@ -186,6 +186,7 @@ impl ExtractorNode {
         }
 
         let model = model_for(&ctx, &cfg.model)?;
+        crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
         crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
         let raw: Result<Map<String, Json>, String> = match response.tool_calls.iter().find(|c| c.name == EXTRACT_TOOL) {

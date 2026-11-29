@@ -221,7 +221,8 @@ impl ClassifierNode {
         messages.push(user);
 
         let model = model_for(&ctx, &cfg.model)?;
-        let request = cfg.model.request(messages, pool)?;
+        let mut request = cfg.model.request(messages, pool)?;
+        crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
         crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
 

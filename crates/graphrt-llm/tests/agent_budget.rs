@@ -125,6 +125,28 @@ fn tool_results(request: &graphrt_llm::ChatRequest) -> Vec<String> {
     request.messages.iter().filter(|m| m.role == graphrt_llm::Role::Tool).map(|m| m.text()).collect()
 }
 
+/// A response whose usage is `prompt` in and `completion` out, as a real model reports it.
+fn with_usage(mut deltas: Vec<graphrt_llm::ChatDelta>, prompt: u64, completion: u64) -> Vec<graphrt_llm::ChatDelta> {
+    for delta in &mut deltas {
+        if let graphrt_llm::ChatDelta::Usage(usage) = delta {
+            *usage = graphrt_core::event::Usage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                total_tokens: prompt + completion,
+            };
+        }
+    }
+    deltas
+}
+
+fn tool_turn(id: &str, name: &str) -> Vec<graphrt_llm::ChatDelta> {
+    with_usage(MockModel::tool_calls(&[(id, name, "{}")]), 100, 100)
+}
+
+fn text_turn(text: &str) -> Vec<graphrt_llm::ChatDelta> {
+    with_usage(MockModel::text(text), 100, 100)
+}
+
 fn rate_limited() -> LlmError {
     LlmError::RateLimit { message: "slow down".into(), retry_after_ms: Some(0) }
 }
@@ -214,13 +236,9 @@ async fn a_preempted_loop_resumes_at_its_last_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_budget_ends_the_loop_with_an_answer() {
-    let s = setup(vec![
-        MockModel::tool_calls(&[("c1", "lookup", "{}")]),
-        MockModel::tool_calls(&[("c2", "lookup", "{}")]),
-        MockModel::text("from what I have"),
-    ]);
-    // Turns use 2 tokens each: after one turn, 3 left do not afford a tool turn and an answer.
-    let limits = Limits { max_total_tokens: Some(5), ..Limits::default() };
+    let s = setup(vec![tool_turn("c1", "lookup"), tool_turn("c2", "lookup"), text_turn("from what I have")]);
+    // Turns use 200 tokens each: after one turn, 300 left do not afford a tool turn and an answer.
+    let limits = Limits { max_total_tokens: Some(500), ..Limits::default() };
     let events = run(&engine(&s, graph(json!({})), limits, None), query("go")).await;
     let out = outputs(&events);
     assert_eq!(out["stopped"], "budget");
@@ -239,14 +257,10 @@ async fn a_token_budget_ends_the_loop_with_an_answer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cost_follows_the_prices_and_the_counters_survive_an_approval() {
-    let s = setup(vec![
-        MockModel::tool_calls(&[("c1", "send", "{}")]),
-        MockModel::tool_calls(&[("c2", "lookup", "{}")]),
-        MockModel::text("done"),
-    ]);
-    // 1 prompt and 1 completion token per turn: 1 000 + 3 000 micro units.
+    let s = setup(vec![tool_turn("c1", "send"), tool_turn("c2", "lookup"), text_turn("done")]);
+    // 100 prompt and 100 completion tokens per turn: 1 000 + 3 000 micro units.
     let mut prices = ModelRegistry::new();
-    prices.set_price("mock", "m", Price::new(1_000.0, 3_000.0).unwrap());
+    prices.set_price("mock", "m", Price::new(10.0, 30.0).unwrap());
     // 4 000 a turn: after the approval, 7 000 left do not afford a tool turn
     // and an answer, so turn 2 answers. A counter reset would let it call `lookup`.
     let limits = Limits { max_cost_micros: Some(11_000), ..Limits::default() };
@@ -265,16 +279,12 @@ async fn the_cost_follows_the_prices_and_the_counters_survive_an_approval() {
         Some(Event::RunSucceeded { usage, .. }) => *usage,
         other => panic!("expected success, got {other:?}"),
     };
-    assert_eq!(usage.total_tokens, 4, "two turns");
+    assert_eq!(usage.total_tokens, 400, "two turns");
     assert_eq!(outputs(&events)["stopped"], "budget");
     // A tighter budget: the third turn would pass 8 000.
-    let s = setup(vec![
-        MockModel::tool_calls(&[("c1", "lookup", "{}")]),
-        MockModel::tool_calls(&[("c2", "lookup", "{}")]),
-        MockModel::text("done"),
-    ]);
+    let s = setup(vec![tool_turn("c1", "lookup"), tool_turn("c2", "lookup"), text_turn("done")]);
     let mut prices = ModelRegistry::new();
-    prices.set_price("mock", "m", Price::new(1_000.0, 3_000.0).unwrap());
+    prices.set_price("mock", "m", Price::new(10.0, 30.0).unwrap());
     let limits = Limits { max_cost_micros: Some(8_500), ..Limits::default() };
     let events = run(&engine_for_cost(&s, limits, prices), query("go")).await;
     assert_eq!(outputs(&events)["stopped"], "budget");
@@ -302,9 +312,9 @@ fn llm_graph() -> Arc<Graph> {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_llm_node_is_charged_its_cost_and_a_failed_call_is_paid_for() {
     let mut prices = ModelRegistry::new();
-    prices.set_price("mock", "m", Price::new(1_000.0, 3_000.0).unwrap());
-    // One call: 4 000 micro units, over a 1 000 limit.
-    let s = setup(vec![MockModel::text("a poem")]);
+    prices.set_price("mock", "m", Price::new(10.0, 30.0).unwrap());
+    // One call: 4 000 micro units, over a 1 000 limit (the model wrote past the output it was allowed).
+    let s = setup(vec![text_turn("a poem")]);
     let limits = Limits { max_cost_micros: Some(1_000), ..Limits::default() };
     let events = run(&engine(&s, llm_graph(), limits, Some(prices.clone())), query("write")).await;
     assert!(
@@ -414,9 +424,9 @@ async fn a_denial_survives_a_retry_of_the_turn_after_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_with_nothing_left_fails_instead_of_answering_past_the_limit() {
-    let s = setup(vec![MockModel::tool_calls(&[("c1", "lookup", "{}")]), MockModel::text("never")]);
-    // The first turn spends all 2 tokens: no answer is affordable.
-    let limits = Limits { max_total_tokens: Some(2), ..Limits::default() };
+    let s = setup(vec![tool_turn("c1", "lookup"), text_turn("never")]);
+    // The first turn spends all 200 tokens: no answer is affordable.
+    let limits = Limits { max_total_tokens: Some(200), ..Limits::default() };
     let events = run(&engine(&s, graph(json!({})), limits, None), query("go")).await;
     assert!(
         matches!(events.last(), Some(Event::RunFailed { error_type, .. }) if error_type == "limit_exceeded"),
@@ -459,4 +469,59 @@ async fn a_spent_budget_stops_the_run_even_past_an_error_strategy() {
         "the spent budget ends the run, not the node's default value: {:?}",
         events.last()
     );
+}
+
+// --- A call never asks for more than the budget leaves ------------------------------------
+
+fn failure(events: &[Event]) -> String {
+    match events.last() {
+        Some(Event::RunFailed { error, .. }) => error.clone(),
+        other => panic!("expected failure, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_asks_for_no_more_output_than_the_token_budget_leaves() {
+    let s = setup(vec![MockModel::text("done")]);
+    let events = run(
+        &engine(&s, graph(json!({"tools": []})), Limits { max_total_tokens: Some(300), ..Limits::default() }, None),
+        query("Tell me about Jakarta."),
+    )
+    .await;
+    assert_eq!(outputs(&events)["text"], "done");
+    let asked = s.model.requests()[0].max_tokens.expect("the output is capped");
+    assert!(asked > 0 && asked < 300, "{asked}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_input_alone_passes_the_budget_is_not_made() {
+    let s = setup(vec![MockModel::text("done")]);
+    let long = "Tell me everything about Jakarta. ".repeat(40);
+    let events = run(
+        &engine(&s, graph(json!({"tools": []})), Limits { max_total_tokens: Some(50), ..Limits::default() }, None),
+        query(&long),
+    )
+    .await;
+    assert!(failure(&events).contains("budget"), "{events:?}");
+    assert!(s.model.requests().is_empty(), "refused before the model was paid");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_asks_for_no_more_output_than_the_cost_budget_leaves_and_a_smaller_ask_stays() {
+    let mut prices = ModelRegistry::new();
+    // 1 per million tokens in, 10 out: 1 micro unit per input token, 10 per output token.
+    prices.set_price("mock", "m", Price::new(1.0, 10.0).unwrap());
+    let s = setup(vec![MockModel::text("done")]);
+    let limits = Limits { max_cost_micros: Some(2_000), ..Limits::default() };
+    let events = run(&engine(&s, graph(json!({"tools": []})), limits.clone(), Some(prices.clone())), query("Hi")).await;
+    assert_eq!(outputs(&events)["text"], "done");
+    let asked = s.model.requests()[0].max_tokens.expect("the output is capped");
+    assert!(asked > 0 && asked < 200, "at most 2000 micro units of output at 10 each: {asked}");
+    // A node that asks for less keeps its own limit.
+    let s = setup(vec![MockModel::text("done")]);
+    let small = graph(
+        json!({"tools": [], "model": {"provider": "mock", "name": "m", "completion_params": {"max_tokens": 12}}}),
+    );
+    run(&engine(&s, small, limits, Some(prices)), query("Hi")).await;
+    assert_eq!(s.model.requests()[0].max_tokens, Some(12));
 }

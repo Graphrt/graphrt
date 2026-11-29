@@ -1303,6 +1303,7 @@ impl AgentNode {
                 request.tools = tools;
                 request.tool_choice = Some(if offer.callable() { ToolChoice::Auto } else { ToolChoice::None });
             }
+            crate::nodes::common::fit_budget(ctx, &cfg.model, &mut request)?;
             Ok(request)
         };
         ctx.progress(

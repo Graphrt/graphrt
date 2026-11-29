@@ -161,6 +161,7 @@ impl LlmNode {
             if ctx.captures_content() {
                 report_request_messages(&ctx, &request.messages);
             }
+            crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request)?;
             Ok(request)
         };
 

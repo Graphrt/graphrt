@@ -668,6 +668,78 @@ pub(crate) fn report_missing_price(ctx: &NodeContext, model: &ModelConfig) -> bo
     limited
 }
 
+/// The least output a call is made for under a budget: below it the run stops
+/// before the call instead of paying for an answer cut short.
+pub(crate) const MIN_CALL_OUTPUT_TOKENS: u64 = 16;
+
+/// Output limits above this are not set from the budget: many models refuse a
+/// `max_tokens` past their own output limit, and with this much left one
+/// answer passes the budget by at most its excess over what is left.
+pub(crate) const MAX_BUDGET_OUTPUT_CAP: u64 = 4096;
+
+/// Fit `request` to what the run's budget leaves, before the call: its input
+/// is estimated (about four characters a token), and its output is capped
+/// (`max_tokens`, never raised) to the tokens left and to what the cost left
+/// buys at `model`'s output price, once the input is paid. A call whose
+/// estimated input leaves less than [`MIN_CALL_OUTPUT_TOKENS`] is not made.
+///
+/// @throws NodeError - `limit_exceeded`: the budget does not afford the call; the run stops.
+pub(crate) fn fit_budget(ctx: &NodeContext, model: &ModelConfig, request: &mut ChatRequest) -> Result<(), NodeError> {
+    let Some(budget) = ctx.budget() else { return Ok(()) };
+    let tokens_left = budget.remaining_tokens();
+    let cost_left = budget.remaining_cost_micros();
+    if tokens_left.is_none() && cost_left.is_none() {
+        return Ok(());
+    }
+    let input = estimate_input_tokens(request);
+    let mut output: Option<u64> = tokens_left.map(|left| left.saturating_sub(input));
+    let price = ctx.service::<ModelRegistry>().and_then(|registry| registry.price(&model.provider, &model.name));
+    if let (Some(left), Some(price)) = (cost_left, price) {
+        #[allow(clippy::cast_precision_loss)]
+        let rest = left as f64 - input as f64 * price.input_per_million;
+        let affordable = if price.output_per_million > 0.0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let tokens = (rest.max(0.0) / price.output_per_million).floor().min(u64::MAX as f64) as u64;
+            tokens
+        } else if rest >= 0.0 {
+            u64::MAX
+        } else {
+            0
+        };
+        output = Some(output.map_or(affordable, |tokens| tokens.min(affordable)));
+    }
+    let Some(output) = output else { return Ok(()) };
+    if output < MIN_CALL_OUTPUT_TOKENS {
+        return Err(budget.refuse(format!(
+            "the run's budget does not afford another call to `{}/{}`: its input is about {input} tokens, \
+             and what is left buys {output} output tokens",
+            model.provider, model.name
+        )));
+    }
+    if output <= MAX_BUDGET_OUTPUT_CAP {
+        let cap = u32::try_from(output).unwrap_or(u32::MAX);
+        request.max_tokens = Some(request.max_tokens.map_or(cap, |asked| asked.min(cap)));
+    }
+    Ok(())
+}
+
+/// About how many tokens `request` sends: its text, tool calls and tool
+/// specs at four characters a token, plus a few for each message.
+fn estimate_input_tokens(request: &ChatRequest) -> u64 {
+    let mut chars: usize = 0;
+    for message in &request.messages {
+        chars = chars.saturating_add(message.text().chars().count());
+        for call in &message.tool_calls {
+            chars = chars.saturating_add(call.name.len()).saturating_add(call.arguments.len());
+        }
+    }
+    if !request.tools.is_empty() {
+        chars = chars.saturating_add(serde_json::to_string(&request.tools).map_or(0, |text| text.len()));
+    }
+    let messages = u64::try_from(request.messages.len()).unwrap_or(u64::MAX);
+    u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX).saturating_add(messages.saturating_mul(4))
+}
+
 /// Charge one model response of a node that tracks its turns, at its price.
 ///
 /// @throws NodeError - `limit_exceeded` when the run's budget is passed.

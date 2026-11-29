@@ -943,18 +943,30 @@ async fn the_first_handoff_in_the_models_order_wins_whatever_finishes_first() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn children_spend_the_parents_token_budget_and_the_whole_run_stops_at_it() {
-    let s = setup(vec![MockModel::tool_calls(&[("c1", "recursive", "{}")]), MockModel::text("never")], vec![]);
+    // Turns of 100 tokens in and 100 out, as a real model reports them.
+    let sized = |mut deltas: Vec<graphrt_llm::ChatDelta>| {
+        for delta in &mut deltas {
+            if let graphrt_llm::ChatDelta::Usage(usage) = delta {
+                *usage = graphrt_core::event::Usage { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 };
+            }
+        }
+        deltas
+    };
+    let s = setup(
+        vec![sized(MockModel::tool_calls(&[("c1", "recursive", "{}")])), sized(MockModel::text("never"))],
+        vec![],
+    );
     for _ in 0..4 {
-        s.deep.push(MockModel::tool_calls(&[("d", "recursive", "{}")]));
+        s.deep.push(sized(MockModel::tool_calls(&[("d", "recursive", "{}")])));
     }
     let root = lead(json!([{"workflow": "recursive", "description": "Goes deeper"}]), json!({}));
-    // Each turn charges 2 tokens: the parent's turn and two levels of children pass 5.
-    let limits = Limits { max_total_tokens: Some(5), ..Limits::default() };
+    // Each turn charges 200 tokens: the parent's turn and two levels of children pass 500.
+    let limits = Limits { max_total_tokens: Some(500), ..Limits::default() };
     let events = run(&engine(root, &s, limits), query("go")).await;
     match events.last() {
         Some(Event::RunFailed { error_type, error, .. }) => {
             assert_eq!(error_type, "limit_exceeded");
-            assert!(error.contains("token budget of 5"), "{error}");
+            assert!(error.contains("token budget of 500"), "{error}");
         }
         other => panic!("expected the budget to stop the run, got {other:?}"),
     }

@@ -586,9 +586,28 @@ agent makes one last turn without tools and ends with `stopped_reason:
 budget`, and that answer is kept even when it passes the limit by itself. When
 nothing is left, the node fails with `limit_exceeded` and the run stops. The
 `llm`, `question-classifier` and `parameter-extractor` nodes are charged each
-model call with its cost too, a call whose answer then fails included. A model
-without a price in the providers file costs nothing, and a run with a cost
-limit gets a `budget` progress event naming it (`price_missing`).
+model call with its cost too, a call whose answer then fails included. Under a
+cost limit, a model without a price in the providers file is refused before it
+is called (`price_missing`).
+
+A budget is checked before every model call of these nodes, not only after
+it. The call's input is estimated (about four characters a token, its tool
+definitions included), and the call asks for no more output (`max_tokens`,
+never raised above what the node set) than the tokens left and what the cost
+left buys at the model's output price once the input is paid. A call whose
+input alone leaves less than 16 output tokens is not made: the node fails
+with `limit_exceeded` and the run stops. So a run passes its budget by at most:
+
+- the error of the input estimate of its last call (text in a language or
+  script the estimate counts poorly, images, which it does not count);
+- when more than 4 096 output tokens are left, the excess of one answer over
+  what is left (the output is not capped then: many models refuse a
+  `max_tokens` above their own limit);
+- the answer an agent makes without tools when the budget runs low, which is
+  capped the same way.
+
+Work the run does not price by the node's model (a context summary, a memory
+graph extraction) is counted after it, as before.
 
 `subagents` offers each listed workflow to the model as a tool named after
 it (a name of letters, digits, `_` and `-`), with the workflow's start
