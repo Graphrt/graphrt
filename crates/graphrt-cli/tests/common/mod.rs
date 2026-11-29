@@ -6,49 +6,91 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
-/// An OpenAI compatible endpoint on a local port. It answers each chat
-/// request with the next text of `answers` (then with `ok`), and keeps what
-/// it was sent.
+/// One answer of a [`FakeModel`].
+#[derive(Clone, Debug)]
+pub enum Reply {
+    /// A text answer.
+    Text(String),
+    /// A turn that calls tools: `(name, arguments)` per call, the name as the
+    /// model sees it (`read` for `files/read`). Call ids are `call_1`,
+    /// `call_2` and so on across the whole conversation.
+    Calls(Vec<(String, serde_json::Value)>),
+}
+
+impl Reply {
+    pub fn text(text: &str) -> Self {
+        Self::Text(text.to_owned())
+    }
+
+    /// A turn with one tool call.
+    pub fn call(name: &str, arguments: serde_json::Value) -> Self {
+        Self::Calls(vec![(name.to_owned(), arguments)])
+    }
+}
+
+/// The API a [`FakeModel`] speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialect {
+    /// OpenAI chat completions, streamed.
+    OpenAi,
+    /// Anthropic messages, streamed.
+    Anthropic,
+}
+
+/// An OpenAI compatible endpoint on a local port (or an Anthropic one, from
+/// [`FakeModel::anthropic`]). It answers each chat request with the next
+/// answer (then with `ok`), and keeps what it was sent.
 #[derive(Clone, Debug)]
 pub struct FakeModel {
-    /// The value for `OPENAI_BASE_URL`.
+    /// The value for `OPENAI_BASE_URL` (`ANTHROPIC_BASE_URL` for [`FakeModel::anthropic`]).
     pub url: String,
+    dialect: Dialect,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeModel {
     pub fn start(answers: &[&str]) -> Self {
-        Self::serve(answers, None)
+        Self::serve(Dialect::OpenAi, answers.iter().map(|answer| Reply::text(answer)).collect(), None)
     }
 
     /// [`FakeModel::start`], with a final usage chunk of `tokens` total tokens
     /// on every answer, as OpenAI sends with `stream_options.include_usage`.
     pub fn with_usage(answers: &[&str], tokens: u64) -> Self {
-        Self::serve(answers, Some(tokens))
+        Self::serve(Dialect::OpenAi, answers.iter().map(|answer| Reply::text(answer)).collect(), Some(tokens))
     }
 
-    fn serve(answers: &[&str], usage: Option<u64>) -> Self {
+    /// [`FakeModel::start`] with answers that may call tools.
+    pub fn script(replies: Vec<Reply>) -> Self {
+        Self::serve(Dialect::OpenAi, replies, None)
+    }
+
+    /// [`FakeModel::script`] as the Anthropic messages API.
+    pub fn anthropic(replies: Vec<Reply>) -> Self {
+        Self::serve(Dialect::Anthropic, replies, None)
+    }
+
+    fn serve(dialect: Dialect, answers: Vec<Reply>, usage: Option<u64>) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let url = match dialect {
+            Dialect::OpenAi => format!("http://{address}/v1"),
+            Dialect::Anthropic => format!("http://{address}"),
+        };
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
-        let mut answers: VecDeque<String> = answers.iter().map(|answer| (*answer).to_owned()).collect();
+        let mut answers: VecDeque<Reply> = answers.into();
+        let mut calls_made = 0usize;
         // The thread ends with the test process.
         std::thread::spawn(move || {
             for socket in listener.incoming() {
                 let Ok(mut socket) = socket else { continue };
                 let request = read_request(&mut socket);
                 seen.lock().unwrap().push(request);
-                let answer = answers.pop_front().unwrap_or_else(|| "ok".to_owned());
-                let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {"content": answer}}]});
-                let done = serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
-                let usage = usage.map_or_else(String::new, |total| {
-                    let completion = total / 2;
-                    let chunk = serde_json::json!({"choices": [], "usage": {
-                        "prompt_tokens": total - completion, "completion_tokens": completion, "total_tokens": total}});
-                    format!("data: {chunk}\n\n")
-                });
-                let body = format!("data: {chunk}\n\ndata: {done}\n\n{usage}data: [DONE]\n\n");
+                let answer = answers.pop_front().unwrap_or_else(|| Reply::text("ok"));
+                let body = match dialect {
+                    Dialect::OpenAi => openai_stream(answer, usage, &mut calls_made),
+                    Dialect::Anthropic => anthropic_stream(answer, &mut calls_made),
+                };
                 let head = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
@@ -56,7 +98,7 @@ impl FakeModel {
                 let _ = socket.write_all(head.as_bytes()).and_then(|()| socket.write_all(body.as_bytes()));
             }
         });
-        Self { url, requests }
+        Self { url, dialect, requests }
     }
 
     /// The requests received so far, oldest first, as raw HTTP text.
@@ -64,10 +106,98 @@ impl FakeModel {
         self.requests.lock().unwrap().clone()
     }
 
+    /// The JSON bodies of the requests received so far, oldest first.
+    pub fn bodies(&self) -> Vec<serde_json::Value> {
+        self.requests()
+            .iter()
+            .map(|request| {
+                let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+                serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
+            })
+            .collect()
+    }
+
     /// The `(name, value)` pairs that point the `openai` provider at this endpoint.
     pub fn env(&self) -> Vec<(String, String)> {
-        vec![("OPENAI_API_KEY".to_owned(), "test-key".to_owned()), ("OPENAI_BASE_URL".to_owned(), self.url.clone())]
+        let (key, base) = match self.dialect {
+            Dialect::OpenAi => ("OPENAI_API_KEY", "OPENAI_BASE_URL"),
+            Dialect::Anthropic => ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+        };
+        vec![(key.to_owned(), "test-key".to_owned()), (base.to_owned(), self.url.clone())]
     }
+}
+
+/// An OpenAI chat completions stream of `answer`, with a usage chunk of
+/// `usage` total tokens when given.
+fn openai_stream(answer: Reply, usage: Option<u64>, calls_made: &mut usize) -> String {
+    let (chunk, finish) = match answer {
+        Reply::Text(answer) => (serde_json::json!({"choices": [{"index": 0, "delta": {"content": answer}}]}), "stop"),
+        Reply::Calls(calls) => {
+            let calls: Vec<serde_json::Value> = calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, (name, arguments))| {
+                    *calls_made += 1;
+                    serde_json::json!({"index": index, "id": format!("call_{calls_made}"), "type": "function",
+                        "function": {"name": name, "arguments": arguments.to_string()}})
+                })
+                .collect();
+            (serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": calls}}]}), "tool_calls")
+        }
+    };
+    let done = serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]});
+    let usage = usage.map_or_else(String::new, |total| {
+        let completion = total / 2;
+        let chunk = serde_json::json!({"choices": [], "usage": {
+            "prompt_tokens": total - completion, "completion_tokens": completion, "total_tokens": total}});
+        format!("data: {chunk}\n\n")
+    });
+    format!("data: {chunk}\n\ndata: {done}\n\n{usage}data: [DONE]\n\n")
+}
+
+/// An Anthropic messages stream of `answer`.
+fn anthropic_stream(answer: Reply, calls_made: &mut usize) -> String {
+    let event = |name: &str, data: serde_json::Value| format!("event: {name}\ndata: {data}\n\n");
+    let mut body = event(
+        "message_start",
+        serde_json::json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "output_tokens": 1}}}),
+    );
+    let stop = match answer {
+        Reply::Text(text) => {
+            body += &event(
+                "content_block_start",
+                serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            );
+            body += &event(
+                "content_block_delta",
+                serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}),
+            );
+            body += &event("content_block_stop", serde_json::json!({"type": "content_block_stop", "index": 0}));
+            "end_turn"
+        }
+        Reply::Calls(calls) => {
+            for (index, (name, arguments)) in calls.into_iter().enumerate() {
+                *calls_made += 1;
+                body += &event(
+                    "content_block_start",
+                    serde_json::json!({"type": "content_block_start", "index": index, "content_block":
+                        {"type": "tool_use", "id": format!("call_{calls_made}"), "name": name, "input": {}}}),
+                );
+                body += &event(
+                    "content_block_delta",
+                    serde_json::json!({"type": "content_block_delta", "index": index, "delta":
+                        {"type": "input_json_delta", "partial_json": arguments.to_string()}}),
+                );
+                body += &event("content_block_stop", serde_json::json!({"type": "content_block_stop", "index": index}));
+            }
+            "tool_use"
+        }
+    };
+    body += &event(
+        "message_delta",
+        serde_json::json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 20}}),
+    );
+    body + &event("message_stop", serde_json::json!({"type": "message_stop"}))
 }
 
 /// Read one HTTP request with its body.
