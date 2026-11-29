@@ -127,6 +127,11 @@ async fn concurrent_cold_requests_wake_one_replica() {
     assert_eq!(gateway.provider.live(), 1);
 }
 
+/// A request that waits `queue_timeout` for the only slot gets `503` with
+/// `Retry-After`. The first run holds the slot until the test lets it go, and
+/// the second request is sent only once that run reached the agent: sent any
+/// earlier, it can take the slot itself (a busy CI runner once delivered the
+/// first request to the pool more than 100 ms late).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_queue_answers_503_with_retry_after() {
     let pool = PoolConfig {
@@ -135,19 +140,15 @@ async fn full_queue_answers_503_with_retry_after() {
         quotas: Quotas { max_replicas: 1, max_queued: 8, ..Quotas::default() },
         ..PoolConfig::default()
     };
-    let gateway = Arc::new(start_gateway(Options { pool, ..Options::default() }).await);
-    // Diagnostics for a failure seen once in CI (the second request got 200):
-    // when each request started and ended, and what the second one got.
-    let started = std::time::Instant::now();
-    let slow = {
+    let world = Arc::new(AgentWorld::default());
+    let gateway = Arc::new(start_gateway(Options { pool, world: world.clone(), ..Options::default() }).await);
+    let holding = {
         let gateway = gateway.clone();
-        tokio::spawn(async move {
-            let result = gateway.post(&runs(), json!({ "inputs": { "delay_ms": 300 } })).await;
-            (started.elapsed(), result)
-        })
+        tokio::spawn(async move { gateway.post(&runs(), json!({ "inputs": { "mode": "hold" } })).await })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let second_sent = started.elapsed();
+    tokio::time::timeout(Duration::from_secs(10), world.started.notified())
+        .await
+        .expect("the first run reaches the agent");
     let response = gateway
         .client()
         .post(format!("{}{}", gateway.url, runs()))
@@ -156,19 +157,15 @@ async fn full_queue_answers_503_with_retry_after() {
         .send()
         .await
         .unwrap();
-    let second_done = started.elapsed();
     let status = response.status().as_u16();
     let retry_after = response.headers().get("retry-after").cloned();
     let body = response.text().await.unwrap_or_default();
-    let (slow_done, (slow_status, slow_record)) = slow.await.unwrap();
-    let timeline = format!(
-        "second sent at {second_sent:?}, answered at {second_done:?} with {status} {body}; \
-         slow answered at {slow_done:?} with {slow_status} {slow_record}; wakes {}",
-        gateway.provider.wakes.load(Ordering::SeqCst)
-    );
-    assert_eq!(status, 503, "{timeline}");
-    assert!(retry_after.is_some(), "{timeline}");
-    assert_eq!(slow_record["status"], "succeeded", "{timeline}");
+    world.hold.notify_one();
+    let (held_status, held) = holding.await.unwrap();
+    assert_eq!(status, 503, "{body}");
+    assert!(retry_after.is_some(), "{body}");
+    assert_eq!((held_status, held["status"].as_str()), (200, Some("succeeded")), "{held}");
+    assert_eq!(world.starts.load(Ordering::SeqCst), 1, "the refused request never reached an agent");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

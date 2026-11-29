@@ -85,6 +85,12 @@ pub struct AgentWorld {
     pub warm_hints: AtomicU32,
     /// Feedback bodies (`POST /internal/v1/runs/{id}/feedback`) received: (run id, body).
     pub feedback: Mutex<Vec<(String, Json)>>,
+    /// Notified once per run start that reached an agent (the gateway leased
+    /// a slot for it). `notify_one` keeps the permit when no one waits yet.
+    pub started: tokio::sync::Notify,
+    /// Lets one run of mode `hold` go on: such a run waits here after
+    /// `run_started`, holding its slot until the test releases it.
+    pub hold: tokio::sync::Notify,
 }
 
 struct AgentState {
@@ -140,6 +146,7 @@ async fn start_run(State(state): State<Arc<AgentState>>, headers: HeaderMap, bod
     let request: Json = serde_json::from_slice(&body).unwrap();
     state.world.bodies.lock().unwrap().push(request.clone());
     state.world.starts.fetch_add(1, Ordering::SeqCst);
+    state.world.started.notify_one();
     let run_id = headers.get(RUN_ID_HEADER).unwrap().to_str().unwrap().to_owned();
     let epoch: u64 = headers.get(EPOCH_HEADER).unwrap().to_str().unwrap().parse().unwrap();
     let previous = {
@@ -177,6 +184,9 @@ async fn start_run(State(state): State<Arc<AgentState>>, headers: HeaderMap, bod
         };
         let started = emit(json!({ "type": "run_started", "run_id": run_id, "resumed": resumed }));
         let _ = sender.send(frame(&started.0, Some(started.1.to_string()), &started.2)).await;
+        if mode == "hold" {
+            world.hold.notified().await;
+        }
         let execution_started = tokio::time::Instant::now();
         for step in 0..count {
             tokio::time::sleep(delay).await;
