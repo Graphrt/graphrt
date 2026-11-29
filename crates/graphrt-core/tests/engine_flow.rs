@@ -179,6 +179,12 @@ struct Turner {
     fail_at: u64,
     hang_at: u64,
     failed: std::sync::atomic::AtomicBool,
+    /// Fail at every turn from `fail_at` on, not only once.
+    fail_always: bool,
+    /// Report only the turns of the last attempt, as a node that keeps no usage in its checkpoint.
+    report_last: bool,
+    /// Pause after this turn (waiting for a person), before finishing.
+    pause_at: u64,
 }
 impl Node for Turner {
     fn tracks_turns(&self) -> bool {
@@ -186,21 +192,32 @@ impl Node for Turner {
     }
     fn run(&self, ctx: NodeContext) -> BoxFuture<'_, NodeResult> {
         Box::pin(async move {
-            let from = ctx.checkpointed().and_then(|c| c["turn"].as_u64()).unwrap_or(0);
+            // A resume goes on from the turn it paused at, as a checkpoint does.
+            let resumed = ctx.resume.as_ref().and_then(|r| r.state["turn"].as_u64());
+            let from = resumed.or_else(|| ctx.checkpointed().and_then(|c| c["turn"].as_u64())).unwrap_or(0);
             let per = Usage { prompt_tokens: self.per_turn, completion_tokens: 0, total_tokens: self.per_turn };
             for turn in from + 1..=self.turns {
                 ctx.charge(&per, 0)?;
                 ctx.checkpoint(json!({"turn": turn}));
-                if turn == self.fail_at && !self.failed.swap(true, Ordering::SeqCst) {
+                let fails =
+                    if self.fail_always { self.fail_at > 0 && turn >= self.fail_at } else { turn == self.fail_at };
+                if fails && (self.fail_always || !self.failed.swap(true, Ordering::SeqCst)) {
                     let mut error = NodeError::new("flaky", "turn failed");
                     error.retryable = true;
                     return Err(error);
+                }
+                if turn == self.pause_at && ctx.resume.is_none() {
+                    return Ok(NodeOutcome::Paused(PauseRequest {
+                        kind: "approval".into(),
+                        data: Value::Null,
+                        state: json!({"turn": turn}),
+                    }));
                 }
                 if turn == self.hang_at && from == 0 {
                     futures::future::pending::<()>().await;
                 }
             }
-            let total = self.turns * self.per_turn;
+            let total = if self.report_last { (self.turns - from) * self.per_turn } else { self.turns * self.per_turn };
             Ok(NodeOutput::new()
                 .with("from", Value::Int(i64::try_from(from).unwrap_or(0)))
                 .usage(Usage { prompt_tokens: total, completion_tokens: 0, total_tokens: total })
@@ -364,6 +381,9 @@ fn registry() -> Registry {
             fail_at: cfg_u64(d, "fail_at"),
             hang_at: cfg_u64(d, "hang_at"),
             failed: std::sync::atomic::AtomicBool::new(false),
+            fail_always: d.config.get("fail_always").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            report_last: d.config.get("report_last").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            pause_at: cfg_u64(d, "pause_at"),
         }))
     });
     r.register("answer", |d| Ok(Arc::new(Answer { text: Template::parse(&cfg_str(d, "text")) })));
@@ -1683,4 +1703,186 @@ async fn a_resumed_run_keeps_the_limits_it_started_with() {
     // Resumed without limits: the run's own 30 still holds (20 more turns and 5 pass it).
     let events = collect(&engine, RunInput::new().resume(snapshot, IndexMap::new())).await;
     assert_eq!(failure(&events).0, "limit_exceeded");
+}
+
+#[cfg(feature = "budgets")]
+fn failed_usage(events: &[Event]) -> u64 {
+    match terminal(events) {
+        Event::RunFailed { usage, .. } => usage.total_tokens,
+        other => panic!("expected failure, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_run_stopped_by_its_budget_reports_every_token_it_spent() {
+    let g = turner_graph(json!({"turns": 3, "per_turn": 10}));
+    // The node is stopped at its second turn: both turns were spent, though the node never finished.
+    let tight = Engine::new(Arc::clone(&g)).with_limits(Limits { max_total_tokens: Some(15), ..Limits::default() });
+    assert_eq!(failed_usage(&collect(&tight, RunInput::new()).await), 20);
+    // The node finished (30), the next one passed the limit (5).
+    let short = Engine::new(g).with_limits(Limits { max_total_tokens: Some(34), ..Limits::default() });
+    assert_eq!(failed_usage(&collect(&short, RunInput::new()).await), 35);
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_that_fails_after_its_turns_still_counts_them_in_the_run() {
+    // Fails at turn 2 with no retry left: 20 tokens were spent.
+    let g = turner_graph(json!({"turns": 4, "per_turn": 10, "fail_at": 2}));
+    let engine = Engine::new(g);
+    assert_eq!(failed_usage(&collect(&engine, RunInput::new()).await), 20);
+}
+
+#[cfg(feature = "budgets")]
+fn succeeded_usage(events: &[Event]) -> u64 {
+    match terminal(events) {
+        Event::RunSucceeded { usage, .. } => usage.total_tokens,
+        other => panic!("expected success, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "budgets")]
+fn retried(config: serde_json::Value, retries: u32) -> NodeDoc {
+    node("t", "turner", config).with_policy(NodePolicy {
+        retry: RetryPolicy { max_retries: retries, interval_ms: 0, ..RetryPolicy::default() },
+        ..NodePolicy::default()
+    })
+}
+
+#[cfg(feature = "budgets")]
+fn turner_then_after(t: NodeDoc) -> Arc<Graph> {
+    build(
+        vec![
+            node("start", "src", json!({})),
+            t,
+            node("after", "echo", json!({"template": "x", "usage": 5})),
+            node("end", "end", json!({"name": "from", "value": "{{#t.from#}}"})),
+        ],
+        vec![edge("start", "t"), edge("t", "after"), edge("after", "end")],
+    )
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_run_that_finishes_counts_every_node_once() {
+    let engine = Engine::new(turner_graph(json!({"turns": 3, "per_turn": 10})));
+    assert_eq!(succeeded_usage(&collect(&engine, RunInput::new()).await), 35);
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn every_attempt_of_a_node_counts_whether_it_fails_or_succeeds_at_last() {
+    // Attempt 1 spends turns 1 and 2, the retry turn 3: all fail.
+    let fails = retried(json!({"turns": 4, "per_turn": 10, "fail_at": 2, "fail_always": true}), 1);
+    let engine = Engine::new(turner_then_after(fails));
+    assert_eq!(failed_usage(&collect(&engine, RunInput::new()).await), 30);
+    // The retry succeeds but reports only its own turns (3 and 4): the run counts the first attempt too.
+    let last = retried(json!({"turns": 4, "per_turn": 10, "fail_at": 2, "report_last": true}), 1);
+    let engine = Engine::new(turner_then_after(last));
+    assert_eq!(succeeded_usage(&collect(&engine, RunInput::new()).await), 45);
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_failed_node_whose_error_is_handled_still_counts_in_a_run_that_succeeds() {
+    let t = node("t", "turner", json!({"turns": 4, "per_turn": 10, "fail_at": 2})).with_policy(NodePolicy {
+        on_error: ErrorStrategy::DefaultValue { values: IndexMap::new() },
+        ..NodePolicy::default()
+    });
+    let engine = Engine::new(turner_then_after(t));
+    assert_eq!(succeeded_usage(&collect(&engine, RunInput::new()).await), 25);
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_still_running_when_a_sibling_stops_the_run_counts_what_it_spent() {
+    // `slow` spends 10 and waits, `big` spends 100 past the budget of 50 and stops the run.
+    let g = build(
+        vec![
+            node("start", "src", json!({})),
+            node("slow", "turner", json!({"turns": 3, "per_turn": 10, "hang_at": 1})),
+            node("big", "turner", json!({"turns": 1, "per_turn": 100})),
+            node("end", "end", json!({"name": "from", "value": "{{#big.from#}}"})),
+        ],
+        vec![edge("start", "slow"), edge("start", "big"), edge("slow", "end"), edge("big", "end")],
+    );
+    let engine = Engine::new(g).with_limits(Limits { max_total_tokens: Some(50), ..Limits::default() });
+    let events = collect(&engine, RunInput::new()).await;
+    // Whatever ran first, the run reports what its budget was charged (`N used`).
+    let (_, message) = failure(&events);
+    let used: u64 = message
+        .rsplit_once('(')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_default();
+    assert!(used >= 100, "{message}");
+    assert_eq!(failed_usage(&events), used, "{message}");
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_paused_node_counts_when_a_sibling_fails_the_run() {
+    // `asks` spends two turns and pauses for a person, `breaks` fails at once: the run fails.
+    let g = build(
+        vec![
+            node("start", "src", json!({})),
+            node("asks", "turner", json!({"turns": 3, "per_turn": 10, "pause_at": 2})),
+            node("mid", "echo", json!({"template": "x"})),
+            node("breaks", "turner", json!({"turns": 1, "per_turn": 1, "fail_at": 1, "fail_always": true})),
+            node("end", "end", json!({"name": "from", "value": "{{#asks.from#}}"})),
+        ],
+        // `breaks` comes after `mid`, so `asks` has paused by then.
+        vec![
+            edge("start", "asks"),
+            edge("start", "mid"),
+            edge("mid", "breaks"),
+            edge("asks", "end"),
+            edge("breaks", "end"),
+        ],
+    );
+    let events = collect(&Engine::new(g), RunInput::new()).await;
+    let asked = events.iter().any(|e| matches!(e, Event::NodeStarted { node_id, .. } if node_id.as_ref() == "asks"));
+    assert!(asked);
+    assert_eq!(failed_usage(&events), 21, "both turns of the paused node and the failed one");
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_that_paused_counts_its_turns_once_whether_it_fails_or_finishes_after_the_resume() {
+    let graph = |fail: bool| {
+        let config = if fail {
+            json!({"turns": 3, "per_turn": 10, "pause_at": 2, "fail_at": 3, "fail_always": true})
+        } else {
+            json!({"turns": 3, "per_turn": 10, "pause_at": 2})
+        };
+        turner_then_after(node("t", "turner", config))
+    };
+    for fail in [false, true] {
+        let engine = Engine::new(graph(fail));
+        let events = collect(&engine, RunInput::new()).await;
+        let Event::RunPaused { snapshot, .. } = terminal(&events) else { panic!("expected a pause: {events:?}") };
+        assert_eq!(snapshot.usage.total_tokens, 20, "the two turns before the pause");
+        let resumed = collect(&engine, RunInput::new().resume(*snapshot.clone(), IndexMap::new())).await;
+        if fail {
+            // Turn 3 fails after the resume: 20 before, 10 after.
+            assert_eq!(failed_usage(&resumed), 30);
+        } else {
+            // It reports its three turns (30) when it finishes: the 20 counted at the pause are not counted again.
+            assert_eq!(succeeded_usage(&resumed), 35);
+        }
+    }
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_retried_after_a_resume_counts_every_attempt_once() {
+    // 20 before the pause; after the resume attempt 1 spends turn 3 and fails, attempt 2 spends it again
+    // and reports only its own turn: 20 + 10 + 10.
+    let t = retried(json!({"turns": 3, "per_turn": 10, "pause_at": 2, "fail_at": 3, "report_last": true}), 1);
+    let engine = Engine::new(turner_then_after(t));
+    let events = collect(&engine, RunInput::new()).await;
+    let Event::RunPaused { snapshot, .. } = terminal(&events) else { panic!("expected a pause: {events:?}") };
+    let resumed = collect(&engine, RunInput::new().resume(*snapshot.clone(), IndexMap::new())).await;
+    assert_eq!(succeeded_usage(&resumed), 45);
 }

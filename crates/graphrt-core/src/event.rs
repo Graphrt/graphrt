@@ -32,6 +32,26 @@ impl Usage {
         self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
     }
 
+    /// Each count less `other`'s, not below zero.
+    #[must_use]
+    pub fn saturating_sub(&self, other: &Usage) -> Usage {
+        Usage {
+            prompt_tokens: self.prompt_tokens.saturating_sub(other.prompt_tokens),
+            completion_tokens: self.completion_tokens.saturating_sub(other.completion_tokens),
+            total_tokens: self.total_tokens.saturating_sub(other.total_tokens),
+        }
+    }
+
+    /// Each count the larger of this and `other`'s.
+    #[must_use]
+    pub fn at_least(&self, other: &Usage) -> Usage {
+        Usage {
+            prompt_tokens: self.prompt_tokens.max(other.prompt_tokens),
+            completion_tokens: self.completion_tokens.max(other.completion_tokens),
+            total_tokens: self.total_tokens.max(other.total_tokens),
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         self.total_tokens == 0 && self.prompt_tokens == 0 && self.completion_tokens == 0
     }

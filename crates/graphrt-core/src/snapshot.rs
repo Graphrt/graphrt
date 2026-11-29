@@ -81,6 +81,10 @@ pub struct NodeSnapshot {
     /// ([`crate::node::NodeContext::checkpoint`]): its next attempt gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<serde_json::Value>,
+    /// What the run already counted of a node that paused (its usage before
+    /// the pause): taken back from what it reports when it finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<crate::event::Usage>,
 }
 
 /// Traversal state of an edge.

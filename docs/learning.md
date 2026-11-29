@@ -174,6 +174,21 @@ never the verified `bob`'s. A moved lesson whose author is another bare id
 marks it (`author_unscoped`): forgetting any scoped id of that author still
 removes it, and the author's own first run moves it to them.
 
+Signals queued for distilling are marked the same way: a signal queued before
+sources has bare ids, however they read, so a key holder's old `user/bob`
+never becomes a lesson of the verified `bob`. Forgetting a user (and
+`DELETE /v1/me/memory`) also drops their queued signals, so a later distill
+cannot bring back what was erased.
+
+A change is made when `lessons.json` is written. An audit line that cannot be
+added after it is reported on the host's standard error, and the change is
+still reported as made: a forget answers with `audit_error` next to its
+counts (`LessonStore::forget_audited` in the library). A forget also removes
+the copies a write that never finished left behind, and queue lines that
+cannot be read but name the forgotten user or run. Signals are queued, and
+the queue rewritten, under the agent's lock, so a distill that runs while a
+user is forgotten never brings their lessons or signals back.
+
 The author of feedback always carries the caller's source, also for an id that
 reads like a scoped one: a key holder naming `user/bob` speaks for
 `api/user/bob`, never for the verified `bob`.
@@ -192,7 +207,7 @@ Every subcommand takes `--dir <DIR>` (the lesson store), `--json`, and
 | `graphrt learn edit AGENT ID "<text>"` | Correct a lesson. The text becomes the owner's. A proposal still needs approval. |
 | `graphrt learn promote AGENT ID` | Make one user's lesson apply to every run. |
 | `graphrt learn delete AGENT ID` | Delete a lesson for good. |
-| `graphrt learn forget AGENT --user U` / `--run R` | Delete everything a user taught and everything about them, or everything from one run. |
+| `graphrt learn forget AGENT --user U` / `--run R` | Delete everything a user taught and everything about them, or everything from one run, with their signals still waiting to be distilled. |
 | `graphrt learn feedback AGENT --run R --comment "<text>" [--user U [--authenticated]]` | Record feedback. Nothing is learned yet. |
 | `graphrt learn distill AGENT [--model P/N] [--providers FILE]` | Turn recorded feedback into proposals. With `--model`, a model also suggests lessons from the recorded runs. Those are `derived` and always wait for approval. |
 | `graphrt learn skill AGENT --model P/N [--tool T]... [--out DIR]` | Write a skill draft from the procedures the agent learned. Review it, then `graphrt skill install`. |

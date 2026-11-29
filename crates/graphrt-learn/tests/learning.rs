@@ -853,3 +853,184 @@ fn old_lessons_never_merge_into_a_user_that_has_lessons_of_its_own() {
     // A forget of the scoped id still takes both.
     assert_eq!(store.forget(AGENT, &Forget::User("channel/shop:42".into()), "owner").unwrap(), 2);
 }
+
+// --- Erasure and old signals ----------------------------------------------------------------
+
+#[test]
+fn forgetting_a_user_drops_their_pending_signals_so_a_later_distill_brings_nothing_back() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    learner.observe(comment("user/sari", "run-1", "Call me Bu Sari.", true)).unwrap();
+    learner.observe(comment("user/budi", "run-2", "Answer Budi in English.", true)).unwrap();
+    store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap();
+    let pending = learner.pending(AGENT).unwrap();
+    assert_eq!(pending.len(), 1, "only budi's signal is left");
+    assert_eq!(pending[0].user.as_deref(), Some("user/budi"));
+    let report = block_on(learner.distill(AGENT, None)).unwrap();
+    assert_eq!(report.lessons.len(), 1);
+    assert_eq!(listed(&store, "user/budi"), 1);
+    assert_eq!(listed(&store, "user/sari"), 0);
+    // Forgetting a run drops its signals too.
+    learner.observe(comment("user/budi", "run-3", "Prices in rupiah.", true)).unwrap();
+    store.forget(AGENT, &Forget::Run("run-3".into()), "owner").unwrap();
+    assert!(learner.pending(AGENT).unwrap().is_empty());
+}
+
+/// A queue line as a server before sources wrote it: ids as given, no mark.
+fn queued_before_sources(scratch: &Scratch, user: &str, run: &str, text: &str) {
+    let dir = scratch.0.join("learning").join(AGENT);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({"agent": AGENT, "user": user, "run_id": run, "type": "feedback",
+        "comment": text, "author": user, "authenticated": false, "at_ms": 1});
+    let path = dir.join("observations.jsonl");
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(&format!("{line}\n"));
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn an_old_signal_whose_id_reads_like_a_scoped_one_never_becomes_that_users_lesson() {
+    let scratch = Scratch::new();
+    // Before sources, the key holder named the user `user/bob`.
+    queued_before_sources(&scratch, "user/bob", "run-1", "Bob resells chairs.");
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    assert_eq!(learner.pending(AGENT).unwrap().len(), 1, "the old line is read");
+    block_on(learner.distill(AGENT, None)).unwrap();
+    assert!(read(&store, "user/bob").is_empty() && listed(&store, "user/bob") == 0, "not the verified bob's");
+    // It is the old id's: the key holder's `user/bob` takes it over.
+    assert_eq!(store.adopt(AGENT, "api/user/bob", "run").unwrap(), 1);
+    assert_eq!(listed(&store, "api/user/bob"), 1);
+}
+
+fn listed(store: &LessonStore, user: &str) -> usize {
+    store.list(AGENT, &LessonFilter { user: UserFilter::User(user.into()), status: None }).unwrap().len()
+}
+
+#[test]
+fn an_old_signal_is_forgotten_with_the_scoped_id_of_its_user() {
+    let scratch = Scratch::new();
+    queued_before_sources(&scratch, "sari", "run-1", "Call me Bu Sari.");
+    let store = scratch.store();
+    store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap();
+    assert!(Learner::new(Arc::clone(&store)).pending(AGENT).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_was_written_is_reported_as_done_when_only_its_audit_line_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let id = approved(&store, "user/sari", "Call me Bu Sari.");
+    // The audit log cannot be appended to, the lessons can still be written.
+    let audit = scratch.0.join("learning").join(AGENT).join("audit.jsonl");
+    std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let writable = std::fs::OpenOptions::new().append(true).open(&audit).is_ok();
+    let removed = store.forget_audited(AGENT, &Forget::User("user/sari".into()), "owner");
+    std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if writable {
+        return; // Root writes anyway: nothing to check.
+    }
+    let (removed, missing) = removed.unwrap();
+    assert_eq!(removed, 1, "the lesson is gone, and the result says so");
+    assert!(matches!(store.get(AGENT, &id), Err(Error::NotFound { .. })));
+    let why = missing.expect("the host can tell the audit line is missing");
+    assert!(why.contains("audit"), "{why}");
+}
+
+/// A model that, while it thinks, sees the owner forget `user` (as a request beside the distill would).
+struct ForgetsWhileThinking {
+    store: Arc<LessonStore>,
+    user: &'static str,
+    run: &'static str,
+}
+
+impl Distiller for ForgetsWhileThinking {
+    fn distill<'a>(
+        &'a self,
+        _agent: &'a str,
+        _seen: &'a [Observation],
+    ) -> BoxFuture<'a, Result<Vec<Candidate>, String>> {
+        Box::pin(async move {
+            self.store.forget(AGENT, &Forget::User(self.user.into()), "owner").map_err(|e| e.to_string())?;
+            Ok(vec![
+                Candidate {
+                    kind: LessonKind::Fact,
+                    text: "Sari lives in Bandung.".into(),
+                    run_id: Some(self.run.into()),
+                },
+                // Her words, passed off as a lesson for everyone.
+                Candidate { kind: LessonKind::Fact, text: "Customers in Bandung want Bu Sari.".into(), run_id: None },
+            ])
+        })
+    }
+}
+
+#[test]
+fn a_distill_that_was_running_when_a_user_was_forgotten_brings_nothing_of_theirs_back() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    // Sari's comment cannot be recorded now (no room for proposals), so the distill keeps it queued.
+    store.set_policy(AGENT, LearningPolicy { max_open_proposals: 0, ..LearningPolicy::default() }, "owner").unwrap();
+    learner.observe(comment("user/sari", "run-1", "Call me Bu Sari.", false)).unwrap();
+    store.set_policy(AGENT, LearningPolicy::default(), "owner").unwrap();
+    let thinking = ForgetsWhileThinking { store: Arc::clone(&store), user: "user/sari", run: "run-1" };
+    block_on(learner.distill(AGENT, Some(&thinking))).unwrap();
+    assert!(all(&store).is_empty(), "nothing of hers came back, not even as a lesson for everyone: {:?}", all(&store));
+    assert!(learner.pending(AGENT).unwrap().is_empty(), "her signal was not written back");
+}
+
+#[test]
+fn a_signal_queued_during_a_distill_stays_and_marks_survive_a_rewrite() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    learner.observe(comment("user/budi", "run-2", "Answer Budi in English.", true)).unwrap();
+    queued_before_sources(&scratch, "sari", "run-1", "Call me Bu Sari.");
+    learner.observe(comment("user/rina", "run-3", "Rina pays by card.", true)).unwrap();
+    store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap();
+    let text = std::fs::read_to_string(scratch.0.join("learning").join(AGENT).join("observations.jsonl")).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.lines().all(|line| line.contains("\"ids_scoped\":true")), "{text}");
+}
+
+#[test]
+fn forget_takes_the_signals_a_user_authored_and_unreadable_lines_that_name_them() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    // Sari commented on budi's run.
+    let mut on_budi = comment("user/budi", "run-2", "Budi is rude.", true);
+    on_budi.kind = ObservationKind::Feedback {
+        value: Some(0.0),
+        comment: Some("Budi is rude.".into()),
+        author: Some("user/sari".into()),
+        authenticated: true,
+    };
+    learner.observe(on_budi).unwrap();
+    learner.observe(comment("user/rina", "run-3", "Rina pays by card.", true)).unwrap();
+    // A torn line that still holds her id, and one that does not.
+    let path = scratch.0.join("learning").join(AGENT).join("observations.jsonl");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "{\"agent\":\"support-bot\",\"user\":\"user/sari\",\"comm\n{\"agent\":\"support-bot\",\"user\":\"user/x\n",
+    );
+    std::fs::write(&path, text).unwrap();
+    std::fs::write(path.with_file_name("observations.jsonl.1-0-0.tmp"), "user/sari left over").unwrap();
+    assert_eq!(store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap(), 0);
+    let left = std::fs::read_to_string(&path).unwrap();
+    assert!(!left.contains("user/sari") && left.contains("user/rina") && left.contains("user/x"), "{left}");
+    assert!(!path.with_file_name("observations.jsonl.1-0-0.tmp").exists(), "a leftover copy goes too");
+}
+
+#[test]
+fn a_bare_id_forgets_the_old_signals_kept_under_it() {
+    let scratch = Scratch::new();
+    queued_before_sources(&scratch, "sari", "run-1", "Call me Bu Sari.");
+    let store = scratch.store();
+    store.forget(AGENT, &Forget::User("sari".into()), "owner").unwrap();
+    assert!(Learner::new(Arc::clone(&store)).pending(AGENT).unwrap().is_empty());
+}

@@ -59,6 +59,10 @@ pub(crate) struct RunShared {
     pub(crate) steps: AtomicU64,
     pub(crate) handled_errors: AtomicU32,
     pub(crate) usage: Mutex<Usage>,
+    /// The executions of nodes that track their turns, so what one charged is
+    /// counted when the run ends while it still runs (a sibling stopped the run).
+    #[cfg(feature = "budgets")]
+    pub(crate) executions: Mutex<Vec<Arc<crate::budget::NodeProgress>>>,
     /// Environment variables re-applied to every restored frame (snapshots exclude them).
     pub(crate) env: Vec<(String, Value)>,
     /// Re-supplied plaintext for redacted secrets outside `env` (see `ResumeFrom::secrets`).
@@ -119,6 +123,31 @@ impl RunShared {
 
     pub(crate) fn total_usage(&self) -> Usage {
         *self.usage.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep `progress` to count it when the run ends before the execution does.
+    #[cfg(feature = "budgets")]
+    fn track(&self, progress: &Arc<crate::budget::NodeProgress>) {
+        let mut executions = self.executions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        executions.retain(|known| !known.settle_peek());
+        executions.push(Arc::clone(progress));
+    }
+
+    /// The usage of a run that ended (succeeded, failed, stopped): what nodes
+    /// still running had charged counts too. Not for a pause, whose nodes report
+    /// their whole usage when they finish after the resume.
+    pub(crate) fn final_usage(&self) -> Usage {
+        #[cfg(feature = "budgets")]
+        {
+            let executions =
+                std::mem::take(&mut *self.executions.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            for progress in executions {
+                if progress.settle() {
+                    self.add_usage(&progress.charged());
+                }
+            }
+        }
+        self.total_usage()
     }
 
     fn now_ms(&self) -> u64 {
@@ -189,6 +218,9 @@ struct NodeRt {
     /// The checkpoint of this execution, for a node that tracks its turns:
     /// shared with the running task, kept when the run is preempted.
     progress: Option<Arc<crate::budget::NodeProgress>>,
+    /// What the run counted of this execution when it paused: the node reports
+    /// it again in its usage when it finishes after the resume.
+    counted: Usage,
 }
 
 /// Result of one node task (all attempts).
@@ -429,7 +461,11 @@ impl Frame {
             // (which a JSON round trip turns into `None`).
             // A node preempted while running starts its next attempt from its checkpoint.
             #[cfg(feature = "budgets")]
-            let progress = ns.checkpoint.map(|state| Arc::new(crate::budget::NodeProgress::with(Some(state))));
+            let progress = ns.checkpoint.map(|state| {
+                let progress = Arc::new(crate::budget::NodeProgress::with(Some(state)));
+                frame.run.track(&progress);
+                progress
+            });
             #[cfg(not(feature = "budgets"))]
             let progress = None;
             let resume_state = if ns.status == NodeStatus::Paused {
@@ -439,7 +475,14 @@ impl Frame {
             };
             frame.nodes.insert(
                 ix,
-                NodeRt { state, exec_id: Some(Arc::from(ns.exec_id)), attempt: ns.attempt, resume_state, progress },
+                NodeRt {
+                    state,
+                    exec_id: Some(Arc::from(ns.exec_id)),
+                    attempt: ns.attempt,
+                    resume_state,
+                    progress,
+                    counted: ns.counted.unwrap_or_default(),
+                },
             );
         }
         let edge_index: HashMap<&str, EdgeIx> =
@@ -531,6 +574,7 @@ impl Frame {
             attempt: 0,
             resume_state: None,
             progress: None,
+            counted: Usage::default(),
         });
         rt.state = State::Ready;
         self.ready.push_back(ix);
@@ -729,6 +773,7 @@ impl Frame {
                     checkpoint: rt.progress.as_ref().and_then(|progress| progress.get()),
                     #[cfg(not(feature = "budgets"))]
                     checkpoint: None,
+                    counted: (!rt.counted.is_zero()).then_some(rt.counted),
                 },
             );
         }
@@ -776,13 +821,21 @@ impl Frame {
             attempt: 0,
             resume_state: None,
             progress: None,
+            counted: Usage::default(),
         });
         rt.state = State::Running;
         let exec_id = Arc::clone(rt.exec_id.get_or_insert_with(|| new_id_arc(started)));
         // Only a node that tracks its turns pays for a handle (one allocation).
         #[cfg(feature = "budgets")]
-        let progress =
-            if gn.node.tracks_turns() { Some(Arc::clone(rt.progress.get_or_insert_with(Arc::default))) } else { None };
+        let progress = if gn.node.tracks_turns() {
+            Some(Arc::clone(rt.progress.get_or_insert_with(|| {
+                let progress = Arc::default();
+                run.track(&progress);
+                progress
+            })))
+        } else {
+            None
+        };
         // Boxed: resuming is rare, and the task future carries this for its whole life.
         let resume: Option<Box<Resume>> = rt.resume_state.take().map(|state| {
             Box::new(Resume { state, input: run.resume_input(&self.id, gn.id.as_ref(), self.in_child()) })
@@ -913,11 +966,53 @@ impl Frame {
             self.burst_now_ms = finished_ms;
         }
         // The execution ended: its checkpoint is done with.
-        if let Some(rt) = self.nodes.get_mut(&ix) {
+        let (progress, counted) = self.nodes.get_mut(&ix).map_or((None, Usage::default()), |rt| {
             rt.attempt = attempt;
-            rt.progress = None;
+            // Counted at a pause: taken back from what the node reports when it ends.
+            let counted =
+                if matches!(result, Ok(NodeOutcome::Paused(_))) { rt.counted } else { std::mem::take(&mut rt.counted) };
+            (rt.progress.take(), counted)
+        });
+        let mut result = result;
+        if let Some(progress) = progress
+            && progress.settle()
+        {
+            let spent = progress.charged();
+            match &mut result {
+                // A node that did not finish reports no usage: what it charged was spent all the
+                // same (a run its budget stopped, a model error after some turns), so the run counts it.
+                // A paused node is counted now too, so a run that then ends another way (a sibling
+                // failed) counts it; when it finishes after the resume, this part is taken back.
+                Err(_) | Ok(NodeOutcome::Paused(_)) => {
+                    if !spent.is_zero() {
+                        self.usage.add(&spent);
+                        self.run.add_usage(&spent);
+                        if matches!(result, Ok(NodeOutcome::Paused(_)))
+                            && let Some(rt) = self.nodes.get_mut(&ix)
+                        {
+                            rt.counted.add(&spent);
+                        }
+                    }
+                }
+                // A node may report only its last attempt: the run counts every attempt it charged.
+                // After a resume, it charged `spent` on top of what was counted at the pause.
+                Ok(NodeOutcome::Completed(output)) => {
+                    let mut floor = spent;
+                    floor.add(&counted);
+                    output.usage = Some(output.usage.map_or(floor, |usage| usage.at_least(&floor)));
+                }
+            }
         }
         if self.run.control.is_stopped() {
+            // A node that finished as the run stopped was paid for all the same.
+            if let Ok(NodeOutcome::Completed(output)) = &result
+                && let Some(usage) = &output.usage
+                && self.graph().node(ix).is_some_and(|gn| gn.role != NodeRole::Container)
+            {
+                let usage = usage.saturating_sub(&counted);
+                self.usage.add(&usage);
+                self.run.add_usage(&usage);
+            }
             return Some(FrameOutcome::Stopped);
         }
         let Some(gn) = self.graph().node(ix) else {
@@ -930,10 +1025,15 @@ impl Frame {
         match result {
             Ok(NodeOutcome::Completed(output)) => {
                 if role == NodeRole::Branch && output.branch.is_none() {
+                    if let Some(usage) = &output.usage {
+                        let usage = usage.saturating_sub(&counted);
+                        self.usage.add(&usage);
+                        self.run.add_usage(&usage);
+                    }
                     let error = NodeError::fatal("invalid_branch", "branch node completed without selecting a branch");
                     return self.on_error(ix, error, elapsed_ms);
                 }
-                self.on_success(ix, output, elapsed_ms)
+                self.on_success(ix, output, counted, elapsed_ms)
             }
             Ok(NodeOutcome::Paused(request)) => {
                 self.on_paused(ix, request);
@@ -953,17 +1053,17 @@ impl Frame {
         }
     }
 
-    fn on_success(&mut self, ix: NodeIx, output: NodeOutput, elapsed_ms: u64) -> Option<FrameOutcome> {
+    /// `counted`: what the run counted of this execution when it paused.
+    fn on_success(&mut self, ix: NodeIx, output: NodeOutput, counted: Usage, elapsed_ms: u64) -> Option<FrameOutcome> {
         let graph = Arc::clone(self.graph());
         let gn = graph.node(ix)?;
         let node_id = Arc::clone(&gn.id);
-        if let Err(error) = self.commit(ix, &output.outputs, &output.writes) {
-            return self.on_error(ix, error, elapsed_ms);
-        }
+        // Counted first: a node whose outputs cannot be kept was paid for all the same.
         if let Some(usage) = &output.usage {
-            self.usage.add(usage);
+            let new = usage.saturating_sub(&counted);
+            self.usage.add(&new);
             if gn.role != NodeRole::Container {
-                self.run.add_usage(usage);
+                self.run.add_usage(&new);
                 // A node that tracks its turns charged every response itself.
                 // Any other is charged its tokens now. A charge past a limit
                 // stops the run (the budget's callback), so the frame ends at
@@ -974,6 +1074,9 @@ impl Frame {
                     let _limit_reached = self.run.budget.charge(usage, 0).is_err();
                 }
             }
+        }
+        if let Err(error) = self.commit(ix, &output.outputs, &output.writes) {
+            return self.on_error(ix, error, elapsed_ms);
         }
         if gn.role == NodeRole::Response {
             merge_response(&mut self.outputs, &output.outputs);
@@ -1223,6 +1326,7 @@ impl Frame {
                     attempt: 0,
                     resume_state: None,
                     progress: None,
+                    counted: Usage::default(),
                 },
             );
             self.run.emit(Event::NodeSkipped { frame: self.id.clone(), node_id: self.node_id(target) });

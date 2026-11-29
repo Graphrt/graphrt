@@ -639,6 +639,10 @@ impl NodeContext {
     ///
     /// @throws NodeError - `limit_exceeded` when a limit is passed: the run stops.
     pub fn charge(&self, usage: &crate::event::Usage, cost_micros: u64) -> Result<(), NodeError> {
+        // Spent whatever the budget says: a node that fails still counts it in the run.
+        if let Some(progress) = &self.progress {
+            progress.add_charged(usage);
+        }
         match &self.budget {
             Some(budget) => budget.charge(usage, cost_micros),
             None => Ok(()),
@@ -658,6 +662,9 @@ impl NodeContext {
     /// Charge the final answer a node made because its budget ran low: it is
     /// counted, and may pass the limit by this one answer instead of failing it.
     pub fn charge_final(&self, usage: &crate::event::Usage, cost_micros: u64) {
+        if let Some(progress) = &self.progress {
+            progress.add_charged(usage);
+        }
         if let Some(budget) = &self.budget {
             budget.record(usage, cost_micros);
         }

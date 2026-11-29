@@ -215,12 +215,38 @@ fn saturating_add(counter: &AtomicU64, amount: u64) -> u64 {
 #[derive(Debug, Default)]
 pub struct NodeProgress {
     checkpoint: Mutex<Option<serde_json::Value>>,
+    /// What the node charged in this execution (every attempt): the run counts
+    /// it when the node fails, as it counts a finished node's own usage.
+    charged: Mutex<Usage>,
+    /// The run has counted this execution (when it ended, or when the run did).
+    settled: std::sync::atomic::AtomicBool,
 }
 
 impl NodeProgress {
     #[cfg_attr(not(feature = "budgets"), allow(dead_code))]
     pub(crate) fn with(checkpoint: Option<serde_json::Value>) -> Self {
-        Self { checkpoint: Mutex::new(checkpoint) }
+        Self { checkpoint: Mutex::new(checkpoint), ..Self::default() }
+    }
+
+    /// Whether the run counted this execution already.
+    #[cfg_attr(not(feature = "budgets"), allow(dead_code))]
+    pub(crate) fn settle_peek(&self) -> bool {
+        self.settled.load(Ordering::Acquire)
+    }
+
+    /// Mark this execution counted. Returns `false` when it already was.
+    #[cfg_attr(not(feature = "budgets"), allow(dead_code))]
+    pub(crate) fn settle(&self) -> bool {
+        !self.settled.swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn add_charged(&self, usage: &Usage) {
+        self.charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(usage);
+    }
+
+    #[cfg_attr(not(feature = "budgets"), allow(dead_code))]
+    pub(crate) fn charged(&self) -> Usage {
+        *self.charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn set(&self, state: serde_json::Value) {

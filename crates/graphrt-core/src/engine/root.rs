@@ -205,7 +205,7 @@ fn emit_frame_failure(shared: &RunShared, error: &NodeError) {
     shared.emit(Event::RunFailed {
         error: error.to_string(),
         error_type: error.kind.clone(),
-        usage: shared.total_usage(),
+        usage: shared.final_usage(),
         elapsed_ms: 0,
     });
 }
@@ -253,6 +253,8 @@ fn share_run(
         steps: AtomicU64::new(carried.steps),
         handled_errors: AtomicU32::new(carried.handled_errors),
         usage: Mutex::new(carried.usage),
+        #[cfg(feature = "budgets")]
+        executions: Mutex::new(Vec::new()),
         env: host.env.clone(),
         secrets: carried.secrets,
         resume_inputs: carried.resume_inputs,
@@ -316,7 +318,8 @@ fn stop_over_duration_limit(shared: &RunShared) -> FrameOutcome {
 
 /// The run's terminal event for the root frame's `outcome`.
 fn terminal_event(shared: &RunShared, outcome: FrameOutcome, run_id: String, elapsed_ms: u64) -> Event {
-    let usage = shared.total_usage();
+    let usage =
+        if matches!(outcome, FrameOutcome::Paused { .. }) { shared.total_usage() } else { shared.final_usage() };
     match outcome {
         FrameOutcome::Completed { outputs, .. } => Event::RunSucceeded {
             outputs,

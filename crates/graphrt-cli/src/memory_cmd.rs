@@ -154,8 +154,18 @@ pub async fn memory(args: MemoryCmdArgs) -> Result<u8, CliError> {
 #[cfg(feature = "learning")]
 fn forget_lessons(dir: Option<PathBuf>, agent: &str, user: &str, actor: &str) -> Result<Option<usize>, CliError> {
     let Some(root) = dir.or_else(graphrt_learn::LessonStore::default_root) else { return Ok(None) };
-    match graphrt_learn::LessonStore::open(root).forget(agent, &graphrt_learn::Forget::User(user.to_owned()), actor) {
-        Ok(removed) => Ok(Some(removed)),
+    match graphrt_learn::LessonStore::open(root).forget_audited(
+        agent,
+        &graphrt_learn::Forget::User(user.to_owned()),
+        actor,
+    ) {
+        Ok((removed, audit_error)) => {
+            // Erased all the same: only the record of it is missing (said on standard error too).
+            if let Some(why) = audit_error {
+                eprintln!("warning: {why}");
+            }
+            Ok(Some(removed))
+        }
         Err(graphrt_learn::Error::NotFound { .. }) => Ok(Some(0)),
         Err(e) => Err(CliError::failed(format!("the notes were erased, the lessons could not be: {e}"))),
     }

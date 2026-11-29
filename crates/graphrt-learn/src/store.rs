@@ -280,7 +280,9 @@ impl LessonStore {
             check_user(user)?;
         }
         self.change(&new.agent, |file, audit| {
-            if let Some(existing) = same_text(file, new.user.as_deref(), &text) {
+            if let Some(existing) =
+                same_text(file, new.user.as_deref(), new.user.as_deref().is_none_or(is_scoped), &text)
+            {
                 // The owner's word settles it, whatever state the earlier copy was in.
                 let lesson = existing_mut(file, &existing)?;
                 lesson.status = LessonStatus::Approved;
@@ -332,6 +334,20 @@ impl LessonStore {
     /// [`Error::InvalidText`], [`Error::InvalidUser`],
     /// [`Error::TooManyProposals`], [`Error::Full`].
     pub fn propose(&self, proposal: Proposal) -> Result<Lesson, Error> {
+        let ids_scoped = scoped_ids(&proposal);
+        self.propose_as(proposal, ids_scoped, &[])
+    }
+
+    /// [`LessonStore::propose`] with what the ids of `proposal` are known to
+    /// be (`false` for ids kept before sources, however they read), and the
+    /// queued signals it comes from: refused when one of them is no longer
+    /// queued (a forget took it while the learner distilled).
+    pub(crate) fn propose_as(
+        &self,
+        proposal: Proposal,
+        ids_scoped: bool,
+        sources: &[crate::learner::Observation],
+    ) -> Result<Lesson, Error> {
         let text = clean_text(&proposal.text)?;
         if let Some(user) = &proposal.subject_user {
             check_user(user)?;
@@ -343,13 +359,16 @@ impl LessonStore {
         let trust = if own_words { Trust::User } else { Trust::Derived };
         let (risk, risk_reasons) = assess_risk(&text);
         self.change(&proposal.agent, |file, audit| {
-            if let Some(existing) = same_text(file, proposal.subject_user.as_deref(), &text) {
+            if !sources.is_empty() && !crate::learner::still_queued(self, &proposal.agent, sources)? {
+                return Err(Error::NotAllowed("a signal it comes from was forgotten".to_owned()));
+            }
+            if let Some(existing) = same_text(file, proposal.subject_user.as_deref(), ids_scoped, &text) {
                 return existing_mut(file, &existing).map(|lesson| lesson.clone());
             }
             let now = now_ms();
             let approved = file.policy.approves_automatically(trust, risk, own_words);
             if approved {
-                check_room(file, proposal.subject_user.as_deref(), scoped_ids(&proposal))?;
+                check_room(file, proposal.subject_user.as_deref(), ids_scoped)?;
             } else {
                 let open = file.lessons.iter().filter(|l| l.status == LessonStatus::Proposed).count();
                 if open >= file.policy.max_open_proposals {
@@ -360,7 +379,7 @@ impl LessonStore {
                 id: new_id(&proposal.agent, &text),
                 agent: proposal.agent.clone(),
                 user: proposal.subject_user.clone(),
-                ids_scoped: scoped_ids(&proposal),
+                ids_scoped,
                 author_unscoped: false,
                 kind: proposal.kind,
                 text: text.clone(),
@@ -487,7 +506,32 @@ impl LessonStore {
     /// # Errors
     /// [`Error::InvalidAgent`], or a write error.
     pub fn forget(&self, agent: &str, what: &Forget, actor: &str) -> Result<usize, Error> {
-        self.change(agent, |file, audit| {
+        self.forget_audited(agent, what, actor).map(|(removed, _)| removed)
+    }
+
+    /// [`LessonStore::forget`], with why its audit line could not be written
+    /// (`None` when it was): the forget itself was made either way, and a host
+    /// shows the missing record next to its count.
+    ///
+    /// # Errors
+    /// As [`LessonStore::forget`].
+    pub fn forget_audited(&self, agent: &str, what: &Forget, actor: &str) -> Result<(usize, Option<String>), Error> {
+        self.change_audited(agent, |file, audit| {
+            // The signals waiting to be distilled go too, so a later distill cannot bring them back.
+            // A line that cannot be read goes when it names who or what is forgotten.
+            let named: Vec<&str> = match what {
+                Forget::User(user) => {
+                    std::iter::once(user.as_str()).chain(graphrt_core::memory::legacy_user(user)).collect()
+                }
+                Forget::Run(run) => vec![run.as_str()],
+            };
+            let signals = crate::learner::forget_queued(self, agent, &named, |observation, ids_scoped| match what {
+                Forget::User(user) => !queued_for(observation, ids_scoped, user),
+                Forget::Run(run) => observation.run_id != *run,
+            })?;
+            // Copies left by a write that never finished (a crash) hold the same data.
+            // Every writer holds this lock, so none is being written now.
+            self.remove_leftovers(agent)?;
             let before = file.lessons.len();
             file.lessons.retain(|lesson| match what {
                 // A scoped id also loses what is kept under its id without the source.
@@ -498,8 +542,8 @@ impl LessonStore {
             });
             let removed = before - file.lessons.len();
             let detail = match what {
-                Forget::User(user) => format!("user {user}: {removed} lesson(s)"),
-                Forget::Run(run) => format!("run {run}: {removed} lesson(s)"),
+                Forget::User(user) => format!("user {user}: {removed} lesson(s), {signals} pending signal(s)"),
+                Forget::Run(run) => format!("run {run}: {removed} lesson(s), {signals} pending signal(s)"),
             };
             audit.push(entry(actor, "forget", None, Some(detail)));
             Ok(removed)
@@ -624,6 +668,16 @@ impl LessonStore {
         agent: &str,
         apply: impl FnOnce(&mut AgentFile, &mut Vec<AuditEntry>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.change_audited(agent, apply).map(|(result, _)| result)
+    }
+
+    /// [`LessonStore::change`], with why the audit line of the change that was
+    /// made could not be written (also said on standard error).
+    fn change_audited<T>(
+        &self,
+        agent: &str,
+        apply: impl FnOnce(&mut AgentFile, &mut Vec<AuditEntry>) -> Result<T, Error>,
+    ) -> Result<(T, Option<String>), Error> {
         check_agent(agent)?;
         let _guard = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
         // Runs write too (taking over old lessons), so other processes on the same
@@ -638,8 +692,52 @@ impl LessonStore {
         file.lessons.retain(|lesson| !lesson.is_expired(now));
         let result = apply(&mut file, &mut audit)?;
         self.write_file(agent, &file)?;
-        self.append_audit(agent, &audit)?;
-        Ok(result)
+        // The lessons are written: the change happened, and the result says so. An audit
+        // line that cannot be added is reported apart, never as a change that failed.
+        let audit_error = self.append_audit(agent, &audit).err().map(|error| {
+            let message = format!("agent `{agent}`: the change was made, its audit line was not written: {error}");
+            eprintln!("learning: {message}");
+            message
+        });
+        Ok((result, audit_error))
+    }
+
+    /// Remove temporary files a write that never finished left in the agent's directory.
+    ///
+    /// # Errors
+    /// A leftover that cannot be removed, or a directory that cannot be read:
+    /// the forget fails then, since a copy of what it erases would stay.
+    fn remove_leftovers(&self, agent: &str) -> Result<(), Error> {
+        let dir = self.agent_dir(agent);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(Error::io(&dir, &error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::io(&dir, &e))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let leftover = name.ends_with(".tmp")
+                && (name.starts_with(&format!("{LESSONS_FILE}.")) || name.starts_with("observations.jsonl."));
+            if leftover {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(Error::io(entry.path(), &error)),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Run `apply` with the agent's files locked as [`LessonStore::change`]
+    /// locks them, for a change of the queue alone.
+    pub(crate) fn locked<T>(&self, agent: &str, apply: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        check_agent(agent)?;
+        let _guard = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = self.lock_agent(agent)?;
+        apply()
     }
 
     /// An OS lock on the agent's directory, released when dropped.
@@ -821,9 +919,30 @@ fn authored_by(lesson: &Lesson, user: &str) -> bool {
         || (!author_scoped && graphrt_core::memory::legacy_user(user) == Some(author))
 }
 
+/// Whether a queued `observation` is of `user` (its user or the author of its
+/// feedback): the same id when its ids carry their source (`ids_scoped`), else
+/// the id of `user` without its source, as for a lesson kept before sources.
+fn queued_for(observation: &crate::learner::Observation, ids_scoped: bool, user: &str) -> bool {
+    let author = match &observation.kind {
+        crate::learner::ObservationKind::Feedback { author, .. } => author.as_deref(),
+        _ => None,
+    };
+    // Kept before sources: the id without the source, or a bare id as it is (as `owned_by` reads it).
+    let is = |id: Option<&str>| {
+        id.is_some_and(|id| {
+            if ids_scoped {
+                id == user
+            } else {
+                graphrt_core::memory::legacy_user(user) == Some(id) || (id == user && !is_scoped(user))
+            }
+        })
+    };
+    is(observation.user.as_deref()) || is(author)
+}
+
 /// Whether the ids a proposal brings carry their source (`subject_user`,
 /// else `author`), as every writer since sources passes them.
-fn scoped_ids(proposal: &Proposal) -> bool {
+pub(crate) fn scoped_ids(proposal: &Proposal) -> bool {
     proposal.subject_user.as_deref().or(proposal.author.as_deref()).is_none_or(is_scoped)
 }
 
@@ -843,13 +962,13 @@ fn same_scope(lesson: &Lesson, user: Option<&str>, scoped: bool) -> bool {
     }
 }
 
-/// The id of a lesson with the same text in the same scope, compared without
-/// regard to letter case.
-fn same_text(file: &AgentFile, user: Option<&str>, text: &str) -> Option<String> {
+/// The id of a lesson with the same text in the same scope (its ids kept the
+/// way `scoped` says), compared without regard to letter case.
+fn same_text(file: &AgentFile, user: Option<&str>, scoped: bool, text: &str) -> Option<String> {
     let wanted = text.to_lowercase();
     file.lessons
         .iter()
-        .find(|lesson| same_scope(lesson, user, user.is_none_or(is_scoped)) && lesson.text.to_lowercase() == wanted)
+        .find(|lesson| same_scope(lesson, user, scoped) && lesson.text.to_lowercase() == wanted)
         .map(|lesson| lesson.id.clone())
 }
 
@@ -873,7 +992,7 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn unique_suffix() -> String {
+pub(crate) fn unique_suffix() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
     format!("{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))

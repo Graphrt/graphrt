@@ -81,6 +81,8 @@ async fn serve_stops_a_run_past_the_servers_token_budget() {
     let run = start(&app, &json!({"sys": {"query": "Tell me about Jakarta."}, "wait": true})).await;
     assert_eq!(run["status"], "failed", "{run}");
     assert!(run.to_string().contains("limit_exceeded"), "{run}");
+    // The answer it was stopped at was paid for: the run says so.
+    assert_eq!(run["usage"]["total_tokens"], 120, "{run}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
