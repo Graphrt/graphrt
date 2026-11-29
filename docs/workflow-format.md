@@ -592,20 +592,35 @@ is called (`price_missing`).
 
 A budget is checked before every model call of these nodes, not only after
 it. The call's input is estimated (about four characters a token, its tool
-definitions included), and the call asks for no more output (`max_tokens`,
-never raised above what the node set) than the tokens left and what the cost
-left buys at the model's output price once the input is paid. A call whose
-input alone leaves less than 16 output tokens (128 when it offers tools to
-call, since providers refuse a tool call cut short) is not made: the node
-fails with `limit_exceeded` and the run stops. So a run passes its budget by at most:
+definitions included, with a margin of a tenth and 8 tokens), and the call
+asks for no more output than the tokens left and what the cost left buys at
+the model's output price once the input is paid. That limit only lowers the
+output limit of the node (`max_tokens`) or of the providers file
+(`defaults.max_tokens`), never raises it. A call whose input alone leaves less
+than 16 output tokens (128 when it offers tools to call, since providers
+refuse a tool call cut short), or no more than its extended thinking budget
+(`thinking.budget_tokens`), is not made: the node fails with `limit_exceeded`
+and the run stops. An agent whose budget affords an answer but not a tool
+call makes its last turn without tools instead, and ends with
+`stopped_reason: budget`, as does an agent whose answer was cut at the
+output the budget left. An `llm` node's answer cut that way carries a warning,
+and a `question-classifier` or `parameter-extractor` answer cut that way
+fails with `limit_exceeded` (a class or parameters cut short would be wrong).
 
-- the error of the input estimate of its last call (text in a language or
-  script the estimate counts poorly, images, which it does not count);
+A run passes its budget by at most:
+
+- the error of the input estimate of its last call: text the estimate counts
+  poorly (some languages and scripts), images (not counted), a structured
+  output schema;
 - when more than 4 096 output tokens are left, the excess of one answer over
-  what is left (the output is not capped then: many models refuse a
+  what is left (the output is not limited then: many models refuse a
   `max_tokens` above their own limit);
-- the answer an agent makes without tools when the budget runs low, which is
-  capped the same way.
+- with calls at the same time (parallel branches, subagents called together),
+  each call is limited to what was left when it started, so together they can
+  pass it by up to what was left once for each further call.
+
+Reasoning models count their reasoning in the output limit: a call limited to
+a few hundred tokens may spend them all on reasoning and answer nothing.
 
 Work the run does not price by the node's model (a context summary, a memory
 graph extraction) is counted after it, as before.

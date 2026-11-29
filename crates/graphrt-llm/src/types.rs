@@ -235,6 +235,11 @@ pub struct ChatRequest {
     pub top_p: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// The most output the run's budget leaves for this call, set by the node
+    /// before the call. Providers ask for the lower of it and `max_tokens` (or
+    /// their own default), so it never raises an output limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +252,14 @@ pub struct ChatRequest {
 impl ChatRequest {
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self { model: model.into(), messages, ..Self::default() }
+    }
+
+    /// The output limit to send: the lower of `max_tokens` and `budget_max_tokens`.
+    pub fn output_limit(&self) -> Option<u32> {
+        match (self.max_tokens, self.budget_max_tokens) {
+            (Some(asked), Some(budget)) => Some(asked.min(budget)),
+            (asked, budget) => asked.or(budget),
+        }
     }
 
     /// Set the tools offered to the model.
@@ -486,6 +499,19 @@ pub async fn collect(mut stream: ChatStream, mut on_delta: impl FnMut(ChatDelta)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_budget_lowers_an_output_limit_and_never_raises_one() {
+        let mut request = ChatRequest::new("m", Vec::new());
+        assert_eq!(request.output_limit(), None);
+        request.budget_max_tokens = Some(300);
+        assert_eq!(request.output_limit(), Some(300));
+        // A limit of the node or of the providers file's defaults (filled into `max_tokens`) stays when lower.
+        request.max_tokens = Some(100);
+        assert_eq!(request.output_limit(), Some(100));
+        request.max_tokens = Some(1024);
+        assert_eq!(request.output_limit(), Some(300));
+    }
 
     fn stream(deltas: Vec<ChatDelta>) -> ChatStream {
         Box::pin(futures::stream::iter(deltas.into_iter().map(Ok)))

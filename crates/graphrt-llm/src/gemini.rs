@@ -453,7 +453,7 @@ pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<S
     if let Some(p) = req.top_p {
         generation.insert("topP".into(), json!(p));
     }
-    if let Some(n) = req.max_tokens {
+    if let Some(n) = req.output_limit() {
         generation.insert("maxOutputTokens".into(), json!(n));
     }
     if !req.stop.is_empty() {

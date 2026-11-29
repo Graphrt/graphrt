@@ -682,20 +682,36 @@ pub(crate) const MIN_TOOL_CALL_OUTPUT_TOKENS: u64 = 128;
 /// answer passes the budget by at most its excess over what is left.
 pub(crate) const MAX_BUDGET_OUTPUT_CAP: u64 = 4096;
 
+/// The error kind [`fit_budget`] gives an agent turn that offers tools when
+/// the budget affords an answer but not a tool call: the agent answers
+/// without tools instead (it never reaches the run).
+pub(crate) const BUDGET_ANSWER_ONLY: &str = "budget_answer_only";
+
 /// Fit `request` to what the run's budget leaves, before the call: its input
-/// is estimated (about four characters a token), and its output is capped
-/// (`max_tokens`, never raised) to the tokens left and to what the cost left
-/// buys at `model`'s output price, once the input is paid. A call whose
-/// estimated input leaves less than [`MIN_CALL_OUTPUT_TOKENS`] (or
-/// [`MIN_TOOL_CALL_OUTPUT_TOKENS`] when it offers tools to call) is not made.
+/// is estimated (about four characters a token), and its output is limited
+/// (`budget_max_tokens`: providers send the lower of it and the node's or the
+/// provider's own limit) to the tokens left and to what the cost left buys at
+/// `model`'s output price, once the input is paid. A call whose estimated
+/// input leaves less than [`MIN_CALL_OUTPUT_TOKENS`] (or
+/// [`MIN_TOOL_CALL_OUTPUT_TOKENS`] when it offers tools to call), or no more
+/// than its extended thinking needs, is not made. Returns whether the
+/// budget's limit is below the node's own (an answer cut at its length was
+/// cut by the budget).
 ///
-/// @throws NodeError - `limit_exceeded`: the budget does not afford the call; the run stops.
-pub(crate) fn fit_budget(ctx: &NodeContext, model: &ModelConfig, request: &mut ChatRequest) -> Result<(), NodeError> {
-    let Some(budget) = ctx.budget() else { return Ok(()) };
+/// @throws NodeError - `limit_exceeded`: the budget does not afford the call;
+///   the run stops. [`BUDGET_ANSWER_ONLY`] with `answer_without_tools` when
+///   only the tool call does not fit.
+pub(crate) fn fit_budget(
+    ctx: &NodeContext,
+    model: &ModelConfig,
+    request: &mut ChatRequest,
+    answer_without_tools: bool,
+) -> Result<bool, NodeError> {
+    let Some(budget) = ctx.budget() else { return Ok(false) };
     let tokens_left = budget.remaining_tokens();
     let cost_left = budget.remaining_cost_micros();
     if tokens_left.is_none() && cost_left.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let input = estimate_input_tokens(request);
     let mut output: Option<u64> = tokens_left.map(|left| left.saturating_sub(input));
@@ -714,21 +730,59 @@ pub(crate) fn fit_budget(ctx: &NodeContext, model: &ModelConfig, request: &mut C
         };
         output = Some(output.map_or(affordable, |tokens| tokens.min(affordable)));
     }
-    let Some(output) = output else { return Ok(()) };
+    let Some(output) = output else { return Ok(false) };
+    let named = || format!("{}/{}", model.provider, model.name);
     let calls_tools = !request.tools.is_empty() && !matches!(request.tool_choice, Some(ToolChoice::None));
+    if calls_tools && (MIN_CALL_OUTPUT_TOKENS..MIN_TOOL_CALL_OUTPUT_TOKENS).contains(&output) && answer_without_tools {
+        return Err(NodeError::fatal(BUDGET_ANSWER_ONLY, "the budget affords an answer, not a tool call"));
+    }
     let least = if calls_tools { MIN_TOOL_CALL_OUTPUT_TOKENS } else { MIN_CALL_OUTPUT_TOKENS };
     if output < least {
         return Err(budget.refuse(format!(
-            "the run's budget does not afford another call to `{}/{}`: its input is about {input} tokens, \
-             and what is left buys {output} output tokens",
-            model.provider, model.name
+            "the run's budget does not afford another call to `{}`: its input is about {input} tokens, and what \
+             is left buys {output} output tokens ({least} needed{})",
+            named(),
+            if calls_tools { " for a call that offers tools" } else { "" }
         )));
     }
-    if output <= MAX_BUDGET_OUTPUT_CAP {
-        let cap = u32::try_from(output).unwrap_or(u32::MAX);
-        request.max_tokens = Some(request.max_tokens.map_or(cap, |asked| asked.min(cap)));
+    if let Some(thinking) = thinking_budget(request)
+        && output <= thinking
+    {
+        return Err(budget.refuse(format!(
+            "the run's budget does not afford another call to `{}`: what is left buys {output} output tokens, \
+             and its extended thinking alone takes {thinking}",
+            named()
+        )));
     }
-    Ok(())
+    if output > MAX_BUDGET_OUTPUT_CAP {
+        return Ok(false);
+    }
+    let cap = u32::try_from(output).unwrap_or(u32::MAX);
+    request.budget_max_tokens = Some(cap);
+    Ok(request.max_tokens.is_none_or(|asked| asked > cap))
+}
+
+/// The extended thinking budget a request asks for (Anthropic `thinking`, or
+/// Bedrock's `additionalModelRequestFields.thinking`): the output limit must be above it.
+fn thinking_budget(request: &ChatRequest) -> Option<u64> {
+    let thinking = request
+        .extra
+        .get("thinking")
+        .or_else(|| request.extra.get("additionalModelRequestFields").and_then(|fields| fields.get("thinking")))?;
+    thinking.get("budget_tokens").and_then(Json::as_u64)
+}
+
+/// The run stopped at its budget because `model`'s answer was cut at the
+/// output the budget left (an answer that cannot be used cut short).
+pub(crate) fn cut_by_budget(ctx: &NodeContext, model: &ModelConfig) -> NodeError {
+    let why = format!(
+        "the answer of `{}/{}` was cut at the output the run's budget left, and cannot be used cut short",
+        model.provider, model.name
+    );
+    match ctx.budget() {
+        Some(budget) => budget.refuse(why),
+        None => NodeError::fatal("limit_exceeded", why),
+    }
 }
 
 /// About how many tokens `request` sends: its text, tool calls and tool

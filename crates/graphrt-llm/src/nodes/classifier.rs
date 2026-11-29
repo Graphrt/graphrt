@@ -222,9 +222,13 @@ impl ClassifierNode {
 
         let model = model_for(&ctx, &cfg.model)?;
         let mut request = cfg.model.request(messages, pool)?;
-        crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request)?;
+        let capped = crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
         crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
+        // An answer the budget cut short would pick the wrong class, or the fallback.
+        if capped && response.finish_reason == Some(crate::types::FinishReason::Length) {
+            return Err(crate::nodes::common::cut_by_budget(&ctx, &cfg.model));
+        }
 
         let (index, fallback) = match self.match_class(&response.text) {
             Some(i) => (i, false),

@@ -418,7 +418,7 @@ pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
         body.insert("system".into(), Json::Array(system));
     }
     let mut inference = Map::new();
-    if let Some(n) = req.max_tokens {
+    if let Some(n) = req.output_limit() {
         inference.insert("maxTokens".into(), json!(n));
     }
     if let Some(t) = req.temperature {

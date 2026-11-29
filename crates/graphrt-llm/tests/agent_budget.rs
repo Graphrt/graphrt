@@ -489,7 +489,7 @@ async fn a_call_asks_for_no_more_output_than_the_token_budget_leaves() {
     )
     .await;
     assert_eq!(outputs(&events)["text"], "done");
-    let asked = s.model.requests()[0].max_tokens.expect("the output is capped");
+    let asked = s.model.requests()[0].output_limit().expect("the output is capped");
     assert!(asked > 0 && asked < 300, "{asked}");
 }
 
@@ -515,7 +515,7 @@ async fn a_call_asks_for_no_more_output_than_the_cost_budget_leaves_and_a_smalle
     let limits = Limits { max_cost_micros: Some(2_000), ..Limits::default() };
     let events = run(&engine(&s, graph(json!({"tools": []})), limits.clone(), Some(prices.clone())), query("Hi")).await;
     assert_eq!(outputs(&events)["text"], "done");
-    let asked = s.model.requests()[0].max_tokens.expect("the output is capped");
+    let asked = s.model.requests()[0].output_limit().expect("the output is capped");
     assert!(asked > 0 && asked < 200, "at most 2000 micro units of output at 10 each: {asked}");
     // A node that asks for less keeps its own limit.
     let s = setup(vec![MockModel::text("done")]);
@@ -523,5 +523,35 @@ async fn a_call_asks_for_no_more_output_than_the_cost_budget_leaves_and_a_smalle
         json!({"tools": [], "model": {"provider": "mock", "name": "m", "completion_params": {"max_tokens": 12}}}),
     );
     run(&engine(&s, small, limits, Some(prices)), query("Hi")).await;
-    assert_eq!(s.model.requests()[0].max_tokens, Some(12));
+    assert_eq!(s.model.requests()[0].output_limit(), Some(12));
+    assert_eq!(s.model.requests()[0].max_tokens, Some(12), "the node's own limit is never raised");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_whose_budget_affords_an_answer_but_no_tool_call_answers_without_tools() {
+    // About 50 to 100 output tokens left after the input: an answer fits, a tool call (128) does not.
+    let s = setup(vec![text_turn("from what I have")]);
+    let limits = Limits { max_total_tokens: Some(150), ..Limits::default() };
+    let events = run(&engine(&s, graph(json!({})), limits, None), query("go")).await;
+    assert_eq!(outputs(&events)["text"], "from what I have", "{events:?}");
+    let requests = s.model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].tool_choice, Some(graphrt_llm::ToolChoice::None), "the turn calls no tool");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_cut_at_the_budget_ends_the_agent_with_budget() {
+    let mut cut = MockModel::text("a long answer, cut");
+    for delta in &mut cut {
+        if let graphrt_llm::ChatDelta::Finish(reason) = delta {
+            *reason = graphrt_llm::FinishReason::Length;
+        }
+    }
+    let s = setup(vec![with_usage(cut, 20, 80)]);
+    let events = run(
+        &engine(&s, graph(json!({"tools": []})), Limits { max_total_tokens: Some(200), ..Limits::default() }, None),
+        query("go"),
+    )
+    .await;
+    assert_eq!(outputs(&events)["stopped"], "budget", "cut at the budget, not at the node's own limit");
 }
