@@ -56,16 +56,20 @@ idle_anon_mib = 0.75
 # On Linux the delta also moves in 4 KiB steps: ring's P-256 table
 # (`ecp_nistz256_precomputed`) is page aligned inside .rodata, and the read
 # only data before it decides on which page it starts. On 2026-11-29 aarch64
-# CI measured +77.5 KiB on main and +73.5 KiB a few commits earlier, while
-# the code the feature adds had grown by 92 bytes: the table had moved by one
-# page. Trimming the signed request dispatch (one boxed ready future instead
-# of one per endpoint, no Vec of path segments, the protocol header compared
-# and sent as text) took about 1 KiB off: +76.7 KiB in a local zig build.
+# CI measured +77.5 KiB on main and +73.5 KiB a few commits earlier. The code
+# the feature adds had grown by a few hundred bytes since 2026-11-22 (the
+# gateway agent decodes and applies the `limits` of a run request, #188), the
+# rest was the table moving by one page. Trimming the signed request dispatch
+# (one boxed ready future instead of one per endpoint, no Vec of path
+# segments, the protocol header compared and sent as text) took about 1 KiB
+# off: +76.3 KiB aarch64-linux and +87.1 KiB x86_64-linux in a local zig build
+# on 2026-11-30. A delta that jumps by about 4 KiB with little new code is that
+# page again: look at the symbols before raising the budget.
 [[build]]
 name = "agent-slim-gateway"
 features = "serve,llm,plugins,trust-gateway"
 delta_of = "agent-slim"
-delta_kib = { x86_64-linux = 94, aarch64-linux = 81, default = 65 }
+delta_kib = { x86_64-linux = 94, aarch64-linux = 77, default = 65 }
 
 # Optional profile: the slim agents with sandboxed WebAssembly plugins (`wasm`:
 # the wasmi interpreter, tools and `graphrt::http`). Measured only with
