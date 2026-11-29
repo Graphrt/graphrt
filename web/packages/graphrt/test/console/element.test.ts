@@ -105,7 +105,8 @@ test("an owner sees every view and sets a secret", async () => {
     (secrets.querySelector("table")?.textContent ?? "").includes("OPENAI_API_KEY"),
   );
   assert.ok(!(root.textContent ?? "").includes("sk-test"));
-  assert.equal(value.value, "", "the value is cleared once set");
+  // The list redraws before the form hears that the set worked, so wait for the form too.
+  await until("the value is cleared once set", () => value.value === "");
 
   element.show("audit");
   await until("the audit log", () =>

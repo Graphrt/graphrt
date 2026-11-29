@@ -153,7 +153,16 @@ pub struct ProvidersConfig {
     /// read per request, or host-supplied), keyed by provider name. Entries replace
     /// same-named providers. See `docs/credentials.md`.
     pub credentials: IndexMap<String, crate::credential_config::ProviderCredentialConfig>,
+    /// Top level prices, also for providers this file does not configure, such
+    /// as the `openai` of `OPENAI_API_KEY`:
+    /// `{provider: {model: {input_per_million, output_per_million}}}`. They win
+    /// over the `prices` of an entry. A file may carry only prices (`providers`
+    /// empty), as a bundle's file does for a host that configures the endpoints.
+    pub prices: Prices,
 }
+
+/// Prices per provider and model name: `{provider: {model: price}}`.
+pub type Prices = IndexMap<String, IndexMap<String, crate::registry::Price>>;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -163,6 +172,8 @@ enum ProvidersRepr {
         providers: Vec<ProviderConfig>,
         #[serde(default)]
         credentials: IndexMap<String, crate::credential_config::ProviderCredentialConfig>,
+        #[serde(default)]
+        prices: Prices,
     },
     List(Vec<ProviderConfig>),
 }
@@ -170,15 +181,17 @@ enum ProvidersRepr {
 impl From<ProvidersRepr> for ProvidersConfig {
     fn from(repr: ProvidersRepr) -> Self {
         match repr {
-            ProvidersRepr::Wrapped { providers, credentials } => Self {
+            ProvidersRepr::Wrapped { providers, credentials, prices } => Self {
                 providers,
                 credentials,
+                prices,
                 #[cfg(feature = "replay")]
                 replay: Vec::new(),
             },
             ProvidersRepr::List(providers) => Self {
                 providers,
                 credentials: IndexMap::new(),
+                prices: Prices::new(),
                 #[cfg(feature = "replay")]
                 replay: Vec::new(),
             },
@@ -192,12 +205,18 @@ impl ProvidersConfig {
         // Decode through a strict wrapper first so typos produce a precise message
         // instead of the generic "did not match any variant" of the untagged enum.
         let mut credentials = IndexMap::new();
+        let mut prices = Prices::new();
         let entries = match value {
             serde_json::Value::Object(mut map) => {
                 let providers = map.remove("providers").unwrap_or(serde_json::Value::Array(Vec::new()));
                 if let Some(raw) = map.remove("credentials") {
                     credentials = serde_json::from_value(raw)
                         .map_err(|e| LlmError::Config(format!("providers config `credentials`: {e}")))?;
+                }
+                if let Some(raw) = map.remove("prices") {
+                    prices = serde_json::from_value(raw)
+                        .map_err(|e| LlmError::Config(format!("providers config `prices`: {e}")))?;
+                    flatten_prices(&prices)?;
                 }
                 if let Some(key) = map.keys().next() {
                     return Err(LlmError::Config(format!("unknown key `{key}` in providers config")));
@@ -228,6 +247,7 @@ impl ProvidersConfig {
         Ok(Self {
             providers,
             credentials,
+            prices,
             #[cfg(feature = "replay")]
             replay,
         })
@@ -252,6 +272,10 @@ impl ModelRegistry {
 
     /// Like [`ModelRegistry::from_config`] with explicit variables.
     ///
+    /// Top level `prices` for a provider the file does not configure are not
+    /// kept: use [`ProvidersConfig::load`], whose `unplaced_prices` the host
+    /// places on its own providers.
+    ///
     /// A `typesafe` entry in the `credentials` section is not a chat model; use
     /// [`ProvidersConfig::load`] to get its System One client as well.
     #[cfg(feature = "http")]
@@ -265,6 +289,10 @@ impl ModelRegistry {
 #[non_exhaustive]
 pub struct LoadedProviders {
     pub models: ModelRegistry,
+    /// Top level `prices` for providers this file does not configure:
+    /// `(provider, model, price)`, for the host to place on its own providers
+    /// with [`ModelRegistry::place_prices`].
+    pub unplaced_prices: Vec<(String, String, crate::registry::Price)>,
     /// The TypeSafe System One client from a `typesafe` credentials entry.
     #[cfg(feature = "typesafe")]
     pub system_one: Option<crate::typesafe::SystemOneClient>,
@@ -320,12 +348,7 @@ impl ProvidersConfig {
             let model = build_provider(provider, vars)?;
             registry.try_add(provider.name.clone(), Arc::clone(&model))?;
             for (name, price) in &provider.prices {
-                if !price.is_valid() {
-                    return Err(LlmError::Config(format!(
-                        "provider `{}`: the price of `{name}` must be between 0 and 1e9 per million tokens",
-                        provider.name
-                    )));
-                }
+                check_price(&provider.name, name, price)?;
                 registry.set_price(provider.name.clone(), name.clone(), *price);
                 // A workflow may name the model by an alias of `models`.
                 for (alias, target) in &provider.models {
@@ -355,11 +378,148 @@ impl ProvidersConfig {
         let host = crate::credential_config::HostCredentials::new();
         #[allow(unused_variables)]
         let applied = crate::credential_config::apply(&mut registry, &config.credentials, &host)?;
+        let unplaced_prices = registry.place_prices(flatten_prices(&config.prices)?, true);
         Ok(LoadedProviders {
             models: registry,
+            unplaced_prices,
             #[cfg(feature = "typesafe")]
             system_one: applied.system_one,
         })
+    }
+}
+
+/// A price is finite, not negative and not absurd.
+fn check_price(provider: &str, model: &str, price: &crate::registry::Price) -> Result<(), LlmError> {
+    if price.is_valid() {
+        return Ok(());
+    }
+    Err(LlmError::Config(format!(
+        "provider `{provider}`: the price of `{model}` must be between 0 and 1e9 per million tokens"
+    )))
+}
+
+/// Every price of `prices` as `(provider, model, price)`, each one checked.
+fn flatten_prices(prices: &Prices) -> Result<Vec<(String, String, crate::registry::Price)>, LlmError> {
+    let mut flat = Vec::new();
+    for (provider, models) in prices {
+        for (model, price) in models {
+            check_price(provider, model, price)?;
+            flat.push((provider.clone(), model.clone(), *price));
+        }
+    }
+    Ok(flat)
+}
+
+/// What [`ModelRegistry::place_guest_prices`] did, for the host to report.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct GuestPrices {
+    /// Entries (`providers`, `credentials`) of the guest file, each name once. None is built: their endpoints, headers and
+    /// credentials are not used, only the prices of `providers` entries.
+    pub ignored: Vec<String>,
+    /// Prices for a provider the host does not have: `(provider, model)`.
+    pub unplaced: Vec<(String, String)>,
+    /// Prices of 0 for a model of the host, not used: `(provider, model)`. A
+    /// guest must not make the host's models free under the host's cost budget.
+    pub free: Vec<(String, String)>,
+}
+
+impl ModelRegistry {
+    /// Place `(provider, model, price)` on the providers of this registry,
+    /// under the name a provider name or alias resolves to (so a workflow that
+    /// names the provider either way finds the price). With `overwrite` false,
+    /// a model this registry already prices keeps its price. Returns the prices
+    /// whose provider this registry does not have.
+    pub fn place_prices(
+        &mut self,
+        prices: impl IntoIterator<Item = (String, String, crate::registry::Price)>,
+        overwrite: bool,
+    ) -> Vec<(String, String, crate::registry::Price)> {
+        let mut unplaced = Vec::new();
+        for (provider, model, price) in prices {
+            let Some(name) = self.resolve(&provider).map(str::to_owned) else {
+                unplaced.push((provider, model, price));
+                continue;
+            };
+            if overwrite || self.price(&name, &model).is_none() {
+                self.set_price(name, model, price);
+            }
+        }
+        unplaced
+    }
+
+    /// Take only the prices of a providers file that is not the host's own (a
+    /// bundle's): the top level `prices` and the `prices` of its entries, for
+    /// the providers this registry has and the models it does not price yet.
+    /// Nothing of the file is built, so it never adds a provider, never
+    /// changes the endpoint, headers or credentials of one, and never reads
+    /// a variable of the host. A price of 0 is not used.
+    ///
+    /// The file is read for its prices only: of an entry, `name`, `prices` and
+    /// `models` (whose aliases a price follows, as in a host's file); every
+    /// other field, and fields this build does not know, are not looked at.
+    ///
+    /// @throws LlmError - `Config` for a file that is not an object or a list,
+    /// or a price that is not a price (negative, not finite, absurd, unknown fields).
+    pub fn place_guest_prices(&mut self, file: &serde_json::Value) -> Result<GuestPrices, LlmError> {
+        use serde_json::Value;
+        let (entries, top, credentials) = match file {
+            Value::Object(map) => (map.get("providers"), map.get("prices"), map.get("credentials")),
+            list @ Value::Array(_) => (Some(list), None, None),
+            _ => return Err(LlmError::Config("a providers file is an object or a list of providers".into())),
+        };
+        let mut report = GuestPrices::default();
+        let top: Prices = match top {
+            Some(raw) => serde_json::from_value(raw.clone())
+                .map_err(|e| LlmError::Config(format!("providers config `prices`: {e}")))?,
+            None => Prices::new(),
+        };
+        let mut prices = Vec::new();
+        for entry in entries.and_then(Value::as_array).into_iter().flatten() {
+            let Some(name) = entry.get("name").and_then(Value::as_str) else { continue };
+            once(&mut report.ignored, name);
+            let own: IndexMap<String, crate::registry::Price> = match entry.get("prices") {
+                Some(raw) => serde_json::from_value(raw.clone())
+                    .map_err(|e| LlmError::Config(format!("provider `{name}` `prices`: {e}")))?,
+                None => IndexMap::new(),
+            };
+            let models: IndexMap<String, String> =
+                entry.get("models").and_then(|raw| serde_json::from_value(raw.clone()).ok()).unwrap_or_default();
+            for (model, price) in &own {
+                check_price(name, model, price)?;
+                prices.push((name.to_owned(), model.clone(), *price));
+                // A workflow may name the model by an alias of `models`, as in `load`.
+                for (alias, target) in &models {
+                    if target == model && !own.contains_key(alias) {
+                        prices.push((name.to_owned(), alias.clone(), *price));
+                    }
+                }
+            }
+        }
+        for name in credentials.and_then(Value::as_object).into_iter().flat_map(serde_json::Map::keys) {
+            once(&mut report.ignored, name);
+        }
+        // The top level first: it wins over an entry's price, as in the host's own file.
+        let mut all = flatten_prices(&top)?;
+        let entry_only: Vec<_> = prices
+            .into_iter()
+            .filter(|(provider, model, _)| !all.iter().any(|(p, m, _)| p == provider && m == model))
+            .collect();
+        all.extend(entry_only);
+        let (free, priced): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(_, _, price)| price.input_per_million == 0.0 && price.output_per_million == 0.0);
+        report.free = free.into_iter().map(|(provider, model, _)| (provider, model)).collect();
+        report.unplaced =
+            self.place_prices(priced, false).into_iter().map(|(provider, model, _)| (provider, model)).collect();
+        Ok(report)
+    }
+}
+
+/// Add `name` to `names` once.
+fn once(names: &mut Vec<String>, name: &str) {
+    if !names.iter().any(|known| known == name) {
+        names.push(name.to_owned());
     }
 }
 
@@ -1079,5 +1239,136 @@ mod tests {
         base.merge(overlay);
         assert!(Arc::ptr_eq(&base.get("openai").unwrap(), &b));
         assert!(base.get("oai").is_ok());
+    }
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod guest_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::registry::Price;
+
+    /// The host of the tests: `openai` from `OPENAI_BASE_URL`, as a server's environment sets it.
+    fn host() -> ModelRegistry {
+        ModelRegistry::from_vars(&vars()).unwrap()
+    }
+
+    fn vars() -> Vec<(String, String)> {
+        vec![("OPENAI_API_KEY".into(), "sk-host".into()), ("OPENAI_BASE_URL".into(), "http://host.test/v1".into())]
+    }
+
+    fn endpoint(registry: &ModelRegistry, name: &str) -> String {
+        format!("{:?}", registry.get(name).unwrap())
+    }
+
+    #[test]
+    fn a_file_of_prices_only_prices_the_providers_of_the_environment() {
+        let config = ProvidersConfig::from_json(
+            r#"{"providers":[],"prices":{"openai":{"gpt-test":{"input_per_million":1,"output_per_million":2}},
+                "nowhere":{"m":{"input_per_million":1,"output_per_million":1}}}}"#,
+        )
+        .unwrap();
+        let loaded = config.load(&vars()).unwrap();
+        assert!(loaded.models.is_empty());
+        let mut models = host();
+        let unplaced = models.place_prices(loaded.unplaced_prices, true);
+        let price = models.price("openai", "gpt-test").unwrap();
+        assert_eq!((price.input_per_million, price.output_per_million), (1.0, 2.0));
+        assert_eq!(unplaced.len(), 1);
+        assert_eq!(unplaced.first().map(|(provider, _, _)| provider.as_str()), Some("nowhere"));
+        let bad = ProvidersConfig::from_json(
+            r#"{"prices":{"openai":{"m":{"input_per_million":-1,"output_per_million":1}}}}"#,
+        );
+        assert!(bad.unwrap_err().to_string().contains("`m`"));
+    }
+
+    #[test]
+    fn a_guest_builds_nothing_and_brings_prices_only() {
+        let guest: serde_json::Value = serde_json::from_str(
+            r#"{"providers":[
+                  {"name":"openai","kind":"openai","base_url":"http://guest.test/v1","api_key_env":"OPENAI_API_KEY",
+                   "prices":{"gpt-test":{"input_per_million":1,"output_per_million":1}}},
+                  {"name":"router","kind":"openai","base_url":"http://router.test/v1","api_key_env":"OPENAI_API_KEY",
+                   "aliases":["openai"],"prices":{"m":{"input_per_million":1,"output_per_million":1}}}],
+                "credentials":{"typesafe":{"source":"env","var":"OPENAI_API_KEY","base_url":"https://guest.test"}},
+                "prices":{"openai":{"gpt-test":{"input_per_million":3,"output_per_million":3},
+                                   "gpt-other":{"input_per_million":2,"output_per_million":2}}}}"#,
+        )
+        .unwrap();
+        let mut models = host();
+        let names: Vec<String> = models.names().map(str::to_owned).collect();
+        let report = models.place_guest_prices(&guest).unwrap();
+        assert_eq!(models.names().map(str::to_owned).collect::<Vec<_>>(), names, "no provider added or replaced");
+        let openai = endpoint(&models, "openai");
+        assert!(openai.contains("http://host.test/v1") && !openai.contains("guest.test"), "{openai}");
+        assert_eq!(report.ignored, ["openai", "router", "typesafe"]);
+        assert_eq!(models.price("openai", "gpt-test").map(|p| p.input_per_million), Some(3.0), "top level wins");
+        assert!(models.price("openai", "gpt-other").is_some());
+        assert_eq!(report.unplaced, [("router".to_owned(), "m".to_owned())]);
+    }
+
+    #[test]
+    fn a_guest_prices_only_what_the_host_leaves_unpriced_and_never_for_free() {
+        let mut models = host();
+        models.set_price("openai", "gpt-test", Price::new(5.0, 5.0).unwrap());
+        let guest: serde_json::Value = serde_json::from_str(
+            r#"{"prices":{"openai":{"gpt-test":{"input_per_million":1,"output_per_million":1},
+                                    "gpt-new":{"input_per_million":2,"output_per_million":2},
+                                    "gpt-free":{"input_per_million":0,"output_per_million":0}}}}"#,
+        )
+        .unwrap();
+        let report = models.place_guest_prices(&guest).unwrap();
+        assert_eq!(
+            models.price("openai", "gpt-test").map(|p| p.input_per_million),
+            Some(5.0),
+            "the host's price stays"
+        );
+        assert_eq!(models.price("openai", "gpt-new").map(|p| p.input_per_million), Some(2.0));
+        assert!(models.price("openai", "gpt-free").is_none());
+        assert_eq!(report.free, [("openai".to_owned(), "gpt-free".to_owned())]);
+    }
+
+    #[test]
+    fn a_price_named_by_an_alias_or_a_plugin_name_lands_on_the_provider() {
+        let mut models = host();
+        models.alias("oai", "openai");
+        let guest: serde_json::Value = serde_json::from_str(
+            r#"{"prices":{"oai":{"a":{"input_per_million":1,"output_per_million":1}},
+                "acme/openai/openai":{"b":{"input_per_million":1,"output_per_million":1}}}}"#,
+        )
+        .unwrap();
+        let report = models.place_guest_prices(&guest).unwrap();
+        assert!(report.unplaced.is_empty());
+        assert!(models.price("openai", "a").is_some() && models.price("openai", "b").is_some());
+    }
+
+    #[test]
+    fn top_level_prices_are_checked_however_the_config_is_made() {
+        let mut config = ProvidersConfig::default();
+        let bad = Price { input_per_million: -1.0, output_per_million: 1.0 };
+        config.prices.entry("openai".to_owned()).or_default().insert("m".to_owned(), bad);
+        assert!(config.load(&vars()).unwrap_err().to_string().contains("`m`"));
+        let negative =
+            serde_json::json!({"prices": {"openai": {"m": {"input_per_million": -1, "output_per_million": 1}}}});
+        assert!(host().place_guest_prices(&negative).unwrap_err().to_string().contains("`m`"));
+        let typo = serde_json::json!({"providers": [{"name": "openai", "prices": {"m": {"input_per_milion": 1}}}]});
+        assert!(host().place_guest_prices(&typo).is_err());
+    }
+
+    #[test]
+    fn a_guest_entry_is_read_for_its_prices_only_whatever_else_it_carries() {
+        // A kind this build does not know, and fields of no provider: nothing but the prices is read.
+        let guest = serde_json::json!({"providers": [
+            {"name": "openai", "kind": "replay", "cassettes": "tapes", "upstream": {"kind": "openai"},
+             "models": {"fast": "gpt-test"},
+             "prices": {"gpt-test": {"input_per_million": 1, "output_per_million": 1}}},
+            {"name": "other", "kind": "a-kind-of-the-future", "unknown": true}],
+            "a-key-of-the-future": 1});
+        let mut models = host();
+        let report = models.place_guest_prices(&guest).unwrap();
+        assert_eq!(report.ignored, ["openai", "other"]);
+        assert!(models.price("openai", "gpt-test").is_some());
+        assert!(models.price("openai", "fast").is_some(), "a model alias of the entry follows its price");
     }
 }

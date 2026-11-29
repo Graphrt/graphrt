@@ -33,8 +33,17 @@ for tool in "$PG_BIN/initdb" "$PG_BIN/pg_ctl" "$PG_BIN/psql" "$POSTGREST" node c
   command -v "$tool" >/dev/null || { echo "security_e2e: missing $tool (see the header of $0)" >&2; exit 2; }
 done
 
-cleanup() {
+# A server that was told to stop may still be writing its store: wait for it
+# (at most 10 s, then kill it) before the store is removed.
+stop_jobs() {
   kill $(jobs -p) 2>/dev/null || true
+  for _ in $(seq 50); do [ -z "$(jobs -pr)" ] && break; sleep 0.2; done
+  kill -9 $(jobs -pr) 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+
+cleanup() {
+  stop_jobs
   "$PG_BIN/pg_ctl" -D "$WORK/pg" -m immediate stop >/dev/null 2>&1 || true
   if [ "${KEEP_WORK:-0}" = 1 ]; then echo "security_e2e: kept $WORK" >&2; else rm -rf "$WORK"; fi
 }
