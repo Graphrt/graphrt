@@ -136,11 +136,18 @@ async fn full_queue_answers_503_with_retry_after() {
         ..PoolConfig::default()
     };
     let gateway = Arc::new(start_gateway(Options { pool, ..Options::default() }).await);
+    // Diagnostics for a failure seen once in CI (the second request got 200):
+    // when each request started and ended, and what the second one got.
+    let started = std::time::Instant::now();
     let slow = {
         let gateway = gateway.clone();
-        tokio::spawn(async move { gateway.post(&runs(), json!({ "inputs": { "delay_ms": 300 } })).await })
+        tokio::spawn(async move {
+            let result = gateway.post(&runs(), json!({ "inputs": { "delay_ms": 300 } })).await;
+            (started.elapsed(), result)
+        })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
+    let second_sent = started.elapsed();
     let response = gateway
         .client()
         .post(format!("{}{}", gateway.url, runs()))
@@ -149,9 +156,19 @@ async fn full_queue_answers_503_with_retry_after() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 503);
-    assert!(response.headers().get("retry-after").is_some());
-    assert_eq!(slow.await.unwrap().1["status"], "succeeded");
+    let second_done = started.elapsed();
+    let status = response.status().as_u16();
+    let retry_after = response.headers().get("retry-after").cloned();
+    let body = response.text().await.unwrap_or_default();
+    let (slow_done, (slow_status, slow_record)) = slow.await.unwrap();
+    let timeline = format!(
+        "second sent at {second_sent:?}, answered at {second_done:?} with {status} {body}; \
+         slow answered at {slow_done:?} with {slow_status} {slow_record}; wakes {}",
+        gateway.provider.wakes.load(Ordering::SeqCst)
+    );
+    assert_eq!(status, 503, "{timeline}");
+    assert!(retry_after.is_some(), "{timeline}");
+    assert_eq!(slow_record["status"], "succeeded", "{timeline}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
