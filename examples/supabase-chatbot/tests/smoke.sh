@@ -18,7 +18,15 @@ GRAPHRT=${1:?usage: smoke.sh <graphrt binary> <supabase plugin dir>}
 PLUGIN_DIR=${2:?usage: smoke.sh <graphrt binary> <supabase plugin dir>}
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$WORK"' EXIT
+# A server that was told to stop may still be writing to $WORK: wait for it
+# (at most 10 s, then kill it) before removing it.
+stop_jobs() {
+  kill $(jobs -p) 2>/dev/null || true
+  for _ in $(seq 50); do [ -z "$(jobs -pr)" ] && break; sleep 0.2; done
+  kill -9 $(jobs -pr) 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap 'stop_jobs; rm -rf "$WORK"' EXIT
 
 OPENAI_PORT=18781 SUPABASE_PORT=18782 SERVE_PORT=18783
 JWT_SECRET=smoke-test-secret-that-is-at-least-32-bytes-long
