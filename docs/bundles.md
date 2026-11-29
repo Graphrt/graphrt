@@ -122,11 +122,62 @@ covers the whole bundle.
 
 Bundles never carry credentials:
 
-- providers files, knowledge configs and plugin manifests with inline secrets
-  (`api_key`, `token`, `password`, an `Authorization` header...) are rejected at
-  build time — reference environment variables (`api_key_env`, `${VAR}`) instead;
+- providers files and plugin manifests with inline secrets (`api_key`,
+  `token`, `password`, an `Authorization` header...) are rejected at build time;
 - workflow `env` declarations carry names only;
-- bundled WebAssembly plugins never receive plaintext secrets.
+- bundled WebAssembly plugins never receive plaintext secrets, env or network.
+
+A bundle is foreign code, so the host decides what of its own it gets. A bundle
+never chooses an endpoint or names a credential of the host:
+
+- **Env.** A variable a bundle's workflow declares gets its value only when the
+  host names it: `--bundle-env NAME` (repeatable) or `GRAPHRT_BUNDLE_ENV`
+  (comma-separated) on `graphrt serve` and `graphrt run`. A direct deploy names
+  the secrets it sets (`--secret`) there and in `GRAPHRT_BUNDLE_ENV_CREDENTIALS`,
+  so a deployed bundle reads every one of them, also a name that reads like a
+  credential (`GITHUB_TOKEN`, `TELEGRAM_*`): the owner sent it to an instance
+  of that agent alone. On a server of its own, a credential of the host is
+  refused even when named: model keys and
+  settings (`OPENAI_*`, `ANTHROPIC_*`, `GEMINI_*`...), cloud credentials
+  (`AWS_*`, `GOOGLE_*`, `AZURE_*`, `FLY_*`), `GRAPHRT_*`, channel tokens, and the
+  variables the host's own providers file and knowledge config read. The host
+  gives one all the same with `--bundle-env-allow-credential NAME` too (or
+  `GRAPHRT_BUNDLE_ENV_CREDENTIALS`), and is warned that the bundle can send it
+  anywhere. `graphrt deploy capabilities` lists the prefixes and names it
+  treats as credentials (`agent_file.env.credential_prefixes`,
+  `credential_names`). A variable not given stays
+  empty, the host says so at start with how to give it, and a run that needs
+  it (declared without a default) fails at its start with `env_refused`. A
+  workflow file on the host is the host's own and reads what it declares.
+- **Knowledge.** A bundle's knowledge config carries its stores (`memory` and
+  `sqlite` files under `knowledge/`) and embedders, and the host fills what
+  reaches a service:
+  - an `openai` (or `openai-compatible`) embedder names `type`, `model`,
+    `dimensions`, `batch_size`, `query_prefix` and `document_prefix` only: the host gives it the endpoint and key of its own
+    `openai` provider (an `openai` entry of its `--providers`, else
+    `OPENAI_API_KEY` and `OPENAI_BASE_URL`). A host without one refuses the
+    bundle when it opens, naming what to set. A bundle built before this rule
+    that names `base_url` and `api_key_env` is used when both are the host's
+    own (a warning says they are deprecated), and refused otherwise.
+    `graphrt bundle build` leaves them out, with a warning;
+  - an `ollama` embedder uses the host's local server, `local` and `hash`
+    embedders run in the process (a `local` model comes from the host's model
+    cache: no `path`, `cache_dir` or `endpoint`);
+  - a store's file must exist when the bundle is built, so the bundle carries it;
+  - rerankers, external retrievers, other store types (`qdrant`), `sources`
+    and `sync_state` reach services or files the host configures
+    (`--knowledge`), and are refused.
+- **Providers.** A bundle's providers file brings prices only (`providers.md`).
+  The host may refuse them too (`--no-bundle-prices`,
+  `GRAPHRT_BUNDLE_PRICES=off`): only its own prices count then, and under a cost
+  budget a model it does not price is refused (`price_missing`). A bundle price
+  too low to be one is not used, with a warning: 0 for both input and output,
+  a part below a thousandth of the cheapest the host gives that part for a
+  model of the same provider (so a part of 0 only where the host prices that
+  part for none of them), or below 0.001 per million when the host prices none.
+  An unknown value of `GRAPHRT_BUNDLE_PRICES` turns bundle prices off.
+- **Plugins, MCP, channels.** Only WebAssembly plugins load from a bundle, with
+  no env and no network. MCP servers and channels come from the host's flags.
 
 ## Running bundles
 

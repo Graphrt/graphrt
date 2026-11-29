@@ -212,9 +212,17 @@ fn apply_bundle_configs(bundle: &graphrt_bundle::Bundle, options: &mut ServiceOp
         options.bundle_providers = Some(dir.join(rel));
     }
     if options.knowledge.is_none()
-        && let Some(config) = bundle.knowledge_config_at(&dir)
+        && let Some((rel, text)) = bundle.knowledge_config()
     {
-        let config = config.map_err(|e| CliError::invalid(e.to_string()))?;
+        // Checked as the bundle carries it, then its embedders get the host's provider.
+        let mut config = crate::setup::parse_structured(text, rel)?;
+        let host = crate::bundle_knowledge::host_openai(options);
+        let warnings = crate::bundle_knowledge::check(&mut config, crate::bundle_knowledge::Mode::Open, host.as_ref())
+            .map_err(|why| CliError::invalid(format!("the bundle's {rel}: {why}")))?;
+        for warning in warnings {
+            eprintln!("warning: the bundle's {rel}: {warning}");
+        }
+        crate::bundle_knowledge::locate(&mut config, &dir);
         let target = dir.join("knowledge/resolved.json");
         let text = serde_json::to_vec_pretty(&config).map_err(|e| CliError::failed(e.to_string()))?;
         std::fs::write(&target, text)
@@ -386,6 +394,13 @@ fn build_cmd(args: crate::args::BundleBuildArgs) -> Result<u8, CliError> {
     if let Some(path) = &args.knowledge {
         let text = std::fs::read_to_string(path)
             .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", path.display())))?;
+        let mut value = crate::setup::parse_structured(&text, &path.display().to_string())?;
+        let warnings = crate::bundle_knowledge::check(&mut value, crate::bundle_knowledge::Mode::Build, None)
+            .map_err(|why| CliError::usage(format!("`{}`: {why}", path.display())))?;
+        for warning in warnings {
+            eprintln!("warning: `{}`: {warning}", path.display());
+        }
+        let text = serde_json::to_string_pretty(&value).map_err(|e| CliError::failed(e.to_string()))?;
         // Store paths in knowledge configs are relative to the working directory.
         builder = builder.knowledge(&text, Path::new(".")).map_err(invalid)?;
     }

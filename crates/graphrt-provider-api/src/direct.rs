@@ -9,6 +9,31 @@ use serde::Serialize;
 
 /// Where the store is mounted in the container (`graphrt serve --store`).
 pub const STORE_PATH: &str = "/data";
+
+/// The variable that names the env a bundle's workflows may read
+/// (`graphrt serve --bundle-env`, comma-separated). A direct deploy names
+/// there the secrets it sets, so the agent it deploys reads them.
+pub const BUNDLE_ENV_VAR: &str = "GRAPHRT_BUNDLE_ENV";
+
+/// The variable that names the env a bundle may read although its name reads
+/// like a credential of the host (`--bundle-env-allow-credential`). A direct
+/// deploy names its secrets there too: the owner sent them to an instance of
+/// that agent alone, so they are the agent's, not the host's.
+pub const BUNDLE_ENV_CREDENTIALS_VAR: &str = "GRAPHRT_BUNDLE_ENV_CREDENTIALS";
+
+/// Whether `name` is one of the variables a deploy sets itself ([`BUNDLE_ENV_VAR`],
+/// [`BUNDLE_ENV_CREDENTIALS_VAR`]): a `--secret` may not take it.
+pub fn is_bundle_env_var(name: &str) -> bool {
+    name == BUNDLE_ENV_VAR || name == BUNDLE_ENV_CREDENTIALS_VAR
+}
+
+/// The value of [`BUNDLE_ENV_VAR`] for the secrets `names` (sorted, the API key left out).
+pub fn bundle_env_value<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut names: Vec<&str> = names.into_iter().filter(|name| *name != "GRAPHRT_API_KEY").collect();
+    names.sort_unstable();
+    names.dedup();
+    names.join(",")
+}
 /// Where the long term memory of the agent's `agent` nodes is kept, on the
 /// store (`graphrt serve --memory-dir`).
 pub const MEMORY_PATH: &str = "/data/memory";
@@ -414,6 +439,20 @@ fn is_push_contact(text: &str) -> bool {
     });
     let web = text.strip_prefix("https://").is_some_and(|rest| !rest.is_empty());
     printable && text.len() <= 200 && (mail || web)
+}
+
+#[cfg(test)]
+mod bundle_env_tests {
+    use super::*;
+
+    #[test]
+    fn a_deploy_names_its_secrets_for_the_bundle_without_the_api_key() {
+        assert_eq!(
+            bundle_env_value(["SUPABASE_KEY", "GRAPHRT_API_KEY", "APP_TOKEN", "APP_TOKEN"]),
+            "APP_TOKEN,SUPABASE_KEY"
+        );
+        assert_eq!(BUNDLE_ENV_VAR, "GRAPHRT_BUNDLE_ENV");
+    }
 }
 
 #[cfg(test)]

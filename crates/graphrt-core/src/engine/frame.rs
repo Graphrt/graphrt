@@ -1632,6 +1632,10 @@ impl crate::node::ChildRuns for ChildRunner {
             // apply and `secret` declarations make secrets, which every event and
             // the parent's view of the answer mask.
             // Hosts check this when they link (`LinkedWorkflow::check`).
+            #[cfg(feature = "bundle-env")]
+            if let Some(why) = link.refused() {
+                return failed(NodeError::fatal("env_refused", why));
+            }
             let env = match link.resolved_env() {
                 Ok(env) => env,
                 Err(why) => return failed(NodeError::fatal("child_misconfigured", why)),

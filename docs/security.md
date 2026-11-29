@@ -376,8 +376,13 @@ They honour standard proxy environment variables, except the OTel exporter and
   - **Signatures:** the Ed25519 signature (strict verification) covers the
     manifest, which pins the SHA-256 of every file. Extra, missing or changed
     files fail. Set `GRAPHRT_TRUSTED_KEYS` (or `--trust-key`) to **require**
-    a signature from your keys. Without it, an unsigned bundle is accepted
-    and is exactly as trusted as a workflow file plus a providers file.
+    a signature from your keys. Without it, an unsigned bundle is accepted.
+  - **What the host gives it:** a bundle is foreign code. Its workflows read
+    only the env the host names (`--bundle-env NAME`, `GRAPHRT_BUNDLE_ENV`; a
+    credential of the host also needs `--bundle-env-allow-credential NAME`),
+    its knowledge config names no endpoint and no credential, its providers
+    file brings prices only (`--no-bundle-prices` refuses those too), and its
+    WebAssembly plugins get no env and no network (`bundles.md`, "Secrets").
   - **Extraction:** archives are checked for path traversal, absolute paths,
     symlinks, duplicates, entry count, size and compression ratio. Windows
     device names (`CON`, `nul.txt`, `COM1`...) and names that differ only in
@@ -506,6 +511,8 @@ See [learning.md](learning.md).
 | Run budget | `--timeout-ms`, `--max-steps`, `--max-tokens-per-run`, `--max-cost-per-run`, `Limits` | engine defaults, no token or cost limit |
 | Plugin trust | `--trust-plugin`, `GRAPHRT_TRUSTED_PLUGINS`, manifest `checksums` | untrusted |
 | Bundle signatures | `--trust-key`, `GRAPHRT_TRUSTED_KEYS` | unsigned accepted |
+| Env a bundle reads | `--bundle-env`, `GRAPHRT_BUNDLE_ENV`, `--bundle-env-allow-credential` | none |
+| Bundle prices | `--no-bundle-prices`, `GRAPHRT_BUNDLE_PRICES=off` | used for models the host leaves unpriced |
 | OTel content capture | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` (or `GRAPHRT_OTEL_CAPTURE_CONTENT=true`) | off |
 | Run inputs in run records | `graphrt serve --store-inputs` | off |
 

@@ -351,3 +351,23 @@ fn graphrt_run_counts_a_bundles_cost_budget_with_its_prices_on_the_hosts_provide
     assert_eq!(model.requests().len(), 1, "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(feature = "bundle")]
+#[tokio::test]
+async fn a_host_that_refuses_bundle_prices_refuses_a_model_it_does_not_price_itself() {
+    let model = FakeModel::with_usage(&["A long answer."], 2_000_000);
+    let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-run-budgets-bundle-refused").unwrap();
+    let path = bundle_with_prices(&dir, PRICES_ONLY);
+    let options = ServiceOptions {
+        plugins: common::no_plugins(),
+        env_file: model.env(),
+        refuse_bundle_prices: true,
+        ..ServiceOptions::default()
+    };
+    let state = build_state(&[("solo".to_owned(), path)], &options, Limits::default(), None).await.unwrap();
+    let run = start(&router(Arc::new(state), 1 << 20), &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert_eq!(run["status"], "failed", "{run}");
+    assert!(run.to_string().contains("price_missing"), "the bundle's price was not used: {run}");
+    assert!(model.requests().is_empty(), "refused before the model was paid");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -48,7 +48,54 @@ fn agent_file() -> Value {
             "format": { "providers": [], "prices": { "<provider>": { "<model>": { "input_per_million": 0, "output_per_million": 0 } } } },
         },
         "memory": { "from": "long_term_memory of any agent node of the agent file", "needs": "store" },
+        // A bundle is foreign code: the host gives it env by name only.
+        "env": {
+            "in": "bundle",
+            "default": "refused",
+            "allowed_by": ["--bundle-env NAME", "GRAPHRT_BUNDLE_ENV (comma-separated)", "deploy --secret NAME (named for the bundle by the deploy)"],
+            "credentials": "refused unless also --bundle-env-allow-credential NAME (model keys, cloud credentials, GRAPHRT_*, channel tokens, variables of the host's providers file and knowledge config)",
+            "refused_needed": "a run fails at its start with env_refused",
+            "credential_prefixes": credential_prefixes(),
+            "credential_names": credential_names(),
+            "credentials_also_from": "variables the host's providers file, knowledge config and MCP servers file read",
+            "deploy_secrets": "allowed, credentials included (GRAPHRT_BUNDLE_ENV and GRAPHRT_BUNDLE_ENV_CREDENTIALS name them)",
+        },
+        "knowledge": {
+            "in": "bundle",
+            "host_embedders": host_embedders(),
+            "embedder_fields": ["type", "model", "dimensions", "batch_size", "query_prefix", "document_prefix"],
+            "stores": { "types": ["memory", "sqlite"], "path_under": "knowledge/" },
+            "refused": ["rerankers", "datasets[].retriever", "sources", "sync_state", "base_url and api_key_env other than the host's"],
+        },
+        "prices_refused_by": ["--no-bundle-prices", "GRAPHRT_BUNDLE_PRICES=off"],
     })
+}
+
+/// Embedder types of a bundle the host fills with its own provider.
+#[cfg(any(feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
+fn host_embedders() -> Value {
+    #[cfg(feature = "bundle")]
+    return json!(crate::bundle_knowledge::HOST_EMBEDDERS);
+    #[cfg(not(feature = "bundle"))]
+    return json!([]);
+}
+
+/// Prefixes of names a bundle reads only with `--bundle-env-allow-credential`.
+#[cfg(any(feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
+fn credential_prefixes() -> Value {
+    #[cfg(feature = "bundle")]
+    return json!(crate::bundle_env::CREDENTIAL_PREFIXES);
+    #[cfg(not(feature = "bundle"))]
+    return json!([]);
+}
+
+/// Whole names a bundle reads only with `--bundle-env-allow-credential`.
+#[cfg(any(feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
+fn credential_names() -> Value {
+    #[cfg(feature = "bundle")]
+    return json!(crate::bundle_env::CREDENTIAL_NAMES);
+    #[cfg(not(feature = "bundle"))]
+    return json!([]);
 }
 
 /// The capabilities of every direct target.
@@ -224,5 +271,10 @@ mod tests {
         assert_eq!(value["agent_file"]["limits"]["fields"], json!(["max_total_tokens", "max_cost_micros"]));
         assert_eq!(value["agent_file"]["limits"]["combine"], "lower");
         assert_eq!(value["agent_file"]["prices"]["prices_only"], true);
+        assert_eq!(value["agent_file"]["env"]["default"], "refused");
+        let prefixes = value["agent_file"]["env"]["credential_prefixes"].as_array().cloned().unwrap_or_default();
+        assert!(prefixes.contains(&Value::from("OPENAI_")) && prefixes.contains(&Value::from("GRAPHRT_")));
+        assert!(value["agent_file"]["env"]["credential_names"].is_array());
+        assert_eq!(value["agent_file"]["knowledge"]["host_embedders"], json!(["openai", "openai-compatible"]));
     }
 }

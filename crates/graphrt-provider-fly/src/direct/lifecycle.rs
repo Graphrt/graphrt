@@ -131,8 +131,14 @@ impl FlyDirect {
         emit(progress, Step::Preparing, StepStatus::Running, format!("Preparing Fly app {}", self.app_name()));
         finish(progress, Step::Preparing, self.prepare(request).await).map_err(fail)?;
         emit(progress, Step::Secrets, StepStatus::Running, "Writing Fly secrets");
-        let (secrets_version, api_key) =
+        let (secrets_version, api_key, existing) =
             finish(progress, Step::Secrets, self.write_secrets(request).await).map_err(fail)?;
+        // The app keeps the secrets of earlier deploys: the agent reads those too.
+        let mut named = request.clone();
+        for name in existing.into_iter().filter(|name| name != API_KEY_SECRET) {
+            named.secrets.entry(name).or_default();
+        }
+        let request = &named;
         let fail = |error| DeployFailure { error, api_key: api_key.clone() };
         emit(progress, Step::Starting, StepStatus::Running, format!("Starting version {}", request.version));
         let workflow = workflow_name_of(&request.agent.file_name);
@@ -434,7 +440,7 @@ impl FlyDirect {
     async fn write_secrets(
         &self,
         request: &DeployRequest,
-    ) -> Result<((Option<u64>, Option<String>), String), DirectError> {
+    ) -> Result<((Option<u64>, Option<String>, Vec<String>), String), DirectError> {
         let existing = self.client.list_secret_names().await?;
         let store_key = request.rotate_api_key || !existing.iter().any(|name| name == API_KEY_SECRET);
         let mut values: BTreeMap<&str, Option<&str>> =
@@ -446,12 +452,12 @@ impl FlyDirect {
             values.insert(API_KEY_SECRET, Some(request.api_key_candidate.as_str()));
         }
         if values.is_empty() {
-            return Ok(((None, None), "no secrets to write".to_owned()));
+            return Ok(((None, None, existing), "no secrets to write".to_owned()));
         }
         let names: Vec<&str> = values.keys().copied().collect();
         let version = self.client.update_secrets(values).await?;
         let api_key = store_key.then(|| request.api_key_candidate.clone());
-        Ok(((version, api_key), format!("set {}", names.join(", "))))
+        Ok(((version, api_key, existing), format!("set {}", names.join(", "))))
     }
 
     /// Creates the version's Machine (or updates the one it already has) and waits for it to boot.

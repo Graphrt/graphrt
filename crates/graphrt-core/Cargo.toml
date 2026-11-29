@@ -30,6 +30,10 @@ store-conformance = []
 # Cron expressions and time zones (`graphrt_core::cron`), for schedules: the
 # gateway's cron triggers and the sync schedules of knowledge sources.
 cron = []
+# Env a host refuses a workflow (`Engine::with_refused_env`): a run that needs
+# one fails at its start with `env_refused`. For hosts that run foreign workflows
+# (bundles); left out of the others.
+bundle-env = []
 # The memory contract (`graphrt_core::memory`): notes an agent saves and finds
 # again in later runs. Left out of builds without long term memory.
 memory = []

@@ -249,6 +249,34 @@ pub struct Engine {
     /// (`None` without links: the graph's own).
     #[cfg(feature = "subagents")]
     linked_fingerprint: Option<Arc<str>>,
+    /// Env the host refuses this workflow (see [`Engine::with_refused_env`]).
+    #[cfg(feature = "bundle-env")]
+    refused_env: Option<Arc<RefusedEnv>>,
+}
+
+/// Env variables a host does not give a workflow it did not write (a
+/// bundle's), with how the host gives them: a run that needs one fails at
+/// its start instead of running without it.
+#[cfg(feature = "bundle-env")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedEnv {
+    /// The refused names the workflow declares without a default.
+    pub names: Vec<String>,
+    /// How the host gives one (`pass --bundle-env NAME`), for the error.
+    pub hint: String,
+}
+
+#[cfg(feature = "bundle-env")]
+impl RefusedEnv {
+    /// The start error of a run that needs a refused name, `None` when none is needed.
+    pub(crate) fn failure(&self) -> Option<String> {
+        let name = self.names.first()?;
+        Some(format!(
+            "the workflow needs env `{name}`, which the host does not give it ({}): {}",
+            self.names.join(", "),
+            self.hint.replace("NAME", name)
+        ))
+    }
 }
 
 /// A workflow linked to an engine's runs ([`Engine::with_linked`]): its graph,
@@ -260,13 +288,28 @@ pub struct LinkedWorkflow {
     graph: Arc<Graph>,
     env: IndexMap<String, Value>,
     services: Option<Arc<Services>>,
+    #[cfg(feature = "bundle-env")]
+    refused_env: Option<Arc<RefusedEnv>>,
 }
 
 #[cfg(feature = "subagents")]
 impl LinkedWorkflow {
     /// `graph` with an empty environment and the parent run's services.
     pub fn new(graph: Arc<Graph>) -> Self {
-        Self { graph, env: IndexMap::new(), services: None }
+        Self {
+            graph,
+            env: IndexMap::new(),
+            services: None,
+            #[cfg(feature = "bundle-env")]
+            refused_env: None,
+        }
+    }
+
+    /// Env its child runs need and the host refuses: a child run fails at its start.
+    #[cfg(feature = "bundle-env")]
+    pub fn with_refused_env(mut self, refused: Option<Arc<RefusedEnv>>) -> Self {
+        self.refused_env = refused;
+        self
     }
 
     /// The `env.*` values its child runs see, before its declarations apply.
@@ -299,13 +342,25 @@ impl LinkedWorkflow {
     ///
     /// @throws String - what is wrong, for the host's start error.
     pub fn check(&self) -> Result<(), String> {
-        self.resolved_env()?;
+        self.declared_env()?;
         frame::start_schema(&self.graph).map(|_| ())
     }
 
     /// The environment resolved against the workflow's declarations: defaults
     /// apply and a `secret` declaration makes a secret.
     pub(crate) fn resolved_env(&self) -> Result<Vec<(String, Value)>, String> {
+        self.declared_env()
+    }
+
+    /// Why a child run cannot start: env it needs that the host refuses
+    /// (`env_refused`). A host checks it at the child's start, never when it
+    /// links (the link is fine, the child is not given what it needs).
+    #[cfg(feature = "bundle-env")]
+    pub(crate) fn refused(&self) -> Option<String> {
+        self.refused_env.as_deref().and_then(RefusedEnv::failure)
+    }
+
+    fn declared_env(&self) -> Result<Vec<(String, Value)>, String> {
         root::resolve_decls(&self.graph.workflow().env, &self.env, true).map_err(|why| format!("environment: {why}"))
     }
 }
@@ -321,7 +376,23 @@ impl Engine {
             linked: Arc::new(IndexMap::new()),
             #[cfg(feature = "subagents")]
             linked_fingerprint: None,
+            #[cfg(feature = "bundle-env")]
+            refused_env: None,
         }
+    }
+
+    /// Env the workflow needs and the host refuses it (a bundle's): a run fails
+    /// at its start with `env_refused`, naming the variable and how to give it.
+    #[cfg(feature = "bundle-env")]
+    pub fn with_refused_env(mut self, refused: Option<Arc<RefusedEnv>>) -> Self {
+        self.refused_env = refused.filter(|refused| !refused.names.is_empty());
+        self
+    }
+
+    /// What [`Engine::with_refused_env`] set.
+    #[cfg(feature = "bundle-env")]
+    pub fn refused_env(&self) -> Option<Arc<RefusedEnv>> {
+        self.refused_env.clone()
     }
 
     /// The workflows linked to this engine's runs, by name.

@@ -52,11 +52,20 @@ idle_anon_mib = 0.75
 # +73.3 KiB aarch64-linux, +89.0 KiB x86_64-linux; the budgets are that plus
 # about 5 %. macOS grows in 16 KiB __TEXT pages (+48.9 KiB measured), so its
 # default allows up to the next page boundary instead.
+#
+# Measured again 2026-11-29: +77.5 KiB aarch64-linux (CI), +88.2 KiB
+# x86_64-linux. Since 2026-11-22 the gateway agent decodes and applies the
+# `limits` of a run request (a token and cost budget per run, #188:
+# `gateway_agent::routes::dispatch` +640 B and `body::run` +124 B against the
+# commit before), and min-size outlining moved about 0.4 KiB more between the
+# two builds (`OUTLINED_FUNCTION_*` gained and lost 100 to 200 B each). No part
+# of it can be left out without dropping run budgets through a gateway, so
+# aarch64-linux takes the same 5 % over the new measure; x86_64 still fits.
 [[build]]
 name = "agent-slim-gateway"
 features = "serve,llm,plugins,trust-gateway"
 delta_of = "agent-slim"
-delta_kib = { x86_64-linux = 94, aarch64-linux = 77, default = 65 }
+delta_kib = { x86_64-linux = 94, aarch64-linux = 81, default = 65 }
 
 # Optional profile: the slim agents with sandboxed WebAssembly plugins (`wasm`:
 # the wasmi interpreter, tools and `graphrt::http`). Measured only with

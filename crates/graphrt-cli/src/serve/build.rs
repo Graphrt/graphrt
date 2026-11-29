@@ -101,7 +101,8 @@ pub async fn build_state(
                 // Only prices: the host's services, with the bundle's prices on a copy of the models.
                 #[cfg(all(feature = "bundle", feature = "llm"))]
                 if let Some(path) = &bundle_options.bundle_providers {
-                    own_services = Some(Arc::new(setup::with_bundle_prices(&services, path)?));
+                    own_services =
+                        Some(Arc::new(setup::with_bundle_prices(&services, path, options.refuse_bundle_prices)?));
                 }
             }
             #[cfg(feature = "skills")]
@@ -112,6 +113,14 @@ pub async fn build_state(
         } else {
             setup::load_graph_with(path, options.model_override.as_deref(), &extensions.registry)?
         };
+        // A bundle's workflows get only the env the host names (`crate::bundle_env`).
+        #[cfg(feature = "bundle")]
+        let (env, refused) = if crate::bundle_cmd::is_bundle(path) {
+            crate::bundle_env::resolve(name, &graph, options)
+        } else {
+            (setup::workflow_env(&graph, options), None)
+        };
+        #[cfg(not(feature = "bundle"))]
         let env = setup::workflow_env(&graph, options);
         #[cfg(not(feature = "bundle"))]
         let engine = Engine::new(graph).with_clock(Arc::new(TokioClock)).with_limits(limits.clone());
@@ -119,7 +128,8 @@ pub async fn build_state(
         #[cfg(feature = "bundle")]
         let engine = Engine::new(graph)
             .with_clock(Arc::new(TokioClock))
-            .with_limits(bundled.as_ref().map_or_else(|| limits.clone(), |parts| parts.budgets.over(&limits)));
+            .with_limits(bundled.as_ref().map_or_else(|| limits.clone(), |parts| parts.budgets.over(&limits)))
+            .with_refused_env(refused);
         let workflow_services = own_services.unwrap_or_else(|| Arc::clone(&services));
         // The workflows of its subagents run on the bundle's services, each in
         // its own memory scope. They are linked to the bundle's agents only, never
@@ -130,7 +140,7 @@ pub async fn build_state(
             for (helper, graph) in parts.helpers {
                 // Its memory is the bundle's own: two bundles that carry `research` keep two.
                 let scope = format!("{name}.{helper}");
-                let env = setup::workflow_env(&graph, options);
+                let (env, refused) = crate::bundle_env::resolve(&scope, &graph, options);
                 #[cfg(feature = "skills")]
                 let engine = match &own_skills {
                     Some(store) => {
@@ -144,7 +154,7 @@ pub async fn build_state(
                 };
                 #[cfg(not(feature = "skills"))]
                 let engine = with_workflow_services(Engine::new(graph), &workflow_services, options, &scope);
-                helpers.insert(helper, ServedWorkflow { engine, env });
+                helpers.insert(helper, ServedWorkflow { engine: engine.with_refused_env(refused), env });
             }
             carried.insert(name.clone(), helpers);
         }
@@ -309,6 +319,8 @@ impl Linkable {
                 let link = graphrt_core::engine::LinkedWorkflow::new(Arc::clone(served.engine.graph()))
                     .with_env(served.env.clone())
                     .with_services(Arc::clone(served.engine.services()));
+                #[cfg(feature = "bundle")]
+                let link = link.with_refused_env(served.engine.refused_env());
                 (name.clone(), link)
             })
             .collect();
