@@ -71,7 +71,7 @@
 //! error.
 //!
 //! Progress events: `agent_step`, `agent_thought`, `tool_call`, `tool_result`,
-//! `tool_denied`, `skill_tool_unavailable`, `lessons_applied`, `context_trimmed`. Outputs: `text`, `tool_calls`
+//! `tool_denied`, `skill_tool_unavailable`, `lessons_applied`, `lessons_not_moved`, `context_trimmed`. Outputs: `text`, `tool_calls`
 //! (`[{name, provider, tool, arguments, result, is_error, images}]`), `ui` (the UI blocks of
 //! successful tool results, see [`graphrt_core::ui`]; never sent to the model), `files` (feature
 //! `tool-files`: the files successful tool results returned, see
@@ -1005,8 +1005,21 @@ impl AgentNode {
         let Some(learning) = &self.learning else { return Ok(String::new()) };
         let lessons = ctx.require_service::<Lessons>("lesson source (graphrt_core::learning::Lessons)")?;
         let user = learning.user.as_ref().map(|user| user.render(&ctx.pool)).filter(|user| !user.trim().is_empty());
-        let scope = LessonScope { agent: learning.agent.clone(), user };
-        let notes = lessons.0.notes(&scope).await.map_err(|e| NodeError::fatal(e.kind, e.to_string()))?;
+        // Scoped as memory is: the same id from two sources is two users.
+        let run_user = crate::user_scope::run_user(ctx, user, "invalid_learning_scope", "learning")?;
+        let scope = LessonScope { agent: learning.agent.clone(), user: run_user.user };
+        let failed = |e: graphrt_core::learning::LearningError| NodeError::fatal(e.kind, e.to_string());
+        // Lessons kept under the id without its source move to it, for a source the host named.
+        // A store that cannot be written (a read only directory) still serves the run: the old
+        // lessons are not read then, and the run says so.
+        if run_user.host_named
+            && let Err(error) = lessons.0.adopt(&scope, "agent").await
+        {
+            // The cause (a path, an OS error) goes to the host's log, not to the run's client.
+            eprintln!("agent {}: lessons kept before user sources not moved: {error}", ctx.node_id);
+            ctx.progress("lessons_not_moved", Value::from_json(json!({"agent": scope.agent, "kind": error.kind})));
+        }
+        let notes = lessons.0.notes(&scope).await.map_err(failed)?;
         if !notes.is_empty() {
             ctx.progress("lessons_applied", Value::from_json(json!({"agent": scope.agent, "ids": notes.ids})));
         }

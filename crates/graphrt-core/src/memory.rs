@@ -166,9 +166,15 @@ impl UserSource {
 /// and any other id as one the owner names, as a run started with the API key
 /// does (`api/<id>`).
 pub fn owner_named_user(user: &str) -> String {
+    scoped_as(user, UserSource::Api)
+}
+
+/// `user` as a host that knows it comes from `source` names it: a scoped id
+/// as it is, any other id as `<source>/<id>`.
+pub fn scoped_as(user: &str, source: UserSource) -> String {
     match UserSource::split(user) {
         Some(_) => user.to_owned(),
-        None => UserSource::Api.scoped(user),
+        None => source.scoped(user),
     }
 }
 

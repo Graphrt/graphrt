@@ -129,6 +129,19 @@ pub struct Lesson {
     /// The one user the lesson applies to. `None`: every run of the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// The ids of this lesson (`user`, `origin.author`) carry where the user
+    /// comes from (`channel/shop:42`, see [`graphrt_core::memory::UserSource`]).
+    /// `false` for a lesson kept before ids carried their source, whose ids
+    /// are bare: such a lesson is never read as the scoped id that looks the
+    /// same, and moves to it only by [`crate::LessonStore::adopt`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ids_scoped: bool,
+    /// The author (`origin.author`) is still a bare id kept before sources,
+    /// although `user` moved to a scoped id: the lesson of one user, from the
+    /// feedback of another who has not run since. A forget of any scoped id of
+    /// that author removes it, and a run of the author moves it to them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub author_unscoped: bool,
     /// What kind of thing it is.
     #[serde(default)]
     pub kind: LessonKind,
@@ -227,8 +240,10 @@ pub fn check_agent(agent: &str) -> Result<(), Error> {
 /// # Errors
 /// [`Error::InvalidUser`].
 pub fn check_user(user: &str) -> Result<(), Error> {
-    let valid = !user.trim().is_empty()
-        && user.chars().count() <= MAX_USER_CHARS
+    // The rule holds for the id after a source (`channel/shop:42`).
+    let id = graphrt_core::memory::UserSource::split(user).map_or(user, |(_, id)| id);
+    let valid = !id.trim().is_empty()
+        && id.chars().count() <= MAX_USER_CHARS
         && hidden_character(user).is_none()
         && !user.contains(['\n', '\r', '\t']);
     if valid { Ok(()) } else { Err(Error::InvalidUser) }
@@ -455,6 +470,8 @@ mod tests {
             id: "l1".into(),
             agent: "bot".into(),
             user: Some("sari@example.com".into()),
+            ids_scoped: false,
+            author_unscoped: false,
             kind: LessonKind::Correction,
             text: "x".into(),
             status: LessonStatus::Proposed,

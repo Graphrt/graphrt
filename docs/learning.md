@@ -30,8 +30,8 @@ from earlier runs become **lessons**: short statements that later runs read.
 
 ```text
 l_3f9a01c2b7d4e611  [approved]  Look up the order before you answer.
-    applies to: user sari@example.com
-    source: From feedback by sari@example.com on run run-81. (a verified user's own words)
+    applies to: user user/sari@example.com
+    source: From feedback by user/sari@example.com on run run-81. (a verified user's own words)
 ```
 
 Nothing is trained and no instruction is rewritten. Approved lessons are added
@@ -71,7 +71,9 @@ run ends, user gives feedback        (request path: one appended line)
 ```
 
 An agent without `learning` behaves exactly as before. A run with `learning`
-only reads: an `agent` node never writes a lesson.
+never writes a lesson. The one write a run makes is moving its own user's
+lessons kept before sources to their scoped id (see below), and a store it
+cannot write still serves the run.
 
 ## What keeps it safe
 
@@ -82,6 +84,7 @@ only reads: an `agent` node never writes a lesson.
 | Feedback counts as a person's own words only when the host verified who they are and the lesson applies to their own runs | Anyone can type a name into a form |
 | A lesson stays with the user it came from | One user cannot change the agent for others. Making a lesson apply to everyone is an owner action (`promote`) |
 | A run reads the lessons of its agent and its own user, by exact match | No leaks between users or agents |
+| The user of a lesson carries where it comes from, as memory's does (`user/<sub>`, `api/<id>`, `channel/<channel>:<id>`, `docs/memory.md`) | The same id from two channels, or from a login and the API key, is two users with their own lessons |
 | A rejected lesson is not proposed again | Repeating a request does not wear the owner down |
 | Lesson text is one line, at most 500 characters, without invisible characters or markup tags | It is placed in the system prompt |
 | Everything is bounded | 100 lessons per scope, 50 open proposals, 4,000 characters per run, proposals lapse after 30 days |
@@ -147,6 +150,33 @@ dropped and listed in `skipped`.
 `Lesson::origin_sentence` is an English sentence. Hosts in another language
 build their own from `origin.signal`, `origin.author`, `origin.run_id` and
 `created_at_ms`.
+
+### Users and their sources
+
+A run reads the lessons of its user scoped as its memory is: the id from
+`learning.user` (by default `sys.user_id`) with the source the host set in
+`sys.user_source`, `api` when it set none, and `api` for an id that is not
+`sys.user_id`. `graphrt run` and the libraries an app embeds name their users
+`api` unless the caller passes `sys.user_source` itself. Feedback of a verified author is `user/<sub>`, of an id the API
+key holder names `api/<id>`. The owner names users the same way in `graphrt
+learn --user`, `?user=` and `{user}`: a scoped id as it is, any other id as
+`api/<id>`.
+
+Lessons kept before sources hold the bare id. The first run of that user whose
+host names the source (or an owner request that names it) moves them to the
+scoped id, with an `adopt` line in the audit log that names both ids. As
+memory does, they move only while the scoped id has no lessons of its own
+(never merged). Lessons the bare id only authored always move. Until then a
+listing of the scoped id shows them, and forgetting the scoped id forgets them
+too. Each lesson marks whether its ids are scoped (`ids_scoped`), so an old
+bare id that reads like a scoped one (`user/bob`, named with the API key) is
+never the verified `bob`'s. A moved lesson whose author is another bare id
+marks it (`author_unscoped`): forgetting any scoped id of that author still
+removes it, and the author's own first run moves it to them.
+
+The author of feedback always carries the caller's source, also for an id that
+reads like a scoped one: a key holder naming `user/bob` speaks for
+`api/user/bob`, never for the verified `bob`.
 
 ## `graphrt learn`
 

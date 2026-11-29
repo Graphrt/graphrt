@@ -707,6 +707,7 @@ impl WorkflowHandle {
     ) -> Result<Arc<RunHandle>, GraphrtError> {
         let mut input = self.base_input(&sys_json)?;
         input.inputs = parse_object(&inputs_json, "inputs")?;
+        name_the_source(&mut input);
         Ok(self.launch(input, None, Sink::Raw(listener)))
     }
 
@@ -720,6 +721,7 @@ impl WorkflowHandle {
     ) -> Result<Arc<RunHandle>, GraphrtError> {
         let mut input = self.base_input(&sys_json)?;
         input.inputs = parse_object(&inputs_json, "inputs")?;
+        name_the_source(&mut input);
         Ok(self.launch(input, None, Sink::Typed(listener)))
     }
 
@@ -816,6 +818,16 @@ impl WorkflowHandle {
         input.resume = Some(resume);
         Ok(self.launch(input, Some(snapshot), sink))
     }
+}
+
+/// A new run of the app: the app is the host and names its own users, `api/<id>`
+/// (memory, lessons), unless it says where a user comes from itself. Never on a
+/// resume, whose run keeps the source it started with.
+fn name_the_source(input: &mut RunInput) {
+    input
+        .sys
+        .entry(graphrt_core::memory::USER_SOURCE_VAR.to_owned())
+        .or_insert_with(|| Value::from(graphrt_core::memory::UserSource::Api.as_str()));
 }
 
 impl WorkflowHandle {

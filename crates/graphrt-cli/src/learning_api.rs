@@ -181,7 +181,8 @@ pub async fn list_lessons(
         Err(refused) => return refused,
     };
     let user = match (query.string("user"), shared) {
-        (Some(user), _) => UserFilter::User(user),
+        // A list never moves anything: it shows what the id without its source kept too.
+        (Some(user), _) => UserFilter::User(graphrt_core::memory::owner_named_user(&user)),
         (None, true) => UserFilter::AgentWide,
         (None, false) => UserFilter::Any,
     };
@@ -211,7 +212,11 @@ pub async fn add_lesson(
         Ok(store) => store,
         Err(refused) => return refused,
     };
-    let new = NewLesson { agent, user: body.user, kind: body.kind, text: body.text };
+    let user = match body.user.as_deref().map(|user| owner_user(store, &agent, user)).transpose() {
+        Ok(user) => user,
+        Err(error) => return learn_error(&error),
+    };
+    let new = NewLesson { agent, user, kind: body.kind, text: body.text };
     match store.add(new, actor(body.actor.as_ref())) {
         Ok(lesson) => (StatusCode::CREATED, Json(lesson_json(&lesson))).into_response(),
         Err(error) => learn_error(&error),
@@ -279,7 +284,8 @@ pub async fn forget(
         Err(refused) => return refused,
     };
     let what = match (body.user, body.run_id) {
-        (Some(user), None) => Forget::User(user),
+        // A scoped id forgets what its id without the source kept too.
+        (Some(user), None) => Forget::User(graphrt_core::memory::owner_named_user(&user)),
         (None, Some(run)) => Forget::Run(run),
         _ => return error_response(StatusCode::BAD_REQUEST, "pass exactly one of `user` or `run_id`"),
     };
@@ -406,6 +412,29 @@ pub async fn audit(State(state): State<Arc<AppState>>, UrlPath(agent): UrlPath<S
     }
 }
 
+/// The user an owner means by `user` (see [`graphrt_core::memory::owner_named_user`]):
+/// a scoped id as it is, any other id as one the owner names (`api/<id>`). An
+/// id named with its source first takes over the lessons its id without the
+/// source kept: the owner says whose they are. A bare id moves nothing.
+///
+/// # Errors
+/// When the lessons cannot be moved.
+pub(crate) fn owner_user(store: &LessonStore, agent: &str, user: &str) -> Result<String, graphrt_learn::Error> {
+    let named = graphrt_core::memory::owner_named_user(user);
+    if graphrt_core::memory::UserSource::split(user).is_some() {
+        store.adopt(agent, &named, "owner")?;
+    }
+    Ok(named)
+}
+
+/// The scoped id of the author of feedback, as their runs are scoped:
+/// `user/<id>` when the host verified them, else `api/<id>`. Always with the
+/// caller's source, also for an id that reads like a scoped one: a key holder
+/// naming `user/bob` speaks for `api/user/bob`, never for the verified `bob`.
+fn scoped_author(author: &str, authenticated: bool) -> String {
+    graphrt_core::memory::UserSource::of_caller(authenticated).scoped(author)
+}
+
 /// Feedback on a run, as the learner records it.
 #[cfg_attr(not(feature = "scores"), allow(dead_code))]
 #[derive(Debug)]
@@ -437,14 +466,17 @@ pub(crate) fn capture_feedback(state: &AppState, signal: &FeedbackSignal<'_>) {
     }
     let learner = Learner::new(Arc::clone(store));
     for agent in agents {
+        // The author's lessons are scoped as their runs are: a verified author is
+        // `user/<sub>`, an id the key holder named is `api/<id>`.
+        let author = signal.author.map(|author| scoped_author(author, signal.authenticated));
         let observation = Observation {
             agent,
-            user: signal.author.map(str::to_owned),
+            user: author.clone(),
             run_id: signal.run_id.to_owned(),
             kind: ObservationKind::Feedback {
                 value: signal.value,
                 comment: signal.comment.map(str::to_owned),
-                author: signal.author.map(str::to_owned),
+                author,
                 authenticated: signal.authenticated,
             },
             excerpt: None,
@@ -453,5 +485,19 @@ pub(crate) fn capture_feedback(state: &AppState, signal: &FeedbackSignal<'_>) {
         if let Err(error) = learner.observe(observation) {
             eprintln!("learning: feedback on run {} was not recorded: {error}", signal.run_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scoped_author;
+
+    #[test]
+    fn the_author_of_feedback_always_carries_the_callers_source() {
+        assert_eq!(scoped_author("bob", true), "user/bob");
+        assert_eq!(scoped_author("bob", false), "api/bob");
+        // An id that reads like a scoped one is still the caller's.
+        assert_eq!(scoped_author("user/alice", false), "api/user/alice");
+        assert_eq!(scoped_author("channel/shop:42", true), "user/channel/shop:42");
     }
 }

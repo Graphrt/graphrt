@@ -208,7 +208,7 @@ async fn a_verified_users_feedback_on_their_own_run_is_their_own_words() {
     let lesson = &report["lessons"][0];
     assert_eq!(lesson["text"], LOOK_UP);
     assert_eq!((lesson["trust"].as_str(), lesson["status"].as_str()), (Some("user"), Some("approved")), "{lesson}");
-    assert_eq!(lesson["user"], SARI, "it applies to her runs and to nobody else's: {lesson}");
+    assert_eq!(lesson["user"], format!("user/{SARI}"), "it applies to her runs and to nobody else's: {lesson}");
     assert_eq!(lesson["origin"]["run_id"], run_id.as_str());
 
     // Her next run reads it. Budi's run does not.
@@ -269,7 +269,7 @@ async fn another_users_token_cannot_teach_through_someone_elses_run() {
     let own = server.chat(As::user(&budi), &json!({})).await;
     assert_eq!(server.feedback(&own, As::user(&budi), &thumbs_down(LOOK_UP)).await.0, StatusCode::CREATED);
     let report = server.distill().await;
-    assert_eq!(report["lessons"][0]["user"], BUDI, "{report}");
+    assert_eq!(report["lessons"][0]["user"], format!("user/{BUDI}"), "{report}");
     server.chat(As::user(&sari), &json!({})).await;
     assert!(!server.last_prompt().contains(LOOK_UP));
 }
@@ -289,18 +289,21 @@ async fn the_api_key_alone_only_ever_proposes() {
     let report = server.distill().await;
     let lesson = &report["lessons"][0];
     assert_eq!((lesson["trust"].as_str(), lesson["status"].as_str()), (Some("derived"), Some("proposed")), "{lesson}");
-    assert_eq!(lesson["user"], SARI);
+    // The key holder's label is its own user (`api/<id>`), never the verified Sari.
+    assert_eq!(lesson["user"], format!("api/{SARI}"));
     // A proposal reaches no run, the named user's included.
     server.chat(As::user(&sari), &json!({})).await;
     assert!(!server.last_prompt().contains(LOOK_UP));
 
-    // The owner approves it, and only then does it apply.
+    // The owner approves it: it applies to the user the key holder names,
+    // never to the verified Sari, whom a label cannot reach.
     let id = lesson["id"].as_str().unwrap();
     let approve = json!({ "decision": "approve" });
     let (status, approved) = server.call(Method::PATCH, &format!("{LESSONS}/{id}"), As::owner(), Some(&approve)).await;
     assert_eq!((status, approved["status"].as_str()), (StatusCode::OK, Some("approved")), "{approved}");
     server.chat(As::user(&sari), &json!({})).await;
-    assert!(server.last_prompt().contains(LOOK_UP));
+    assert!(!server.last_prompt().contains(LOOK_UP), "a label never reaches a verified user");
+    assert_eq!(approved["user"], format!("api/{SARI}"), "the key holder's own `user-sari` reads it");
 }
 
 #[tokio::test]

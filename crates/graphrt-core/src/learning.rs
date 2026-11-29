@@ -62,6 +62,14 @@ impl LearningError {
 pub trait LessonSource: Send + Sync + fmt::Debug {
     /// The approved lessons `scope` may read.
     fn notes<'a>(&'a self, scope: &'a LessonScope) -> BoxFuture<'a, Result<LessonNotes, LearningError>>;
+
+    /// Before a run of `scope`'s user reads its lessons, when its host named
+    /// where the user comes from: move the lessons kept under the user's id
+    /// without its source to the scoped id. Returns how many moved.
+    fn adopt<'a>(&'a self, scope: &'a LessonScope, actor: &'a str) -> BoxFuture<'a, Result<usize, LearningError>> {
+        let _ = (scope, actor);
+        Box::pin(async { Ok(0) })
+    }
 }
 
 /// Service registered in [`crate::node::Services`]: where nodes find lessons.

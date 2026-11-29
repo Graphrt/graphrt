@@ -203,8 +203,8 @@ request takes them. Erasing the scoped id erases both, so `DELETE
 /v1/memory/{agent}/users/channel%2Fshop:42` leaves nothing of that customer
 under either id. A run without a source (an app that embeds the runtime, a run
 paused before the upgrade) moves nothing. If notes cannot be moved, the memory
-operation fails and the next one tries again. Lessons keep the id without its
-source (`sys.user_id`) and are erased with it.
+operation fails and the next one tries again. Lessons are scoped the same way
+(see `learning.md`): erasing a user erases their notes and lessons under both ids.
 
 Scoped ids are hashed apart from old ids, so an old id that reads like a
 scoped one (`user/alice`, named with the API key before sources) never

@@ -380,6 +380,34 @@ stores for a restart. A version registered without that list (an older
 `graphrt deploy`, or a workflow file it cannot read) has every input treated as
 secret.
 
+### Memory, subagents and budgets of agents behind the gateway
+
+An agent behind the gateway is `graphrt serve`, so a bundle brings its
+subagents and its budgets there as anywhere (`bundles.md`), and the gateway
+passes a request's `limits` on. Long term memory is files: an agent with
+`long_term_memory` keeps them in `--memory-dir` (default
+`~/.graphrt/memory`). On `--target local` that is the gateway host's disk and
+outlives the agent processes. On every other target an agent's disk goes with
+its replica, so mount a persistent volume and point `--memory-dir` at it, or
+every scale to zero and every redeploy forgets what the agent learned:
+
+```sh
+# Kubernetes: a PersistentVolumeClaim mounted at /data by the pod template of the provider
+graphrt deploy --target k8s --config gateway.yaml --deployment shop --version v9 --image ghcr.io/acme/shop:9 \
+  shop.grt -- graphrt serve /agent/shop.grt --memory-dir /data/memory
+# Fly pool: a volume mounted at /data (the provider's `mounts` setting)
+graphrt deploy --target fly --config gateway.yaml --deployment chat --version v9 --image registry.fly.io/graphrt-chat:9 \
+  --set app=graphrt-chat chat.grt -- graphrt serve /agent/chat.grt --memory-dir /data/memory
+```
+
+Two replicas must not write one memory directory at once: notes are files
+under a lock that holds on one host only (and not at all on object storage
+mounts such as Cloud Storage FUSE). Keep memory agents at one replica
+(`--max-replicas 1`) or give each replica its own users. Lambda and ECS
+without EFS keep no files between requests: deploy agents that remember to a
+target with a volume, or directly (`deploy-direct.md`, which sets the store and
+`--memory-dir` for you).
+
 ## Store
 
 T1 is SQLite in WAL mode (`synchronous=NORMAL`): nothing is lost on a process

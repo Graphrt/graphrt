@@ -37,10 +37,12 @@ impl World {
         }
     }
 
+    /// A lesson the owner wrote for `user`, an id the owner names (`api/<id>`,
+    /// the scope of a run whose host names no source), or a scoped id as it is.
     fn teach(&self, user: Option<&str>, text: &str) -> String {
         let new = NewLesson {
             agent: AGENT.into(),
-            user: user.map(str::to_owned),
+            user: user.map(graphrt_core::memory::owner_named_user),
             kind: LessonKind::Preference,
             text: text.into(),
         };
@@ -49,6 +51,17 @@ impl World {
 
     /// Run the agent for `user` and return the system prompt the model saw.
     async fn system_prompt(&self, node: &AgentNode, user: Option<&str>, with_lessons: bool) -> String {
+        self.prompt_from(node, user, None, with_lessons).await
+    }
+
+    /// [`World::system_prompt`] of a run whose host says the user comes from `source`.
+    async fn prompt_from(
+        &self,
+        node: &AgentNode,
+        user: Option<&str>,
+        source: Option<&str>,
+        with_lessons: bool,
+    ) -> String {
         self.model.push(MockModel::text("ok"));
         let mut services =
             Services::new().with(ModelRegistry::new().with("openai", Arc::clone(&self.model) as Arc<dyn ChatModel>));
@@ -59,6 +72,9 @@ impl World {
         pool.insert("sys", "query", Value::from("Where is my order?"));
         if let Some(user) = user {
             pool.insert("sys", "user_id", Value::from(user));
+        }
+        if let Some(source) = source {
+            pool.insert("sys", "user_source", Value::from(source));
         }
         let events = Arc::clone(&self.events);
         let ctx = NodeContext::for_test("agent", pool)
@@ -152,6 +168,50 @@ async fn a_run_gets_its_own_users_lessons_only() {
 }
 
 #[tokio::test]
+async fn the_same_customer_number_on_two_channels_or_a_login_reads_only_its_own_lessons() {
+    let world = World::new();
+    world.teach(Some("channel/telegram:42"), "Rina wants answers in Indonesian.");
+    world.teach(Some("channel/whatsapp:42"), "This customer pays in rupiah.");
+    world.teach(Some("user/telegram:42"), "Budi wants answers in English.");
+    let node = learning_agent();
+    let telegram = world.prompt_from(&node, Some("telegram:42"), Some("channel"), true).await;
+    assert!(telegram.contains("Indonesian") && !telegram.contains("rupiah") && !telegram.contains("English"));
+    let login = world.prompt_from(&node, Some("telegram:42"), Some("user"), true).await;
+    assert!(login.contains("English") && !login.contains("Indonesian"), "{login}");
+    let whatsapp = world.prompt_from(&node, Some("whatsapp:42"), Some("channel"), true).await;
+    assert!(whatsapp.contains("rupiah") && !whatsapp.contains("Indonesian"), "{whatsapp}");
+    // A run whose host named no source (the key holder naming the same text) is `api/`.
+    let api = world.prompt_from(&node, Some("telegram:42"), None, true).await;
+    assert!(!api.contains("Indonesian") && !api.contains("English"), "{api}");
+}
+
+#[tokio::test]
+async fn a_run_whose_host_names_the_source_takes_over_lessons_kept_before_sources() {
+    let world = World::new();
+    // A lesson as a server before sources wrote it: the bare id.
+    let new = NewLesson {
+        agent: AGENT.into(),
+        user: Some("shop:42".into()),
+        kind: LessonKind::Preference,
+        text: "Rina wants answers in Indonesian.".into(),
+    };
+    world.store.add(new, "owner").unwrap();
+    let node = learning_agent();
+    // A run without a source moves nothing.
+    let unnamed = world.prompt_from(&node, Some("shop:42"), None, true).await;
+    assert!(!unnamed.contains("Indonesian"), "{unnamed}");
+    let channel = world.prompt_from(&node, Some("shop:42"), Some("channel"), true).await;
+    assert!(channel.contains("Indonesian"), "{channel}");
+    let filter = graphrt_learn::LessonFilter {
+        user: graphrt_learn::UserFilter::User("channel/shop:42".into()),
+        ..Default::default()
+    };
+    let moved = world.store.list(AGENT, &filter).unwrap();
+    assert_eq!(moved[0].user.as_deref(), Some("channel/shop:42"));
+    assert!(moved[0].ids_scoped);
+}
+
+#[tokio::test]
 async fn proposals_and_rejected_lessons_never_reach_the_prompt() {
     let world = World::new();
     let poisoned = Proposal {
@@ -214,4 +274,37 @@ async fn learning_needs_a_lesson_service_and_a_valid_scope() {
         json!({"model": {"provider": "openai", "name": "gpt"}, "learning": {"agent": "a", "usr": "x"}}),
     );
     assert!(AgentNode::from_doc(&unknown).is_err(), "a misspelled key is an error, not a silently shared scope");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_store_that_cannot_be_written_still_serves_the_run_and_says_old_lessons_did_not_move() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = World::new();
+    // A lesson for everyone, and one kept for the bare id before sources (sari has none of her own yet).
+    world.teach(None, "Call her Bu Sari.");
+    let old = NewLesson {
+        agent: AGENT.into(),
+        user: Some("sari".into()),
+        kind: LessonKind::Preference,
+        text: "Answer Sari in Indonesian.".into(),
+    };
+    world.store.add(old, "owner").unwrap();
+    let dir = world.root.join("learning").join(AGENT);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = std::fs::File::create(dir.join("probe")).is_ok();
+    let prompt = world.prompt_from(&learning_agent(), Some("sari"), Some("user"), true).await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable {
+        return; // Root writes anyway: nothing to check.
+    }
+    assert!(prompt.contains("Bu Sari"), "the run read the lessons it may: {prompt}");
+    assert!(!prompt.contains("Indonesian"), "the old lesson is not read under the scoped id: {prompt}");
+    let not_moved = world
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, Event::NodeProgress { name, .. } if name == "lessons_not_moved"));
+    assert!(not_moved, "the run says the old lessons did not move");
 }

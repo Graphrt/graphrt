@@ -387,3 +387,29 @@ async fn the_owner_naming_the_source_takes_over_old_notes_and_a_bare_id_only_sho
     let (status, removed) = server.call(Method::DELETE, &path, Who::Key, None).await;
     assert_eq!((status, removed["removed"].as_u64()), (StatusCode::OK, Some(1)));
 }
+
+#[tokio::test]
+async fn a_user_erasing_themselves_erases_their_lessons_and_those_of_their_old_id_only() {
+    let model = FakeModel::start(&[]);
+    let server = server(&model, None).await;
+    let lessons = graphrt_learn::LessonStore::open(server.root.join("learning"));
+    for user in ["user/alice", "api/alice", "channel/alice", "alice"] {
+        let new = graphrt_learn::NewLesson {
+            agent: "support".into(),
+            user: Some(user.into()),
+            kind: graphrt_learn::LessonKind::Preference,
+            text: format!("A lesson of {user}"),
+        };
+        lessons.add(new, "owner").unwrap();
+    }
+    let (status, erased) = server.call(Method::DELETE, "/v1/me/memory/support", Who::User("alice"), None).await;
+    assert_eq!(status, StatusCode::OK, "{erased}");
+    assert_eq!(erased["lessons"], 2, "hers and the bare `alice` kept before sources: {erased}");
+    let left: Vec<String> = lessons
+        .list("support", &graphrt_learn::LessonFilter::default())
+        .unwrap()
+        .into_iter()
+        .filter_map(|lesson| lesson.user)
+        .collect();
+    assert_eq!(left, ["api/alice", "channel/alice"]);
+}
