@@ -49,6 +49,7 @@ mod pipeline;
 mod qdrant;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+pub mod stopwords;
 mod types;
 
 #[cfg(feature = "doc")]
@@ -76,11 +77,12 @@ pub use local_embed::{DEFAULT_LOCAL_MODEL, LocalEmbedder, LocalEmbedderConfig, P
 pub use memory::{MemoryStore, cosine, dot, tokenize};
 pub use node::{KIND, KnowledgeRetrievalNode, descriptor, register};
 pub use pages::{PAGE_KEY, PAGE_MARKER_END, PAGE_MARKER_START, PAGES_KEY, strip_page_markers};
-pub use pipeline::{StoreRetriever, finalize, merge_weighted, rerank};
+pub use pipeline::{StoreRetriever, finalize, merge_weighted, normalize_by_best, rerank};
 #[cfg(feature = "qdrant")]
 pub use qdrant::{QdrantConfig, QdrantStore};
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
+pub use stopwords::keyword_terms;
 pub use types::{
     DEFAULT_DOCUMENT_PAGE, DISABLED_KEY, DocumentSummary, Embedder, Extractor, Hit, HybridWeights, KeywordQuery,
     MAX_DOCUMENT_PAGE, Metadata, PlainTextExtractor, Reranker, RetrievalRequest, Retriever, StoredChunk, VectorQuery,

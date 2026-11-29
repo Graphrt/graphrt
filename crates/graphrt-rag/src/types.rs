@@ -187,6 +187,11 @@ pub trait VectorStore: Send + Sync + fmt::Debug {
     }
 
     /// Keyword (BM25) search, best first. Stores without a keyword index return nothing.
+    ///
+    /// Scores are the share of the question a hit matches, about 0 to 1 (1 when it
+    /// contains every meaningful term of the question), not raw BM25: hybrid search
+    /// ([`crate::merge_weighted`]) adds them as they are, clamped to 1. The built-in
+    /// stores drop stopwords from the query ([`crate::stopwords`]).
     fn keyword_search<'a>(&'a self, query: KeywordQuery<'a>) -> BoxFuture<'a, Result<Vec<Hit>, RagError>> {
         let _ = query;
         Box::pin(futures::future::ready(Ok(Vec::new())))
