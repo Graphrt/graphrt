@@ -335,3 +335,21 @@ fn a_bundle_without_the_workflow_of_a_subagent_says_to_build_it_again() {
         "{said}"
     );
 }
+
+#[cfg(feature = "subagents")]
+#[test]
+fn a_bundle_carrying_some_helpers_but_not_a_listed_one_says_to_build_it_again() {
+    let dir = scratch("partial-helpers");
+    let bytes = graphrt_bundle::BundleBuilder::new("lead", "1.0.0")
+        .workflow("workflow.yaml", lister("lead", &["research", "write"]))
+        .unwrap()
+        .workflow("workflows/research.yaml", lister("research", &[]))
+        .unwrap()
+        .build()
+        .unwrap();
+    let out = dir.join("lead.grt");
+    std::fs::write(&out, bytes).unwrap();
+    let o = graphrt(&dir, &["run", out.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && said.contains("`write`") && said.contains("does not carry"), "{said}");
+}

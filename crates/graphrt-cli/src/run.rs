@@ -238,7 +238,7 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
         }
         // Only what the run can reach is linked: every linked workflow is in the
         // fingerprint, and a change to an unrelated file must not refuse a resume.
-        let reached = check_listed(&graph, &linked)?;
+        let reached = check_listed(&graph, &linked, from_bundle)?;
         linked.retain(|name, _| reached.contains(name));
         engine = engine.with_linked(linked);
     }
@@ -557,6 +557,7 @@ fn json_error(e: serde_json::Error) -> CliError {
 fn check_listed(
     graph: &graphrt_core::graph::Graph,
     linked: &IndexMap<String, graphrt_core::engine::LinkedWorkflow>,
+    from_bundle: bool,
 ) -> Result<Vec<String>, CliError> {
     let mut seen: Vec<String> = Vec::new();
     let mut queue: Vec<(String, String)> =
@@ -566,6 +567,12 @@ fn check_listed(
             continue;
         }
         let Some(link) = linked.get(&name) else {
+            if from_bundle {
+                return Err(CliError::invalid(format!(
+                    "{by} lists subagent `{name}`, which the bundle does not carry: build it again with \
+                     `graphrt bundle build --workflows DIR`"
+                )));
+            }
             return Err(CliError::usage(format!(
                 "--workflows: {by} lists subagent `{name}`, but no workflow file there is named `{name}`"
             )));
