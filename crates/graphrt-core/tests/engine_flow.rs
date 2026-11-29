@@ -1873,3 +1873,16 @@ async fn a_node_that_paused_counts_its_turns_once_whether_it_fails_or_finishes_a
         }
     }
 }
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_retried_after_a_resume_counts_every_attempt_once() {
+    // 20 before the pause; after the resume attempt 1 spends turn 3 and fails, attempt 2 spends it again
+    // and reports only its own turn: 20 + 10 + 10.
+    let t = retried(json!({"turns": 3, "per_turn": 10, "pause_at": 2, "fail_at": 3, "report_last": true}), 1);
+    let engine = Engine::new(turner_then_after(t));
+    let events = collect(&engine, RunInput::new()).await;
+    let Event::RunPaused { snapshot, .. } = terminal(&events) else { panic!("expected a pause: {events:?}") };
+    let resumed = collect(&engine, RunInput::new().resume(*snapshot.clone(), IndexMap::new())).await;
+    assert_eq!(succeeded_usage(&resumed), 45);
+}

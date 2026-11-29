@@ -995,8 +995,11 @@ impl Frame {
                     }
                 }
                 // A node may report only its last attempt: the run counts every attempt it charged.
+                // After a resume, it charged `spent` on top of what was counted at the pause.
                 Ok(NodeOutcome::Completed(output)) => {
-                    output.usage = Some(output.usage.map_or(spent, |usage| usage.at_least(&spent)));
+                    let mut floor = spent;
+                    floor.add(&counted);
+                    output.usage = Some(output.usage.map_or(floor, |usage| usage.at_least(&floor)));
                 }
             }
         }
