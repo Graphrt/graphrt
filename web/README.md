@@ -51,6 +51,18 @@ It uses no token: `release.yml` (environment `npm`) is the trusted publisher of
 `@graphrt-dev/graphrt` on npmjs.com (OIDC), and npm attaches a provenance statement to every
 version. A version that is on npm already is left alone.
 
+A failed publish does not fail the release (`continue-on-error`): the job shows
+as failed and the run gets a warning. Until npm accepts the OIDC subject of this
+repository ([npm/cli#9969](https://github.com/npm/cli/issues/9969)) an owner of
+the npm organization publishes the version by hand, from a clean checkout of the
+tag:
+
+```sh
+cd web && npm ci
+node scripts/publish.mjs --pack --version X.Y.Z
+npm publish .pack/graphrt-dev-graphrt-X.Y.Z.tgz --access public --auth-type=web
+```
+
 The package is scoped because npm refused the unscoped name `graphrt` as too
 close to `graphql`. The scope is the npm organization `graphrt-dev`.
 

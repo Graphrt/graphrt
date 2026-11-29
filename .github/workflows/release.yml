@@ -385,6 +385,12 @@ jobs:
     # the job's OIDC identity, and attaches a provenance statement to every
     # version. See web/README.md.
     if: ${{ vars.PUBLISH_NPM == 'true' }}
+    # A failed npm publish does not fail the release: the GitHub Release, the
+    # images and the other registries are out by then, and npm refuses the OIDC
+    # exchange of this repository (immutable OIDC subject, npm/cli#9969), which
+    # a rerun does not change. The job still shows as failed, with a warning on
+    # the run that says how to publish the version by hand.
+    continue-on-error: true
     environment: npm
     permissions:
       contents: read
@@ -415,6 +421,15 @@ jobs:
           TAG: ${{ needs.tag.outputs.tag }}
         run: node scripts/publish.mjs --execute --version "${TAG#v}"
         working-directory: web
+      - name: Say how to publish by hand
+        if: failure()
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          v="${TAG#v}"
+          msg="@graphrt-dev/graphrt $v is not on npm. The release itself is complete. An owner of the npm organization graphrt-dev publishes it by hand from a checkout of $TAG: in web/, npm ci, then node scripts/publish.mjs --pack --version $v, then npm publish .pack/graphrt-dev-graphrt-$v.tgz --access public --auth-type=web (web/README.md, Publishing). Known cause: npm/cli#9969."
+          echo "::warning title=npm publish failed::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
   # Opt-in, and off until the owner has set it up (see docs/mobile.md#publishing):
   # repository variable PUBLISH_MAVEN=true, secrets MAVEN_CENTRAL_USERNAME and
