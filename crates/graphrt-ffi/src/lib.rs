@@ -286,6 +286,10 @@ pub struct Runtime {
     /// loaded before keep the services they were compiled with.
     services: RwLock<Arc<Services>>,
     env: IndexMap<String, String>,
+    /// The variables the app's own config reads (its `providers` keys, the
+    /// `*_env` names of its knowledge config and MCP servers): credentials a
+    /// bundle gets only by [`WorkflowHandle::allow_credential`].
+    host_reads: Vec<String>,
     limits: Limits,
     wasm_limits: graphrt_wasm::WasmLimits,
     credentials: graphrt_llm::credential_config::HostCredentials,
@@ -419,11 +423,17 @@ impl Runtime {
         }
         let _ = &lookup;
 
+        let mut host_reads: Vec<String> = config.providers.keys().cloned().collect();
+        for raw in [config.knowledge.as_ref(), config.mcp_servers.as_ref()].into_iter().flatten() {
+            graphrt_core::bundle_env::collect_env_names(raw, &mut host_reads);
+            graphrt_core::bundle_env::collect_references(&raw.to_string(), &mut host_reads);
+        }
         Ok(Arc::new(Self {
             tokio: Some(tokio),
             registry: Mutex::new(base_registry()),
             services: RwLock::new(Arc::new(services)),
             env: config.env,
+            host_reads,
             limits: config.limits.to_limits(),
             wasm_limits: config.wasm.to_limits(),
             credentials: host_credentials,
@@ -516,7 +526,7 @@ impl Runtime {
             .with_shared_services(self.current_services())
             .with_clock(Arc::new(graphrt_core::node::TokioClock))
             .with_limits(self.limits.clone());
-        Ok(Arc::new(WorkflowHandle { runtime: self, graph, engine }))
+        Ok(Arc::new(WorkflowHandle { runtime: self, graph, engine, bundle: None }))
     }
 
     /// Open a portable bundle (`.grt` bytes), register its WebAssembly plugins and
@@ -562,7 +572,8 @@ impl Runtime {
             .with_shared_services(self.current_services())
             .with_clock(Arc::new(graphrt_core::node::TokioClock))
             .with_limits(self.limits.clone());
-        Ok(Arc::new(WorkflowHandle { runtime: self, graph, engine }))
+        // A bundle is foreign code, also one the app downloaded: it gets no env until the app says so.
+        Ok(Arc::new(WorkflowHandle { runtime: self, graph, engine, bundle: Some(BundleEnv::default()) }))
     }
 }
 
@@ -663,6 +674,24 @@ pub struct WorkflowHandle {
     runtime: Arc<Runtime>,
     graph: Arc<Graph>,
     engine: Engine,
+    /// For a bundle: the env the app gives it (`None`: a workflow of the app's own).
+    bundle: Option<BundleEnv>,
+}
+
+/// The names of the app's env a bundle may read.
+#[derive(Debug, Default)]
+struct BundleEnv {
+    allowed: Mutex<Vec<String>>,
+    credentials: Mutex<Vec<String>>,
+}
+
+fn add_names(list: &Mutex<Vec<String>>, names: Vec<String>) {
+    let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
+    for name in names.into_iter().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()) {
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    }
 }
 
 impl std::fmt::Debug for WorkflowHandle {
@@ -673,6 +702,27 @@ impl std::fmt::Debug for WorkflowHandle {
 
 #[uniffi::export]
 impl WorkflowHandle {
+    /// Give a bundle the app's env variables `names` (from the runtime's `env`).
+    /// A bundle gets none otherwise: it is foreign code, also when the app
+    /// downloaded it. Names that read like a credential of the app (a model
+    /// key, a cloud credential, `GRAPHRT_*`, a variable the app's providers,
+    /// knowledge or MCP config reads) also need [`WorkflowHandle::allow_credential`].
+    /// A run that needs a variable it was not given fails with `env_refused`.
+    /// A workflow of the app's own (`load_workflow`) reads every variable it declares.
+    pub fn allow_env(&self, names: Vec<String>) {
+        if let Some(bundle) = &self.bundle {
+            add_names(&bundle.allowed, names);
+        }
+    }
+
+    /// Give a bundle `names` although they read like credentials of the app:
+    /// with [`WorkflowHandle::allow_env`] too, the bundle can send them anywhere.
+    pub fn allow_credential(&self, names: Vec<String>) {
+        if let Some(bundle) = &self.bundle {
+            add_names(&bundle.credentials, names);
+        }
+    }
+
     /// Workflow name from the document, if any.
     pub fn name(&self) -> Option<String> {
         self.graph.workflow().name.clone()
@@ -835,11 +885,49 @@ impl WorkflowHandle {
         let mut input = RunInput::new();
         input.sys = parse_object(sys_json, "sys")?;
         for decl in &self.graph.workflow().env {
+            if !self.gives(&decl.name) {
+                continue;
+            }
             if let Some(value) = self.runtime.env.get(&decl.name) {
                 input.env.insert(decl.name.clone(), Value::from(value.as_str()));
             }
         }
         Ok(input)
+    }
+
+    /// Whether this workflow reads the app's variable `name`: always for the
+    /// app's own, for a bundle only what the app allowed.
+    fn gives(&self, name: &str) -> bool {
+        let Some(bundle) = &self.bundle else { return true };
+        let named = bundle.allowed.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|known| known == name);
+        let credential = graphrt_core::bundle_env::is_credential(name, &self.runtime.host_reads);
+        named
+            && (!credential
+                || bundle.credentials.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|known| known == name))
+    }
+
+    /// The engine of a run: a bundle's refuses the env it needs and was not given.
+    fn run_engine(&self) -> Engine {
+        if self.bundle.is_none() {
+            return self.engine.clone();
+        }
+        let needed: Vec<String> = self
+            .graph
+            .workflow()
+            .env
+            .iter()
+            .filter(|decl| decl.value.is_none() && !self.gives(&decl.name))
+            .map(|decl| decl.name.clone())
+            .collect();
+        let refused = (!needed.is_empty()).then(|| {
+            Arc::new(graphrt_core::engine::RefusedEnv {
+                names: needed,
+                hint: "the app gives a bundle env with allow_env([\"NAME\"]) (a credential of the app also needs \
+                       allow_credential([\"NAME\"]))"
+                    .to_owned(),
+            })
+        });
+        self.engine.clone().with_refused_env(refused)
     }
 
     fn launch(&self, input: RunInput, resumed_from: Option<Snapshot>, sink: Sink) -> Arc<RunHandle> {
@@ -850,7 +938,7 @@ impl WorkflowHandle {
         if let Some(snapshot) = &resumed_from {
             assembler = assembler.resume_from(&snapshot.root);
         }
-        let mut stream = self.engine.run(input);
+        let mut stream = self.run_engine().run(input);
         let run = Arc::new(RunHandle { control: stream.handle(), result: Mutex::new(None), done: Condvar::new() });
         let task_run = run.clone();
         let Some(tokio) = self.runtime.tokio.as_ref() else {

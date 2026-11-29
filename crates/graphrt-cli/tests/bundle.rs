@@ -296,3 +296,60 @@ fn running_a_bundle_links_the_workflows_it_carries() {
     let said = stderr(&o) + &stdout(&o);
     assert!(!said.contains("--workflows") && !said.contains("lists subagent"), "{said}");
 }
+
+#[cfg(feature = "subagents")]
+#[test]
+fn a_bundle_never_reaches_a_workflow_of_the_host_by_a_subagent_name() {
+    let dir = scratch("no-host-links");
+    std::fs::write(dir.join("lead.yaml"), lister("lead", &[])).unwrap();
+    let lead = dir.join("lead.yaml");
+    let out = dir.join("lead.grt");
+    let o = graphrt(&dir, &["bundle", "build", lead.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // A host folder with a workflow named like a subagent a bundle might list.
+    let host = dir.join("host");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("research.yaml"), lister("research", &[])).unwrap();
+    let o = graphrt(&dir, &["run", out.to_str().unwrap(), "--workflows", host.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{said}");
+    assert!(said.contains("a bundle carries the workflows of its subagents"), "{said}");
+}
+
+#[cfg(feature = "subagents")]
+#[test]
+fn a_bundle_without_the_workflow_of_a_subagent_says_to_build_it_again() {
+    let dir = scratch("missing-helper");
+    // A bundle made by hand: its agent lists `research`, which it does not carry.
+    let bytes = graphrt_bundle::BundleBuilder::new("lead", "1.0.0")
+        .workflow("workflow.yaml", lister("lead", &["research"]))
+        .unwrap()
+        .build()
+        .unwrap();
+    let out = dir.join("lead.grt");
+    std::fs::write(&out, bytes).unwrap();
+    let o = graphrt(&dir, &["run", out.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !o.status.success() && said.contains("does not carry") && said.contains("bundle build --workflows"),
+        "{said}"
+    );
+}
+
+#[cfg(feature = "subagents")]
+#[test]
+fn a_bundle_carrying_some_helpers_but_not_a_listed_one_says_to_build_it_again() {
+    let dir = scratch("partial-helpers");
+    let bytes = graphrt_bundle::BundleBuilder::new("lead", "1.0.0")
+        .workflow("workflow.yaml", lister("lead", &["research", "write"]))
+        .unwrap()
+        .workflow("workflows/research.yaml", lister("research", &[]))
+        .unwrap()
+        .build()
+        .unwrap();
+    let out = dir.join("lead.grt");
+    std::fs::write(&out, bytes).unwrap();
+    let o = graphrt(&dir, &["run", out.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && said.contains("`write`") && said.contains("does not carry"), "{said}");
+}
