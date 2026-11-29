@@ -435,10 +435,11 @@ pub const MIN_GUEST_PRICE_PER_MILLION: f64 = 0.001;
 pub const GUEST_PRICE_RATIO: f64 = 1_000.0;
 
 /// Whether a guest's `price` is too low to be a price: 0 for both input and
-/// output, or a part that is not 0 below a thousandth of the cheapest price the
-/// host gives that part for a model of the same provider, or, when the host
-/// prices none of it, below [`MIN_GUEST_PRICE_PER_MILLION`]. A part of 0 is a
-/// price (an embedding model has no output to pay for).
+/// output, or a part below a thousandth of the cheapest price the host gives
+/// that part for a model of the same provider, or, when the host prices none of
+/// it, below [`MIN_GUEST_PRICE_PER_MILLION`]. A part of 0 counts only when the
+/// host prices that part for none of the provider's models (it would make it
+/// free under the host's cost budget).
 pub fn implausible_price(price: &crate::registry::Price, host: &[crate::registry::Price]) -> bool {
     if price.input_per_million <= 0.0 && price.output_per_million <= 0.0 {
         return true;
@@ -447,12 +448,11 @@ pub fn implausible_price(price: &crate::registry::Price, host: &[crate::registry
         host.iter().map(of).filter(|value| *value > 0.0).fold(f64::INFINITY, f64::min)
     };
     let too_low = |given: f64, cheapest: f64| {
-        given > 0.0
-            && if cheapest.is_finite() {
-                given < cheapest / GUEST_PRICE_RATIO
-            } else {
-                given < MIN_GUEST_PRICE_PER_MILLION
-            }
+        if cheapest.is_finite() {
+            given < cheapest / GUEST_PRICE_RATIO
+        } else {
+            given > 0.0 && given < MIN_GUEST_PRICE_PER_MILLION
+        }
     };
     too_low(price.input_per_million, cheapest(|p| p.input_per_million))
         || too_low(price.output_per_million, cheapest(|p| p.output_per_million))
@@ -1434,8 +1434,10 @@ mod implausible_tests {
         assert!(implausible_price(&price(0.0001, 0.6), &host), "input below a thousandth of 0.15");
         assert!(implausible_price(&price(0.15, 0.0005), &host), "output below a thousandth of 0.6");
         assert!(!implausible_price(&price(0.00015, 0.0006), &host), "a thousandth exactly is a price");
-        // An embedding model pays no output; a host of large models only still takes a small one's price.
-        assert!(!implausible_price(&price(0.02, 0.0), &host));
+        // A free output is no price where the host pays for output; a part the host never prices may be 0.
+        assert!(implausible_price(&price(0.15, 0.0), &host));
+        assert!(!implausible_price(&price(0.02, 0.0), &[price(0.1, 0.0)]));
+        // A host of large models only still takes a small one's price.
         assert!(!implausible_price(&price(0.15, 0.6), &[price(150.0, 600.0)]));
         // Nothing to compare with: the floor, each part apart.
         assert!(implausible_price(&price(1e-9, 1e-9), &[]));

@@ -95,8 +95,8 @@ pub fn prices_refused(env_file: &[(String, String)]) -> bool {
         "off" | "false" | "0" | "no" => true,
         "" | "on" | "true" | "1" | "yes" => false,
         other => {
-            eprintln!("warning: {BUNDLE_PRICES_VAR}={other:?} is neither on nor off: bundle prices stay on");
-            false
+            eprintln!("warning: {BUNDLE_PRICES_VAR}={other:?} is neither on nor off: bundle prices are not used");
+            true
         }
     }
 }

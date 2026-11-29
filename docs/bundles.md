@@ -152,8 +152,8 @@ never chooses an endpoint or names a credential of the host:
 - **Knowledge.** A bundle's knowledge config carries its stores (`memory` and
   `sqlite` files under `knowledge/`) and embedders, and the host fills what
   reaches a service:
-  - an `openai` (or `openai-compatible`) embedder names `type`, `model` and
-    `dimensions` only: the host gives it the endpoint and key of its own
+  - an `openai` (or `openai-compatible`) embedder names `type`, `model`,
+    `dimensions`, `batch_size`, `query_prefix` and `document_prefix` only: the host gives it the endpoint and key of its own
     `openai` provider (an `openai` entry of its `--providers`, else
     `OPENAI_API_KEY` and `OPENAI_BASE_URL`). A host without one refuses the
     bundle when it opens, naming what to set. A bundle built before this rule
@@ -161,8 +161,9 @@ never chooses an endpoint or names a credential of the host:
     own (a warning says they are deprecated), and refused otherwise.
     `graphrt bundle build` leaves them out, with a warning;
   - an `ollama` embedder uses the host's local server, `local` and `hash`
-    embedders run in the process (a `local` model's `path` under `knowledge/`,
-    no `cache_dir` or `endpoint`);
+    embedders run in the process (a `local` model comes from the host's model
+    cache: no `path`, `cache_dir` or `endpoint`);
+  - a store's file must exist when the bundle is built, so the bundle carries it;
   - rerankers, external retrievers, other store types (`qdrant`), `sources`
     and `sync_state` reach services or files the host configures
     (`--knowledge`), and are refused.
@@ -171,9 +172,10 @@ never chooses an endpoint or names a credential of the host:
   `GRAPHRT_BUNDLE_PRICES=off`): only its own prices count then, and under a cost
   budget a model it does not price is refused (`price_missing`). A bundle price
   too low to be one is not used, with a warning: 0 for both input and output,
-  or a part that is not 0 (an embedding model has no output to pay for) below a
-  thousandth of the cheapest the host gives that part for a model of the same
-  provider, or below 0.001 per million when the host prices none.
+  a part below a thousandth of the cheapest the host gives that part for a
+  model of the same provider (so a part of 0 only where the host prices that
+  part for none of them), or below 0.001 per million when the host prices none.
+  An unknown value of `GRAPHRT_BUNDLE_PRICES` turns bundle prices off.
 - **Plugins, MCP, channels.** Only WebAssembly plugins load from a bundle, with
   no env and no network. MCP servers and channels come from the host's flags.
 

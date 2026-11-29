@@ -33,11 +33,13 @@ pub fn host_openai(options: &ServiceOptions) -> Option<HostEmbedding> {
             entry.get("name").and_then(Json::as_str) == Some("openai")
                 && entry.get("kind").and_then(Json::as_str) == Some("openai")
         });
-        if let Some(entry) = found
-            && let Some(key) = entry.get("api_key_env").and_then(Json::as_str)
-        {
+        if let Some(entry) = found {
+            // The host's own entry decides: without a key variable there is no provider to give.
+            let key = entry.get("api_key_env").and_then(Json::as_str)?;
             let base_url = entry.get("base_url").and_then(Json::as_str).unwrap_or(OPENAI_DEFAULT_BASE_URL);
-            return Some(HostEmbedding { base_url: base_url.to_owned(), api_key_env: key.to_owned() });
+            #[cfg(feature = "llm")]
+            let base_url = graphrt_llm::providers::interpolate(base_url, &options.all_vars()).ok()?;
+            return Some(HostEmbedding { base_url: base_url.to_string(), api_key_env: key.to_owned() });
         }
     }
     let vars = options.all_vars();
@@ -90,11 +92,17 @@ pub fn check(config: &mut Json, mode: Mode, host: Option<&HostEmbedding>) -> Res
                     "`stores.{name}`: a bundle's store is a file it carries (`memory` or `sqlite`), not `{kind}`"
                 ));
             }
-            // At build time the builder copies a store's file into `knowledge/`.
-            if mode == Mode::Open
-                && let Some(path) = store.get("path").and_then(Json::as_str)
-            {
-                inside_bundle(&format!("stores.{name}.path"), path)?;
+            if let Some(path) = store.get("path").and_then(Json::as_str) {
+                match mode {
+                    Mode::Open => inside_bundle(&format!("stores.{name}.path"), path)?,
+                    // The builder copies a store's file into `knowledge/`: one that is not there is not carried.
+                    Mode::Build if !std::path::Path::new(path).is_file() => {
+                        return Err(format!(
+                            "`stores.{name}.path`: `{path}` is no file to carry (ingest into it first, or leave `path` out)"
+                        ));
+                    }
+                    Mode::Build => {}
+                }
             }
         }
     }
@@ -111,9 +119,11 @@ pub fn check(config: &mut Json, mode: Mode, host: Option<&HostEmbedding>) -> Res
                             return Err(format!("`{at}.{refused}`: the host sets where a local model comes from"));
                         }
                     }
-                    if mode == Mode::Open
-                        && let Some(path) = fields.get("path").and_then(Json::as_str)
-                    {
+                    if let Some(path) = fields.get("path").and_then(Json::as_str) {
+                        // No build carries a model folder: the host's model cache is used.
+                        if mode == Mode::Build {
+                            return Err(format!("`{at}.path`: a bundle carries no model folder; leave `path` out"));
+                        }
                         inside_bundle(&format!("{at}.path"), path)?;
                     }
                 }
@@ -265,9 +275,18 @@ mod tests {
     }
 
     #[test]
+    fn a_build_carries_the_files_it_names_or_says_so() {
+        let mut missing = serde_json::json!({ "stores": { "s": { "type": "sqlite", "path": "no/such/kb.db" } } });
+        assert!(check(&mut missing, Mode::Build, None).unwrap_err().contains("no file to carry"));
+        let mut model =
+            serde_json::json!({ "embedders": { "e": { "type": "local", "model": "m", "path": "models/bge" } } });
+        assert!(check(&mut model, Mode::Build, None).unwrap_err().contains("no model folder"));
+    }
+
+    #[test]
     fn a_build_leaves_the_endpoint_out() {
-        let mut config = embedder(serde_json::json!({
-            "type": "openai", "model": "m", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY" }));
+        let mut config = serde_json::json!({ "embedders": { "e": {
+            "type": "openai", "model": "m", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY" } } });
         assert_eq!(check(&mut config, Mode::Build, None).unwrap().len(), 1);
         assert!(
             config["embedders"]["e"].get("base_url").is_none() && config["embedders"]["e"].get("api_key_env").is_none()
@@ -292,7 +311,7 @@ mod tests {
         // Names and descriptions are the bundle's own words.
         let mut fine = serde_json::json!({
             "stores": { "url": { "type": "memory", "path": "knowledge/kb.json" }, "prod_env": { "type": "sqlite", "path": "knowledge/kb.db" } },
-            "embedders": { "x_env": { "type": "hash" }, "local": { "type": "local", "model": "m", "path": "knowledge/model" } },
+            "embedders": { "x_env": { "type": "hash" }, "local": { "type": "local", "model": "m" } },
             "datasets": [{ "id": "d", "description": "Prices in ${currency}", "store": "url", "embedder": "x_env" }] });
         assert!(check(&mut fine, Mode::Open, Some(&host())).is_ok());
     }

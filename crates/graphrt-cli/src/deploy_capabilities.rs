@@ -57,7 +57,7 @@ fn agent_file() -> Value {
             "refused_needed": "a run fails at its start with env_refused",
             "credential_prefixes": credential_prefixes(),
             "credential_names": credential_names(),
-            "credentials_also_from": "variables the host's providers file and knowledge config read",
+            "credentials_also_from": "variables the host's providers file, knowledge config and MCP servers file read",
             "deploy_secrets": "allowed, credentials included (GRAPHRT_BUNDLE_ENV and GRAPHRT_BUNDLE_ENV_CREDENTIALS name them)",
         },
         "knowledge": {
