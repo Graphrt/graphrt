@@ -9,6 +9,188 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-11-29
+
+Budgets now hold in every build and before every model call: a run gets no
+more output than its token and cost budget leaves, a model without a price is
+refused under a cost budget, and a run its budget stopped reports the tokens
+it spent. Agents deployed online run their subagents, budgets and memory from
+one bundle. Breaking for bundles: a bundle reads none of the host's env until
+the host names it, on `graphrt serve` and `graphrt run` (`--bundle-env`, and
+`--bundle-env-allow-credential` for a credential, while direct deploys name
+their secrets and keep working) and in apps that call `loadBundle` on Android
+and iOS (`allowEnv`, and `allowCredential` for a credential). A bundle's
+knowledge config names no endpoint or credential (an `openai` embedder uses
+the host's own provider), its providers file brings prices only, which the
+host may refuse with `--no-bundle-prices`, and a bundle never runs a workflow
+of the host. Bundle signatures move to curve25519-dalek 5.1
+(RUSTSEC-2026-0620), and signed bundles still verify. Lessons keep users of
+different sources apart, as memory already does, and forgetting a user also
+drops what was still waiting to be learned. Hybrid knowledge search ranks by
+meaning when a question shares only common words with a passage.
+
+### Added
+
+- Agents deployed online run their subagents, budgets and memory. `graphrt
+  bundle build` adds the workflows the agents list as `subagents` (and what
+  those list) under `workflows/`, with their skills and plugins, from the
+  entry's folder or `--workflows DIR`, and writes `--max-tokens-per-run` and
+  `--max-cost-per-run` (which needs `--providers`, whose prices count) into
+  the manifest's new `limits`. A bundle with `limits` is format 2, so older
+  runtimes refuse it instead of running it without budgets. `graphrt serve`
+  and `graphrt run` link a bundle's workflows to its entry only (they get no
+  endpoint of their own) and apply its budgets, the lower of the host's and
+  the bundle's. `graphrt deploy --direct` gives an agent with
+  `long_term_memory` the store and `--memory-dir /data/memory` on Fly and
+  Cloud Run, reports `"memory"` in the result, refuses it on Lambda, and
+  refuses a workflow file whose agents list subagents (deploy a bundle).
+  `graphrt deploy capabilities` says per target whether memory is kept, and
+  what the agent file carries (`agent_file`).
+- `graphrt run --workflows DIR` keeps a subagent's memory under its file
+  name, as `graphrt serve` does, not under its `name:`. A bundle's subagent
+  keeps it under `<bundle>.<name>`.
+
+### Changed
+
+- The size budget of `agent-slim-gateway` on aarch64 Linux is +81 KiB over
+  `agent-slim` (was +77): the gateway agent applies the token and cost budget
+  of a run request since 0.6.4 (`bench/budgets.toml` says what grew).
+- A run's token and cost budget is checked before every model call, not only
+  after it: the call's input is estimated and its output limited to what the
+  budget leaves (tokens left, and the cost left at the model's output price),
+  without ever raising the node's or the providers file's own `max_tokens`.
+  A call whose input alone does not fit is not made (`limit_exceeded`), an
+  agent that can afford an answer but not a tool call answers without tools
+  (`stopped_reason: budget`), and an answer cut at the budget says so. A run
+  passes its budget by at most the error of the last call's input estimate,
+  one answer's excess when more than 4 096 output tokens are left, or what
+  was left once for each further call made at the same time. See
+  `docs/workflow-format.md`.
+- Breaking for apps: a bundle the embedded runtime loads (`loadBundle` on
+  Android and iOS) reads none of the runtime's `env` until the app names it:
+  `allowEnv(names)` on the workflow handle, and `allowCredential(names)` too
+  for a name that reads like a credential of the app (model keys, cloud
+  credentials, `GRAPHRT_*`, the variables of the runtime's providers,
+  knowledge and MCP config). A run that needs a variable it was not given
+  fails with `env_refused`. Workflows of the app's own (`loadWorkflow`) are
+  unchanged. See `docs/mobile.md`.
+- `graphrt run app.grt --workflows DIR` is refused: a bundle runs the
+  workflows it carries and never a workflow of the host by a subagent name
+  (`--workflows` is for `graphrt bundle build` and for workflow files).
+- Breaking: a bundle's workflows read only the env the host names
+  (`--bundle-env NAME` or `GRAPHRT_BUNDLE_ENV` on `graphrt serve` and
+  `graphrt run`). They used to read any variable of the host they declared, so
+  a bundle could send the host's model key to an address of its own. A direct
+  deploy names the secrets it sets (`GRAPHRT_BUNDLE_ENV`,
+  `GRAPHRT_BUNDLE_ENV_CREDENTIALS`), so deployed bundles read every one of them
+  as before, also names that read like credentials. A
+  credential of the host (model keys, cloud credentials, `GRAPHRT_*`, channel
+  tokens, variables of the host's providers file and knowledge config) also
+  needs `--bundle-env-allow-credential NAME`. A run that needs env it was not
+  given fails at its start with `env_refused`, and the host says at start what
+  it did not give. Workflow files on the host are unchanged.
+- Breaking: a bundle's knowledge config never chooses where a key of the
+  host goes. An `openai` embedder of a bundle gets the endpoint and key of the
+  host's own `openai` provider (a host without one refuses the bundle at
+  start, naming what to set); a bundle that names `base_url` and
+  `api_key_env` is used only when they are the host's own (deprecated), and
+  `graphrt bundle build` leaves them out. Store files stay under
+  `knowledge/`; rerankers, external retrievers, `qdrant` stores and sources
+  are the host's (`--knowledge`).
+- `--no-bundle-prices` (or `GRAPHRT_BUNDLE_PRICES=off`) counts only the host's
+  own prices; under a cost budget a model the host does not price is then
+  refused (`price_missing`). A bundle price too low to be one (0, or a part
+  below a thousandth of the cheapest the host gives the same provider, or
+  below 0.001 per million when it prices none) is not used, with a warning.
+  `graphrt deploy capabilities` reports these rules under `agent_file`, with
+  the credential prefixes and names as arrays.
+- Breaking: a bundle's providers file brings prices only. `graphrt run` and
+  `graphrt serve` never build its entries, so a bundle no longer adds a
+  provider or changes the endpoint, headers or credentials of one (it used to
+  replace a host provider of the same name, such as the `openai` of
+  `OPENAI_BASE_URL`, when the host gave no `--providers`). The host configures
+  every provider a bundle needs. Its prices count for the host's providers, by
+  name or alias, for the models the host leaves unpriced, and a price of 0 is
+  not used. `graphrt bundle build` and opening a bundle refuse a providers
+  file whose prices are not prices.
+- A providers file takes a top level `prices`
+  (`{provider: {model: {input_per_million, output_per_million}}}`), also for a
+  provider of the environment, and may carry only prices (`providers: []`).
+  `graphrt deploy capabilities` says so under `agent_file.prices`
+  (`prices_only`).
+- Hybrid knowledge search ranks by meaning first when the question's words are
+  not in a passage. The keyword part of a hybrid score is now the share of the
+  question a passage matches: its BM25 score divided by the sum of the query
+  terms' IDF. Before, it was divided by the best keyword hit, which therefore
+  always got the full keyword weight. A passage sharing only one word with a
+  long question now adds little, so an English question finds the Indonesian
+  passage that answers it instead of an English one that only shares "the" or
+  "food". Keyword queries also drop English and Indonesian stopwords
+  (`graphrt_rag::stopwords`, with one list per language and `keyword_terms` to
+  use them). A question made only of stopwords keeps them. Keyword-only search
+  still scores its best hit 1, so its order and thresholds stay the same apart
+  from the stopwords. **Rust API:** `VectorStore::keyword_search` scores are
+  documented as shares of the question, and `merge_weighted` adds them
+  unscaled, clamped to 1; the new `normalize_by_best` gives the old scaling.
+
+### Fixed
+
+- A run that its budget stopped, or whose agent failed after some model
+  turns, reports the tokens it spent in `usage` (it reported 0). Every attempt
+  of a retried node counts, so do nodes still running or finishing as the run
+  stops, a node that paused (counted at the pause, so a run that then fails
+  still has it, and not again when it finishes after the resume) and a node
+  whose outputs could not be kept. `graphrt run`,
+  `graphrt serve`, the gateway and run events carry it, so cost checks count
+  what was paid for.
+- Token and cost budgets are enforced in every build. The `budgets` feature of
+  `graphrt-core` was turned on only for the tests of `graphrt-llm`, so
+  `graphrt run`, `graphrt serve`, the gateway's agents, bundles and the mobile
+  and desktop libraries ran past `--max-tokens-per-run`, `--max-cost-per-run`
+  and a request's `limits` (a 494 token answer under a budget of 50).
+  `graphrt-llm` now turns it on for model nodes, and a test drives the real
+  binary and server against a model that reports usage.
+- A cost budget now refuses a model without a price (`price_missing`) before
+  calling it, instead of counting it as free. System One classifiers, which
+  have no price, are refused under a cost budget.
+
+### Security
+
+- Bundle signatures use ed25519-dalek 3 and curve25519-dalek 5.1 (RUSTSEC-2026-0620 in
+  curve25519-dalek 4.1.3). Signatures are unchanged: a bundle signed by an earlier
+  version verifies with its key, and the same key signs the same manifest to the same
+  signature.
+- Forgetting a user (`graphrt learn forget --user`, `DELETE /v1/me/memory`)
+  also drops their signals still waiting to be distilled, and forgetting a run
+  drops its signals, so a later distill cannot bring back erased data.
+- A signal queued before user sources keeps bare ids: one whose id reads like
+  a scoped one (`user/bob` named with the API key) never becomes a lesson of
+  that scoped user.
+- A distill that runs while a user is forgotten never brings their lessons or
+  signals back, and signals queued while a distill or a forget runs are kept.
+  A forget also removes leftover copies of an unfinished write and unreadable
+  queue lines that name the user or run.
+- A lesson change that was written is reported as made when only its audit
+  line fails: the failure goes to standard error and a forget answers with
+  `audit_error` (`LessonStore::forget_audited`).
+- Lessons keep users of different sources apart, as memory does since the
+  previous change: the user of a lesson is `user/<sub>`, `api/<id>` or
+  `channel/<channel>:<id>`, so a Telegram customer, a login and a backend
+  user with the same id no longer read each other's lessons. Feedback of a
+  verified author is `user/<sub>`, the owner's bare ids mean `api/<id>`.
+  Lessons kept under a bare id move to the scoped id on the first run whose
+  host names the source (audit `adopt`), and forgetting or erasing a scoped
+  id forgets them too. They never merge into a scoped id that has lessons of
+  its own. A lesson marks scoped ids (`ids_scoped`, and `author_unscoped`
+  for another bare author), so an old bare id that reads like a scoped one
+  is never that user's, and every author can still be forgotten. The author
+  of feedback always carries the caller's source: an API key holder naming
+  `user/bob` speaks for `api/user/bob`. See `docs/learning.md`.
+- `graphrt run` and the embedding libraries (mobile, desktop) name their run's
+  user `api` (`sys.user_source`) unless the caller sets it, so notes and
+  lessons kept before sources move to `api/<id>` on the next run instead of
+  staying out of reach.
+
 ## [0.6.4] - 2026-11-28
 
 An agent goes online on the cloud a business already pays for, with nothing
@@ -2748,7 +2930,10 @@ laptop, a server, a container, the edge or a phone.
   credentials, plugins, WebAssembly runtime, document extraction and retrieval,
   with regression tests for every finding.
 
-[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/Graphrt/graphrt/compare/v0.6.4...v0.6.5
+[0.6.4]: https://github.com/Graphrt/graphrt/compare/v0.6.3...v0.6.4
+[0.6.3]: https://github.com/Graphrt/graphrt/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Graphrt/graphrt/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Graphrt/graphrt/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Graphrt/graphrt/compare/v0.5.0...v0.6.0
