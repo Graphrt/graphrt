@@ -757,3 +757,99 @@ fn an_old_author_that_reads_like_a_scoped_one_is_not_that_user_for_forget_or_ado
     assert_eq!(store.forget(AGENT, &Forget::User("api/user/bob".into()), "owner").unwrap(), 1, "the old author's");
     assert!(read(&store, "user/bob").contains("short answers"), "the verified bob keeps his");
 }
+
+/// Make every lesson on file read as a server before sources wrote it (no marks).
+fn as_kept_before_sources(scratch: &Scratch) {
+    let path = scratch.0.join("learning").join(AGENT).join("lessons.json");
+    let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for lesson in file["lessons"].as_array_mut().unwrap() {
+        let lesson = lesson.as_object_mut().unwrap();
+        lesson.remove("ids_scoped");
+        lesson.remove("author_unscoped");
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+}
+
+/// Feedback by `author` that became a lesson for `subject` (`None`: the agent as a whole).
+fn proposed(store: &LessonStore, subject: Option<&str>, author: &str, text: &str) {
+    let proposal = Proposal {
+        subject_user: subject.map(str::to_owned),
+        author: Some(author.into()),
+        author_authenticated: false,
+        ..feedback(author, text)
+    };
+    store.propose(proposal).unwrap();
+}
+
+fn all(store: &LessonStore) -> Vec<Lesson> {
+    store.list(AGENT, &LessonFilter::default()).unwrap()
+}
+
+#[test]
+fn the_author_of_a_lesson_typed_in_by_hand_is_no_user_for_forget_or_adopt() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    // The owner `alice` (an HTTP actor) typed in a lesson for everyone.
+    let new = NewLesson { agent: AGENT.into(), user: None, kind: LessonKind::Fact, text: "Shop opens at 9".into() };
+    store.add(new, "alice").unwrap();
+    as_kept_before_sources(&scratch);
+    let store = scratch.store();
+    assert_eq!(store.forget(AGENT, &Forget::User("api/alice".into()), "owner").unwrap(), 0);
+    assert_eq!(store.adopt(AGENT, "api/alice", "run").unwrap(), 0);
+    let left = all(&store);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].origin.author.as_deref(), Some("alice"), "the actor stays the author");
+}
+
+#[test]
+fn a_lesson_for_everyone_from_old_feedback_moves_its_author_and_is_forgotten_with_them() {
+    let scratch = Scratch::new();
+    proposed(&scratch.store(), None, "sari", "Prices are in rupiah");
+    as_kept_before_sources(&scratch);
+    let store = scratch.store();
+    assert_eq!(store.adopt(AGENT, "user/sari", "run").unwrap(), 1);
+    let moved = all(&store);
+    assert_eq!(moved[0].user, None, "still for everyone");
+    assert_eq!(moved[0].origin.author.as_deref(), Some("user/sari"));
+    assert_eq!(store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap(), 1);
+    // Forgotten before any run of hers too.
+    let scratch = Scratch::new();
+    proposed(&scratch.store(), None, "sari", "Prices are in rupiah");
+    as_kept_before_sources(&scratch);
+    assert_eq!(scratch.store().forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap(), 1);
+}
+
+#[test]
+fn after_a_move_the_other_author_of_a_lesson_can_still_be_forgotten_and_takes_it_over() {
+    // Before sources, alice's feedback became a lesson for bob.
+    let scratch = Scratch::new();
+    proposed(&scratch.store(), Some("bob"), "alice", "Bob pays by card");
+    as_kept_before_sources(&scratch);
+    let store = scratch.store();
+    assert_eq!(store.adopt(AGENT, "api/bob", "run").unwrap(), 1);
+    assert!(all(&store)[0].author_unscoped, "alice is still a bare id");
+    assert_eq!(store.forget(AGENT, &Forget::User("api/alice".into()), "owner").unwrap(), 1, "her feedback goes");
+    // Or alice runs first after bob: her id moves too.
+    let scratch = Scratch::new();
+    proposed(&scratch.store(), Some("bob"), "alice", "Bob pays by card");
+    as_kept_before_sources(&scratch);
+    let store = scratch.store();
+    assert_eq!(store.adopt(AGENT, "api/bob", "run").unwrap(), 1);
+    assert_eq!(store.adopt(AGENT, "api/alice", "run").unwrap(), 1);
+    let lesson = &all(&store)[0];
+    assert_eq!((lesson.user.as_deref(), lesson.origin.author.as_deref()), (Some("api/bob"), Some("api/alice")));
+    assert!(!lesson.author_unscoped);
+    assert_eq!(store.forget(AGENT, &Forget::User("api/alice".into()), "owner").unwrap(), 1);
+}
+
+#[test]
+fn old_lessons_never_merge_into_a_user_that_has_lessons_of_its_own() {
+    let scratch = Scratch::new();
+    kept_before_sources(&scratch, "shop:42", "Answer Rina in Indonesian");
+    let store = scratch.store();
+    approved(&store, "channel/shop:42", "Rina pays by bank transfer");
+    assert_eq!(store.adopt(AGENT, "channel/shop:42", "run").unwrap(), 0, "as memory: never merged");
+    assert!(!read(&store, "channel/shop:42").contains("Indonesian"));
+    // A forget of the scoped id still takes both.
+    assert_eq!(store.forget(AGENT, &Forget::User("channel/shop:42".into()), "owner").unwrap(), 2);
+}

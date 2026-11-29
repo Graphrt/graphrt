@@ -1015,6 +1015,8 @@ impl AgentNode {
         if run_user.host_named
             && let Err(error) = lessons.0.adopt(&scope, "agent").await
         {
+            // The cause (a path, an OS error) goes to the host's log, not to the run's client.
+            eprintln!("agent {}: lessons kept before user sources not moved: {error}", ctx.node_id);
             ctx.progress("lessons_not_moved", Value::from_json(json!({"agent": scope.agent, "kind": error.kind})));
         }
         let notes = lessons.0.notes(&scope).await.map_err(failed)?;

@@ -164,11 +164,19 @@ learn --user`, `?user=` and `{user}`: a scoped id as it is, any other id as
 
 Lessons kept before sources hold the bare id. The first run of that user whose
 host names the source (or an owner request that names it) moves them to the
-scoped id, with an `adopt` line in the audit log. Until then a listing of the
-scoped id shows them, and forgetting the scoped id forgets them too. Each
-lesson marks whether its ids are scoped (`ids_scoped`), so an old bare id that
-reads like a scoped one (`user/bob`, named with the API key) is never the
-verified `bob`'s.
+scoped id, with an `adopt` line in the audit log that names both ids. As
+memory does, they move only while the scoped id has no lessons of its own
+(never merged). Lessons the bare id only authored always move. Until then a
+listing of the scoped id shows them, and forgetting the scoped id forgets them
+too. Each lesson marks whether its ids are scoped (`ids_scoped`), so an old
+bare id that reads like a scoped one (`user/bob`, named with the API key) is
+never the verified `bob`'s. A moved lesson whose author is another bare id
+marks it (`author_unscoped`): forgetting any scoped id of that author still
+removes it, and the author's own first run moves it to them.
+
+The author of feedback always carries the caller's source, also for an id that
+reads like a scoped one: a key holder naming `user/bob` speaks for
+`api/user/bob`, never for the verified `bob`.
 
 ## `graphrt learn`
 

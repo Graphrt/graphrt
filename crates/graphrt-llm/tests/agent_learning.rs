@@ -281,7 +281,8 @@ async fn learning_needs_a_lesson_service_and_a_valid_scope() {
 async fn a_store_that_cannot_be_written_still_serves_the_run_and_says_old_lessons_did_not_move() {
     use std::os::unix::fs::PermissionsExt as _;
     let world = World::new();
-    world.teach(Some("user/sari"), "Call her Bu Sari.");
+    // A lesson for everyone, and one kept for the bare id before sources (sari has none of her own yet).
+    world.teach(None, "Call her Bu Sari.");
     let old = NewLesson {
         agent: AGENT.into(),
         user: Some("sari".into()),
@@ -297,7 +298,8 @@ async fn a_store_that_cannot_be_written_still_serves_the_run_and_says_old_lesson
     if writable {
         return; // Root writes anyway: nothing to check.
     }
-    assert!(prompt.contains("Bu Sari"), "the run read its own lessons: {prompt}");
+    assert!(prompt.contains("Bu Sari"), "the run read the lessons it may: {prompt}");
+    assert!(!prompt.contains("Indonesian"), "the old lesson is not read under the scoped id: {prompt}");
     let not_moved = world
         .events
         .lock()

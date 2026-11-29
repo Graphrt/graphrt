@@ -427,10 +427,12 @@ pub(crate) fn owner_user(store: &LessonStore, agent: &str, user: &str) -> Result
     Ok(named)
 }
 
-/// The scoped id of the author of feedback: a scoped id (`channel/shop:42`)
-/// as it is, any other `user/<id>` when the host verified them, else `api/<id>`.
+/// The scoped id of the author of feedback, as their runs are scoped:
+/// `user/<id>` when the host verified them, else `api/<id>`. Always with the
+/// caller's source, also for an id that reads like a scoped one: a key holder
+/// naming `user/bob` speaks for `api/user/bob`, never for the verified `bob`.
 fn scoped_author(author: &str, authenticated: bool) -> String {
-    graphrt_core::memory::scoped_as(author, graphrt_core::memory::UserSource::of_caller(authenticated))
+    graphrt_core::memory::UserSource::of_caller(authenticated).scoped(author)
 }
 
 /// Feedback on a run, as the learner records it.
@@ -483,5 +485,19 @@ pub(crate) fn capture_feedback(state: &AppState, signal: &FeedbackSignal<'_>) {
         if let Err(error) = learner.observe(observation) {
             eprintln!("learning: feedback on run {} was not recorded: {error}", signal.run_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scoped_author;
+
+    #[test]
+    fn the_author_of_feedback_always_carries_the_callers_source() {
+        assert_eq!(scoped_author("bob", true), "user/bob");
+        assert_eq!(scoped_author("bob", false), "api/bob");
+        // An id that reads like a scoped one is still the caller's.
+        assert_eq!(scoped_author("user/alice", false), "api/user/alice");
+        assert_eq!(scoped_author("channel/shop:42", true), "user/channel/shop:42");
     }
 }

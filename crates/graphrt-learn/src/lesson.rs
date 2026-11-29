@@ -136,6 +136,12 @@ pub struct Lesson {
     /// same, and moves to it only by [`crate::LessonStore::adopt`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ids_scoped: bool,
+    /// The author (`origin.author`) is still a bare id kept before sources,
+    /// although `user` moved to a scoped id: the lesson of one user, from the
+    /// feedback of another who has not run since. A forget of any scoped id of
+    /// that author removes it, and a run of the author moves it to them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub author_unscoped: bool,
     /// What kind of thing it is.
     #[serde(default)]
     pub kind: LessonKind,
@@ -465,6 +471,7 @@ mod tests {
             agent: "bot".into(),
             user: Some("sari@example.com".into()),
             ids_scoped: false,
+            author_unscoped: false,
             kind: LessonKind::Correction,
             text: "x".into(),
             status: LessonStatus::Proposed,

@@ -299,6 +299,7 @@ impl LessonStore {
                 agent: new.agent.clone(),
                 user: new.user.clone(),
                 ids_scoped: new.user.as_deref().is_none_or(is_scoped),
+                author_unscoped: false,
                 kind: new.kind,
                 text: text.clone(),
                 status: LessonStatus::Approved,
@@ -360,6 +361,7 @@ impl LessonStore {
                 agent: proposal.agent.clone(),
                 user: proposal.subject_user.clone(),
                 ids_scoped: scoped_ids(&proposal),
+                author_unscoped: false,
                 kind: proposal.kind,
                 text: text.clone(),
                 status: if approved { LessonStatus::Approved } else { LessonStatus::Proposed },
@@ -509,36 +511,53 @@ impl LessonStore {
     /// that user (whose host named the source) or an owner naming the source
     /// uses it. Returns how many lessons moved; nothing is written when none did.
     ///
+    /// As memory does, lessons kept for the bare id move only while `user` has
+    /// none of its own (never merged past the policy's limit or into copies of
+    /// the same text). Lessons the bare id only authored always move.
+    ///
     /// # Errors
     /// [`Error::InvalidAgent`], [`Error::InvalidUser`], or a write error.
     pub fn adopt(&self, agent: &str, user: &str, actor: &str) -> Result<usize, Error> {
         check_user(user)?;
         let Some(bare) = graphrt_core::memory::legacy_user(user) else { return Ok(0) };
-        let old = |lesson: &Lesson| {
-            kept_before_sources_by(lesson, user)
-                || (!lesson.ids_scoped
-                    && lesson.user.is_none()
-                    && lesson.origin.signal != Signal::Manual
-                    && lesson.origin.author.as_deref() == Some(bare))
+        let authored =
+            |lesson: &Lesson| lesson.origin.signal != Signal::Manual && lesson.origin.author.as_deref() == Some(bare);
+        // `owns`: `user` already has lessons of its own, so those kept for the bare id stay.
+        let old = |lesson: &Lesson, owns: bool| {
+            (!owns && kept_before_sources_by(lesson, user))
+                || (!lesson.ids_scoped && lesson.user.is_none() && authored(lesson))
+                || (lesson.author_unscoped && authored(lesson))
         };
+        let owns = |file: &AgentFile| file.lessons.iter().any(|lesson| owned_by(lesson, user));
         // Read first: a run with nothing to move writes nothing.
-        if !self.read_cached(agent)?.lessons.iter().any(&old) {
+        let cached = self.read_cached(agent)?;
+        let cached_owns = owns(&cached);
+        if !cached.lessons.iter().any(|lesson| old(lesson, cached_owns)) {
             return Ok(0);
         }
         self.change(agent, |file, audit| {
+            let owns = owns(file);
             let mut moved = 0;
-            for lesson in file.lessons.iter_mut().filter(|lesson| old(lesson)) {
-                if lesson.user.is_some() {
+            for lesson in file.lessons.iter_mut().filter(|lesson| old(lesson, owns)) {
+                let was_scoped = lesson.ids_scoped;
+                if lesson.user.is_some() && !was_scoped {
                     lesson.user = Some(user.to_owned());
                 }
-                if lesson.origin.signal != Signal::Manual && lesson.origin.author.as_deref() == Some(bare) {
+                let other_author = lesson.origin.signal != Signal::Manual
+                    && lesson.origin.author.as_deref().is_some_and(|author| author != bare);
+                if authored(lesson) {
                     lesson.origin.author = Some(user.to_owned());
+                    lesson.author_unscoped = false;
+                } else if other_author && !was_scoped {
+                    // Another bare author stays as it is, and stays known as bare.
+                    lesson.author_unscoped = true;
                 }
                 lesson.ids_scoped = true;
                 moved += 1;
             }
             if moved > 0 {
-                audit.push(entry(actor, "adopt", None, Some(format!("{moved} lesson(s) kept before user sources"))));
+                let detail = format!("{moved} lesson(s) kept before user sources, from `{bare}` to `{user}`");
+                audit.push(entry(actor, "adopt", None, Some(detail)));
             }
             Ok(moved)
         })
@@ -797,8 +816,9 @@ fn authored_by(lesson: &Lesson, user: &str) -> bool {
         return false;
     }
     let Some(author) = lesson.origin.author.as_deref() else { return false };
-    (author == user && lesson.ids_scoped == is_scoped(user))
-        || (!lesson.ids_scoped && graphrt_core::memory::legacy_user(user) == Some(author))
+    let author_scoped = lesson.ids_scoped && !lesson.author_unscoped;
+    (author == user && author_scoped == is_scoped(user))
+        || (!author_scoped && graphrt_core::memory::legacy_user(user) == Some(author))
 }
 
 /// Whether the ids a proposal brings carry their source (`subject_user`,
