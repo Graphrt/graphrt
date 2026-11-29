@@ -15,6 +15,7 @@ ignore = [
     { id = "RUSTSEC-2026-0374", reason = "basic-toml via uniffi_bindgen (graphrt-ffi build tooling only; parses only our own UDL/TOML); review by 2027-03-01" },
     { id = "RUSTSEC-2026-0543", reason = "chrono via rmcp/schemars (graphrt-mcp); no maintained drop-in yet; only formats/parses timestamps from operator-configured MCP servers; review by 2027-03-01" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser via lopdf/pdf-extract (graphrt-doc `pdf` feature; parses embedded fonts of untrusted PDFs, so extraction runs behind a panic boundary and size caps) and via fontdue (graphrt-ui `png` feature; parses only the font built into the crate); review by 2027-03-01" },
+    { id = "RUSTSEC-2026-0215", reason = "smallstr via yrs (graphrt-collab, the CRDT of `graphrt collab`); every yrs release up to 0.28 still depends on it, and yrs 0.27+ needs a compiler above our MSRV 1.89, so yrs stays at 0.26. No vulnerability, it only holds small inline strings of CRDT keys. Review by 2027-03-01" },
     { id = "RUSTSEC-2024-0436", reason = "paste (proc-macro, build time only) via gemm/candle (graphrt-rag `local-embed` feature); no runtime code; review by 2027-03-01" },
 ]
 

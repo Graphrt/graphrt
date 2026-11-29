@@ -77,6 +77,25 @@ jobs:
       - run: scripts/test-release-notes.sh
       - run: scripts/test-changelog.sh
 
+  # Dependencies against deny.toml: RustSec advisories (vulnerable, unsound,
+  # unmaintained or yanked crates), licenses, bans and sources. A new advisory
+  # fails it without a code change, so main turns red as soon as one is published.
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-deny@0.20.2
+      - run: cargo deny --locked check
+
   # The Kotlin and Swift examples of docs/mobile.md are regions of the SDK test
   # sources, which the `sdk` job of mobile.yml compiles and runs. Here only: they
   # are still the same text (also when only the guide changed).
@@ -322,7 +341,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, check, release-notes, doc-snippets, msrv, minimal-core, minimal-gateway, wasm, size, budgets, chatbot-e2e, web]
+    needs: [changes, check, release-notes, deny, doc-snippets, msrv, minimal-core, minimal-gateway, wasm, size, budgets, chatbot-e2e, web]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
