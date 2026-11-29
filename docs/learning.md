@@ -182,7 +182,12 @@ cannot bring back what was erased.
 
 A change is made when `lessons.json` is written. An audit line that cannot be
 added after it is reported on the host's standard error, and the change is
-still reported as made.
+still reported as made: a forget answers with `audit_error` next to its
+counts (`LessonStore::take_audit_error` in the library). A forget also removes
+the copies a write that never finished left behind, and queue lines that
+cannot be read but name the forgotten user or run. Signals are queued, and
+the queue rewritten, under the agent's lock, so a distill that runs while a
+user is forgotten never brings their lessons or signals back.
 
 The author of feedback always carries the caller's source, also for an id that
 reads like a scoped one: a key holder naming `user/bob` speaks for

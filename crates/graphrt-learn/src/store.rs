@@ -180,12 +180,26 @@ pub struct LessonStore {
     root: PathBuf,
     cache: Mutex<HashMap<String, Cached>>,
     write_lock: Mutex<()>,
+    /// Why the audit line of the last change that was made could not be written.
+    audit_error: Mutex<Option<String>>,
 }
 
 impl LessonStore {
     /// A store in `root`. Nothing is read or created until the store is used.
     pub fn open(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), cache: Mutex::new(HashMap::new()), write_lock: Mutex::new(()) }
+        Self {
+            root: root.into(),
+            cache: Mutex::new(HashMap::new()),
+            write_lock: Mutex::new(()),
+            audit_error: Mutex::new(None),
+        }
+    }
+
+    /// Why the audit line of a change that was made could not be written,
+    /// once: a host shows it with the change's result (the change itself was
+    /// made, and was reported as made). `None` when every audit line was written.
+    pub fn take_audit_error(&self) -> Option<String> {
+        self.audit_error.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     /// The default store directory: `$GRAPHRT_LEARNING_DIR`, else `~/.graphrt/learning`.
@@ -335,12 +349,19 @@ impl LessonStore {
     /// [`Error::TooManyProposals`], [`Error::Full`].
     pub fn propose(&self, proposal: Proposal) -> Result<Lesson, Error> {
         let ids_scoped = scoped_ids(&proposal);
-        self.propose_as(proposal, ids_scoped)
+        self.propose_as(proposal, ids_scoped, None)
     }
 
     /// [`LessonStore::propose`] with what the ids of `proposal` are known to
-    /// be: `false` for ids kept before sources, however they read.
-    pub(crate) fn propose_as(&self, proposal: Proposal, ids_scoped: bool) -> Result<Lesson, Error> {
+    /// be (`false` for ids kept before sources, however they read), and the
+    /// queued signal it comes from: refused when that signal is no longer
+    /// queued (a forget took it while the learner distilled).
+    pub(crate) fn propose_as(
+        &self,
+        proposal: Proposal,
+        ids_scoped: bool,
+        source: Option<&crate::learner::Observation>,
+    ) -> Result<Lesson, Error> {
         let text = clean_text(&proposal.text)?;
         if let Some(user) = &proposal.subject_user {
             check_user(user)?;
@@ -352,6 +373,11 @@ impl LessonStore {
         let trust = if own_words { Trust::User } else { Trust::Derived };
         let (risk, risk_reasons) = assess_risk(&text);
         self.change(&proposal.agent, |file, audit| {
+            if let Some(signal) = source
+                && !crate::learner::still_queued(self, &proposal.agent, signal)?
+            {
+                return Err(Error::NotAllowed("its signal was forgotten".to_owned()));
+            }
             if let Some(existing) = same_text(file, proposal.subject_user.as_deref(), ids_scoped, &text) {
                 return existing_mut(file, &existing).map(|lesson| lesson.clone());
             }
@@ -498,10 +524,20 @@ impl LessonStore {
     pub fn forget(&self, agent: &str, what: &Forget, actor: &str) -> Result<usize, Error> {
         self.change(agent, |file, audit| {
             // The signals waiting to be distilled go too, so a later distill cannot bring them back.
-            let signals = crate::learner::forget_queued(self, agent, |observation, ids_scoped| match what {
+            // A line that cannot be read goes when it names who or what is forgotten.
+            let named: Vec<&str> = match what {
+                Forget::User(user) => {
+                    std::iter::once(user.as_str()).chain(graphrt_core::memory::legacy_user(user)).collect()
+                }
+                Forget::Run(run) => vec![run.as_str()],
+            };
+            let signals = crate::learner::forget_queued(self, agent, &named, |observation, ids_scoped| match what {
                 Forget::User(user) => !queued_for(observation, ids_scoped, user),
                 Forget::Run(run) => observation.run_id != *run,
             })?;
+            // Copies left by a write that never finished (a crash) hold the same data.
+            // Every writer holds this lock, so none is being written now.
+            self.remove_leftovers(agent);
             let before = file.lessons.len();
             file.lessons.retain(|lesson| match what {
                 // A scoped id also loses what is kept under its id without the source.
@@ -655,9 +691,35 @@ impl LessonStore {
         // The lessons are written: the change happened, and the result says so. An audit
         // line that cannot be added is reported apart, never as a change that failed.
         if let Err(error) = self.append_audit(agent, &audit) {
-            eprintln!("learning: agent `{agent}`: the change was made, its audit line was not written: {error}");
+            let message = format!("agent `{agent}`: the change was made, its audit line was not written: {error}");
+            eprintln!("learning: {message}");
+            *self.audit_error.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
         }
         Ok(result)
+    }
+
+    /// Remove temporary files a write that never finished left in the agent's directory.
+    fn remove_leftovers(&self, agent: &str) {
+        let dir = self.agent_dir(agent);
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let leftover = name.ends_with(".tmp")
+                && (name.starts_with(&format!("{LESSONS_FILE}.")) || name.starts_with("observations.jsonl."));
+            if leftover && let Err(error) = std::fs::remove_file(entry.path()) {
+                eprintln!("learning: agent `{agent}`: a leftover {} was not removed: {error}", entry.path().display());
+            }
+        }
+    }
+
+    /// Run `apply` with the agent's files locked as [`LessonStore::change`]
+    /// locks them, for a change of the queue alone.
+    pub(crate) fn locked<T>(&self, agent: &str, apply: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        check_agent(agent)?;
+        let _guard = self.write_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = self.lock_agent(agent)?;
+        apply()
     }
 
     /// An OS lock on the agent's directory, released when dropped.
@@ -847,8 +909,17 @@ fn queued_for(observation: &crate::learner::Observation, ids_scoped: bool, user:
         crate::learner::ObservationKind::Feedback { author, .. } => author.as_deref(),
         _ => None,
     };
-    let wanted = if ids_scoped { Some(user) } else { graphrt_core::memory::legacy_user(user) };
-    wanted.is_some() && (observation.user.as_deref() == wanted || author == wanted)
+    // Kept before sources: the id without the source, or a bare id as it is (as `owned_by` reads it).
+    let is = |id: Option<&str>| {
+        id.is_some_and(|id| {
+            if ids_scoped {
+                id == user
+            } else {
+                graphrt_core::memory::legacy_user(user) == Some(id) || (id == user && !is_scoped(user))
+            }
+        })
+    };
+    is(observation.user.as_deref()) || is(author)
 }
 
 /// Whether the ids a proposal brings carry their source (`subject_user`,
@@ -903,7 +974,7 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn unique_suffix() -> String {
+pub(crate) fn unique_suffix() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
     format!("{}-{}-{nanos}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))

@@ -159,9 +159,6 @@ impl Learner {
         }
         let dir = self.store.agent_dir(&observation.agent);
         let path = dir.join(OBSERVATIONS_FILE);
-        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() >= MAX_QUEUE_BYTES) {
-            return Ok(false);
-        }
         observation.at_ms = now_ms();
         observation.excerpt = observation.excerpt.as_deref().map(cut);
         match &mut observation.kind {
@@ -171,10 +168,16 @@ impl Learner {
         }
         let mut line = queue_line(&observation, true)?;
         line.push('\n');
-        private_fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
-        let mut file = private_fs::append_file(&path).map_err(|e| Error::io(&path, &e))?;
-        file.write_all(line.as_bytes()).map_err(|e| Error::io(&path, &e))?;
-        Ok(true)
+        // Under the agent's lock: a forget or a distill rewriting the queue cannot drop this line.
+        self.store.locked(&observation.agent, || {
+            if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() >= MAX_QUEUE_BYTES) {
+                return Ok(false);
+            }
+            private_fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
+            let mut file = private_fs::append_file(&path).map_err(|e| Error::io(&path, &e))?;
+            file.write_all(line.as_bytes()).map_err(|e| Error::io(&path, &e))?;
+            Ok(true)
+        })
     }
 
     /// The signals waiting to be distilled, oldest first.
@@ -222,7 +225,7 @@ impl Learner {
                 author_authenticated: *authenticated,
                 evidence: observation.excerpt.clone(),
             };
-            if !self.record(proposal, *marked, &mut report) {
+            if !self.record(proposal, *marked, Some(observation), &mut report) {
                 kept.push((observation.clone(), *marked));
             }
         }
@@ -250,24 +253,37 @@ impl Learner {
                             author_authenticated: false,
                             evidence: source.and_then(|observation| observation.excerpt.clone()),
                         };
-                        self.record(proposal, marked, &mut report);
+                        self.record(proposal, marked, source, &mut report);
                     }
                 }
                 Err(message) => report.skipped.push(format!("the distiller failed: {}", cut(&message))),
             }
         }
         report.kept = kept.len();
-        requeue(&self.store, agent, &kept)?;
+        // Under the agent's lock, against the queue as it is now: signals queued while this
+        // pass ran stay, and signals a forget took meanwhile are not written back.
+        self.store.locked(agent, || {
+            let now = read_queue(&self.store, agent)?;
+            let left: Vec<(Observation, bool)> =
+                now.into_iter().filter(|line| !queued.contains(line) || kept.contains(line)).collect();
+            requeue(&self.store, agent, &left)
+        })?;
         Ok(report)
     }
 
     /// Propose and note the outcome in `report`. Returns `false` when the
     /// proposal failed for a reason that may pass later, so its signal is
     /// worth keeping.
-    fn record(&self, proposal: Proposal, marked: bool, report: &mut DistillReport) -> bool {
+    fn record(
+        &self,
+        proposal: Proposal,
+        marked: bool,
+        source: Option<&Observation>,
+        report: &mut DistillReport,
+    ) -> bool {
         // A signal queued before sources has bare ids, however they read.
         let ids_scoped = marked && crate::store::scoped_ids(&proposal);
-        match self.store.propose_as(proposal, ids_scoped) {
+        match self.store.propose_as(proposal, ids_scoped, source) {
             Ok(lesson) => {
                 if !report.lessons.iter().any(|known| known.id == lesson.id) {
                     report.lessons.push(lesson);
@@ -302,32 +318,56 @@ fn read_queue(store: &LessonStore, agent: &str) -> Result<Vec<(Observation, bool
         Err(error) => return Err(Error::io(path, &error)),
     };
     // A line that does not parse (a torn write) is skipped, not fatal.
-    Ok(text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter_map(|value| {
-            let marked = value.get(IDS_SCOPED).and_then(serde_json::Value::as_bool) == Some(true);
-            serde_json::from_value::<Observation>(value).ok().map(|observation| (observation, marked))
-        })
-        .filter(|(observation, _)| observation.agent == agent)
-        .collect())
+    Ok(text.lines().filter_map(parse_line).filter(|(observation, _)| observation.agent == agent).collect())
 }
 
-/// Remove the queued signals of `agent` that `keep` refuses, for a forget.
-/// Returns how many were removed; the queue is not rewritten when none was.
+/// Whether `observation` is still in the queue of `agent` (read under the agent's lock).
+pub(crate) fn still_queued(store: &LessonStore, agent: &str, observation: &Observation) -> Result<bool, Error> {
+    Ok(read_queue(store, agent)?.iter().any(|(queued, _)| queued == observation))
+}
+
+/// Remove the queued signals of `agent` that `keep` refuses, for a forget,
+/// and the lines that cannot be read (a torn write) that hold one of `named`
+/// as a JSON string. Returns how many lines were removed; the queue is not
+/// rewritten when none was. Runs under the agent's lock.
 pub(crate) fn forget_queued(
     store: &LessonStore,
     agent: &str,
+    named: &[&str],
     keep: impl Fn(&Observation, bool) -> bool,
 ) -> Result<usize, Error> {
-    let queued = read_queue(store, agent)?;
-    let kept: Vec<(Observation, bool)> =
-        queued.iter().filter(|(observation, marked)| keep(observation, *marked)).cloned().collect();
-    let removed = queued.len() - kept.len();
+    let path = store.agent_dir(agent).join(OBSERVATIONS_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(Error::io(path, &error)),
+    };
+    let needles: Vec<String> = named.iter().filter_map(|name| serde_json::to_string(name).ok()).collect();
+    let mut removed = 0;
+    let mut left = String::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let kept = match parse_line(line) {
+            Some((observation, marked)) => observation.agent != agent || keep(&observation, marked),
+            None => !needles.iter().any(|needle| line.contains(needle.as_str())),
+        };
+        if kept {
+            left.push_str(line);
+            left.push('\n');
+        } else {
+            removed += 1;
+        }
+    }
     if removed > 0 {
-        requeue(store, agent, &kept)?;
+        write_queue(store, agent, &left)?;
     }
     Ok(removed)
+}
+
+/// A queue line as a signal and whether its ids carry their source; `None` for a line that cannot be read.
+fn parse_line(line: &str) -> Option<(Observation, bool)> {
+    let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let marked = value.get(IDS_SCOPED).and_then(serde_json::Value::as_bool) == Some(true);
+    serde_json::from_value::<Observation>(value).ok().map(|observation| (observation, marked))
 }
 
 /// Replace the queue with `kept` (empty: remove it).
@@ -346,8 +386,22 @@ fn requeue(store: &LessonStore, agent: &str, kept: &[(Observation, bool)]) -> Re
         text.push_str(&queue_line(observation, *marked)?);
         text.push('\n');
     }
+    write_queue(store, agent, &text)
+}
+
+/// Replace the queue with `text` (lines as they are).
+fn write_queue(store: &LessonStore, agent: &str, text: &str) -> Result<(), Error> {
+    let dir = store.agent_dir(agent);
+    let path = dir.join(OBSERVATIONS_FILE);
+    if text.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::io(path, &error)),
+        };
+    }
     // A new file renamed over the old one: a crash leaves the old queue or the new one.
-    let temporary = dir.join(format!("{OBSERVATIONS_FILE}.{}.tmp", std::process::id()));
+    let temporary = dir.join(format!("{OBSERVATIONS_FILE}.{}", crate::store::unique_suffix()));
     private_fs::write(&temporary, text).map_err(|e| Error::io(&temporary, &e))?;
     std::fs::rename(&temporary, &path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);

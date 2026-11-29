@@ -356,10 +356,16 @@ async fn erase(state: &AppState, agent: &str, user: &str, source: &MemorySource)
         Ok(count) => count,
         Err(e) => return memory_error(&e),
     };
+    #[allow(unused_mut)]
+    let mut audit_error: Option<String> = None;
     #[cfg(feature = "learning")]
     let lessons = match state.lesson_store() {
         Some(lessons) => match lessons.forget(agent, &graphrt_learn::Forget::User(lesson_user(user)), &source.actor) {
-            Ok(removed) => removed,
+            Ok(removed) => {
+                // The lessons are erased; only the audit line of it is missing.
+                audit_error = lessons.take_audit_error();
+                removed
+            }
             // An agent that never learned anything has no lesson file.
             Err(graphrt_learn::Error::NotFound { .. }) => 0,
             Err(e) => {
@@ -374,7 +380,11 @@ async fn erase(state: &AppState, agent: &str, user: &str, source: &MemorySource)
     };
     #[cfg(not(feature = "learning"))]
     let lessons = 0;
-    Json(json!({ "notes": notes, "lessons": lessons })).into_response()
+    let body = match audit_error {
+        Some(why) => json!({ "notes": notes, "lessons": lessons, "audit_error": why }),
+        None => json!({ "notes": notes, "lessons": lessons }),
+    };
+    Json(body).into_response()
 }
 
 /// `DELETE /v1/memory/{agent}/users/{user}`

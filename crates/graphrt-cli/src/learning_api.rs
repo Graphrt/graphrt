@@ -290,7 +290,14 @@ pub async fn forget(
         _ => return error_response(StatusCode::BAD_REQUEST, "pass exactly one of `user` or `run_id`"),
     };
     match store.forget(&agent, &what, actor(body.actor.as_ref())) {
-        Ok(removed) => Json(json!({ "removed": removed })).into_response(),
+        Ok(removed) => {
+            // The forget was made; only its audit line may be missing.
+            let body = match store.take_audit_error() {
+                Some(why) => json!({ "removed": removed, "audit_error": why }),
+                None => json!({ "removed": removed }),
+            };
+            Json(body).into_response()
+        }
         Err(error) => learn_error(&error),
     }
 }
