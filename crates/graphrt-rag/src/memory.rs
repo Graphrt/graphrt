@@ -248,9 +248,16 @@ impl MemoryStore {
         })?
     }
 
-    /// BM25 search with per-dataset statistics.
+    /// BM25 search with per-dataset statistics, over the query's terms without
+    /// stopwords ([`crate::stopwords::keyword_terms`]).
+    ///
+    /// Scores are the share of the question a chunk matches: its BM25 score divided
+    /// by the sum of the query terms' IDF, which is what a chunk of average length
+    /// containing every term once scores (1.0). Repeated terms and short chunks can
+    /// score a little above 1. A chunk matching only one common word of a longer
+    /// question scores low, however it ranks among the other hits.
     pub(crate) fn bm25_search(&self, query: &KeywordQuery<'_>) -> Result<Vec<Hit>, RagError> {
-        let terms: Vec<String> = tokenize(query.text);
+        let terms: Vec<String> = crate::stopwords::keyword_terms(query.text);
         self.read(|data| {
             let mut scored: Vec<(f32, &Entry)> = Vec::new();
             for ds in query.datasets.iter().filter_map(|id| data.get(id)) {
@@ -260,6 +267,18 @@ impl MemoryStore {
                 }
                 #[allow(clippy::cast_precision_loss)]
                 let (n_f, avgdl) = (n as f32, (ds.total_length as f32 / n as f32).max(1.0));
+                let idfs: Vec<f32> = terms
+                    .iter()
+                    .map(|term| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let df = ds.doc_freq.get(term).copied().unwrap_or(0) as f32;
+                        ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln()
+                    })
+                    .collect();
+                let whole_question: f32 = idfs.iter().sum();
+                if whole_question <= 0.0 {
+                    continue;
+                }
                 for entry in &ds.entries {
                     if !passes(query.filter, &entry.chunk) {
                         continue;
@@ -267,17 +286,14 @@ impl MemoryStore {
                     let mut score = 0.0f32;
                     #[allow(clippy::cast_precision_loss)]
                     let dl = entry.length as f32;
-                    for term in &terms {
+                    for (term, idf) in terms.iter().zip(&idfs) {
                         let Some(&tf) = entry.terms.get(term) else { continue };
-                        #[allow(clippy::cast_precision_loss)]
-                        let df = ds.doc_freq.get(term).copied().unwrap_or(0) as f32;
-                        let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln();
                         #[allow(clippy::cast_precision_loss)]
                         let tf = tf as f32;
                         score += idf * (tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avgdl));
                     }
                     if score > 0.0 {
-                        scored.push((score, entry));
+                        scored.push((score / whole_question, entry));
                     }
                 }
             }

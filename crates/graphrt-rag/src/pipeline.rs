@@ -97,11 +97,11 @@ impl Retriever for StoreRetriever {
                 Vec::new()
             };
 
-            let mut hits = if use_keyword {
-                let vector_weight = if use_vector { weights.vector } else { 0.0 };
-                merge_weighted(vector_hits, keyword_hits, vector_weight, weights.keyword)
-            } else {
-                vector_hits
+            let mut hits = match (use_vector, use_keyword) {
+                (true, true) => merge_weighted(vector_hits, keyword_hits, weights.vector, weights.keyword),
+                // Keyword only: the best hit scores 1, as before coverage scores existed.
+                (false, true) => normalize_by_best(keyword_hits),
+                (_, false) => vector_hits,
             };
             // Stores may push filters down partially; enforce them fully here.
             if let Some(filter) = &request.filter {
@@ -164,13 +164,18 @@ async fn expand_parents(store: &dyn VectorStore, hits: Vec<Hit>) -> Result<Vec<H
     Ok(expanded)
 }
 
-/// Blend vector (cosine, clamped to `[0, 1]`) and keyword (BM25 divided by the
-/// best BM25 score) scores by id: `score = wv * vector + wk * keyword`, with weights
-/// normalized to sum to 1. Missing components count as 0.
+/// Blend vector (cosine, clamped to `[0, 1]`) and keyword scores by id:
+/// `score = wv * vector + wk * keyword`, with weights normalized to sum to 1.
+/// Missing components count as 0.
+///
+/// Keyword scores are read as the share of the question a hit matches (see
+/// [`crate::VectorStore::keyword_search`]), clamped to `[0, 1]`. They are not
+/// divided by the best keyword hit: when the best keyword hit matches only a
+/// small part of the question, the keyword side adds little, and passages that
+/// match by meaning (another language, other words) keep their place.
 pub fn merge_weighted(vector: Vec<Hit>, keyword: Vec<Hit>, vector_weight: f32, keyword_weight: f32) -> Vec<Hit> {
     let total = (vector_weight + keyword_weight).max(f32::EPSILON);
     let (wv, wk) = (vector_weight / total, keyword_weight / total);
-    let max_kw = keyword.iter().map(|h| h.score).fold(0.0f32, f32::max);
 
     let mut merged: Vec<Hit> = Vec::with_capacity(vector.len() + keyword.len());
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -180,11 +185,11 @@ pub fn merge_weighted(vector: Vec<Hit>, keyword: Vec<Hit>, vector_weight: f32, k
         merged.push(hit);
     }
     for mut hit in keyword {
-        let normalized = if max_kw > 0.0 { hit.score / max_kw } else { 0.0 };
+        let coverage = if hit.score.is_finite() { hit.score.clamp(0.0, 1.0) } else { 0.0 };
         match index.get(&hit.id).and_then(|&ix| merged.get_mut(ix)) {
-            Some(existing) => existing.score += wk * normalized,
+            Some(existing) => existing.score += wk * coverage,
             None => {
-                hit.score = wk * normalized;
+                hit.score = wk * coverage;
                 index.insert(hit.id.clone(), merged.len());
                 merged.push(hit);
             }
@@ -192,6 +197,16 @@ pub fn merge_weighted(vector: Vec<Hit>, keyword: Vec<Hit>, vector_weight: f32, k
     }
     merged.sort_by(|a, b| b.score.total_cmp(&a.score));
     merged
+}
+
+/// Keyword-only results: divide by the best score so the best hit scores 1.
+pub fn normalize_by_best(mut hits: Vec<Hit>) -> Vec<Hit> {
+    let best = hits.iter().map(|h| h.score).filter(|s| s.is_finite()).fold(0.0f32, f32::max);
+    for hit in &mut hits {
+        hit.score = if best > 0.0 { hit.score / best } else { 0.0 };
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits
 }
 
 /// Replace scores with reranker scores and re-sort.
@@ -249,13 +264,37 @@ mod tests {
     #[test]
     fn weighted_merge_combines_by_id() {
         let vector = vec![hit("a", 0.9), hit("b", 0.5)];
-        let keyword = vec![hit("b", 10.0), hit("c", 5.0)];
+        let keyword = vec![hit("b", 1.0), hit("c", 0.5)];
         let merged = merge_weighted(vector, keyword, 0.5, 0.5);
         let ids: Vec<&str> = merged.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(ids, vec!["b", "a", "c"]);
         assert!((merged[0].score - 0.75).abs() < 1e-6);
         assert!((merged[1].score - 0.45).abs() < 1e-6);
         assert!((merged[2].score - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_weak_keyword_hit_adds_only_its_share_of_the_question() {
+        // The best keyword hit matched a tenth of the question: it adds 0.3 * 0.1, not 0.3.
+        let vector = vec![hit("meaning", 0.45), hit("word", 0.33)];
+        let keyword = vec![hit("word", 0.1)];
+        let merged = merge_weighted(vector, keyword, 0.7, 0.3);
+        assert_eq!(merged[0].id, "meaning");
+        assert!((merged[1].score - (0.7 * 0.33 + 0.03)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keyword_shares_above_one_or_not_finite_are_clamped() {
+        let merged = merge_weighted(Vec::new(), vec![hit("a", 1.8), hit("b", f32::NAN)], 0.5, 0.5);
+        assert!((merged[0].score - 0.5).abs() < 1e-6);
+        assert_eq!(merged[1].score, 0.0);
+    }
+
+    #[test]
+    fn keyword_only_results_are_scaled_to_the_best_hit() {
+        let out = normalize_by_best(vec![hit("a", 0.2), hit("b", 0.8)]);
+        assert_eq!(out.iter().map(|h| (h.id.as_str(), h.score)).collect::<Vec<_>>(), vec![("b", 1.0), ("a", 0.25)]);
+        assert!(normalize_by_best(vec![hit("z", 0.0)])[0].score == 0.0);
     }
 
     #[test]
