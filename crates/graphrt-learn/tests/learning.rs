@@ -853,3 +853,84 @@ fn old_lessons_never_merge_into_a_user_that_has_lessons_of_its_own() {
     // A forget of the scoped id still takes both.
     assert_eq!(store.forget(AGENT, &Forget::User("channel/shop:42".into()), "owner").unwrap(), 2);
 }
+
+// --- Erasure and old signals ----------------------------------------------------------------
+
+#[test]
+fn forgetting_a_user_drops_their_pending_signals_so_a_later_distill_brings_nothing_back() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    learner.observe(comment("user/sari", "run-1", "Call me Bu Sari.", true)).unwrap();
+    learner.observe(comment("user/budi", "run-2", "Answer Budi in English.", true)).unwrap();
+    store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap();
+    let pending = learner.pending(AGENT).unwrap();
+    assert_eq!(pending.len(), 1, "only budi's signal is left");
+    assert_eq!(pending[0].user.as_deref(), Some("user/budi"));
+    let report = block_on(learner.distill(AGENT, None)).unwrap();
+    assert!(report.lessons.iter().all(|lesson| lesson.user.as_deref() == Some("user/budi")));
+    // Forgetting a run drops its signals too.
+    learner.observe(comment("user/budi", "run-3", "Prices in rupiah.", true)).unwrap();
+    store.forget(AGENT, &Forget::Run("run-3".into()), "owner").unwrap();
+    assert!(learner.pending(AGENT).unwrap().is_empty());
+}
+
+/// A queue line as a server before sources wrote it: ids as given, no mark.
+fn queued_before_sources(scratch: &Scratch, user: &str, run: &str, text: &str) {
+    let dir = scratch.0.join("learning").join(AGENT);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = serde_json::json!({"agent": AGENT, "user": user, "run_id": run, "type": "feedback",
+        "comment": text, "author": user, "authenticated": false, "at_ms": 1});
+    let path = dir.join("observations.jsonl");
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(&format!("{line}\n"));
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn an_old_signal_whose_id_reads_like_a_scoped_one_never_becomes_that_users_lesson() {
+    let scratch = Scratch::new();
+    // Before sources, the key holder named the user `user/bob`.
+    queued_before_sources(&scratch, "user/bob", "run-1", "Bob resells chairs.");
+    let store = scratch.store();
+    let learner = Learner::new(Arc::clone(&store));
+    assert_eq!(learner.pending(AGENT).unwrap().len(), 1, "the old line is read");
+    block_on(learner.distill(AGENT, None)).unwrap();
+    assert!(read(&store, "user/bob").is_empty() && listed(&store, "user/bob") == 0, "not the verified bob's");
+    // It is the old id's: the key holder's `user/bob` takes it over.
+    assert_eq!(store.adopt(AGENT, "api/user/bob", "run").unwrap(), 1);
+    assert_eq!(listed(&store, "api/user/bob"), 1);
+}
+
+fn listed(store: &LessonStore, user: &str) -> usize {
+    store.list(AGENT, &LessonFilter { user: UserFilter::User(user.into()), status: None }).unwrap().len()
+}
+
+#[test]
+fn an_old_signal_is_forgotten_with_the_scoped_id_of_its_user() {
+    let scratch = Scratch::new();
+    queued_before_sources(&scratch, "sari", "run-1", "Call me Bu Sari.");
+    let store = scratch.store();
+    store.forget(AGENT, &Forget::User("user/sari".into()), "owner").unwrap();
+    assert!(Learner::new(Arc::clone(&store)).pending(AGENT).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_was_written_is_reported_as_done_when_only_its_audit_line_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let id = approved(&store, "user/sari", "Call me Bu Sari.");
+    // The audit log cannot be appended to, the lessons can still be written.
+    let audit = scratch.0.join("learning").join(AGENT).join("audit.jsonl");
+    std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let writable = std::fs::OpenOptions::new().append(true).open(&audit).is_ok();
+    let removed = store.forget(AGENT, &Forget::User("user/sari".into()), "owner");
+    std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if writable {
+        return; // Root writes anyway: nothing to check.
+    }
+    assert_eq!(removed.unwrap(), 1, "the lesson is gone, and the result says so");
+    assert!(matches!(store.get(AGENT, &id), Err(Error::NotFound { .. })));
+}

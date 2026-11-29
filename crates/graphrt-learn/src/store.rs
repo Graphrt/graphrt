@@ -280,7 +280,9 @@ impl LessonStore {
             check_user(user)?;
         }
         self.change(&new.agent, |file, audit| {
-            if let Some(existing) = same_text(file, new.user.as_deref(), &text) {
+            if let Some(existing) =
+                same_text(file, new.user.as_deref(), new.user.as_deref().is_none_or(is_scoped), &text)
+            {
                 // The owner's word settles it, whatever state the earlier copy was in.
                 let lesson = existing_mut(file, &existing)?;
                 lesson.status = LessonStatus::Approved;
@@ -332,6 +334,13 @@ impl LessonStore {
     /// [`Error::InvalidText`], [`Error::InvalidUser`],
     /// [`Error::TooManyProposals`], [`Error::Full`].
     pub fn propose(&self, proposal: Proposal) -> Result<Lesson, Error> {
+        let ids_scoped = scoped_ids(&proposal);
+        self.propose_as(proposal, ids_scoped)
+    }
+
+    /// [`LessonStore::propose`] with what the ids of `proposal` are known to
+    /// be: `false` for ids kept before sources, however they read.
+    pub(crate) fn propose_as(&self, proposal: Proposal, ids_scoped: bool) -> Result<Lesson, Error> {
         let text = clean_text(&proposal.text)?;
         if let Some(user) = &proposal.subject_user {
             check_user(user)?;
@@ -343,13 +352,13 @@ impl LessonStore {
         let trust = if own_words { Trust::User } else { Trust::Derived };
         let (risk, risk_reasons) = assess_risk(&text);
         self.change(&proposal.agent, |file, audit| {
-            if let Some(existing) = same_text(file, proposal.subject_user.as_deref(), &text) {
+            if let Some(existing) = same_text(file, proposal.subject_user.as_deref(), ids_scoped, &text) {
                 return existing_mut(file, &existing).map(|lesson| lesson.clone());
             }
             let now = now_ms();
             let approved = file.policy.approves_automatically(trust, risk, own_words);
             if approved {
-                check_room(file, proposal.subject_user.as_deref(), scoped_ids(&proposal))?;
+                check_room(file, proposal.subject_user.as_deref(), ids_scoped)?;
             } else {
                 let open = file.lessons.iter().filter(|l| l.status == LessonStatus::Proposed).count();
                 if open >= file.policy.max_open_proposals {
@@ -360,7 +369,7 @@ impl LessonStore {
                 id: new_id(&proposal.agent, &text),
                 agent: proposal.agent.clone(),
                 user: proposal.subject_user.clone(),
-                ids_scoped: scoped_ids(&proposal),
+                ids_scoped,
                 author_unscoped: false,
                 kind: proposal.kind,
                 text: text.clone(),
@@ -488,6 +497,11 @@ impl LessonStore {
     /// [`Error::InvalidAgent`], or a write error.
     pub fn forget(&self, agent: &str, what: &Forget, actor: &str) -> Result<usize, Error> {
         self.change(agent, |file, audit| {
+            // The signals waiting to be distilled go too, so a later distill cannot bring them back.
+            let signals = crate::learner::forget_queued(self, agent, |observation, ids_scoped| match what {
+                Forget::User(user) => !queued_for(observation, ids_scoped, user),
+                Forget::Run(run) => observation.run_id != *run,
+            })?;
             let before = file.lessons.len();
             file.lessons.retain(|lesson| match what {
                 // A scoped id also loses what is kept under its id without the source.
@@ -498,8 +512,8 @@ impl LessonStore {
             });
             let removed = before - file.lessons.len();
             let detail = match what {
-                Forget::User(user) => format!("user {user}: {removed} lesson(s)"),
-                Forget::Run(run) => format!("run {run}: {removed} lesson(s)"),
+                Forget::User(user) => format!("user {user}: {removed} lesson(s), {signals} pending signal(s)"),
+                Forget::Run(run) => format!("run {run}: {removed} lesson(s), {signals} pending signal(s)"),
             };
             audit.push(entry(actor, "forget", None, Some(detail)));
             Ok(removed)
@@ -638,7 +652,11 @@ impl LessonStore {
         file.lessons.retain(|lesson| !lesson.is_expired(now));
         let result = apply(&mut file, &mut audit)?;
         self.write_file(agent, &file)?;
-        self.append_audit(agent, &audit)?;
+        // The lessons are written: the change happened, and the result says so. An audit
+        // line that cannot be added is reported apart, never as a change that failed.
+        if let Err(error) = self.append_audit(agent, &audit) {
+            eprintln!("learning: agent `{agent}`: the change was made, its audit line was not written: {error}");
+        }
         Ok(result)
     }
 
@@ -821,9 +839,21 @@ fn authored_by(lesson: &Lesson, user: &str) -> bool {
         || (!author_scoped && graphrt_core::memory::legacy_user(user) == Some(author))
 }
 
+/// Whether a queued `observation` is of `user` (its user or the author of its
+/// feedback): the same id when its ids carry their source (`ids_scoped`), else
+/// the id of `user` without its source, as for a lesson kept before sources.
+fn queued_for(observation: &crate::learner::Observation, ids_scoped: bool, user: &str) -> bool {
+    let author = match &observation.kind {
+        crate::learner::ObservationKind::Feedback { author, .. } => author.as_deref(),
+        _ => None,
+    };
+    let wanted = if ids_scoped { Some(user) } else { graphrt_core::memory::legacy_user(user) };
+    wanted.is_some() && (observation.user.as_deref() == wanted || author == wanted)
+}
+
 /// Whether the ids a proposal brings carry their source (`subject_user`,
 /// else `author`), as every writer since sources passes them.
-fn scoped_ids(proposal: &Proposal) -> bool {
+pub(crate) fn scoped_ids(proposal: &Proposal) -> bool {
     proposal.subject_user.as_deref().or(proposal.author.as_deref()).is_none_or(is_scoped)
 }
 
@@ -843,13 +873,13 @@ fn same_scope(lesson: &Lesson, user: Option<&str>, scoped: bool) -> bool {
     }
 }
 
-/// The id of a lesson with the same text in the same scope, compared without
-/// regard to letter case.
-fn same_text(file: &AgentFile, user: Option<&str>, text: &str) -> Option<String> {
+/// The id of a lesson with the same text in the same scope (its ids kept the
+/// way `scoped` says), compared without regard to letter case.
+fn same_text(file: &AgentFile, user: Option<&str>, scoped: bool, text: &str) -> Option<String> {
     let wanted = text.to_lowercase();
     file.lessons
         .iter()
-        .find(|lesson| same_scope(lesson, user, user.is_none_or(is_scoped)) && lesson.text.to_lowercase() == wanted)
+        .find(|lesson| same_scope(lesson, user, scoped) && lesson.text.to_lowercase() == wanted)
         .map(|lesson| lesson.id.clone())
 }
 

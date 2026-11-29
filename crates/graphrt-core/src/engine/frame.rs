@@ -913,9 +913,20 @@ impl Frame {
             self.burst_now_ms = finished_ms;
         }
         // The execution ended: its checkpoint is done with.
-        if let Some(rt) = self.nodes.get_mut(&ix) {
+        let progress = self.nodes.get_mut(&ix).and_then(|rt| {
             rt.attempt = attempt;
-            rt.progress = None;
+            rt.progress.take()
+        });
+        // A node that did not finish reports no usage: what it charged was spent all the
+        // same (a run its budget stopped, a model error after some turns), so the run counts it.
+        if result.is_err()
+            && let Some(progress) = progress
+        {
+            let spent = progress.charged();
+            if !spent.is_zero() {
+                self.usage.add(&spent);
+                self.run.add_usage(&spent);
+            }
         }
         if self.run.control.is_stopped() {
             return Some(FrameOutcome::Stopped);

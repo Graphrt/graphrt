@@ -1684,3 +1684,32 @@ async fn a_resumed_run_keeps_the_limits_it_started_with() {
     let events = collect(&engine, RunInput::new().resume(snapshot, IndexMap::new())).await;
     assert_eq!(failure(&events).0, "limit_exceeded");
 }
+
+#[cfg(feature = "budgets")]
+fn failed_usage(events: &[Event]) -> u64 {
+    match terminal(events) {
+        Event::RunFailed { usage, .. } => usage.total_tokens,
+        other => panic!("expected failure, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_run_stopped_by_its_budget_reports_every_token_it_spent() {
+    let g = turner_graph(json!({"turns": 3, "per_turn": 10}));
+    // The node is stopped at its second turn: both turns were spent, though the node never finished.
+    let tight = Engine::new(Arc::clone(&g)).with_limits(Limits { max_total_tokens: Some(15), ..Limits::default() });
+    assert_eq!(failed_usage(&collect(&tight, RunInput::new()).await), 20);
+    // The node finished (30), the next one passed the limit (5).
+    let short = Engine::new(g).with_limits(Limits { max_total_tokens: Some(34), ..Limits::default() });
+    assert_eq!(failed_usage(&collect(&short, RunInput::new()).await), 35);
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_that_fails_after_its_turns_still_counts_them_in_the_run() {
+    // Fails at turn 2 with no retry left: 20 tokens were spent.
+    let g = turner_graph(json!({"turns": 4, "per_turn": 10, "fail_at": 2}));
+    let engine = Engine::new(g);
+    assert_eq!(failed_usage(&collect(&engine, RunInput::new()).await), 20);
+}

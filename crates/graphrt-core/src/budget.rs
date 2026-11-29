@@ -215,12 +215,24 @@ fn saturating_add(counter: &AtomicU64, amount: u64) -> u64 {
 #[derive(Debug, Default)]
 pub struct NodeProgress {
     checkpoint: Mutex<Option<serde_json::Value>>,
+    /// What the node charged in this execution (every attempt): the run counts
+    /// it when the node fails, as it counts a finished node's own usage.
+    charged: Mutex<Usage>,
 }
 
 impl NodeProgress {
     #[cfg_attr(not(feature = "budgets"), allow(dead_code))]
     pub(crate) fn with(checkpoint: Option<serde_json::Value>) -> Self {
-        Self { checkpoint: Mutex::new(checkpoint) }
+        Self { checkpoint: Mutex::new(checkpoint), charged: Mutex::new(Usage::default()) }
+    }
+
+    pub(crate) fn add_charged(&self, usage: &Usage) {
+        self.charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(usage);
+    }
+
+    #[cfg_attr(not(feature = "budgets"), allow(dead_code))]
+    pub(crate) fn charged(&self) -> Usage {
+        *self.charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn set(&self, state: serde_json::Value) {
