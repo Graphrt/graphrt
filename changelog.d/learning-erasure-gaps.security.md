@@ -10,4 +10,4 @@
   queue lines that name the user or run.
 - A lesson change that was written is reported as made when only its audit
   line fails: the failure goes to standard error and a forget answers with
-  `audit_error` (`LessonStore::take_audit_error`).
+  `audit_error` (`LessonStore::forget_audited`).

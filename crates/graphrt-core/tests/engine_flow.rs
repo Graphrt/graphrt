@@ -183,6 +183,8 @@ struct Turner {
     fail_always: bool,
     /// Report only the turns of the last attempt, as a node that keeps no usage in its checkpoint.
     report_last: bool,
+    /// Pause after this turn (waiting for a person), before finishing.
+    pause_at: u64,
 }
 impl Node for Turner {
     fn tracks_turns(&self) -> bool {
@@ -190,7 +192,9 @@ impl Node for Turner {
     }
     fn run(&self, ctx: NodeContext) -> BoxFuture<'_, NodeResult> {
         Box::pin(async move {
-            let from = ctx.checkpointed().and_then(|c| c["turn"].as_u64()).unwrap_or(0);
+            // A resume goes on from the turn it paused at, as a checkpoint does.
+            let resumed = ctx.resume.as_ref().and_then(|r| r.state["turn"].as_u64());
+            let from = resumed.or_else(|| ctx.checkpointed().and_then(|c| c["turn"].as_u64())).unwrap_or(0);
             let per = Usage { prompt_tokens: self.per_turn, completion_tokens: 0, total_tokens: self.per_turn };
             for turn in from + 1..=self.turns {
                 ctx.charge(&per, 0)?;
@@ -201,6 +205,13 @@ impl Node for Turner {
                     let mut error = NodeError::new("flaky", "turn failed");
                     error.retryable = true;
                     return Err(error);
+                }
+                if turn == self.pause_at && ctx.resume.is_none() {
+                    return Ok(NodeOutcome::Paused(PauseRequest {
+                        kind: "approval".into(),
+                        data: Value::Null,
+                        state: json!({"turn": turn}),
+                    }));
                 }
                 if turn == self.hang_at && from == 0 {
                     futures::future::pending::<()>().await;
@@ -372,6 +383,7 @@ fn registry() -> Registry {
             failed: std::sync::atomic::AtomicBool::new(false),
             fail_always: d.config.get("fail_always").and_then(serde_json::Value::as_bool).unwrap_or(false),
             report_last: d.config.get("report_last").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            pause_at: cfg_u64(d, "pause_at"),
         }))
     });
     r.register("answer", |d| Ok(Arc::new(Answer { text: Template::parse(&cfg_str(d, "text")) })));
@@ -1806,4 +1818,58 @@ async fn a_node_still_running_when_a_sibling_stops_the_run_counts_what_it_spent(
         .unwrap_or_default();
     assert!(used >= 100, "{message}");
     assert_eq!(failed_usage(&events), used, "{message}");
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_paused_node_counts_when_a_sibling_fails_the_run() {
+    // `asks` spends two turns and pauses for a person, `breaks` fails at once: the run fails.
+    let g = build(
+        vec![
+            node("start", "src", json!({})),
+            node("asks", "turner", json!({"turns": 3, "per_turn": 10, "pause_at": 2})),
+            node("mid", "echo", json!({"template": "x"})),
+            node("breaks", "turner", json!({"turns": 1, "per_turn": 1, "fail_at": 1, "fail_always": true})),
+            node("end", "end", json!({"name": "from", "value": "{{#asks.from#}}"})),
+        ],
+        // `breaks` comes after `mid`, so `asks` has paused by then.
+        vec![
+            edge("start", "asks"),
+            edge("start", "mid"),
+            edge("mid", "breaks"),
+            edge("asks", "end"),
+            edge("breaks", "end"),
+        ],
+    );
+    let events = collect(&Engine::new(g), RunInput::new()).await;
+    let asked = events.iter().any(|e| matches!(e, Event::NodeStarted { node_id, .. } if node_id.as_ref() == "asks"));
+    assert!(asked);
+    assert_eq!(failed_usage(&events), 21, "both turns of the paused node and the failed one");
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn a_node_that_paused_counts_its_turns_once_whether_it_fails_or_finishes_after_the_resume() {
+    let graph = |fail: bool| {
+        let config = if fail {
+            json!({"turns": 3, "per_turn": 10, "pause_at": 2, "fail_at": 3, "fail_always": true})
+        } else {
+            json!({"turns": 3, "per_turn": 10, "pause_at": 2})
+        };
+        turner_then_after(node("t", "turner", config))
+    };
+    for fail in [false, true] {
+        let engine = Engine::new(graph(fail));
+        let events = collect(&engine, RunInput::new()).await;
+        let Event::RunPaused { snapshot, .. } = terminal(&events) else { panic!("expected a pause: {events:?}") };
+        assert_eq!(snapshot.usage.total_tokens, 20, "the two turns before the pause");
+        let resumed = collect(&engine, RunInput::new().resume(*snapshot.clone(), IndexMap::new())).await;
+        if fail {
+            // Turn 3 fails after the resume: 20 before, 10 after.
+            assert_eq!(failed_usage(&resumed), 30);
+        } else {
+            // It reports its three turns (30) when it finishes: the 20 counted at the pause are not counted again.
+            assert_eq!(succeeded_usage(&resumed), 35);
+        }
+    }
 }

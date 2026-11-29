@@ -360,22 +360,24 @@ async fn erase(state: &AppState, agent: &str, user: &str, source: &MemorySource)
     let mut audit_error: Option<String> = None;
     #[cfg(feature = "learning")]
     let lessons = match state.lesson_store() {
-        Some(lessons) => match lessons.forget(agent, &graphrt_learn::Forget::User(lesson_user(user)), &source.actor) {
-            Ok(removed) => {
-                // The lessons are erased; only the audit line of it is missing.
-                audit_error = lessons.take_audit_error();
-                removed
+        Some(lessons) => {
+            match lessons.forget_audited(agent, &graphrt_learn::Forget::User(lesson_user(user)), &source.actor) {
+                Ok((removed, missing)) => {
+                    // The lessons are erased; only the audit line of it may be missing.
+                    audit_error = missing;
+                    removed
+                }
+                // An agent that never learned anything has no lesson file.
+                Err(graphrt_learn::Error::NotFound { .. }) => 0,
+                Err(e) => {
+                    eprintln!("lesson store error while erasing a user: {e}");
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the notes were erased, the lessons could not be (details in the server log)",
+                    );
+                }
             }
-            // An agent that never learned anything has no lesson file.
-            Err(graphrt_learn::Error::NotFound { .. }) => 0,
-            Err(e) => {
-                eprintln!("lesson store error while erasing a user: {e}");
-                return error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the notes were erased, the lessons could not be (details in the server log)",
-                );
-            }
-        },
+        }
         None => 0,
     };
     #[cfg(not(feature = "learning"))]

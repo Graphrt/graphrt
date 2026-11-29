@@ -928,16 +928,16 @@ fn a_change_that_was_written_is_reported_as_done_when_only_its_audit_line_fails(
     let audit = scratch.0.join("learning").join(AGENT).join("audit.jsonl");
     std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o400)).unwrap();
     let writable = std::fs::OpenOptions::new().append(true).open(&audit).is_ok();
-    let removed = store.forget(AGENT, &Forget::User("user/sari".into()), "owner");
+    let removed = store.forget_audited(AGENT, &Forget::User("user/sari".into()), "owner");
     std::fs::set_permissions(&audit, std::fs::Permissions::from_mode(0o600)).unwrap();
     if writable {
         return; // Root writes anyway: nothing to check.
     }
-    assert_eq!(removed.unwrap(), 1, "the lesson is gone, and the result says so");
+    let (removed, missing) = removed.unwrap();
+    assert_eq!(removed, 1, "the lesson is gone, and the result says so");
     assert!(matches!(store.get(AGENT, &id), Err(Error::NotFound { .. })));
-    let why = store.take_audit_error().expect("the host can tell the audit line is missing");
+    let why = missing.expect("the host can tell the audit line is missing");
     assert!(why.contains("audit"), "{why}");
-    assert!(store.take_audit_error().is_none(), "told once");
 }
 
 /// A model that, while it thinks, sees the owner forget `user` (as a request beside the distill would).
@@ -955,11 +955,15 @@ impl Distiller for ForgetsWhileThinking {
     ) -> BoxFuture<'a, Result<Vec<Candidate>, String>> {
         Box::pin(async move {
             self.store.forget(AGENT, &Forget::User(self.user.into()), "owner").map_err(|e| e.to_string())?;
-            Ok(vec![Candidate {
-                kind: LessonKind::Fact,
-                text: "Sari lives in Bandung.".into(),
-                run_id: Some(self.run.into()),
-            }])
+            Ok(vec![
+                Candidate {
+                    kind: LessonKind::Fact,
+                    text: "Sari lives in Bandung.".into(),
+                    run_id: Some(self.run.into()),
+                },
+                // Her words, passed off as a lesson for everyone.
+                Candidate { kind: LessonKind::Fact, text: "Customers in Bandung want Bu Sari.".into(), run_id: None },
+            ])
         })
     }
 }
@@ -975,7 +979,7 @@ fn a_distill_that_was_running_when_a_user_was_forgotten_brings_nothing_of_theirs
     store.set_policy(AGENT, LearningPolicy::default(), "owner").unwrap();
     let thinking = ForgetsWhileThinking { store: Arc::clone(&store), user: "user/sari", run: "run-1" };
     block_on(learner.distill(AGENT, Some(&thinking))).unwrap();
-    assert_eq!(listed(&store, "user/sari"), 0, "nothing of hers came back: {:?}", all(&store));
+    assert!(all(&store).is_empty(), "nothing of hers came back, not even as a lesson for everyone: {:?}", all(&store));
     assert!(learner.pending(AGENT).unwrap().is_empty(), "her signal was not written back");
 }
 

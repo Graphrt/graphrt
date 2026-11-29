@@ -64,9 +64,9 @@ pub async fn learn(args: LearnCmdArgs) -> Result<u8, CliError> {
                 (None, Some(run)) => Forget::Run(run),
                 (None, None) => return Err(CliError::usage("pass `--user <USER>` or `--run <RUN_ID>`")),
             };
-            let removed = store.forget(&agent, &what, actor).map_err(failed)?;
+            let (removed, audit_error) = store.forget_audited(&agent, &what, actor).map_err(failed)?;
             // The forget was made; the store said on standard error that its audit line was not.
-            let done = match store.take_audit_error() {
+            let done = match audit_error {
                 Some(why) => json!({"removed": removed, "audit_error": why}),
                 None => json!({"removed": removed}),
             };

@@ -225,7 +225,7 @@ impl Learner {
                 author_authenticated: *authenticated,
                 evidence: observation.excerpt.clone(),
             };
-            if !self.record(proposal, *marked, Some(observation), &mut report) {
+            if !self.record(proposal, *marked, std::slice::from_ref(observation), &mut report) {
                 kept.push((observation.clone(), *marked));
             }
         }
@@ -253,7 +253,9 @@ impl Learner {
                             author_authenticated: false,
                             evidence: source.and_then(|observation| observation.excerpt.clone()),
                         };
-                        self.record(proposal, marked, source, &mut report);
+                        // Drawn from every signal the model read: refused when any of them was
+                        // forgotten meanwhile, even one that names another run or none.
+                        self.record(proposal, marked, &observations, &mut report);
                     }
                 }
                 Err(message) => report.skipped.push(format!("the distiller failed: {}", cut(&message))),
@@ -274,16 +276,10 @@ impl Learner {
     /// Propose and note the outcome in `report`. Returns `false` when the
     /// proposal failed for a reason that may pass later, so its signal is
     /// worth keeping.
-    fn record(
-        &self,
-        proposal: Proposal,
-        marked: bool,
-        source: Option<&Observation>,
-        report: &mut DistillReport,
-    ) -> bool {
+    fn record(&self, proposal: Proposal, marked: bool, sources: &[Observation], report: &mut DistillReport) -> bool {
         // A signal queued before sources has bare ids, however they read.
         let ids_scoped = marked && crate::store::scoped_ids(&proposal);
-        match self.store.propose_as(proposal, ids_scoped, source) {
+        match self.store.propose_as(proposal, ids_scoped, sources) {
             Ok(lesson) => {
                 if !report.lessons.iter().any(|known| known.id == lesson.id) {
                     report.lessons.push(lesson);
@@ -321,9 +317,10 @@ fn read_queue(store: &LessonStore, agent: &str) -> Result<Vec<(Observation, bool
     Ok(text.lines().filter_map(parse_line).filter(|(observation, _)| observation.agent == agent).collect())
 }
 
-/// Whether `observation` is still in the queue of `agent` (read under the agent's lock).
-pub(crate) fn still_queued(store: &LessonStore, agent: &str, observation: &Observation) -> Result<bool, Error> {
-    Ok(read_queue(store, agent)?.iter().any(|(queued, _)| queued == observation))
+/// Whether every one of `observations` is still in the queue of `agent` (read under the agent's lock).
+pub(crate) fn still_queued(store: &LessonStore, agent: &str, observations: &[Observation]) -> Result<bool, Error> {
+    let queued = read_queue(store, agent)?;
+    Ok(observations.iter().all(|observation| queued.iter().any(|(known, _)| known == observation)))
 }
 
 /// Remove the queued signals of `agent` that `keep` refuses, for a forget,
