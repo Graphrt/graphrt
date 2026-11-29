@@ -26,7 +26,9 @@ use crate::store::live::ActiveRun;
 ///
 /// Each endpoint's future is boxed on its own: awaited inline, they would make
 /// one state machine holding every endpoint (by far the largest function of the
-/// feature), while separately they cost a fraction of that.
+/// feature), while separately they cost a fraction of that. The endpoints that
+/// answer at once share one boxed ready future at the end, instead of a box
+/// per endpoint.
 pub(super) fn dispatch(
     state: Arc<AppState>,
     agent: Arc<GatewayAgent>,
@@ -34,42 +36,47 @@ pub(super) fn dispatch(
 ) -> BoxFuture<'static, Response> {
     let Verified { parts, body, request } = verified;
     let endpoint = parts.uri.path().strip_prefix("/internal/v1/").unwrap_or_default();
-    let segments: Vec<&str> = endpoint.split('/').collect();
+    // Up to three segments, and whether more follow (no endpoint has more).
+    let mut segments = endpoint.split('/');
+    let path = (segments.next(), segments.next(), segments.next(), segments.next().is_some());
     let method = &parts.method;
-    let done = |response: Response| -> BoxFuture<'static, Response> { Box::pin(std::future::ready(response)) };
-    match segments.as_slice() {
-        ["hello"] if method == Method::GET => done(hello(&state, &agent)),
-        ["warm"] if method == Method::POST => done(warm(&state)),
-        ["runs"] if method == Method::POST => match super::body::run(&body) {
+    let response = match path {
+        (Some("hello"), None, _, _) if method == Method::GET => hello(&state, &agent),
+        (Some("warm"), None, _, _) if method == Method::POST => warm(&state),
+        (Some("runs"), None, _, _) if method == Method::POST => match super::body::run(&body) {
             Ok(run) => {
                 let trace = traceparent(&parts.headers);
-                Box::pin(async move { start_run(&state, &agent, &request, trace, run).await })
+                return Box::pin(async move { start_run(&state, &agent, &request, trace, run).await });
             }
-            Err(message) => done(bad_request(message)),
+            Err(message) => bad_request(message),
         },
-        ["runs", run_id, "stream"] if method == Method::GET => {
+        (Some("runs"), Some(run_id), Some("stream"), false) if method == Method::GET => {
             let cursor = crate::sse_ids::cursor_of(&parts.headers)
                 .unwrap_or_else(|| Cursor::from_index(query_from(parts.uri.query())));
-            done(reattach(&state, &agent, &request, run_id, cursor))
+            reattach(&state, &agent, &request, run_id, cursor)
         }
-        ["runs", run_id, "abort"] if method == Method::POST => done(abort(&state, &agent, &request, run_id)),
+        (Some("runs"), Some(run_id), Some("abort"), false) if method == Method::POST => {
+            abort(&state, &agent, &request, run_id)
+        }
         #[cfg(feature = "scores")]
-        ["runs", run_id, "feedback"] if method == Method::POST => feedback(state, run_id, &body),
-        ["drain"] if method == Method::POST => {
-            let deadline_ms = match super::body::drain_deadline_ms(&body) {
-                Ok(deadline_ms) => deadline_ms,
-                Err(message) => return done(bad_request(message)),
-            };
-            done(drain(&state, deadline_ms))
+        (Some("runs"), Some(run_id), Some("feedback"), false) if method == Method::POST => {
+            return feedback(state, run_id, &body);
         }
-        ["stop"] if method == Method::POST => done(stop(&state)),
-        ["orphans"] if method == Method::GET => {
+        (Some("drain"), None, _, _) if method == Method::POST => match super::body::drain_deadline_ms(&body) {
+            Ok(deadline_ms) => drain(&state, deadline_ms),
+            Err(message) => bad_request(message),
+        },
+        (Some("stop"), None, _, _) if method == Method::POST => stop(&state),
+        (Some("orphans"), None, _, _) if method == Method::GET => {
             let orphans = agent.orphan_list().iter().map(super::reclaim::Orphan::to_json).collect::<Vec<_>>();
-            done(json::response(StatusCode::OK, json::Object::new().raw("orphans", &json::array(orphans)).finish()))
+            json::response(StatusCode::OK, json::Object::new().raw("orphans", &json::array(orphans)).finish())
         }
-        ["orphans", run_id] if method == Method::DELETE => done(release_orphan(&agent, &request, run_id)),
-        _ => done(protocol_error(StatusCode::NOT_FOUND, "not_found", "no such gateway endpoint")),
-    }
+        (Some("orphans"), Some(run_id), None, _) if method == Method::DELETE => {
+            release_orphan(&agent, &request, run_id)
+        }
+        _ => protocol_error(StatusCode::NOT_FOUND, "not_found", "no such gateway endpoint"),
+    };
+    Box::pin(std::future::ready(response))
 }
 
 /// `POST /internal/v1/runs/{id}/feedback`: feedback the gateway forwarded
