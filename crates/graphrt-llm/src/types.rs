@@ -380,6 +380,13 @@ pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatDelta, LlmError>> + S
 pub trait ChatModel: Send + Sync + fmt::Debug {
     /// Start a streaming chat completion.
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>>;
+
+    /// The output limit this model sends when a request sets none (a
+    /// providers file's `defaults.max_tokens`), so a node can tell whether the
+    /// run's budget or this default limits its call.
+    fn default_max_tokens(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// A fully collected response.
@@ -499,6 +506,15 @@ pub async fn collect(mut stream: ChatStream, mut on_delta: impl FnMut(ChatDelta)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "replay")]
+    #[test]
+    fn the_budget_left_never_changes_which_recording_is_replayed() {
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let mut capped = request.clone();
+        capped.budget_max_tokens = Some(300);
+        assert_eq!(crate::replay::cassette_key(&request).ok(), crate::replay::cassette_key(&capped).ok());
+    }
 
     #[test]
     fn the_budget_lowers_an_output_limit_and_never_raises_one() {

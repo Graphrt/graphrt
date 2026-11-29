@@ -134,7 +134,12 @@ pub struct Cassette {
 /// object's keys sorted, so key order in workflow or schema documents does
 /// not change the key.
 pub fn normalize_request(request: &ChatRequest) -> Result<serde_json::Value, LlmError> {
-    let value = serde_json::to_value(request).map_err(|e| LlmError::Config(format!("encoding request: {e}")))?;
+    let mut value = serde_json::to_value(request).map_err(|e| LlmError::Config(format!("encoding request: {e}")))?;
+    // What the run's budget left changes from run to run (and with calls at the same
+    // time): it shapes the upstream call, never which recorded answer is replayed.
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("budget_max_tokens");
+    }
     Ok(sort_keys(value))
 }
 

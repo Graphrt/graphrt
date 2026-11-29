@@ -759,7 +759,13 @@ pub(crate) fn fit_budget(
     }
     let cap = u32::try_from(output).unwrap_or(u32::MAX);
     request.budget_max_tokens = Some(cap);
-    Ok(request.max_tokens.is_none_or(|asked| asked > cap))
+    // The limit the provider would send without the budget: the node's, else the providers file's default.
+    let own = request.max_tokens.or_else(|| {
+        ctx.service::<ModelRegistry>()
+            .and_then(|registry| registry.get(&model.provider).ok())
+            .and_then(|chat| chat.default_max_tokens())
+    });
+    Ok(own.is_none_or(|asked| asked > cap))
 }
 
 /// The extended thinking budget a request asks for (Anthropic `thinking`, or

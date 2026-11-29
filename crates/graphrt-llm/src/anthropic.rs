@@ -133,6 +133,10 @@ impl AnthropicModel {
 }
 
 impl ChatModel for AnthropicModel {
+    fn default_max_tokens(&self) -> Option<u32> {
+        Some(DEFAULT_MAX_TOKENS)
+    }
+
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
             let body = build_body(&request)?;

@@ -911,6 +911,10 @@ impl ChatModel for Configured {
         }
         self.inner.chat(request)
     }
+
+    fn default_max_tokens(&self) -> Option<u32> {
+        self.defaults.max_tokens.or_else(|| self.inner.default_max_tokens())
+    }
 }
 
 #[cfg(all(test, feature = "openai"))]
