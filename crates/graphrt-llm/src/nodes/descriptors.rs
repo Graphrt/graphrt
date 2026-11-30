@@ -76,9 +76,18 @@ pub(crate) fn llm() -> NodeDescriptor {
                         "facts": { "type": "array", "items": selector() },
                         "customer": { "type": "array", "items": selector() },
                         "fallback": { "type": "string" },
-                        "confirm": { "type": "string", "enum": ["off", "model"], "default": "off" }
+                        "confirm": { "type": "string", "enum": ["off", "model"], "default": "off" },
+                        "check": { "type": "string", "enum": ["sentences", "numbers"], "default": "sentences", "description": "`sentences`: a chat answer, sentence by sentence. `numbers`: every number of the text, or of every string of the structured output, must be one of the facts" },
+                        "numbers": nested(
+                            json!({
+                                "tolerance": { "type": "string", "enum": ["rounding", "exact"], "default": "rounding" },
+                                "ratios_as_percent": { "type": "boolean", "default": false }
+                            }),
+                            &[]
+                        ),
+                        "on_fail": { "type": "string", "enum": ["fallback", "output"], "default": "fallback", "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`)" }
                     }),
-                    &["fallback"]
+                    &[]
                 )
             })),
             &["model"],

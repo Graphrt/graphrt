@@ -26,6 +26,7 @@
 
 mod attribution;
 mod claims;
+pub mod figures;
 mod numbers;
 mod words;
 

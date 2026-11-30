@@ -3605,11 +3605,45 @@
                 "model"
               ],
               "default": "off"
+            },
+            "check": {
+              "type": "string",
+              "enum": [
+                "sentences",
+                "numbers"
+              ],
+              "default": "sentences",
+              "description": "`sentences`: a chat answer, sentence by sentence. `numbers`: every number of the text, or of every string of the structured output, must be one of the facts"
+            },
+            "numbers": {
+              "type": "object",
+              "properties": {
+                "tolerance": {
+                  "type": "string",
+                  "enum": [
+                    "rounding",
+                    "exact"
+                  ],
+                  "default": "rounding"
+                },
+                "ratios_as_percent": {
+                  "type": "boolean",
+                  "default": false
+                }
+              },
+              "required": []
+            },
+            "on_fail": {
+              "type": "string",
+              "enum": [
+                "fallback",
+                "output"
+              ],
+              "default": "fallback",
+              "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`)"
             }
           },
-          "required": [
-            "fallback"
-          ]
+          "required": []
         },
         "context_window": {
           "description": "What happens when the conversation outgrows the model's context window. `auto` (the default) trims it when the provider refuses a request for its size, or when `max_tokens` is passed, and sends the request again. `summarize` also keeps a rolling summary of what was removed. `off` trims nothing.",
