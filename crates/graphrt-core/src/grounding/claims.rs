@@ -125,9 +125,13 @@ fn is_number_like(word: &str) -> bool {
     word.chars().any(|c| c.is_ascii_digit())
 }
 
+/// [`FUNCTION_WORDS`] and [`CHAT_WORDS`], read once. The lists are texts, not arrays of
+/// texts: a thousand pointers into them would be 16 KiB more of every graphrt binary.
+static FUNCTION: LazyLock<HashSet<&'static str>> = LazyLock::new(|| FUNCTION_WORDS.split_whitespace().collect());
+static CHAT: LazyLock<HashSet<&'static str>> = LazyLock::new(|| CHAT_WORDS.split_whitespace().collect());
+
 /// The stems of [`CHAT_WORDS`]: "pemesanan" is "pesan", "inquiries" is "inquiry".
-static CHAT_STEMS: LazyLock<HashSet<String>> =
-    LazyLock::new(|| CHAT_WORDS.iter().flat_map(|word| stems(word)).collect());
+static CHAT_STEMS: LazyLock<HashSet<String>> = LazyLock::new(|| CHAT.iter().flat_map(|word| stems(word)).collect());
 
 /// Whether `word` states nothing by itself: a function or chat word (in any form), a day, a
 /// number, a currency, a multiplier or a single letter.
@@ -135,8 +139,8 @@ pub(super) fn says_nothing(word: &str) -> bool {
     word == "-"
         || word.chars().count() < 3
         || is_number_like(word)
-        || FUNCTION_WORDS.contains(&word)
-        || CHAT_WORDS.contains(&word)
+        || FUNCTION.contains(word)
+        || CHAT.contains(word)
         || stems(word).iter().any(|stem| CHAT_STEMS.contains(stem))
         || day_of(word).is_some()
         || DAY_GROUPS.iter().any(|(group, _)| *group == word)
