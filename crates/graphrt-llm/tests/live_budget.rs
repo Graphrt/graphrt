@@ -40,7 +40,11 @@ fn live_key() -> Option<String> {
 }
 
 fn graph() -> Arc<Graph> {
-    let name = std::env::var("GRAPHRT_LIVE_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_owned());
+    // An empty value (a workflow variable that is not set) means the default.
+    let name = std::env::var("GRAPHRT_LIVE_OPENAI_MODEL")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "gpt-4o-mini".to_owned());
     let doc = json!({"graph": {"nodes": [
         {"id": "start", "type": "start"},
         {"id": "clerk", "type": "agent", "model": {"provider": "openai", "name": name, "completion_params": {"temperature": 0}},

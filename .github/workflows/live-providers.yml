@@ -1,8 +1,10 @@
 # Live provider matrix: tiny chat, streaming and tool-calling requests against the
 # real OpenAI, Anthropic, Gemini, AWS Bedrock and TypeSafe APIs
-# (crates/graphrt-llm/tests/live_providers.rs), and the use cases under examples/
+# (crates/graphrt-llm/tests/live_providers.rs), a token budget and a preempted
+# agent loop against OpenAI (crates/graphrt-llm/tests/live_budget.rs), and the use cases under examples/
 # run by the graphrt binary against the real OpenAI API and public APIs
-# (the `live_` tests of crates/graphrt-cli/tests/use_cases.rs).
+# (the `live_` tests of crates/graphrt-cli/tests/use_cases.rs, token and cost
+# budgets of `graphrt run` among them).
 #
 # Runs nightly and on manual dispatch, never on pull requests: it needs repository
 # secrets and costs a few hundred tokens per provider. A provider whose secret is
@@ -107,7 +109,7 @@ jobs:
           save-if: ${{ matrix.provider == 'openai' }}
       - if: steps.credentials.outputs.run == 'true'
         name: Build tests
-        run: cargo test -p graphrt-llm --features gemini,bedrock --test live_providers --no-run
+        run: cargo test -p graphrt-llm --features gemini,bedrock --test live_providers --test live_budget --no-run
 
       - if: steps.credentials.outputs.run == 'true'
         name: Live ${{ matrix.provider }} tests
@@ -133,6 +135,11 @@ jobs:
           set -o pipefail
           cargo test -p graphrt-llm --features gemini,bedrock --test live_providers -- \
             --nocapture --test-threads=1 "${PROVIDER}::" 2>&1 | tee live.log
+          # Token budgets and checkpoints of a real agent loop (OpenAI only, a few thousand tokens).
+          if [ "$PROVIDER" = "openai" ]; then
+            cargo test -p graphrt-llm --features gemini,bedrock --test live_budget -- \
+              --nocapture --test-threads=1 2>&1 | tee -a live.log
+          fi
           # A run that skipped everything (e.g. a renamed variable) must not pass silently.
           if grep -q "skipping live" live.log; then
             echo "::error::$PROVIDER tests were skipped although the secret is set"
@@ -140,6 +147,7 @@ jobs:
           fi
           echo "### $PROVIDER: passed" >> "$GITHUB_STEP_SUMMARY"
           grep -oE "\[$PROVIDER\] .*" live.log >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E "^(stopped|before the preempt): " live.log >> "$GITHUB_STEP_SUMMARY" || true
 
   # The examples end to end with a real model: `graphrt run examples/...` as their
   # header tells a user to. Pull requests run the same examples against a fake model

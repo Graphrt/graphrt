@@ -980,6 +980,96 @@ fn live_research_agent_fetches_and_cites_a_source() {
     println!("[use-cases] research-agent: {} chars", answer.len());
 }
 
+// ---------------------------------------------------------------- budgets
+
+/// An agent without tools whose question asks for far more than a tiny budget buys.
+const ESSAY: &str = r#"version: "1"
+name: essay
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: writer
+      type: agent
+      model: { provider: openai, name: gpt-4o-mini, completion_params: { temperature: 0 } }
+      query: "{{#sys.query#}}"
+    - id: end
+      type: end
+      outputs:
+        - { variable: text, value_selector: [writer, text] }
+        - { variable: stopped, value_selector: [writer, stopped_reason] }
+  edges:
+    - { source: start, target: writer }
+    - { source: writer, target: end }
+"#;
+
+/// `graphrt run` of [`ESSAY`] with the real OpenAI model and `budget` (the
+/// flags and their files): the result of a run stopped at its budget. The
+/// agent asks for no more output than the budget leaves, so it either answers
+/// cut short with `stopped_reason: budget`, or (when the call cost a little
+/// more than estimated) the run fails with `limit_exceeded`. It never pays for
+/// the whole essay.
+fn stopped_at_budget(name: &str, budget: &[&str], scratch: &Scratch) -> Json {
+    let file = scratch.path("essay.yaml");
+    std::fs::write(&file, ESSAY).unwrap();
+    let mut args = vec!["--sys", "query=Write a 300 word essay about the history of Jakarta."];
+    args.extend_from_slice(budget);
+    let (code, result) = run(scratch, file.to_str().unwrap(), &args, &openai_env());
+    let stopped = if result["status"] == "succeeded" {
+        assert_eq!(code, Some(0), "{name}: {result:#}");
+        assert_eq!(result["outputs"]["stopped"], "budget", "{name}: {result:#}");
+        "answered cut short (stopped_reason budget)".to_owned()
+    } else {
+        assert_ne!(code, Some(0), "{name}: {result:#}");
+        assert_eq!(result["status"], "failed", "{name}: {result:#}");
+        assert_eq!(result["error_type"], "limit_exceeded", "{name}: {result:#}");
+        assert!(result["error"].as_str().unwrap_or_default().contains("budget"), "{name}: {result:#}");
+        format!("failed: {}", result["error"])
+    };
+    println!("[use-cases] {name}: {stopped} after {} tokens", result["usage"]["total_tokens"]);
+    result
+}
+
+/// `graphrt run --max-tokens-per-run 50` with the real OpenAI model: the call
+/// asks for no more output than the budget leaves, so the essay is cut and the
+/// run stops at its budget instead of paying for the whole essay.
+#[test]
+#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+fn live_token_budget_stops_a_real_agent_at_its_limit() {
+    if !live_openai() {
+        return;
+    }
+    let scratch = Scratch::new("live-token-budget");
+    let result = stopped_at_budget("token budget", &["--max-tokens-per-run", "50"], &scratch);
+    // The output was capped at what the estimated input left, and the estimate
+    // keeps a margin: the run ends at about its budget, not hundreds past it.
+    let used = result["usage"]["total_tokens"].as_u64().unwrap();
+    assert!(used > 0, "the run reports what it paid: {result:#}");
+    assert!(used <= 75, "a budget of 50 tokens spent {used}: {result:#}");
+}
+
+/// `graphrt run --max-cost-per-run` with OpenAI's price of `gpt-4o-mini` in a
+/// providers file: the run stops at a cost budget of 0.00003 (30 micro units)
+/// instead of paying for the whole essay.
+#[test]
+#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+fn live_cost_budget_stops_a_real_agent_at_its_limit() {
+    if !live_openai() {
+        return;
+    }
+    let scratch = Scratch::new("live-cost-budget");
+    let providers = scratch.path("providers.yaml");
+    std::fs::write(
+        &providers,
+        "providers:\n  - name: openai\n    kind: openai\n    base_url: https://api.openai.com/v1\n    api_key_env: OPENAI_API_KEY\n    prices:\n      gpt-4o-mini: { input_per_million: 0.15, output_per_million: 0.6 }\n",
+    )
+    .unwrap();
+    let budget = ["--providers", providers.to_str().unwrap(), "--max-cost-per-run", "0.00003"];
+    let result = stopped_at_budget("cost budget", &budget, &scratch);
+    // 30 micro units buy about 40 output tokens after the input: far below an essay.
+    let used = result["usage"]["total_tokens"].as_u64().unwrap();
+    assert!(used > 0 && used <= 150, "a cost budget of 30 micro units spent {used} tokens: {result:#}");
+}
+
 // ---------------------------------------------------------------- channels
 
 /// What a fake Telegram Bot API and WhatsApp Cloud API server were sent, and

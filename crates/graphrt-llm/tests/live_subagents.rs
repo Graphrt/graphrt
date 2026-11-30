@@ -38,7 +38,11 @@ fn live_key() -> Option<String> {
 }
 
 fn model() -> Json {
-    let name = std::env::var("GRAPHRT_LIVE_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_owned());
+    // An empty value (a workflow variable that is not set) means the default.
+    let name = std::env::var("GRAPHRT_LIVE_OPENAI_MODEL")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "gpt-4o-mini".to_owned());
     json!({"provider": "openai", "name": name, "completion_params": {"temperature": 0}})
 }
 
