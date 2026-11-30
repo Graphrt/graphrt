@@ -354,34 +354,12 @@ impl GroundingConfig {
         }
     }
 
-    /// The error of a node whose answer the numbers check did not pass (`on_fail: error`).
+    /// The error of a node whose answer the numbers check did not pass (`on_fail: error`): the
+    /// `unsupported` items, as JSON.
     pub(super) fn failure(report: &NumbersReport) -> NodeError {
-        let items = report.unsupported.to_json();
-        let listed: Vec<String> = items
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .map(|item| {
-                let text = |key: &str| item.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
-                match item.get("owners").and_then(serde_json::Value::as_array) {
-                    Some(owners) => {
-                        let owners: Vec<&str> = owners.iter().filter_map(serde_json::Value::as_str).collect();
-                        format!(
-                            "{} in `{}` belongs to {}, not {}",
-                            text("number"),
-                            text("field"),
-                            owners.join(" / "),
-                            text("named")
-                        )
-                    }
-                    None => format!("{} in `{}` is not in the facts", text("number"), text("field")),
-                }
-            })
-            .collect();
         NodeError::new(
             "ungrounded",
-            format!("the answer states numbers the facts do not support: {}", listed.join(", ")),
+            format!("the answer states numbers the facts do not support: {}", report.unsupported.to_json()),
         )
     }
 

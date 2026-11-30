@@ -890,7 +890,8 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind, "ungrounded");
-        assert!(error.to_string().contains("56.4% in `summary` belongs to Electronics, not Toys"), "{error}");
+        let message = error.to_string();
+        assert!(message.contains(r#""named":"Toys""#) && message.contains(r#""owners":["Electronics"]"#), "{message}");
         let passed = attributed("error", serde_json::json!({}), r#"{"summary": "Toys took 18% of revenue."}"#).await;
         assert_eq!(completed(passed).outputs["grounded"], Value::from(true));
     }
