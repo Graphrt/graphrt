@@ -109,6 +109,15 @@ Tools without `effects` behave as in 0.6. See
 need `effects: Vec::new()`, or build specs with
 `ToolSpec::new(name, description, parameters)` and `with_effects`.
 
+### Rust: `CallError::Timeout` carries a diagnosis
+
+`graphrt_plugin::CallError::Timeout(ms)` is now `CallError::Timeout { ms,
+diagnosis }`, where `diagnosis` is what a process plugin's transport saw when
+the request ran out of time (`None` for other transports, or without the
+`timeout-diagnosis` feature). Match it as `CallError::Timeout { ms, .. }`.
+Custom `Transport` implementations need no change: the new
+`timeout_diagnosis` method has a default.
+
 ## Stores and their formats
 
 Every store Graphrt writes says which version of its format it holds. A build

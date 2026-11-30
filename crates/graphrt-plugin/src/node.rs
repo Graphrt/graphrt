@@ -20,7 +20,7 @@ use crate::error::CallError;
 use crate::manifest::PluginManifest;
 use crate::protocol::{RunResultMsg, ToolResultMsg};
 use crate::render::{collect_selectors, render_config};
-use crate::transport::{Transport, with_timeout};
+use crate::transport::{Transport, with_timeout, with_timeout_diagnosed};
 
 /// State shared by every node and tool of one plugin.
 pub(crate) struct PluginShared {
@@ -178,6 +178,8 @@ impl Node for PluginNode {
             // not counted against it.
             let started = self.shared.transport.ready_for(&id, &ctx.clock);
             let started = match ctx.remaining() {
+                // The handshake's own timeout reports what the process did; the
+                // run's deadline only says it ran out.
                 Some(left) => with_timeout(&ctx.clock, left, started).await,
                 None => started.await,
             };
@@ -197,7 +199,8 @@ impl Node for PluginNode {
                 settled: false,
             };
             let call = self.shared.transport.call(id, "node.run", params, Some(sink), true, &ctx.clock);
-            let result = with_timeout(&ctx.clock, timeout, call).await;
+            let diagnose = || self.shared.transport.timeout_diagnosis(&guard.id);
+            let result = with_timeout_diagnosed(&ctx.clock, timeout, call, diagnose).await;
             guard.settled = true;
             track(self.shared.transport.as_ref(), &guard.id, &result);
             let result = result.map_err(|e| e.into_node_error(plugin))?;
@@ -234,7 +237,7 @@ impl Drop for TimeoutGuard {
 /// Feed request outcomes to the transport's liveness tracking.
 fn track<T>(transport: &dyn Transport, id: &str, result: &Result<T, CallError>) {
     match result {
-        Err(CallError::Timeout(_)) => transport.note_timeout_of(id),
+        Err(CallError::Timeout { .. }) => transport.note_timeout_of(id),
         Ok(_) | Err(CallError::Remote { .. }) => transport.note_answer_of(id),
         Err(_) => {}
     }
@@ -368,7 +371,8 @@ impl ToolRuntime for PluginTools {
                 true,
                 &clock,
             );
-            let result = with_timeout(&clock, self.shared.timeout, call).await;
+            let diagnose = || self.shared.transport.timeout_diagnosis(&id);
+            let result = with_timeout_diagnosed(&clock, self.shared.timeout, call, diagnose).await;
             track(self.shared.transport.as_ref(), &id, &result);
             let result = result.map_err(|e| self.error(name, e))?;
             let msg = ToolResultMsg::parse(result).map_err(|e| self.error(name, e))?;

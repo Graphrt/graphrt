@@ -64,6 +64,14 @@ pub trait Transport: Send + Sync + fmt::Debug {
         self.note_answer();
     }
 
+    /// What the transport sees of request `id` that got no answer in time,
+    /// asked while the request is still pending (see [`CallError::Timeout`]).
+    /// Default: nothing.
+    fn timeout_diagnosis(&self, id: &str) -> Option<String> {
+        let _ = id;
+        None
+    }
+
     /// Whether a request would be served without starting anything (a process
     /// plugin whose process is up). Default: `true`.
     fn is_warm(&self) -> bool {
@@ -99,6 +107,7 @@ pub(crate) fn check_initialize(result: &serde_json::Value) -> Result<(), CallErr
 }
 
 /// Race `fut` against `timeout` on `clock` (no timeout when the clock has no timers).
+#[cfg(not(feature = "timeout-diagnosis"))]
 pub(crate) async fn with_timeout<T>(
     clock: &Arc<dyn Clock>,
     timeout: Duration,
@@ -112,7 +121,54 @@ pub(crate) async fn with_timeout<T>(
     match futures::future::select(fut, sleep).await {
         futures::future::Either::Left((result, _)) => result,
         futures::future::Either::Right(((), _)) => {
-            Err(CallError::Timeout(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)))
+            Err(CallError::Timeout { ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX), diagnosis: None })
+        }
+    }
+}
+
+/// [`with_timeout`] whose timeout error carries what `diagnose` says. Without
+/// the `timeout-diagnosis` feature `diagnose` is never called, so slim builds
+/// keep the plain race.
+#[cfg(not(feature = "timeout-diagnosis"))]
+#[inline(always)]
+pub(crate) fn with_timeout_diagnosed<'a, T: 'a>(
+    clock: &'a Arc<dyn Clock>,
+    timeout: Duration,
+    fut: impl std::future::Future<Output = Result<T, CallError>> + 'a,
+    _diagnose: impl FnOnce() -> Option<String>,
+) -> impl std::future::Future<Output = Result<T, CallError>> + 'a {
+    with_timeout(clock, timeout, fut)
+}
+
+/// Race `fut` against `timeout` on `clock` (no timeout when the clock has no timers).
+#[cfg(feature = "timeout-diagnosis")]
+pub(crate) async fn with_timeout<T>(
+    clock: &Arc<dyn Clock>,
+    timeout: Duration,
+    fut: impl std::future::Future<Output = Result<T, CallError>>,
+) -> Result<T, CallError> {
+    with_timeout_diagnosed(clock, timeout, fut, || None).await
+}
+
+/// [`with_timeout`] whose timeout error carries what `diagnose` says. It runs
+/// before `fut` is dropped (on return), while the request is still pending.
+#[cfg(feature = "timeout-diagnosis")]
+pub(crate) async fn with_timeout_diagnosed<T>(
+    clock: &Arc<dyn Clock>,
+    timeout: Duration,
+    fut: impl std::future::Future<Output = Result<T, CallError>>,
+    diagnose: impl FnOnce() -> Option<String>,
+) -> Result<T, CallError> {
+    if !clock.supports_timers() {
+        return fut.await;
+    }
+    let sleep = clock.sleep(timeout);
+    futures::pin_mut!(fut);
+    match futures::future::select(fut, sleep).await {
+        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Right(((), _)) => {
+            let diagnosis = diagnose();
+            Err(CallError::Timeout { ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX), diagnosis })
         }
     }
 }

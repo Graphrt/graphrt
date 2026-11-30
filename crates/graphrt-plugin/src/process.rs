@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "timeout-diagnosis")]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +18,7 @@ use crate::conn::{Connection, NotifySink};
 use crate::discover::verify_checksums;
 use crate::error::CallError;
 use crate::manifest::{LoadedManifest, ProcessRuntime};
-use crate::transport::{INITIALIZE_TIMEOUT, Transport, check_initialize, initialize_params, with_timeout};
+use crate::transport::{INITIALIZE_TIMEOUT, Transport, check_initialize, initialize_params, with_timeout_diagnosed};
 
 /// Host variables always passed to plugin processes (shared with stdio MCP
 /// servers; see [`graphrt_core::child_env`]).
@@ -24,6 +26,13 @@ pub use graphrt_core::child_env::DEFAULT_PASS_ENV;
 
 /// How much plugin stderr is kept for diagnostics.
 const STDERR_TAIL_BYTES: usize = 64 * 1024;
+
+/// How much of the stderr tail a crash report quotes.
+const CRASH_STDERR_BYTES: usize = 2048;
+
+/// How much of the stderr tail a timeout report quotes.
+#[cfg(feature = "timeout-diagnosis")]
+const TIMEOUT_STDERR_BYTES: usize = 1024;
 
 /// Upper bound of the restart backoff.
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -55,6 +64,9 @@ pub struct ProcessTransport {
     stderr: Arc<Mutex<VecDeque<u8>>>,
     /// How the last process exited (code or signal), for crash reports.
     exit_status: Arc<Mutex<Option<String>>>,
+    /// Id of the current process (0 when unknown), for timeout reports.
+    #[cfg(feature = "timeout-diagnosis")]
+    pid: AtomicU32,
 }
 
 impl fmt::Debug for ProcessTransport {
@@ -79,6 +91,8 @@ impl ProcessTransport {
             next_id: AtomicU64::new(1),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             exit_status: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "timeout-diagnosis")]
+            pid: AtomicU32::new(0),
         }
     }
 
@@ -119,7 +133,7 @@ impl ProcessTransport {
 
     /// The last bytes the plugin wrote to stderr.
     pub fn stderr_tail(&self) -> String {
-        stderr_text(&self.stderr)
+        stderr_text(&self.stderr, CRASH_STDERR_BYTES)
     }
 
     /// Recent `log` notifications of the running process.
@@ -181,6 +195,8 @@ impl ProcessTransport {
             .spawn()
             .map_err(|e| CallError::Start(format!("cannot run `{}`: {e}", self.runtime.command)))?;
         let pid = child.id();
+        #[cfg(feature = "timeout-diagnosis")]
+        self.pid.store(pid.unwrap_or(0), Ordering::SeqCst);
         if let Ok(mut status) = self.exit_status.lock() {
             *status = None;
         }
@@ -200,8 +216,31 @@ impl ProcessTransport {
             Some(self.crash_detail()),
         ));
         conn.set_label(&self.plugin.manifest.name);
-        let init = initialize(&conn, clock, max_message_bytes).await?;
+        let init = initialize(&conn, clock, max_message_bytes, |id| self.diagnosis(&conn, id)).await?;
         Ok(Live { conn, init })
+    }
+
+    /// What a timeout report says about request `id` on `conn`: the process
+    /// (running or how it exited), the request's write state, the last bytes
+    /// read from stdout and the stderr tail.
+    #[cfg(feature = "timeout-diagnosis")]
+    fn diagnosis(&self, conn: &Connection, id: &str) -> Option<String> {
+        let process = match self.exit_status.lock().ok().and_then(|s| s.clone()) {
+            Some(exited) => exited,
+            None => match self.pid.load(Ordering::SeqCst) {
+                0 => "process still running".to_owned(),
+                pid => format!("process {pid} still running"),
+            },
+        };
+        let stderr = stderr_text(&self.stderr, TIMEOUT_STDERR_BYTES);
+        let stderr = if stderr.is_empty() { "stderr empty".to_owned() } else { format!("stderr: {stderr}") };
+        Some(format!("{process}; {}; {stderr}", conn.diagnose(id)))
+    }
+
+    #[cfg(not(feature = "timeout-diagnosis"))]
+    #[inline(always)]
+    fn diagnosis(&self, _conn: &Connection, _id: &str) -> Option<String> {
+        None
     }
 
     /// The program to run. A relative command with a path separator
@@ -287,7 +326,7 @@ impl ProcessTransport {
         let status_view = self.exit_status.clone();
         Arc::new(move || {
             let status = status_view.lock().ok().and_then(|s| s.clone());
-            let stderr = stderr_text(&stderr_view);
+            let stderr = stderr_text(&stderr_view, CRASH_STDERR_BYTES);
             match (status, stderr.is_empty()) {
                 (Some(s), true) => s,
                 (Some(s), false) => format!("{s}; stderr: {stderr}"),
@@ -338,16 +377,18 @@ fn supervise(
 }
 
 /// The `initialize` handshake. A process that dies during it failed to start.
+/// `diagnose` describes the handshake request (its id) when it gets no answer in time.
 async fn initialize(
     conn: &Connection,
     clock: &Arc<dyn Clock>,
     max_message_bytes: usize,
+    diagnose: impl FnOnce(&str) -> Option<String>,
 ) -> Result<serde_json::Value, CallError> {
     let id = conn.next_id();
     let params = initialize_params(max_message_bytes);
-    let init = with_timeout(clock, INITIALIZE_TIMEOUT, conn.call(id, "initialize", params, None, false))
-        .await
-        .map_err(|e| match e {
+    let call = conn.call(id.clone(), "initialize", params, None, false);
+    let init =
+        with_timeout_diagnosed(clock, INITIALIZE_TIMEOUT, call, || diagnose(&id)).await.map_err(|e| match e {
             CallError::Crashed(m) => CallError::Start(m),
             other => other,
         })?;
@@ -405,12 +446,13 @@ fn describe_exit(status: &std::process::ExitStatus) -> String {
     "process exited".to_owned()
 }
 
-fn stderr_text(buf: &Mutex<VecDeque<u8>>) -> String {
+/// The last `max` bytes of the stderr tail, trimmed (enough to read why a
+/// plugin died or hung while keeping error messages readable).
+fn stderr_text(buf: &Mutex<VecDeque<u8>>, max: usize) -> String {
     let bytes: Vec<u8> = buf.lock().map(|b| b.iter().copied().collect()).unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
     let trimmed = text.trim();
-    // Keep error messages readable: the last ~2 KiB are enough to diagnose a crash.
-    let start = trimmed.len().saturating_sub(2048);
+    let start = trimmed.len().saturating_sub(max);
     let start = (start..trimmed.len()).find(|i| trimmed.is_char_boundary(*i)).unwrap_or(trimmed.len());
     trimmed.get(start..).unwrap_or_default().to_owned()
 }
@@ -460,6 +502,16 @@ impl Transport for ProcessTransport {
 
     fn note_answer(&self) {
         self.timeouts.store(0, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "timeout-diagnosis")]
+    fn timeout_diagnosis(&self, id: &str) -> Option<String> {
+        // `call` holds the connection, not the lock, while a request runs.
+        let conn = self.live.try_lock().ok().and_then(|live| live.as_ref().map(|l| l.conn.clone()));
+        match conn {
+            Some(conn) => self.diagnosis(&conn, id),
+            None => Some(format!("request `{id}` has no running plugin process (it is starting or stopping)")),
+        }
     }
 
     fn is_warm(&self) -> bool {
