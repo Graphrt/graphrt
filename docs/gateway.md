@@ -6,7 +6,7 @@ nothing and can be stopped at any time. Every run (sync, streaming, async,
 webhook, cron) is a stream the gateway holds, so a run survives the agent being
 drained, preempted or killed, and survives a restart of the gateway itself.
 
-> Status: preview. Build with `--features gateway` (local-process agents) and
+> Status: preview, may change in a minor release ([stability.md](stability.md)). Build with `--features gateway` (local-process agents) and
 > add the providers you run on: `gateway-k8s`, `gateway-cloud-run`,
 > `gateway-ecs`, `gateway-lambda`, `gateway-fly`, `gateway-aca`, or `gateway-all`
 > (see [Providers](#providers)).

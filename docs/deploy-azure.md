@@ -15,7 +15,7 @@ versions; see [docs/gateway.md](gateway.md#providers). It has three cargo featur
 No Azure SDK: about ten REST calls over the `reqwest`/`rustls`/`ring` the
 workspace already links. Measured sizes are at the end of this page.
 
-> Status: preview. The provider implements the `Provider` / `DeployDriver` traits of
+> Status: preview, may change in a minor release ([stability.md](stability.md)). The provider implements the `Provider` / `DeployDriver` traits of
 > `graphrt-provider-api` and passes the shared conformance suite. `graphrt gateway`
 > (`kind: aca`) and `graphrt deploy --target aca` use it, as described above.
 > It has not been verified on a real Azure subscription yet: see

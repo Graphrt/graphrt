@@ -1,6 +1,8 @@
 # Direct deploys to AWS Lambda (`graphrt deploy --target lambda --direct`)
 
-> Status: preview (see [compatibility.md](compatibility.md#stable-and-preview-surfaces)).
+> Status: preview, may change in a minor release ([stability.md](stability.md)): the
+> flags and the JSON Lines contract of direct deploys.
+
 > Tested on real AWS: see [Tested on real AWS](#tested-on-real-aws).
 
 A direct deploy to AWS puts one agent online at a Lambda Function URL

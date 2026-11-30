@@ -1,5 +1,7 @@
 # Self learning
 
+> Status: preview, may change in a minor release ([stability.md](stability.md)).
+
 **Availability.** From 0.6.3, self learning is in the
 release binaries, the Homebrew formula and the container image (agent and
 gateway builds). A build from source needs the `learning` cargo feature

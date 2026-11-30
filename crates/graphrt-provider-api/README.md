@@ -1,5 +1,11 @@
 # graphrt-provider-api
 
+> **Internal.** This crate is published because `graphrt-cli` depends on
+> it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 The contract between the graphrt gateway and the platforms it wakes agents on.
 Its API is still young and may change between minor releases.
 

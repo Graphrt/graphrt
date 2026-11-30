@@ -1,5 +1,9 @@
 # graphrt-bundle
 
+> **Stable from 1.0.** The public items of this crate follow semantic
+> versioning, checked by `cargo semver-checks` before each release. See
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Portable graphrt bundles: one signed file holding a workflow, its plugins and configs, deployable anywhere.
 
 Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for

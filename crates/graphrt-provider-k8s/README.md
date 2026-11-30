@@ -1,5 +1,10 @@
 # graphrt-provider-k8s
 
+> **Internal.** This crate is published because `graphrt-gateway` depends on it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Kubernetes provider of the graphrt gateway: scales the agent Deployments of a
 deployment between zero and N replicas over a minimal REST client (no kube-rs),
 picks which replica goes away on scale-in and reports ready replicas. Works with

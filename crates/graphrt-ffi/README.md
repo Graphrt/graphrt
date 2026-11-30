@@ -1,5 +1,10 @@
 # graphrt-ffi
 
+> **Internal.** This crate is published because the mobile and desktop bindings (Kotlin, Swift) are built from it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Embedding API for mobile and desktop apps (Kotlin, Swift, Python...) via
 UniFFI: run Graphrt workflows inside an app, with native tools of the app
 (`ToolProvider`), typed run events, approvals (`PausedRun`), skills, learning,

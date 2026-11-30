@@ -1,5 +1,11 @@
 # graphrt-provider-aws
 
+> **Internal.** This crate is published because `graphrt-cli` depends on
+> it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 AWS targets of the graphrt gateway, without the AWS SDK. Its API follows
 `graphrt-provider-api` and may change between minor releases.
 

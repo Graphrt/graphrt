@@ -50,33 +50,17 @@ independent: both speak plugin manifest v1, so any 1.x runtime loads what any
 
 ## Stable and preview surfaces
 
-From 1.0, a stable surface changes in a backward compatible way only. A
-breaking change needs a major release and is listed in
-[CHANGELOG.md](../CHANGELOG.md) and the upgrade guide.
+From 1.0, a stable surface changes in a backward compatible way only, and a
+breaking change needs a major release. A preview surface may change in a minor
+release. Stable in 1.0: the workflow format v1, the bundle format, the plugin
+manifest v1, `graphrt run`, `serve`, `validate` and `bundle`, the runs API of
+`graphrt serve` ([OpenAPI](schemas/serve-v1.openapi.json)) and the crates
+`graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`.
+Preview: the gateway, gateway HA, the cloud providers, direct deploys, skills
+and learning, and everything else not listed as stable.
 
-| Stable in 1.0 | Where it is described |
-| --- | --- |
-| Workflow format v1 | [workflow-format.md](workflow-format.md), [schema/workflow-v1.schema.json](../schema/workflow-v1.schema.json) |
-| Bundle format v1 (`.grt`) | [bundles.md](bundles.md) |
-| Plugin manifest v1 (`protocol_version: 1`) | [plugin-manifest.md](plugin-manifest.md) |
-| CLI: `graphrt run`, `serve`, `validate`, `bundle` | [cli.md](cli.md) |
-| HTTP API of `graphrt serve` under `/v1/runs` | [serving.md](serving.md) |
-
-A preview surface works and is tested, but its options, files and HTTP shapes
-may change in a minor release. Each change is listed in the changelog. Pages of
-preview surfaces start with **Status: preview**.
-
-| Preview in 1.0 | Where it is described |
-| --- | --- |
-| `graphrt gateway` | [gateway.md](gateway.md), [gateway-protocol.md](gateway-protocol.md) |
-| Gateway HA | [gateway-ha.md](gateway-ha.md) |
-| Cloud providers of the gateway and `graphrt deploy` (Kubernetes, Cloud Run, ECS Fargate, Lambda, Fly, Azure Container Apps) | [deploy.md](deploy.md), [gateway-cloud-run.md](gateway-cloud-run.md), [gateway-aws.md](gateway-aws.md), [gateway-fly.md](gateway-fly.md), [kubernetes-provider.md](kubernetes-provider.md), [deploy-azure.md](deploy-azure.md) |
-| Direct deploys (`graphrt deploy --direct` to Fly, Cloud Run, Lambda) | [deploy-direct.md](deploy-direct.md), [deploy-cloud-run.md](deploy-cloud-run.md), [deploy-direct-aws.md](deploy-direct-aws.md) |
-| Skills | [skills.md](skills.md) |
-| Learning | [learning.md](learning.md) |
-
-What a surface not listed here guarantees is described on its own page. Until
-1.0.0 is released, every surface may still change in a minor release.
+The full list, what each guarantee covers and how releases check it are in
+[stability.md](stability.md).
 
 ## Supported versions
 

@@ -1,5 +1,11 @@
 # graphrt-eval
 
+> **Internal.** This crate is published because `graphrt-cli` depends on
+> it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Evaluation harness for graphrt workflows: Promptfoo-shaped eval files and JSONL datasets,
 deterministic, trajectory and retrieval assertions, LLM judges written as graphrt workflows (with
 calibration against human labels), trials with pass@k / pass^k, baseline comparison with tolerances,

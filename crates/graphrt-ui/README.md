@@ -1,5 +1,11 @@
 # graphrt-ui
 
+> **Internal.** This crate is published because `graphrt-cli` depends on
+> it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 UI blocks for [graphrt](https://github.com/Graphrt/graphrt): rich visual output that nodes
 and tools emit and hosts render — Adaptive Cards, charts, tables, KPI tiles and diagrams.
 

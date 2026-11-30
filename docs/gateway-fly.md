@@ -1,6 +1,6 @@
 # Fly Machines provider (`provider-fly`)
 
-> Status: preview. `graphrt gateway` uses this provider with
+> Status: preview, may change in a minor release ([stability.md](stability.md)). `graphrt gateway` uses this provider with
 > `--features gateway-fly` (`kind: fly` under `providers:`) and
 > `graphrt deploy --target fly` deploys versions. A gateway and a pool on
 > real Fly.io ran on 2026-11-28: see [Verified on real Fly](#verified-on-real-fly-2026-11-28)

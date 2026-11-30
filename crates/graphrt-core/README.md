@@ -1,5 +1,9 @@
 # graphrt-core
 
+> **Stable from 1.0.** The public items of this crate follow semantic
+> versioning, checked by `cargo semver-checks` before each release. See
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Executor-agnostic graph runtime for agentic AI workflows: graph model, variable pool, scheduler, events, snapshots and built-in control nodes.
 
 Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
