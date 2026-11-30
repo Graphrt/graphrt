@@ -511,7 +511,58 @@ left to the model. Its tokens are part of the node's `usage`.
 Outputs with `grounding`: `grounded` (bool), `unknown` (the answer says it does
 not know something), `draft` (the answer as the model wrote it), `unsupported`
 (`[{sentence, reason}]`), and with a confirming call `confirmed` and
-`check_usage`. `grounding` does not go with structured output.
+`check_usage`. This sentence check reads a text answer: with structured output
+use the numbers check below.
+
+#### Grounded figures (`check: numbers`)
+
+A report may word its figures freely, but every figure must come from the
+facts. `check: numbers` leaves the words alone and compares every number of
+the answer with the numbers of the facts:
+
+```yaml
+structured_output_enabled: true
+structured_output: { schema: { type: object } }   # optional: every string field is checked
+grounding:
+  facts: [[figures, json]]                # texts, or JSON whose numbers are taken as they are
+  check: numbers
+  numbers:
+    tolerance: rounding                   # default; or exact
+    ratios_as_percent: true               # 13.19% matches the ratio 0.1319, both ways
+  on_fail: output                         # keep the answer and report; or fallback (default)
+```
+
+- **Rounding**: a number matches a fact that rounds to it at the precision it
+  is written with: `13.2%` matches `13.19`, `1.2 million` matches `1,234,567`.
+  A number more precise than the facts (`13.21` for `13.2`) is unsupported.
+  `tolerance: exact` asks for the value itself.
+- **Notation**: `1.234.567` = `1,234,567`, `13,19` = `13.19`, and a number that
+  reads both ways (`1.234`) matches either reading. Multipliers are applied
+  (`15k`, `15 rb`, `15 ribu`, `2 jt`, `2 juta`, `1.5 million`, `3 miliar`,
+  `bn`). Signs are ignored ("down 5%" states `5%`).
+- **Words**: `0`, `1` and `2` written alone are words ("2 stores"), and a digit
+  glued to letters is a name (`Q3`, `H1`), except after a currency (`Rp15.000`,
+  `US$5`).
+
+The facts are the listed values (a JSON value's numbers as they are, a JSON
+`1.234` is never a thousand), the node's `context` and the `customer` values.
+With structured output every string of `structured_output` is checked, and
+`on_fail` must be `output`. Outputs: `grounded` (bool) and `unsupported`,
+`[{field, number, sentence}]` with the path of the field (`summary`,
+`stores[2].note`, or `text` for a text answer), so a revision prompt can name
+what to fix:
+
+```yaml
+- id: revise
+  type: llm
+  prompt_template:
+    - role: user
+      text: "These numbers are not in the facts: {{#write.unsupported#}}. Correct them."
+```
+
+`on_fail: output` changes nothing in the answer, which then streams as usual.
+`on_fail: fallback` (text answers) sends the `fallback` instead of an answer
+with an unsupported number, with the answer in `draft`.
 
 ### `agent`
 

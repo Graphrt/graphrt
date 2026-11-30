@@ -31,8 +31,28 @@
 //! fallback too), `draft` (the model's answer as written),
 //! `unsupported` (`[{sentence, reason}]`), and with a confirming call `confirmed` (the sentences
 //! the model kept) and `check_usage` (its tokens).
+//!
+//! # Numbers only (`check: numbers`)
+//!
+//! A report may word its figures freely, but every figure must be one of the facts:
+//!
+//! ```yaml
+//! grounding:
+//!   facts: [[figures, json]]
+//!   check: numbers
+//!   numbers: { tolerance: rounding, ratios_as_percent: true }
+//!   on_fail: output                 # keep the draft and report, or `fallback` (the default)
+//! ```
+//!
+//! Every number of the answer is compared with the numbers of the facts by
+//! [`graphrt_core::grounding::figures`] (rounding, percentages and ratios, notations). With
+//! structured output every string of `structured_output` is checked, and each unsupported
+//! number is reported with the path of its field. Outputs: `grounded` (bool) and `unsupported`
+//! (`[{field, number, sentence}]`). With `on_fail: fallback` a text answer with an unsupported
+//! number becomes the `fallback` and `draft` keeps it; `on_fail: output` changes nothing.
 
 use graphrt_core::event::Usage;
+use graphrt_core::grounding::figures::{Figures, NumberRules, Tolerance};
 use graphrt_core::grounding::{Checked, Review, Sources, fact_sentences, shares_a_fact};
 use graphrt_core::template::Template;
 use graphrt_core::value::Value;
@@ -54,6 +74,58 @@ pub enum Confirm {
     Model,
 }
 
+/// What the check reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Check {
+    /// A chat answer, sentence by sentence: numbers, days, addresses, words.
+    #[default]
+    Sentences,
+    /// Numbers only, in a text or in every string of a structured output.
+    Numbers,
+}
+
+/// What happens to an answer the check does not pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OnFail {
+    /// `text` is the `fallback` (with `check: sentences`, only when nothing the facts hold is left).
+    #[default]
+    Fallback,
+    /// The answer is kept as written: `grounded` and `unsupported` say what was found.
+    Output,
+}
+
+/// `numbers` of a `grounding` block: how numbers are compared.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NumbersConfig {
+    #[serde(default)]
+    tolerance: ToleranceConfig,
+    #[serde(default)]
+    ratios_as_percent: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ToleranceConfig {
+    #[default]
+    Rounding,
+    Exact,
+}
+
+impl NumbersConfig {
+    fn rules(self) -> NumberRules {
+        let tolerance = match self.tolerance {
+            ToleranceConfig::Rounding => Tolerance::Rounding,
+            ToleranceConfig::Exact => Tolerance::Exact,
+        };
+        NumberRules { tolerance, ratios_as_percent: self.ratios_as_percent }
+    }
+}
+
 /// The `grounding` block of an `llm` node.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,10 +136,25 @@ pub struct GroundingConfig {
     /// Values the customer wrote: their numbers may be repeated, nothing else counts.
     #[serde(default)]
     pub customer: Vec<Selector>,
-    /// Template sent instead when nothing the facts hold is left.
-    pub fallback: String,
+    /// Template sent instead when nothing the facts hold is left (`on_fail: fallback`).
+    #[serde(default)]
+    pub fallback: Option<String>,
     #[serde(default)]
     pub confirm: Confirm,
+    #[serde(default)]
+    pub check: Check,
+    /// How numbers are compared (`check: numbers`).
+    #[serde(default)]
+    pub numbers: Option<NumbersConfig>,
+    #[serde(default)]
+    pub on_fail: OnFail,
+}
+
+/// What the numbers check found.
+pub(super) struct NumbersReport {
+    pub grounded: bool,
+    /// `[{field, number, sentence}]`.
+    pub unsupported: Value,
 }
 
 /// What the check made of an answer.
@@ -84,10 +171,113 @@ pub(super) struct Grounded {
 }
 
 impl GroundingConfig {
+    /// What is wrong with the block for a node with or without structured output.
+    pub(super) fn problem(&self, structured: bool) -> Option<&'static str> {
+        match (self.check, self.on_fail) {
+            (Check::Sentences, _) if structured => Some(
+                "`grounding` with `check: sentences` checks a text answer; with structured output use \
+                 `check: numbers` and `on_fail: output`",
+            ),
+            (Check::Sentences, OnFail::Output) => Some("`on_fail: output` goes with `check: numbers`"),
+            (Check::Numbers, OnFail::Fallback) if structured => {
+                Some("with structured output, `grounding` reports what it found: set `on_fail: output`")
+            }
+            _ if self.numbers.is_some() && self.check != Check::Numbers => Some("`numbers` goes with `check: numbers`"),
+            (_, OnFail::Fallback) if self.fallback.is_none() => Some(
+                "`grounding` needs a `fallback` (the text sent instead), or `check: numbers` with `on_fail: output`",
+            ),
+            (Check::Numbers, _) if self.confirm != Confirm::Off => Some("`confirm` goes with `check: sentences`"),
+            _ => None,
+        }
+    }
+
+    /// Whether the answer may stream: only when nothing the check finds can change it.
+    pub(super) fn keeps_the_answer(&self) -> bool {
+        self.on_fail == OnFail::Output
+    }
+
+    pub(super) fn checks_numbers(&self) -> bool {
+        self.check == Check::Numbers
+    }
+
     pub(super) fn selectors(&self) -> Vec<Selector> {
         let mut selectors: Vec<Selector> = self.facts.iter().chain(&self.customer).cloned().collect();
-        selectors.extend(Template::parse(&self.fallback).selectors().cloned());
+        if let Some(fallback) = &self.fallback {
+            selectors.extend(Template::parse(fallback).selectors().cloned());
+        }
         selectors
+    }
+
+    /// The numbers the facts (the listed values, the node's `context`) and the customer hold.
+    fn figures(&self, pool: &VariablePool, context: Option<&str>) -> Figures {
+        let mut figures = Figures::new();
+        for selector in self.facts.iter().chain(&self.customer) {
+            match pool.get(selector) {
+                Some(Value::String(text)) => figures.add_text(&text),
+                Some(value) => figures.add_json(&value.to_json()),
+                None => {}
+            }
+        }
+        if let Some(context) = context {
+            figures.add_text(context);
+        }
+        figures
+    }
+
+    /// The numbers check of `text` (`check: numbers`), reported under the field `text`.
+    pub(super) fn check_numbers_text(&self, pool: &VariablePool, context: Option<&str>, text: &str) -> NumbersReport {
+        let figures = self.figures(pool, context);
+        let mut found = Vec::new();
+        self.check_field(&figures, "text", text, &mut found);
+        NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) }
+    }
+
+    /// The numbers check of every string of a structured output, each reported by its path
+    /// (`summary`, `stores[2].note`).
+    pub(super) fn check_numbers_fields(
+        &self,
+        pool: &VariablePool,
+        context: Option<&str>,
+        output: &serde_json::Value,
+    ) -> NumbersReport {
+        let figures = self.figures(pool, context);
+        let mut found = Vec::new();
+        self.walk(&figures, String::new(), output, &mut found);
+        NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) }
+    }
+
+    fn walk(&self, figures: &Figures, path: String, value: &serde_json::Value, found: &mut Vec<Value>) {
+        match value {
+            serde_json::Value::String(text) => self.check_field(figures, &path, text, found),
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    self.walk(figures, format!("{path}[{index}]"), item, found);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for (name, item) in fields {
+                    let path = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
+                    self.walk(figures, path, item, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_field(&self, figures: &Figures, field: &str, text: &str, found: &mut Vec<Value>) {
+        let rules = self.numbers.unwrap_or_default().rules();
+        for unsupported in figures.unsupported(text, rules) {
+            found.push(Value::object([
+                ("field", Value::from(field)),
+                ("number", Value::from(unsupported.number)),
+                ("sentence", Value::from(unsupported.sentence)),
+            ]));
+        }
+    }
+
+    /// The `fallback`, rendered.
+    pub(super) fn fallback_text(&self, pool: &VariablePool) -> String {
+        self.fallback.as_deref().map(|fallback| Template::parse(fallback).render(pool)).unwrap_or_default()
     }
 
     fn sources(&self, pool: &VariablePool, context: Option<&str>) -> Sources {
@@ -148,7 +338,7 @@ impl GroundingConfig {
                 Grounded { text, grounded: true, admits_unknown, unsupported, confirmed: confirmed_sentences, usage }
             }
             None => {
-                let fallback = Template::parse(&self.fallback).render(&ctx.pool);
+                let fallback = self.fallback_text(&ctx.pool);
                 Grounded {
                     text: fallback,
                     grounded: false,

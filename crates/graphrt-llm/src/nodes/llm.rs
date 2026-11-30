@@ -120,11 +120,8 @@ impl LlmNode {
             return Err(ConfigError::new(doc, "prompt_template must contain at least one message"));
         }
         let schema = config.output_schema();
-        if schema.is_some() && config.grounding.is_some() {
-            return Err(ConfigError::new(
-                doc,
-                "`grounding` checks a text answer; it does not go with structured output",
-            ));
+        if let Some(problem) = config.grounding.as_ref().and_then(|grounding| grounding.problem(schema.is_some())) {
+            return Err(ConfigError::new(doc, problem));
         }
         let model_name = Value::from(config.model.name.as_str());
         let provider = Value::from(config.model.provider.as_str());
@@ -182,8 +179,8 @@ impl LlmNode {
 
         let model = model_for(&ctx, &cfg.model)?;
         let mode = match cfg.reasoning_format {
-            // Only the checked answer may reach anyone.
-            _ if cfg.grounding.is_some() => StreamMode::Off,
+            // Only the checked answer may reach anyone, unless the check changes nothing.
+            _ if cfg.grounding.as_ref().is_some_and(|grounding| !grounding.keeps_the_answer()) => StreamMode::Off,
             ReasoningFormat::Tagged => StreamMode::Raw,
             ReasoningFormat::Separated => StreamMode::SeparateThink,
         };
@@ -256,6 +253,19 @@ impl LlmNode {
         }
 
         let (text, usage, grounding_outputs) = match &cfg.grounding {
+            // With structured output, the fields are checked once they are parsed (below).
+            Some(grounding) if grounding.checks_numbers() && self.schema.is_some() => (text, usage, None),
+            Some(grounding) if grounding.checks_numbers() => {
+                let report = grounding.check_numbers_text(&ctx.pool, context.as_deref(), &text);
+                let mut outputs = vec![("grounded", Value::from(report.grounded)), ("unsupported", report.unsupported)];
+                let text = if report.grounded || grounding.keeps_the_answer() {
+                    text
+                } else {
+                    outputs.push(("draft", Value::from(text.as_str())));
+                    grounding.fallback_text(&ctx.pool)
+                };
+                (text, usage, Some(outputs))
+            }
             Some(grounding) => {
                 let checked = grounding.check(&ctx, model.as_ref(), &cfg.model, &text, context.as_deref()).await?;
                 let mut usage = usage;
@@ -308,6 +318,10 @@ impl LlmNode {
             schema::validate(&parsed, schema).map_err(|problem| {
                 NodeError::new("structured_output", format!("model output does not match the schema: {problem}"))
             })?;
+            if let Some(grounding) = cfg.grounding.as_ref().filter(|grounding| grounding.checks_numbers()) {
+                let report = grounding.check_numbers_fields(&ctx.pool, context.as_deref(), &parsed);
+                output = output.with("grounded", report.grounded).with("unsupported", report.unsupported);
+            }
             output = output.with("structured_output", Value::from_json(parsed));
         }
         Ok(output.into())
@@ -693,6 +707,93 @@ mod tests {
         assert_eq!(requests[1].temperature, Some(0.0));
         let asked = requests[1].messages[1].text();
         assert!(asked.contains("1. Yes, the express service") && !asked.contains("20k"), "{asked}");
+    }
+
+    fn report_node(structured: bool, on_fail: &str) -> Result<LlmNode, ConfigError> {
+        let mut config = serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Write the report."}],
+            "grounding": {
+                "facts": [["figures", "json"]],
+                "check": "numbers",
+                "numbers": {"tolerance": "rounding", "ratios_as_percent": true},
+                "on_fail": on_fail,
+                "fallback": "The report is not ready."
+            }
+        });
+        if structured {
+            config["structured_output"] = serde_json::json!({"schema": {"type": "object", "properties": {
+                "summary": {"type": "string"},
+                "stores": {"type": "array", "items": {"type": "object", "properties": {"note": {"type": "string"}}}}
+            }}});
+        }
+        LlmNode::from_doc(&doc(config))
+    }
+
+    fn figures_pool() -> VariablePool {
+        let mut pool = VariablePool::new();
+        pool.insert(
+            "figures",
+            "json",
+            Value::from_json(serde_json::json!({"sales": 1_234_567, "growth": 0.1319, "stores": [{"orders": 1520}]})),
+        );
+        pool
+    }
+
+    #[tokio::test]
+    async fn a_structured_report_lists_the_unsupported_numbers_per_field() {
+        let report = r#"{"summary": "Sales reached 1.2 million, up 13.2%.",
+            "stores": [{"note": "North took 1,520 orders."}, {"note": "South grew 17%. It had 2 new staff."}]}"#;
+        let model = Arc::new(MockModel::new(vec![answer(report)]));
+        let (ctx, events) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(report_node(true, "output").unwrap().run(ctx).await);
+        assert_eq!(out.outputs["grounded"], Value::from(false));
+        assert_eq!(
+            out.outputs["unsupported"].to_json(),
+            serde_json::json!([{"field": "stores[1].note", "number": "17%", "sentence": "South grew 17%."}])
+        );
+        // The draft is kept as written, and streamed: the check changes nothing.
+        assert_eq!(
+            out.outputs["structured_output"].to_json()["stores"][1]["note"],
+            "South grew 17%. It had 2 new staff."
+        );
+        assert!(events.lock().unwrap().iter().any(|event| matches!(event, Event::NodeChunk { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_text_report_falls_back_or_keeps_its_draft() {
+        let model = Arc::new(MockModel::new(vec![
+            answer("Sales were 1,234,567 and growth 13.19%."),
+            answer("Growth was 15%."),
+        ]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(report_node(false, "fallback").unwrap().run(ctx).await);
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+        assert_eq!(out.outputs["text"], Value::from("Sales were 1,234,567 and growth 13.19%."));
+        let (ctx, _) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(report_node(false, "fallback").unwrap().run(ctx).await);
+        assert_eq!(out.outputs["text"], Value::from("The report is not ready."));
+        assert_eq!(out.outputs["draft"], Value::from("Growth was 15%."));
+        assert_eq!(out.outputs["unsupported"].to_json()[0]["field"], "text");
+    }
+
+    #[test]
+    fn numbers_grounding_is_checked_for_what_it_can_do() {
+        let error = report_node(true, "fallback").err().unwrap();
+        assert!(error.to_string().contains("on_fail: output"), "{error}");
+        assert!(report_node(false, "output").is_ok());
+        let sentences_output = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"on_fail": "output"}
+        })));
+        assert!(sentences_output.err().unwrap().to_string().contains("check: numbers"));
+        let no_fallback = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"facts": []}
+        })));
+        assert!(no_fallback.err().unwrap().to_string().contains("fallback"));
     }
 
     #[test]
