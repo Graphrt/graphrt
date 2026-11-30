@@ -14,6 +14,9 @@ use crate::mcp_preset::{McpServerSpec, PluginTemplate};
 /// Protocol version spoken by this host.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// Version of graphrt this host is, compared with a manifest's `min_graphrt_version`.
+pub const GRAPHRT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Manifest file names, in lookup order.
 pub const MANIFEST_FILES: &[&str] = &["graphrt-plugin.json", "graphrt-plugin.yaml", "graphrt-plugin.yml"];
 
@@ -44,6 +47,9 @@ pub struct PluginManifest {
     pub homepage: Option<String>,
     #[serde(default = "default_protocol")]
     pub protocol_version: u32,
+    /// Oldest graphrt release that loads the plugin (`MAJOR.MINOR.PATCH`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_graphrt_version: Option<String>,
     #[serde(flatten)]
     pub runtime: Runtime,
     #[serde(default)]
@@ -169,6 +175,8 @@ struct RawManifest {
     homepage: Option<String>,
     #[serde(default = "default_protocol")]
     protocol_version: u32,
+    #[serde(default)]
+    min_graphrt_version: Option<String>,
     runtime: String,
     // process
     #[serde(default)]
@@ -289,6 +297,7 @@ impl TryFrom<RawManifest> for PluginManifest {
             license: raw.license,
             homepage: raw.homepage,
             protocol_version: raw.protocol_version,
+            min_graphrt_version: raw.min_graphrt_version,
             runtime,
             permissions: raw.permissions,
             limits: raw.limits,
@@ -476,6 +485,9 @@ impl PluginManifest {
                 "protocol_version {} is not supported (this host speaks {PROTOCOL_VERSION})",
                 self.protocol_version
             ));
+        }
+        if let Some(minimum) = &self.min_graphrt_version {
+            check_min_graphrt_version(minimum, GRAPHRT_VERSION).or_else(bad)?;
         }
         if self.limits.max_concurrency == 0 {
             return bad("limits.max_concurrency must be at least 1".into());
@@ -725,6 +737,41 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
         host.split(':').next().unwrap_or_default()
     };
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `MAJOR.MINOR.PATCH` as numbers, or `None` when `text` is not of that form.
+fn release_numbers(text: &str) -> Option<[u64; 3]> {
+    let mut parts = text.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+/// Refuses a plugin whose `min_graphrt_version` is newer than `host`.
+///
+/// A host with a pre-release (`1.1.0-rc.1`) is older than the release of the
+/// same numbers, so it loads plugins that need `1.0.x` but not `1.1.0`.
+fn check_min_graphrt_version(minimum: &str, host: &str) -> Result<(), String> {
+    let needed = release_numbers(minimum.trim()).ok_or_else(|| {
+        format!("min_graphrt_version `{}` is not a version (MAJOR.MINOR.PATCH, e.g. 1.0.0)", minimum.escape_debug())
+    })?;
+    let (core, pre_release) = match host.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (host, false),
+    };
+    let Some(have) = release_numbers(core) else {
+        return Err(format!("cannot read this host's version `{host}`"));
+    };
+    if have > needed || (have == needed && !pre_release) {
+        return Ok(());
+    }
+    Err(format!("needs graphrt {} or newer, this is graphrt {host}: upgrade graphrt to use it", minimum.trim()))
 }
 
 /// Valid plugin names: `[a-z0-9_-]{1,64}`.
@@ -1081,6 +1128,40 @@ mod tests {
         let mut v = base();
         v["protocol_version"] = 99.into();
         assert!(PluginManifest::from_json(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn min_graphrt_version_refuses_a_plugin_for_a_newer_graphrt() {
+        let with = |minimum: &str| {
+            let mut v = base();
+            v["min_graphrt_version"] = minimum.into();
+            PluginManifest::from_json(&v.to_string())
+        };
+        let manifest = with(GRAPHRT_VERSION).unwrap();
+        assert_eq!(manifest.min_graphrt_version.as_deref(), Some(GRAPHRT_VERSION));
+        assert!(with("0.1.0").is_ok());
+        let error = with("999.0.0").unwrap_err().to_string();
+        assert!(error.contains("needs graphrt 999.0.0 or newer"), "{error}");
+        assert!(error.contains(&format!("this is graphrt {GRAPHRT_VERSION}")), "{error}");
+        assert!(error.contains("upgrade graphrt"), "{error}");
+        for bad in ["1.0", "1", ">=1.0.0", "1.0.0-rc.1", "v1.0.0", "1.0.0.0", "1..0", ""] {
+            let error = with(bad).unwrap_err().to_string();
+            assert!(error.contains("is not a version"), "{bad}: {error}");
+        }
+        assert_eq!(PluginManifest::from_json(&base().to_string()).unwrap().min_graphrt_version, None);
+    }
+
+    #[test]
+    fn min_graphrt_version_compares_numbers_and_pre_releases() {
+        let check = check_min_graphrt_version;
+        assert!(check("1.0.0", "1.0.0").is_ok());
+        assert!(check("1.0.0", "1.0.1").is_ok());
+        assert!(check("1.2.0", "1.10.0").is_ok(), "numbers, not text");
+        assert!(check("1.10.0", "1.2.0").is_err());
+        assert!(check("1.0.0", "0.6.5").is_err());
+        assert!(check("1.1.0", "1.1.0-rc.1").is_err(), "a pre-release is older than its release");
+        assert!(check("1.0.0", "1.1.0-rc.1").is_ok());
+        assert!(check(" 1.0.0 ", "1.0.0").is_ok());
     }
 
     #[test]
