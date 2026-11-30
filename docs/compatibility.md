@@ -8,10 +8,10 @@ are stable.
 
 | Piece | Where | Version | Follows |
 | --- | --- | --- | --- |
-| Runtime: crates, `graphrt` CLI, release binaries | this repository, crates.io, GitHub Releases | 0.6.5 | itself |
-| Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 0.6.5 | the runtime tag |
-| Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 0.6.5 | the runtime tag |
-| Mobile SDK | Android AAR on Maven, Swift package | 0.6.5 | the runtime tag |
+| Runtime: crates, `graphrt` CLI, release binaries | this repository, crates.io, GitHub Releases | 0.7.0 | itself |
+| Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 0.7.0 | the runtime tag |
+| Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 0.7.0 | the runtime tag |
+| Mobile SDK | Android AAR on Maven, Swift package | 0.7.0 | the runtime tag |
 | Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 0.2.0 | its own number |
 | Graphrt Desktop | Graphrt/graphrt-builder-desktop | 0.2.1 | its own number |
 | Plugins | Graphrt/graphrt-plugins, one version per plugin | per plugin | its own number |
@@ -26,7 +26,7 @@ How the pieces depend on each other:
   runtime release since the format was frozen loads them (see
   [plugin-manifest.md](plugin-manifest.md#compatibility-policy)). The catalog
   says which Desktop a plugin needs with `min_app_version` on its entry. From
-  1.0 a manifest names the oldest graphrt it needs with `min_graphrt_version`
+  0.7.0 a manifest names the oldest graphrt it needs with `min_graphrt_version`
   (`MAJOR.MINOR.PATCH`), and an older runtime refuses it with both versions in
   the error (see
   [plugin-manifest.md](plugin-manifest.md#minimum-graphrt-version)).

@@ -4,6 +4,10 @@ This page lists what changes for you when you move from Graphrt 0.6 to 1.0:
 the breaking changes, with what to do about each, and the data Graphrt keeps
 on disk, with its format version and how it moves to 1.0.
 
+The breaking changes and the store version marks below already ship in
+0.7.0, so moving to 0.7.0 applies them. Where this page says 0.6, it means
+0.6.5 and older.
+
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
 apart from the behaviour changes below. What is stable from 1.0 on is in
 [stability.md](stability.md), and which versions of the runtime, SDK, desktop
@@ -37,7 +41,7 @@ the host lists it. A run that needs a variable it was not given fails with
 Workflow files of the host (`loadWorkflow`, `graphrt serve flows/`) are
 unchanged. See [bundles.md](bundles.md) and [mobile.md](mobile.md).
 
-### `graphrt serve` needs an API key on a network address
+### `graphrt serve` needs an API key on a network address (0.7.0)
 
 `graphrt serve` without an API key refuses to start on an address other hosts
 can reach (anything but loopback, a Unix socket or a named pipe). 0.6 printed
@@ -53,7 +57,7 @@ Do one of these:
 The container image listens on `0.0.0.0`, so a container needs the key (or
 the flag) too. Graphrt Desktop's **Put it online** already sets a key.
 
-### Client snapshots must carry their signature
+### Client snapshots must carry their signature (0.7.0)
 
 `POST /v1/runs/{id}/resume` with a `snapshot` in the body must also send the
 `snapshot_signature` the server gave out with it, unchanged. The server puts
@@ -71,7 +75,7 @@ and restarts keep accepting signatures. Changing the API key makes every
 signature given out before invalid: resume those runs from the stored
 snapshot, or finish them before you rotate the key.
 
-### `--trust-gateway` without an API key serves only the gateway routes
+### `--trust-gateway` without an API key serves only the gateway routes (0.7.0)
 
 An agent behind a gateway (`graphrt serve --trust-gateway`) without an API key,
 listening on an address other hosts can reach, answers `403` on every route
@@ -82,7 +86,7 @@ pipe nothing changes.
 If clients reached such an agent directly, give it `GRAPHRT_API_KEY` or send
 them through the gateway.
 
-### Tools that send or pay wait for approval
+### Tools that send or pay wait for approval (0.7.0)
 
 A plugin manifest can say what each tool does (`effects`: `read`, `write`,
 `send`, `pay`, see [plugin-manifest.md](plugin-manifest.md#tools)). An `agent`
@@ -103,13 +107,20 @@ To keep a tool running without a person, name it in `auto_approve`:
 Tools without `effects` behave as in 0.6. See
 [workflow-format.md](workflow-format.md) for the `agent` node.
 
-### Rust: `ToolSpec` has a new field
+### Rust: `ToolSpec` has a new field (0.7.0)
 
 `graphrt_core::tool::ToolSpec` has a public field `effects`. Struct literals
 need `effects: Vec::new()`, or build specs with
 `ToolSpec::new(name, description, parameters)` and `with_effects`.
 
-### Rust: `CallError::Timeout` carries a diagnosis
+### Rust: `AgentConfig` has a new field (0.7.0)
+
+`graphrt_llm::nodes::agent::AgentConfig` has a public field `auto_approve`
+(the tools that run without approval although they send or pay). Struct
+literals need `auto_approve: Vec::new()`. Configs read from a workflow need
+no change.
+
+### Rust: `CallError::Timeout` carries a diagnosis (0.7.0)
 
 `graphrt_plugin::CallError::Timeout(ms)` is now `CallError::Timeout { ms,
 diagnosis }`, where `diagnosis` is what a process plugin's transport saw when

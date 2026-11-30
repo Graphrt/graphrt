@@ -35,10 +35,14 @@ fn a_bundle_signed_by_an_earlier_version_verifies_with_its_key() {
     assert!(Bundle::open(&old, &OpenOptions::default().trust_key(other)).is_err());
 }
 
+/// Signs the fixture's own manifest again rather than one built now: a new
+/// minor version raises the `requires.graphrt` a builder writes (`>=0.6` in
+/// the fixture), which changes the manifest but says nothing about signing.
 #[test]
 fn this_version_signs_the_same_manifest_to_the_same_signature() {
-    let old = Bundle::open(&std::fs::read(FIXTURE).unwrap(), &OpenOptions::default()).unwrap();
-    let new = Bundle::open(&sign_bundle(&unsigned(), SEED).unwrap(), &OpenOptions::default()).unwrap();
+    let fixture = std::fs::read(FIXTURE).unwrap();
+    let old = Bundle::open(&fixture, &OpenOptions::default()).unwrap();
+    let new = Bundle::open(&sign_bundle(&fixture, SEED).unwrap(), &OpenOptions::default()).unwrap();
     assert_eq!(old.manifest_bytes(), new.manifest_bytes());
     assert_eq!(old.file("bundle.sig"), new.file("bundle.sig"), "Ed25519 is deterministic");
 }
