@@ -9,6 +9,187 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
+0.7.0 is 0.6.5 plus the changes below. It is a minor version and not a
+patch because it contains the breaking changes listed below, each with what
+to do. An `llm` node can now check an answer against its sources
+(`grounding`) and leave out sentences the sources do not hold. Plugin
+manifests can name the oldest graphrt they need (`min_graphrt_version`),
+stores carry their format version, and a plugin timeout says what the host
+saw.
+
+Breaking changes and what to do (details in `docs/upgrading.md`):
+
+- `graphrt serve` without an API key refuses to start on an address other
+  hosts can reach. Set `GRAPHRT_API_KEY`, listen on `127.0.0.1`, or pass
+  `--insecure-open`. The container image binds `0.0.0.0`, so it needs the key
+  too.
+- A client `snapshot` in `POST /v1/runs/{id}/resume` must come with the
+  `snapshot_signature` the server gave out with it. Send both back
+  unchanged, or pass `--allow-unsigned-snapshots`. Resuming from the stored
+  snapshot is unchanged.
+- An agent behind a gateway (`--trust-gateway`) without an API key, on an
+  address other hosts can reach, serves only the signed gateway routes and
+  the health checks. Set `GRAPHRT_API_KEY` to keep its public `/v1` API.
+- An `agent` node waits for approval before calling a tool that declares a
+  `send` or `pay` effect. Name the tool in the node's `auto_approve` to keep
+  it running without a person.
+- Rust, `graphrt-core`: `ToolSpec` has a new public field `effects`. Add
+  `effects: Vec::new()` to struct literals, or build specs with
+  `ToolSpec::new(name, description, parameters)`.
+- Rust, `graphrt-llm`: `AgentConfig` has a new public field `auto_approve`.
+  Add `auto_approve: Vec::new()` to struct literals, or deserialize the
+  config from the workflow.
+- Rust, `graphrt-plugin`: `CallError::Timeout(ms)` is
+  `CallError::Timeout { ms, diagnosis }`. Match it as
+  `CallError::Timeout { ms, .. }`.
+
+### Added
+
+- `graphrt bundle build` raises the bundle's `requires.graphrt` to the highest
+  `min_graphrt_version` of the plugins it carries (`>=1.2.0`), so a host too
+  old for one of them refuses the bundle before it loads a plugin. A plugin
+  with an invalid `min_graphrt_version` is refused at build time.
+- The mobile sample apps and their agent (`examples/mobile/agent.yaml`)
+  declare `send_message` with the effect `send` instead of listing it in
+  `require_approval`. They ask before sending as before.
+- Mobile SDK: native tools declare `effects` (`HostToolEffect`: read, write,
+  send, pay), as plugin tools do. An agent asks the person before each call of
+  a tool that sends or pays unless its `auto_approve` names it, and
+  `PendingToolCall.effects` tells the app what a waiting call would do. The
+  Kotlin and Swift `tool(...)` helpers take `effects`, and tools without them
+  behave as before. See `docs/mobile.md`.
+- docs/stability.md: which surfaces are stable from 1.0 (workflow format 1,
+  bundles, plugin manifest 1, `run`, `serve`, `validate`, `bundle`, the runs
+  API of `serve`, the crates `graphrt-core`, `graphrt-llm`,
+  `graphrt-plugin-sdk` and `graphrt-bundle`) and which are preview and may
+  change in a minor release. Preview docs say so at the top, internal crates
+  in their README.
+- `docs/schemas/serve-v1.openapi.json`: OpenAPI 3.1 of the stable HTTP routes
+  of `graphrt serve`, checked against the router by a test.
+- The release workflow runs `cargo semver-checks` on the public crates before
+  anything is published.
+- `llm` node: `grounding` checks an answer against its sources (`facts`, the
+  node's `context`, numbers of the `customer`) before it leaves the node:
+  sentences that state a number, a day, an address, words or a premise the
+  sources do not hold are left out, and with nothing the facts hold left the
+  answer is the `fallback` (`grounded: false`). `confirm: model` asks the model,
+  by fact number, about sentences only the word check doubted. New public
+  module `graphrt_core::grounding` (`check`, `Review`, `Sources`).
+- Plugin manifests: optional `min_graphrt_version` (`MAJOR.MINOR.PATCH`), the
+  oldest graphrt that loads the plugin. An older graphrt refuses to load or
+  install it and says which version it needs (`needs graphrt 1.2.0 or newer,
+  this is graphrt 1.0.0`). A pre-release counts as older than its release.
+  See `docs/plugin-manifest.md`.
+- A process plugin request that gets no answer in time, the `initialize`
+  handshake included, says what the host saw at that moment: whether the
+  process still runs or how it exited, whether the request was queued, being
+  written or written and flushed, the last bytes read from the plugin's
+  stdout (and whether a line was left without its newline) and the stderr
+  tail. Behind the `timeout-diagnosis` feature of graphrt-plugin (on by
+  default, off in the slim CLI builds).
+- Plugin manifests: optional `effects` on each tool (`read`, `write`, `send`,
+  `pay`), also accepted from `initialize` and the Python, TypeScript and Rust
+  plugin SDKs. The host keeps every effect the manifest declares. An `agent`
+  node lists the effects of each call that waits for approval.
+- `agent` node: `auto_approve` names the `send` and `pay` tools that run
+  without a person.
+- docs/upgrading.md: the breaking changes from 0.6 to 1.0 with what to do
+  about each, and the format version of every store (run store, gateway
+  database, snapshots, memory, lessons, knowledge bases) with how stores of
+  0.6 open in 1.0 and in 0.6 again.
+- The run store directory (`--store DIR`) keeps its format in `DIR/format`,
+  and the gateway database in SQLite's `user_version`. Stores of 0.6 have
+  neither, read as format 1 and are marked when 1.0 opens them. A store of a
+  newer format is refused (`upgrade graphrt to open it`) instead of being
+  rewritten by an older build. Tests open stores written by the 0.6.5
+  binaries on every change.
+
+### Changed
+
+- Rust: `graphrt_plugin::CallError::Timeout` is a struct variant,
+  `Timeout { ms, diagnosis }`, and `Transport` has a new provided method
+  `timeout_diagnosis`. See `docs/upgrading.md`.
+- **Breaking:** an `agent` node asks for approval (pause kind
+  `tool_approval`) before calling a tool that declares a `send` or `pay`
+  effect, without it being listed in `require_approval`. Name the tool in
+  `auto_approve` to keep it running without a person. Tools without `effects`
+  behave as before.
+- **Breaking (Rust):** `graphrt_llm::nodes::agent::AgentConfig` has a new public
+  field `auto_approve`. Add `auto_approve: Vec::new()` to struct literals.
+- **Breaking (Rust):** `graphrt_core::tool::ToolSpec` has a new field
+  `effects`. Build specs with `ToolSpec::new(name, description, parameters)`
+  (and `with_effects`) or add `effects: Vec::new()` to struct literals.
+- **Breaking:** `graphrt serve` without an API key refuses to start on an
+  address other hosts can reach (anything but loopback, a Unix socket or a
+  named pipe), where it used to print a warning. Set `GRAPHRT_API_KEY`, listen
+  on `127.0.0.1`, or pass `--insecure-open` to serve the API open on purpose.
+  The container image binds `0.0.0.0`, so it needs the key (or the flag) too.
+- **Breaking:** a client `snapshot` in `POST /v1/runs/{id}/resume` must come
+  with the `snapshot_signature` the server gave out with it (in the paused
+  response and the `run_paused` event), unchanged. An unsigned or changed
+  snapshot is `400`. The key is derived from the API key, so replicas sharing
+  it and restarts keep accepting signatures. `--allow-unsigned-snapshots`
+  restores the old behaviour. Resuming without a `snapshot` (from the stored
+  one) is unchanged.
+- **Breaking:** an agent behind a gateway (`--trust-gateway`) without an API
+  key, on an address other hosts can reach, serves only the signed
+  `/internal/v1` routes and the health checks (`403` for the rest). Its public
+  `/v1` API was open to anyone who reached the port.
+- Supported versions: from 1.0 the latest 1.x minor release gets fixes and
+  the minor release before it security fixes (0.7.x until 1.1.0), see
+  `SECURITY.md`. `docs/compatibility.md` lists which versions of the runtime,
+  plugin SDK, desktop app and plugins work together, what changes at 1.0, and
+  which surfaces are stable or preview. `ROADMAP.md` has the 1.0 release
+  criteria, and the gateway and deploy guides say which clouds were tested for
+  real (direct deploys to Fly.io, Cloud Run and Lambda, the gateway on Cloud
+  Run, ECS Fargate and Fly).
+
+### Fixed
+
+- `llm` `grounding`: a number has to stay with what the sources give it to ("express is
+  8k" is left out when the facts say "8k per kg, express 15k"; numbers of another kind, a
+  price and a duration, are never confused), 0, 1 and 2 before a duration ("2 hours") are
+  checked, and numbers written as words ("fourteen-day", "lima puluh persen", "dua minggu")
+  are read in the sources and checked in answers.
+- Hybrid knowledge search no longer lets one shared word of a short passage
+  outrank the passage that answers the question. With passages cut at headings,
+  "Can I get my money back if I call off the event a week before?" ranked the
+  short `6. Payment` section above `1. Pembatalan dan pengembalian dana`
+  because both share "event", although by meaning the cancellation section was
+  clearly first. The keyword part of a hybrid score is now its share of the
+  question times the IDF share of the question's terms the passage contains (a
+  coordination factor): a passage containing every term keeps its full share,
+  one containing a sixth of the question keeps a sixth of it. Keyword-only
+  search ranks as before. **Rust API (internal crate `graphrt-rag`):**
+  `KeywordQuery` has a new field `scoring` (`KeywordScoring::Share`, the
+  previous scores, or `KeywordScoring::Coordinated`).
+- Knowledge chunking finds headings in PDFs and plain text. "Start a new chunk
+  at each heading" (`markdown: true`, on by default) only knew Markdown `#`
+  headings, which PDFs never have, so numbered sections were packed together and
+  a heading line such as `2. Alergen` ended the previous chunk instead of
+  starting its own. Text without Markdown headings is now also cut before
+  one-line paragraphs like `7. Keluhan`, `2.1 Payment terms`, `IV. Penutup`,
+  `Pasal 3 Pengiriman` or `Section 4 Fees` that introduce a longer paragraph,
+  and chunks record them as their heading. Lines ending like a sentence, years
+  and numbered lists of short items are left alone, and Markdown documents are
+  unchanged. Documents already indexed keep their chunks until they are indexed
+  again.
+- Plugin request ids are unique per host process. The `initialize` handshake
+  and the first request to a process plugin no longer both get `r-1`, and a
+  restarted plugin process never sees an id the old one saw. A request with
+  the id of one still in flight on the same connection is refused instead of
+  taking its answer, and a response to an unknown request id is logged as a
+  warning (it was a debug line) and reaches no other request.
+
+### Security
+
+- A caller holding the API key can no longer resume a run from a forged
+  snapshot to skip a human approval or lower what the run spent against
+  `--max-tokens-per-run` and `--max-cost-per-run`: client snapshots are signed
+  by the server (HMAC-SHA256) and checked on resume.
+
 ## [0.6.5] - 2026-11-29
 
 Budgets now hold in every build and before every model call: a run gets no
@@ -2930,7 +3111,8 @@ laptop, a server, a container, the edge or a phone.
   credentials, plugins, WebAssembly runtime, document extraction and retrieval,
   with regression tests for every finding.
 
-[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Graphrt/graphrt/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/Graphrt/graphrt/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/Graphrt/graphrt/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/Graphrt/graphrt/compare/v0.6.2...v0.6.3

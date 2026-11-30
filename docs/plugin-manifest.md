@@ -63,11 +63,11 @@ data model first, with YAML 1.2 boolean spellings only (`true` / `false`;
 `min_graphrt_version` names the oldest graphrt release the plugin works with,
 for a plugin that uses something a release added: a manifest field, a value,
 a protocol feature, or a behaviour it relies on (for example `effects`, which
-1.0.0 understands). Leave it out when every graphrt that speaks
+0.7.0 understands). Leave it out when every graphrt that speaks
 `protocol_version` 1 works.
 
 ```json
-{ "name": "acme", "version": "2.1.0", "min_graphrt_version": "1.0.0", "runtime": "process", "command": "node" }
+{ "name": "acme", "version": "2.1.0", "min_graphrt_version": "0.7.0", "runtime": "process", "command": "node" }
 ```
 
 - The value is three numbers, `MAJOR.MINOR.PATCH`, compared number by number:
@@ -499,5 +499,5 @@ new one, with a deprecation warning).
 | 1 | 0.6.3 | `runtime: mcp` (MCP server presets) and `templates` (new optional field and value, not breaking). |
 | 1 | 0.6.3 | Optional `triggers` (not breaking: a new optional field). |
 | 1 | 0.6.3 | Optional `services` (not breaking: a new optional field). |
-| 1 | 1.0.0 | Optional `min_graphrt_version` (not breaking: a new optional field). Hosts from 1.0.0 refuse a plugin that needs a newer graphrt, older hosts refuse the unknown field. |
-| 1 | 1.0.0 | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |
+| 1 | 0.7.0 | Optional `min_graphrt_version` (not breaking: a new optional field). Hosts from 0.7.0 refuse a plugin that needs a newer graphrt, older hosts refuse the unknown field. |
+| 1 | 0.7.0 | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |
