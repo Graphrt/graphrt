@@ -64,23 +64,86 @@ Models come from API providers; the runtime itself needs no server.
 - Gateway release build (`graphrt-gateway-<target>`, `:gateway` image) next to
   the slim agent build.
 
+## Done in 0.6
+
+- WebAssembly plugins as agent tools with SSRF-safe outbound HTTP and binary
+  bodies, and a warm process pool for process plugins (`--plugin-pool`).
+- `graphrt deploy --direct` (preview): one agent online without a gateway on
+  Fly.io, Google Cloud Run and AWS Lambda (store in S3), each tested on the
+  real cloud ([deploy-direct.md](docs/deploy-direct.md),
+  [deploy-cloud-run.md](docs/deploy-cloud-run.md),
+  [deploy-direct-aws.md](docs/deploy-direct-aws.md)). The desktop app's
+  **Put it online** runs it.
+- The gateway's Cloud Run, ECS Fargate and Fly providers checked on real
+  clouds ([gateway.md](docs/gateway.md#measured-so-far)).
+- Chat page, monitoring page with approvals and push notifications, server
+  side conversations, Telegram, WhatsApp, Slack and Microsoft Teams channels,
+  an admin console and a chat embed SDK for `graphrt serve`.
+- File workspaces for agents (local or S3), images and document tools,
+  knowledge connectors (web, REST, Google Drive, Notion, SharePoint).
+- Agent memory across runs with a memory graph, subagents, skills and self
+  learning (preview), and token and cost budgets per run in every build.
+- A real time collaboration server (`graphrt collab`), one browser package
+  (`@graphrt-dev/graphrt`) and a mobile SDK (Android AAR, Swift package).
+- Bundles read none of the host's env until the host names it (0.6.5).
+- Fifteen use cases run end to end in CI, from `examples/` against fake models
+  and services, with live variants in the nightly `Live providers` workflow.
+
+## 1.0
+
+1.0 freezes the surfaces people build on. Stable in 1.0, changed only in a
+major release after it:
+
+- workflow format v1 ([schema/workflow-v1.schema.json](schema/workflow-v1.schema.json)),
+- bundle format v1 (`.grt`),
+- plugin manifest v1 (`protocol_version: 1`),
+- the CLI commands `run`, `serve`, `validate` and `bundle`,
+- the HTTP API of `graphrt serve` under `/v1/runs`.
+
+Preview in 1.0, and allowed to change in a minor release (listed in
+[CHANGELOG.md](CHANGELOG.md)): `graphrt gateway`, gateway HA, the cloud
+providers, direct deploys, skills and learning. Versions of every piece and
+how they fit together are in [docs/compatibility.md](docs/compatibility.md).
+
+1.0.0 is tagged when all of these hold:
+
+- **Green main.** CI, the tests on Linux, macOS and Windows,
+  the mobile builds, the size and memory budgets and `cargo deny` pass on
+  `main`.
+- **A green release.** The release workflow runs end to end on a release
+  candidate tag (`v1.0.0-rc.N`): binaries, crates.io, GHCR images, Maven,
+  Swift and npm.
+- **Live providers.** The nightly `Live providers` workflow has passed with
+  the repository secrets set, for every provider in its matrix.
+- **Safe by default.** `graphrt serve` refuses to start without an API key on
+  an address other than loopback, resume snapshots from clients cannot skip
+  approvals or budgets, and workflows read only the env the operator allows.
+- **Side effects declared.** Plugin tools can declare their effects in the
+  manifest, tools that send or pay ask for approval by default, and the
+  official plugins that send messages gate it.
+- **Frozen surfaces.** The stable surfaces above are documented as such, the
+  HTTP API under `/v1/runs` has a machine readable spec checked against the
+  router, the public crates are chosen and checked with
+  `cargo-semver-checks`, and the plugin manifest changelog names the release
+  of every change.
+- **Use cases.** At least ten use cases run end to end in CI (fifteen do).
+- **Upgrading.** A guide from 0.x to 1.0 lists every breaking change and how
+  to move run stores, snapshots, memory and learning data.
+- **Docs.** [SECURITY.md](SECURITY.md) names the supported versions, and the
+  compatibility matrix is current.
+- **Across repositories.** The desktop app ships signed and notarized macOS
+  builds and pins graphrt to the `v1.0.0` tag, and the plugins pass their full
+  suite on Windows and macOS.
+
 ## Next
 
-- Real-cloud verification of the Cloud Run, ECS, Lambda, Fly and Azure
-  Container Apps providers.
-
-- Windows binaries tested on Windows, and release automation per tag (CI).
-  The workflows are in place (tests on Linux, macOS and Windows gate every tag;
-  binaries are smoke-tested on their OS); done once a run on GitHub Actions
-  has passed.
-- Mobile builds verified in CI (Android emulator, iOS simulator) and on devices.
-  The workflow ([mobile.yml](.github/workflows/mobile.yml)), smoke tests and a
-  device checklist ([docs/mobile.md](docs/mobile.md#testing-on-devices)) are in
-  place; open until the jobs pass on GitHub Actions and the checklist has run
-  on an Android phone.
-- Live provider test matrix in CI (OpenAI, Anthropic, Gemini, Bedrock, TypeSafe) behind secrets:
-  the tests and the nightly `Live providers` workflow are in place; done once the
-  repository secrets are set and the first nightly run is green.
+- Verification on real clouds of the gateway's Lambda and Azure Container Apps
+  providers, and of Azure Container Apps deploys.
+- Wake percentiles on real clouds (n ≥ 50) and managed Kubernetes (GKE, EKS,
+  AKS).
+- Mobile builds checked on devices: the device checklist
+  ([docs/mobile.md](docs/mobile.md#testing-on-devices)) on an Android phone
+  and an iPhone.
 
 ## Later
 
@@ -96,5 +159,7 @@ proposed design. Contributors with sustained, high-quality contributions may be
 invited as maintainers. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-Versioning follows SemVer; until 1.0 breaking changes may land in minor releases
-and are listed in [CHANGELOG.md](CHANGELOG.md).
+Versioning follows SemVer. Until 1.0 breaking changes may land in minor
+releases. From 1.0 they land only in a major release, except on surfaces marked
+preview. Both are listed in [CHANGELOG.md](CHANGELOG.md). Supported versions
+are in [SECURITY.md](SECURITY.md).

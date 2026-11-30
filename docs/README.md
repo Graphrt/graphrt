@@ -1,6 +1,8 @@
 # graphrt documentation
 
 Start with the [project README](../README.md) for install and a first workflow.
+[Compatibility](compatibility.md) lists which versions of the runtime, SDK,
+desktop app and plugins work together, and which surfaces are stable or preview.
 
 ## Writing workflows
 
