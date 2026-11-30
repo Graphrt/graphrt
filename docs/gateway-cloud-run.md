@@ -1,6 +1,6 @@
 # Gateway on Google Cloud Run
 
-> Status: preview. The crate `graphrt-gcp` ships the GCP auth module and the
+> Status: preview, may change in a minor release ([stability.md](stability.md)). The crate `graphrt-gcp` ships the GCP auth module and the
 > Cloud Run provider and deploy driver; `graphrt gateway` uses them with
 > `--features gateway-cloud-run` (`kind: cloud_run` under `providers:`) and
 > `graphrt deploy --target cloud-run` deploys versions. See

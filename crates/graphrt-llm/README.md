@@ -1,5 +1,9 @@
 # graphrt-llm
 
+> **Stable from 1.0.** The public items of this crate follow semantic
+> versioning, checked by `cargo semver-checks` before each release. See
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Model providers (OpenAI-compatible, Anthropic, Gemini, AWS Bedrock, TypeSafe Jev) and LLM, classifier, extractor and agent nodes for the graphrt workflow runtime.
 
 Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for

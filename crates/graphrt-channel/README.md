@@ -1,5 +1,11 @@
 # graphrt-channel
 
+> **Internal.** This crate is published because `graphrt-cli` depends on
+> it. Its API may change in any release: depend on it only with an exact
+> version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Messaging channels for [Graphrt](https://github.com/Graphrt/graphrt) agents: Telegram
 (official Bot API), WhatsApp (official Cloud API), Slack (Events API and Socket Mode)
 and Microsoft Teams (Bot Framework).

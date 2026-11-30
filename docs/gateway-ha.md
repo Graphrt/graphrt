@@ -6,7 +6,7 @@ other is **passive** (polls the lease, opens nothing, does not listen). When
 the active dies, freezes, loses the volume or shuts down, the passive takes
 over; the old active can never write again.
 
-> Status: preview (phase F3, store tier T1-AP). Build with `--features gateway`.
+> Status: preview (phase F3, store tier T1-AP), may change in a minor release ([stability.md](stability.md)). Build with `--features gateway`.
 > Replication is left to the block layer (one host, or DRBD / a SAN LUN); the
 > gateway never replicates on its own.
 

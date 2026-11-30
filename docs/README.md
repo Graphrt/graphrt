@@ -4,6 +4,9 @@ Start with the [project README](../README.md) for install and a first workflow.
 [Compatibility](compatibility.md) lists which versions of the runtime, SDK,
 desktop app and plugins work together, and which surfaces are stable or preview.
 
+[Stability](stability.md) says which surfaces are stable from 1.0 and which
+are preview (may change in a minor release).
+
 ## Writing workflows
 
 - [Workflow format](workflow-format.md): nodes, variables, templates, edges, conversation history

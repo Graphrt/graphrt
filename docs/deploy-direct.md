@@ -1,6 +1,8 @@
 # Direct deploys to Fly.io (`graphrt deploy --direct`)
 
-> Status: preview (see [compatibility.md](compatibility.md#stable-and-preview-surfaces)).
+> Status: preview, may change in a minor release ([stability.md](stability.md)): the
+> flags and the JSON Lines contract of direct deploys.
+
 > Tested on real Fly.io: see [Tested on real Fly](#tested-on-real-fly).
 
 A direct deploy puts one agent online at `https://<app>.fly.dev` with no

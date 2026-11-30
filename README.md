@@ -530,6 +530,15 @@ graphrt-cli     `graphrt` binary: run, validate, inspect, serve, eval, kb, plugi
 Read [docs/architecture.md](docs/architecture.md) for the scheduling rules,
 failure policies, containers and pause/resume design.
 
+## Stability
+
+From 1.0 the workflow format, the bundle format, the plugin manifest, the
+`run`, `serve`, `validate` and `bundle` commands, the runs API of `serve` and
+the crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk` and
+`graphrt-bundle` follow semantic versioning. The gateway, cloud providers,
+direct deploys, skills and self learning are preview: they may change in a
+minor release. See [docs/stability.md](docs/stability.md).
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) and the [CHANGELOG](CHANGELOG.md).

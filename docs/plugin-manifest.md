@@ -421,8 +421,9 @@ JSON-RPC protocol together: a change to either is versioned by it. A host
 loads only manifests whose `protocol_version` it speaks, and refuses a plugin
 whose `initialize` reply reports a different version.
 
-This section describes goals, not guarantees, until graphrt 1.0; from 1.0 on
-it becomes a guarantee.
+From graphrt 1.0 these rules are a guarantee: manifest format 1 is frozen and
+stable (see [stability.md](stability.md)), and only the changes listed as not
+breaking reach it in a minor release.
 
 **Not breaking** (no `protocol_version` bump; ships in a graphrt minor release
 and is listed in the changelog with the first version that understands it):
@@ -448,17 +449,16 @@ older hosts should leave new fields out.
 How a bump happens: the new version and its differences are documented here
 and in a new schema file (`plugin-manifest-v2.schema.json`; this file then
 stays frozen at version 1). The release that introduces version 2 is called
-out under **Changed** in the changelog. Before 1.0, a `protocol_version` bump
-aims to keep the previous version supported for at least two minor releases
-(loaded next to the new one, with a deprecation warning); after 1.0 this
-becomes a guarantee.
+out under **Changed** in the changelog. A `protocol_version` bump keeps the
+previous version supported for at least two minor releases (loaded next to the
+new one, with a deprecation warning).
 
 ## Changes
 
 | Format | graphrt | Changes |
 | --- | --- | --- |
 | 1 | 0.2.0 | First specified version. |
-| 1 | unreleased | `runtime: mcp` (MCP server presets) and `templates` (new optional field and value, not breaking). |
-| 1 | unreleased | Optional `triggers` (not breaking: a new optional field). |
-| 1 | unreleased | Optional `services` (not breaking: a new optional field). |
-| 1 | unreleased | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |
+| 1 | 0.6.3 | `runtime: mcp` (MCP server presets) and `templates` (new optional field and value, not breaking). |
+| 1 | 0.6.3 | Optional `triggers` (not breaking: a new optional field). |
+| 1 | 0.6.3 | Optional `services` (not breaking: a new optional field). |
+| 1 | 1.0.0 | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |
