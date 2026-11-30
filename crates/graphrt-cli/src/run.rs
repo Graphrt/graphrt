@@ -20,11 +20,7 @@ use crate::setup::{self, ServiceOptions};
 /// Build [`ServiceOptions`] from flags, reading the env file if given.
 pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
     let env_file = match &args.env_file {
-        Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| CliError::usage(format!("cannot read env file `{}`: {e}", path.display())))?;
-            setup::parse_env_file(&text)
-        }
+        Some(path) => setup::read_env_file(path, args.allow_shared_env_file)?,
         None => Vec::new(),
     };
     let providers = args.providers.clone().or_else(|| {
@@ -103,7 +99,16 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
 }
 
 /// Execute `graphrt run`. Returns the process exit code.
-pub async fn run(args: RunArgs) -> Result<u8, CliError> {
+pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError> {
+    // The project config fills what the flags left out.
+    #[cfg(feature = "project")]
+    if let Some(project) = crate::project::find(&args.workflow, &args.project.lookup())? {
+        project.apply(&mut args.services);
+        #[cfg(feature = "subagents")]
+        if args.workflows.is_none() && !crate::bundle_cmd::is_bundle(&args.workflow) {
+            args.workflows.clone_from(&project.workflows);
+        }
+    }
     let mut options = service_options(&args.services)?;
     let mut extensions = Extensions::load(&options.plugins)?;
     // A bundle brings the workflows of its subagents and the budgets of its runs.
@@ -141,6 +146,11 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     for raw in &args.sys {
         let (k, v) = setup::parse_assignment(raw)?;
         input.sys.insert(k, v);
+    }
+    // Where the workflow file is and where the run was started, for paths a
+    // workflow or a plugin reads relative to them (`--sys` wins).
+    for (name, dir) in run_dirs(&args.workflow) {
+        input.sys.entry(name.to_owned()).or_insert_with(|| Value::from(dir.to_string_lossy().into_owned()));
     }
     // The operator names the run's user: `api/<id>` (memory, lessons), unless
     // `--sys user_source=...` says where the user comes from.
@@ -319,6 +329,40 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
         telemetry.shutdown().await;
     }
     Ok(code)
+}
+
+/// `sys.workflow_dir` (the absolute folder of the workflow file) and
+/// `sys.run_dir` (the current directory), those that can be found.
+pub fn run_dirs(workflow: &Path) -> Vec<(&'static str, PathBuf)> {
+    let cwd = std::env::current_dir().ok();
+    let parent = workflow.parent().unwrap_or(Path::new(""));
+    let folder = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let workflow_dir = std::fs::canonicalize(folder)
+        .ok()
+        .or_else(|| cwd.as_ref().map(|cwd| cwd.join(folder)))
+        .map(|dir| strip_verbatim(&dir));
+    let mut dirs = Vec::new();
+    if let Some(dir) = workflow_dir {
+        dirs.push((WORKFLOW_DIR, dir));
+    }
+    if let Some(dir) = cwd {
+        dirs.push((RUN_DIR, dir));
+    }
+    dirs
+}
+
+/// `sys` name of the workflow file's folder.
+pub const WORKFLOW_DIR: &str = "workflow_dir";
+/// `sys` name of the folder `graphrt run` was started in.
+pub const RUN_DIR: &str = "run_dir";
+
+/// Windows `canonicalize` gives `\\?\C:\...`, which templates and plugins should not see.
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// `--session-id`, `--user-id`, `--tag` and `--metadata`.

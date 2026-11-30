@@ -11,10 +11,7 @@ use crate::setup;
 /// Execute a `graphrt kb` subcommand.
 pub async fn kb(args: KbArgs) -> Result<u8, CliError> {
     let env_file = match &args.env_file {
-        Some(path) => setup::parse_env_file(
-            &std::fs::read_to_string(path)
-                .map_err(|e| CliError::usage(format!("cannot read env file `{}`: {e}", path.display())))?,
-        ),
+        Some(path) => setup::read_env_file(path, args.allow_shared_env_file)?,
         None => Vec::new(),
     };
     let options = setup::ServiceOptions { env_file, ..Default::default() };

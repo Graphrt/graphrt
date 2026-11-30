@@ -156,9 +156,21 @@ Messages are [JSON-RPC 2.0](https://www.jsonrpc.org/specification).
   "attempt":1,
   "idempotency_key":"run-18c2f0a1d3e-4b1f0c2a-7:18c2f0a1d40-4b1f0c2a-9",
   "config":{"text":"I love it","text_raw":"{{#start.review#}}"},
-  "resume":null
+  "resume":null,
+  "workflow_dir":"/home/ana/shop/workflows",
+  "run_dir":"/home/ana/shop"
 }}
 ```
+
+A process plugin runs in its own folder. `workflow_dir` is the absolute
+folder of the workflow file and `run_dir` the folder `graphrt run` was started
+in (the run's `sys.workflow_dir` and `sys.run_dir`), so a plugin reads a path
+its config gives relative to the project against them instead of against its
+own location. Both are `null` when the host does not know them (a workflow
+served over HTTP, or a host older than these fields). The SDKs expose them as
+`RunRequest.workflow_dir` / `run_dir` (Rust, Python) and `workflowDir` /
+`runDir` (TypeScript). A workflow can also hand the plugin a full path itself:
+`data_dir: "{{#sys.workflow_dir#}}/../data"`.
 
 `idempotency_key` is `<run_id>:<exec_id>`. A node can run more than once: on a
 retry (`attempt` increments) and when a run that was preempted (a shutdown

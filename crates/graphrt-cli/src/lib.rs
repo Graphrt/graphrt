@@ -80,6 +80,8 @@ pub mod otel;
 pub mod plugin;
 #[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod plugin_catalog;
+#[cfg(feature = "project")]
+pub mod project;
 pub mod run;
 #[cfg(feature = "scores")]
 pub mod scores;
@@ -233,9 +235,33 @@ pub fn enabled_features() -> Vec<&'static str> {
 /// Execute a parsed command and return the process exit code.
 pub fn execute(cli: Cli) -> Result<u8, CliError> {
     match cli.command {
-        Command::Validate(arg) => inspect::validate(&arg.workflow, arg.format, &arg.plugins.options()),
+        Command::Validate(arg) => {
+            #[cfg(feature = "project")]
+            let arg = {
+                let mut arg = arg;
+                if let Some(project) = project::find(&arg.workflow, &arg.project.lookup())? {
+                    project.apply_plugins(&mut arg.plugins);
+                }
+                arg
+            };
+            inspect::validate(&arg.workflow, arg.format, &arg.plugins.options())
+        }
         Command::Schema(args) => catalog::schema(&args),
-        Command::Inspect(arg) => inspect::inspect(&arg.workflow, &arg.plugins.options()),
+        Command::Inspect(arg) => {
+            #[cfg(feature = "project")]
+            let project = project::find(&arg.workflow, &arg.project.lookup())?;
+            #[cfg(feature = "project")]
+            let arg = {
+                let mut arg = arg;
+                if let Some(project) = &project {
+                    project.apply_plugins(&mut arg.plugins);
+                }
+                arg
+            };
+            #[cfg(not(feature = "project"))]
+            let project: Option<inspect::NoProject> = None;
+            inspect::inspect(&arg.workflow, &arg.plugins.options(), project.as_ref())
+        }
         #[cfg(any(feature = "plugins", feature = "wasm"))]
         Command::Plugin(args) => plugin::plugin(args),
         #[cfg(feature = "skills")]

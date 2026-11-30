@@ -146,6 +146,10 @@ impl Node for PluginNode {
                 "idempotency_key": ctx.idempotency_key(),
                 "config": config,
                 "resume": resume,
+                // Where the workflow file is and where the run started, when the
+                // host knows (`sys.workflow_dir`, `sys.run_dir`), for relative paths.
+                "workflow_dir": sys_text(&ctx.pool, "workflow_dir"),
+                "run_dir": sys_text(&ctx.pool, "run_dir"),
             });
 
             let events = ctx.clone();
@@ -206,6 +210,14 @@ impl Node for PluginNode {
             let result = result.map_err(|e| e.into_node_error(plugin))?;
             outcome_from(plugin, result, self.role, self.fixed_handles.as_deref())
         })
+    }
+}
+
+/// A `sys` text value, `null` when the host did not set it.
+fn sys_text(pool: &graphrt_core::VariablePool, name: &str) -> serde_json::Value {
+    match pool.get(&Selector::of(graphrt_core::pool::SYS, name)) {
+        Some(Value::String(text)) => serde_json::Value::String(text.to_string()),
+        _ => serde_json::Value::Null,
     }
 }
 

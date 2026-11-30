@@ -124,6 +124,11 @@ class RunRequest:
     #: ``<run_id>:<exec_id>``: the same for every attempt and re-execution of this
     #: node execution; key external side effects on it. Empty with older hosts.
     idempotency_key: str = ""
+    #: Absolute folder of the workflow file and folder the run was started in,
+    #: for paths the config gives relative to them. ``None`` when the host does
+    #: not know (a served workflow) or is an older one.
+    workflow_dir: Optional[str] = None
+    run_dir: Optional[str] = None
 
 
 def pause(kind: str, data: Any = None, state: Any = None) -> Dict[str, Any]:
@@ -459,6 +464,8 @@ class Plugin:
             config=params.get("config") or {},
             resume=resume,
             idempotency_key=str(params.get("idempotency_key") or ""),
+            workflow_dir=params.get("workflow_dir") if isinstance(params.get("workflow_dir"), str) else None,
+            run_dir=params.get("run_dir") if isinstance(params.get("run_dir"), str) else None,
         )
         ctx = RunContext(self, rid)
         self._contexts[rid] = ctx

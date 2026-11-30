@@ -37,11 +37,41 @@ pub fn validate(path: &Path, format: DiagnosticFormat, plugins: &PluginOptions) 
     }
 }
 
-/// Describe a workflow: nodes, scopes, inputs, env variables and missing node kinds.
-pub fn inspect(path: &Path, plugins: &PluginOptions) -> Result<u8, CliError> {
+/// The project config `inspect` reports.
+#[cfg(feature = "project")]
+pub type ProjectConfig = crate::project::Project;
+/// Stands in for the project config in builds without the `project` feature.
+#[cfg(not(feature = "project"))]
+#[derive(Debug)]
+pub enum NoProject {}
+#[cfg(not(feature = "project"))]
+pub type ProjectConfig = NoProject;
+
+/// Describe a workflow: nodes, scopes, inputs, env variables and missing node
+/// kinds, and the project config that was read.
+pub fn inspect(path: &Path, plugins: &PluginOptions, project: Option<&ProjectConfig>) -> Result<u8, CliError> {
     let workflow = setup::read_workflow(path)?;
     let extensions = Extensions::load(plugins)?;
-    let report = describe(&workflow, &extensions.registry);
+    #[cfg_attr(not(feature = "project"), allow(unused_mut))]
+    let mut report = describe(&workflow, &extensions.registry);
+    #[cfg(feature = "project")]
+    {
+        report.push_str(
+            "
+project config:",
+        );
+        match project {
+            Some(project) => {
+                report.push_str(&format!(" {}\n", project.path.display()));
+                for line in project.describe() {
+                    report.push_str(&format!("  {line}\n"));
+                }
+            }
+            None => report.push_str(" (none)\n"),
+        }
+    }
+    #[cfg(not(feature = "project"))]
+    let _ = project;
     let mut out = std::io::stdout().lock();
     out.write_all(report.as_bytes()).map_err(|e| CliError::failed(e.to_string()))?;
     Ok(EXIT_OK)

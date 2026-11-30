@@ -318,6 +318,8 @@ export class Plugin {
       idempotencyKey: params.idempotency_key ?? "",
       config: params.config ?? {},
       resume,
+      workflowDir: typeof params.workflow_dir === "string" ? params.workflow_dir : null,
+      runDir: typeof params.run_dir === "string" ? params.run_dir : null,
     };
     const ctx = new RunContext(this, requestId);
     const entry = { ctx, cancelled: false };

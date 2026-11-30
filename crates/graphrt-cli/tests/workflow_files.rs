@@ -158,6 +158,10 @@ fn a_prompt_file_is_read_relative_to_the_workflow() {
     std::fs::write(dir.join("prompts/rules.md"), "<!-- editor note -->Short sentences only.\n").unwrap();
     let out = graphrt(&dir, &["validate", "flows/writer.yaml"]);
     assert!(out.status.success(), "{}", stderr(&out));
+    // `inspect` reads the prompt files too.
+    let out = graphrt(&dir, &["inspect", "flows/writer.yaml"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("status: valid"), "{said}");
 
     // A bundle carries the text: the host has no folder to read it from.
     #[cfg(feature = "bundle")]
