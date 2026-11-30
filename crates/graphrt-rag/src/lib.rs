@@ -85,6 +85,6 @@ pub use sqlite::SqliteStore;
 pub use stopwords::keyword_terms;
 pub use types::{
     DEFAULT_DOCUMENT_PAGE, DISABLED_KEY, DocumentSummary, Embedder, Extractor, Hit, HybridWeights, KeywordQuery,
-    MAX_DOCUMENT_PAGE, Metadata, PlainTextExtractor, Reranker, RetrievalRequest, Retriever, StoredChunk, VectorQuery,
-    VectorStore, check_vector, content_hash, is_disabled,
+    KeywordScoring, MAX_DOCUMENT_PAGE, Metadata, PlainTextExtractor, Reranker, RetrievalRequest, Retriever,
+    StoredChunk, VectorQuery, VectorStore, check_vector, content_hash, is_disabled,
 };

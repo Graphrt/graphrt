@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use graphrt_rag::{
-    ChunkerConfig, Document, Embedder, HashEmbedder, Ingestor, KeywordQuery, MemoryStore, RagError, StoredChunk,
-    VectorQuery, VectorStore,
+    ChunkerConfig, Document, Embedder, HashEmbedder, Ingestor, KeywordQuery, KeywordScoring, MemoryStore, RagError,
+    StoredChunk, VectorQuery, VectorStore,
 };
 
 fn small_chunks() -> ChunkerConfig {
@@ -100,8 +100,16 @@ async fn identical_text_in_two_documents_is_independent() {
 
     store.delete_document("d", "a").await.unwrap();
     let ds = vec!["d".to_owned()];
-    let hits =
-        store.keyword_search(KeywordQuery { datasets: &ds, text: "license", top_k: 5, filter: None }).await.unwrap();
+    let hits = store
+        .keyword_search(KeywordQuery {
+            datasets: &ds,
+            text: "license",
+            top_k: 5,
+            filter: None,
+            scoring: KeywordScoring::Share,
+        })
+        .await
+        .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!((hits[0].document_id.as_str(), hits[0].title.as_str()), ("b", "B"));
 }

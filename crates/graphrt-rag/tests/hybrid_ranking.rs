@@ -10,6 +10,14 @@
 //! Before keyword scores were shares of the question, the best keyword hit always
 //! got the full keyword weight: a passage sharing only "the", "is" or "tidak" with
 //! the question outranked the passage that answers it in the other language.
+//!
+//! `fixtures/hybrid_ranking_headings.json` holds the same two documents cut at
+//! their plain-text headings (graphrt#203): 17 passages, one per section, so the
+//! sections differ a lot in length. There a short passage sharing one word of a
+//! longer question ("event" of "Can I get my money back if I call off the event a
+//! week before?") outranked the section that answers it, until hybrid search
+//! weighed keyword shares by how much of the question a passage contains
+//! ([`graphrt_rag::KeywordScoring::Coordinated`]).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -28,8 +36,13 @@ const WEIGHTS: HybridWeights = HybridWeights { vector: 0.7, keyword: 0.3 };
 /// "Passages per answer" by default.
 const TOP_K: usize = 4;
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/hybrid_ranking.json")).unwrap()
+/// Passages cut by size, as before graphrt#203.
+const BY_SIZE: &str = include_str!("fixtures/hybrid_ranking.json");
+/// Passages cut at headings, one per section.
+const BY_HEADING: &str = include_str!("fixtures/hybrid_ranking_headings.json");
+
+fn fixture(source: &str) -> Value {
+    serde_json::from_str(source).unwrap()
 }
 
 /// Always returns the question's unit vector (axis 0).
@@ -57,14 +70,24 @@ impl Embedder for QuestionAxis {
 }
 
 struct Case {
+    name: String,
     query: String,
+    expected: Option<String>,
     retriever: StoreRetriever,
     texts: Vec<String>,
     cosines: Vec<f32>,
 }
 
 async fn case(name: &str) -> Case {
-    let fixture = fixture();
+    case_in(BY_SIZE, name).await
+}
+
+fn case_names(source: &str) -> Vec<String> {
+    fixture(source)["cases"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_owned()).collect()
+}
+
+async fn case_in(source: &str, name: &str) -> Case {
+    let fixture = fixture(source);
     let passages = fixture["passages"].as_array().unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap();
     let cosines: Vec<f32> = case["cosines"].as_array().unwrap().iter().map(|c| c.as_f64().unwrap() as f32).collect();
@@ -91,7 +114,14 @@ async fn case(name: &str) -> Case {
     }
     store.upsert(chunks).await.unwrap();
     let retriever = StoreRetriever::new(store, Arc::new(QuestionAxis { dimensions }));
-    Case { query: case["query"].as_str().unwrap().to_owned(), retriever, texts, cosines }
+    Case {
+        name: name.to_owned(),
+        query: case["query"].as_str().unwrap().to_owned(),
+        expected: case["expected_text"].as_str().map(str::to_owned),
+        retriever,
+        texts,
+        cosines,
+    }
 }
 
 impl Case {
@@ -107,6 +137,19 @@ impl Case {
 
     fn contains(&self, index: usize, text: &str) -> bool {
         self.texts[index].contains(text)
+    }
+
+    /// Whether the passage at `index` answers the question: it holds the expected
+    /// text or, for questions without one, it is the best passage by meaning.
+    fn answers(&self, index: usize) -> bool {
+        match &self.expected {
+            Some(text) => self.contains(index, text),
+            None => index == self.best_by_meaning(),
+        }
+    }
+
+    fn shown(&self, ranked: &[usize]) -> Vec<String> {
+        ranked.iter().map(|&i| self.texts[i].chars().take(40).collect()).collect()
     }
 }
 
@@ -151,4 +194,57 @@ async fn exact_words_still_lift_a_passage_that_matches_them() {
     let case = case("allergy_id").await;
     let ranked = case.ranked(HybridWeights { vector: 0.0, keyword: 1.0 }).await;
     assert!(case.contains(ranked[0], "kacang"), "{}", case.texts[ranked[0]]);
+}
+
+#[tokio::test]
+async fn one_shared_word_of_a_short_section_does_not_outrank_the_answer() {
+    // "event" is the only question word in "6. Payment" (37 words, the sections
+    // average 66). As a plain share it added 0.044 to that section, as much as
+    // the 0.063 cosine lead of "1. Pembatalan dan pengembalian dana" was worth.
+    let case = case_in(BY_HEADING, "cancellation_en").await;
+    let ranked = case.ranked(WEIGHTS).await;
+    assert!(case.contains(ranked[0], "1. Pembatalan dan pengembalian dana"), "{:#?}", case.shown(&ranked));
+}
+
+#[tokio::test]
+async fn every_question_on_heading_sections_ranks_its_answer_first() {
+    for name in case_names(BY_HEADING) {
+        let case = case_in(BY_HEADING, &name).await;
+        let ranked = case.ranked(WEIGHTS).await;
+        assert!(case.answers(ranked[0]), "{}: {:?} got {:#?}", case.name, case.expected, case.shown(&ranked));
+    }
+}
+
+#[tokio::test]
+async fn hybrid_never_ranks_the_answer_below_where_meaning_alone_puts_it() {
+    for source in [BY_SIZE, BY_HEADING] {
+        for name in case_names(source) {
+            let case = case_in(source, &name).await;
+            let Some(by_meaning) =
+                case.ranked(HybridWeights { vector: 1.0, keyword: 0.0 }).await.iter().position(|&i| case.answers(i))
+            else {
+                continue;
+            };
+            let ranked = case.ranked(WEIGHTS).await;
+            let hybrid = ranked.iter().position(|&i| case.answers(i));
+            assert!(
+                hybrid.is_some_and(|rank| rank <= by_meaning),
+                "{}: by meaning #{}, hybrid {:#?}",
+                case.name,
+                by_meaning + 1,
+                case.shown(&ranked)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn keyword_only_search_on_heading_sections_is_unchanged() {
+    // Keyword-only search ranks by the plain share: the section naming "kacang"
+    // first, and the delivery section, which only shares "makan", after it.
+    let case = case_in(BY_HEADING, "allergy_id").await;
+    let ranked = case.ranked(HybridWeights { vector: 0.0, keyword: 1.0 }).await;
+    let shown = case.shown(&ranked);
+    assert!(case.contains(ranked[0], "Pasal 6 Alergi"), "{shown:#?}");
+    assert!(case.contains(ranked[1], "Pasal 3 Pengiriman"), "{shown:#?}");
 }

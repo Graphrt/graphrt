@@ -398,6 +398,7 @@ impl VectorStore for SqliteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::KeywordScoring;
 
     fn chunk(id: &str, document_id: &str, text: &str, vector: Vec<f32>) -> StoredChunk {
         let mut metadata = Metadata::new();
@@ -473,7 +474,8 @@ mod tests {
 
         let vector = VectorQuery { datasets: &ds, vector: &[1.0, 0.1, 0.0], top_k: 3, filter: None };
         assert_eq!(block_on(sqlite.search(vector.clone())).unwrap(), block_on(memory.search(vector)).unwrap());
-        let keyword = KeywordQuery { datasets: &ds, text: "cat quantum", top_k: 3, filter: None };
+        let keyword =
+            KeywordQuery { datasets: &ds, text: "cat quantum", top_k: 3, filter: None, scoring: KeywordScoring::Share };
         assert_eq!(
             block_on(sqlite.keyword_search(keyword.clone())).unwrap(),
             block_on(memory.keyword_search(keyword)).unwrap()
@@ -534,9 +536,14 @@ mod tests {
         let writer = SqliteStore::open(scratch.db()).unwrap();
         block_on(writer.upsert(vec![chunk("1", "a", "written elsewhere", vec![1.0])])).unwrap();
         let ds = datasets();
-        let hits =
-            block_on(reader.keyword_search(KeywordQuery { datasets: &ds, text: "elsewhere", top_k: 1, filter: None }))
-                .unwrap();
+        let hits = block_on(reader.keyword_search(KeywordQuery {
+            datasets: &ds,
+            text: "elsewhere",
+            top_k: 1,
+            filter: None,
+            scoring: KeywordScoring::Share,
+        }))
+        .unwrap();
         assert_eq!(hits.len(), 1, "reader reloads after another connection commits");
         block_on(writer.delete_dataset("d")).unwrap();
         assert!(reader.is_empty().unwrap());

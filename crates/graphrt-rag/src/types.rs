@@ -112,6 +112,25 @@ pub struct KeywordQuery<'a> {
     pub text: &'a str,
     pub top_k: usize,
     pub filter: Option<&'a MetadataFilter>,
+    /// How hits are scored; see [`KeywordScoring`].
+    pub scoring: KeywordScoring,
+}
+
+/// How [`VectorStore::keyword_search`] scores a hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeywordScoring {
+    /// The share of the question a hit matches: BM25 divided by the sum of the
+    /// query terms' IDF (1.0 for a chunk of average length containing every term
+    /// once). Keyword-only search ranks by this.
+    #[default]
+    Share,
+    /// [`KeywordScoring::Share`] times the IDF share of the question's terms the
+    /// hit contains at all (a coordination factor, as in Lucene's classic
+    /// similarity, weighted by IDF). A hit with every term keeps its share; one
+    /// that contains a sixth of the question keeps a sixth of it. Hybrid search
+    /// uses this, so a single shared word, often in a short passage that BM25
+    /// length normalization favors, cannot outweigh a clear lead in meaning.
+    Coordinated,
 }
 
 /// Turns text into embedding vectors.
@@ -189,9 +208,11 @@ pub trait VectorStore: Send + Sync + fmt::Debug {
     /// Keyword (BM25) search, best first. Stores without a keyword index return nothing.
     ///
     /// Scores are the share of the question a hit matches, about 0 to 1 (1 when it
-    /// contains every meaningful term of the question), not raw BM25: hybrid search
-    /// ([`crate::merge_weighted`]) adds them as they are, clamped to 1. The built-in
-    /// stores drop stopwords from the query ([`crate::stopwords`]).
+    /// contains every meaningful term of the question), not raw BM25, scored as
+    /// [`KeywordQuery::scoring`] asks: hybrid search ([`crate::merge_weighted`])
+    /// asks for [`KeywordScoring::Coordinated`] and adds the scores as they are,
+    /// clamped to 1. The built-in stores drop stopwords from the query
+    /// ([`crate::stopwords`]).
     fn keyword_search<'a>(&'a self, query: KeywordQuery<'a>) -> BoxFuture<'a, Result<Vec<Hit>, RagError>> {
         let _ = query;
         Box::pin(futures::future::ready(Ok(Vec::new())))
