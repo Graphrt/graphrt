@@ -2074,27 +2074,128 @@ class _UniffiFfiConverterSequenceTypeFormAction(_UniffiConverterRustBuffer):
             _UniffiFfiConverterTypeFormAction.read(buf) for i in range(count)
         ]
 
+
+
+
+
+
+class HostToolEffect(enum.Enum):
+    """
+    What a call of a tool does outside the run, as `effects` of a plugin tool
+    say it. `Send` and `Pay` make an agent ask a person before each call.
+"""
+    
+    READ = 0
+    """
+    Reads data (a search, a lookup, the battery level).
+"""
+    
+    WRITE = 1
+    """
+    Changes data the app keeps (a note, a contact, a setting).
+"""
+    
+    SEND = 2
+    """
+    Sends something to people: a message, an email, a post.
+"""
+    
+    PAY = 3
+    """
+    Moves money: a payment, a purchase, a transfer.
+"""
+    
+
+
+class _UniffiFfiConverterTypeHostToolEffect(_UniffiConverterRustBuffer):
+    @staticmethod
+    def read(buf):
+        variant = buf.read_i32()
+        if variant == 1:
+            return HostToolEffect.READ
+        if variant == 2:
+            return HostToolEffect.WRITE
+        if variant == 3:
+            return HostToolEffect.SEND
+        if variant == 4:
+            return HostToolEffect.PAY
+        raise InternalError("Raw enum value doesn't match any cases")
+
+    @staticmethod
+    def check_lower(value):
+        if value == HostToolEffect.READ:
+            return
+        if value == HostToolEffect.WRITE:
+            return
+        if value == HostToolEffect.SEND:
+            return
+        if value == HostToolEffect.PAY:
+            return
+        raise ValueError(value)
+
+    @staticmethod
+    def write(value, buf):
+        if value == HostToolEffect.READ:
+            buf.write_i32(1)
+        if value == HostToolEffect.WRITE:
+            buf.write_i32(2)
+        if value == HostToolEffect.SEND:
+            buf.write_i32(3)
+        if value == HostToolEffect.PAY:
+            buf.write_i32(4)
+
+
+
+class _UniffiFfiConverterSequenceTypeHostToolEffect(_UniffiConverterRustBuffer):
+    @classmethod
+    def check_lower(cls, value):
+        for item in value:
+            _UniffiFfiConverterTypeHostToolEffect.check_lower(item)
+
+    @classmethod
+    def write(cls, value, buf):
+        items = len(value)
+        buf.write_i32(items)
+        for item in value:
+            _UniffiFfiConverterTypeHostToolEffect.write(item, buf)
+
+    @classmethod
+    def read(cls, buf):
+        count = buf.read_i32()
+        if count < 0:
+            raise InternalError("Unexpected negative sequence length")
+
+        return [
+            _UniffiFfiConverterTypeHostToolEffect.read(buf) for i in range(count)
+        ]
+
 @dataclass
 class PendingToolCall:
     """
     A tool call waiting for approval.
 """
-    def __init__(self, *, id:str, name:str, arguments_json:str):
+    def __init__(self, *, id:str, name:str, arguments_json:str, effects:typing.List[HostToolEffect] = _DEFAULT):
         self.id = id
         self.name = name
         self.arguments_json = arguments_json
+        if effects is _DEFAULT:
+            self.effects = []
+        else:
+            self.effects = effects
         
         
 
     
     def __str__(self):
-        return "PendingToolCall(id={}, name={}, arguments_json={})".format(self.id, self.name, self.arguments_json)
+        return "PendingToolCall(id={}, name={}, arguments_json={}, effects={})".format(self.id, self.name, self.arguments_json, self.effects)
     def __eq__(self, other):
         if self.id != other.id:
             return False
         if self.name != other.name:
             return False
         if self.arguments_json != other.arguments_json:
+            return False
+        if self.effects != other.effects:
             return False
         return True
 
@@ -2105,6 +2206,7 @@ class _UniffiFfiConverterTypePendingToolCall(_UniffiConverterRustBuffer):
             id=_UniffiFfiConverterString.read(buf),
             name=_UniffiFfiConverterString.read(buf),
             arguments_json=_UniffiFfiConverterString.read(buf),
+            effects=_UniffiFfiConverterSequenceTypeHostToolEffect.read(buf),
         )
 
     @staticmethod
@@ -2112,12 +2214,14 @@ class _UniffiFfiConverterTypePendingToolCall(_UniffiConverterRustBuffer):
         _UniffiFfiConverterString.check_lower(value.id)
         _UniffiFfiConverterString.check_lower(value.name)
         _UniffiFfiConverterString.check_lower(value.arguments_json)
+        _UniffiFfiConverterSequenceTypeHostToolEffect.check_lower(value.effects)
 
     @staticmethod
     def write(value, buf):
         _UniffiFfiConverterString.write(value.id, buf)
         _UniffiFfiConverterString.write(value.name, buf)
         _UniffiFfiConverterString.write(value.arguments_json, buf)
+        _UniffiFfiConverterSequenceTypeHostToolEffect.write(value.effects, buf)
 
 class _UniffiFfiConverterSequenceTypePendingToolCall(_UniffiConverterRustBuffer):
     @classmethod
@@ -2413,17 +2517,21 @@ class HostToolSpec:
     """
     A tool the app offers to agents.
 """
-    def __init__(self, *, name:str, description:str, parameters_json:str, timeout_ms:typing.Optional[int] = None):
+    def __init__(self, *, name:str, description:str, parameters_json:str, timeout_ms:typing.Optional[int] = None, effects:typing.List[HostToolEffect] = _DEFAULT):
         self.name = name
         self.description = description
         self.parameters_json = parameters_json
         self.timeout_ms = timeout_ms
+        if effects is _DEFAULT:
+            self.effects = []
+        else:
+            self.effects = effects
         
         
 
     
     def __str__(self):
-        return "HostToolSpec(name={}, description={}, parameters_json={}, timeout_ms={})".format(self.name, self.description, self.parameters_json, self.timeout_ms)
+        return "HostToolSpec(name={}, description={}, parameters_json={}, timeout_ms={}, effects={})".format(self.name, self.description, self.parameters_json, self.timeout_ms, self.effects)
     def __eq__(self, other):
         if self.name != other.name:
             return False
@@ -2432,6 +2540,8 @@ class HostToolSpec:
         if self.parameters_json != other.parameters_json:
             return False
         if self.timeout_ms != other.timeout_ms:
+            return False
+        if self.effects != other.effects:
             return False
         return True
 
@@ -2443,6 +2553,7 @@ class _UniffiFfiConverterTypeHostToolSpec(_UniffiConverterRustBuffer):
             description=_UniffiFfiConverterString.read(buf),
             parameters_json=_UniffiFfiConverterString.read(buf),
             timeout_ms=_UniffiFfiConverterOptionalUInt64.read(buf),
+            effects=_UniffiFfiConverterSequenceTypeHostToolEffect.read(buf),
         )
 
     @staticmethod
@@ -2451,6 +2562,7 @@ class _UniffiFfiConverterTypeHostToolSpec(_UniffiConverterRustBuffer):
         _UniffiFfiConverterString.check_lower(value.description)
         _UniffiFfiConverterString.check_lower(value.parameters_json)
         _UniffiFfiConverterOptionalUInt64.check_lower(value.timeout_ms)
+        _UniffiFfiConverterSequenceTypeHostToolEffect.check_lower(value.effects)
 
     @staticmethod
     def write(value, buf):
@@ -2458,6 +2570,7 @@ class _UniffiFfiConverterTypeHostToolSpec(_UniffiConverterRustBuffer):
         _UniffiFfiConverterString.write(value.description, buf)
         _UniffiFfiConverterString.write(value.parameters_json, buf)
         _UniffiFfiConverterOptionalUInt64.write(value.timeout_ms, buf)
+        _UniffiFfiConverterSequenceTypeHostToolEffect.write(value.effects, buf)
 
 
 
@@ -6435,6 +6548,7 @@ def validate_ui_block(block_json: str) -> UiBlock:
 __all__ = [
     "InternalError",
     "RequestKind",
+    "HostToolEffect",
     "LessonKind",
     "LessonStatus",
     "RunStatus",

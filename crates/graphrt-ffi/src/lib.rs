@@ -92,7 +92,7 @@ mod ui;
 pub use approvals::{ApprovalRequest, FormAction, FormField, PausedRun, PendingToolCall, RequestKind};
 pub use credentials::{CredentialProvider, CredentialRecord};
 pub use events::{RunEvent, RunListener, RunResult, RunStatus, UiBlock};
-pub use host_tools::{HostToolCall, HostToolResult, HostToolSpec, ToolCallError, ToolProvider};
+pub use host_tools::{HostToolCall, HostToolEffect, HostToolResult, HostToolSpec, ToolCallError, ToolProvider};
 pub use learning::{LessonDecision, LessonInfo, LessonKind, LessonProposal, LessonStatus};
 pub use skills::{SkillGrant, SkillInfo, SkillInstall};
 pub use ui::validate_ui_block;

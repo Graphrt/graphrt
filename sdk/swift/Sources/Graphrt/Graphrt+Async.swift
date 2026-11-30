@@ -65,17 +65,28 @@ public final class ToolsBuilder {
 
     /// A tool the model can call. `parametersJson` is the JSON Schema of its
     /// arguments object; `timeoutMs` limits one call (30 s by default), after
-    /// which the call's task is cancelled. Throw `ToolCallError.Failed` to tell
-    /// the model why the tool failed.
+    /// which the call's task is cancelled. `effects` say what a call does outside
+    /// the run: with `.send` or `.pay` an agent asks a person before each call,
+    /// unless its `auto_approve` names the tool. Throw `ToolCallError.Failed` to
+    /// tell the model why the tool failed.
     public func tool(
         _ name: String,
         description: String,
         parametersJson: String = #"{"type":"object","properties":{}}"#,
         timeoutMs: UInt64? = nil,
+        effects: [HostToolEffect] = [],
         handler: @escaping ToolHandler
     ) {
         precondition(handlers[name] == nil, "tool `\(name)` is declared twice")
-        specs.append(HostToolSpec(name: name, description: description, parametersJson: parametersJson, timeoutMs: timeoutMs))
+        specs.append(
+            HostToolSpec(
+                name: name,
+                description: description,
+                parametersJson: parametersJson,
+                timeoutMs: timeoutMs,
+                effects: effects
+            )
+        )
         handlers[name] = handler
     }
 }

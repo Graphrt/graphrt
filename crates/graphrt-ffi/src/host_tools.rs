@@ -13,14 +13,17 @@
 //! - a [`ToolCallError::Failed`] thrown by the app becomes an error result the
 //!   model sees; any other exception becomes the same, with the text of the
 //!   exception, and never crashes the run;
-//! - results are bounded (1 MiB of text, 1 MiB of JSON data).
+//! - results are bounded (1 MiB of text, 1 MiB of JSON data);
+//! - a tool that declares the effect `send` or `pay` waits for a person's
+//!   approval before each call, unless the `agent` node lists it in
+//!   `auto_approve`, as a plugin tool with the same effects does.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use graphrt_core::Value;
-use graphrt_core::tool::{ToolCallContext, ToolError, ToolOutput, ToolRuntime, ToolSpec};
+use graphrt_core::tool::{ToolCallContext, ToolEffect, ToolError, ToolOutput, ToolRuntime, ToolSpec};
 
 use crate::GraphrtError;
 
@@ -32,6 +35,31 @@ pub const MAX_TOOL_TIMEOUT_MS: u64 = 600_000;
 pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
 /// Most tools one provider may declare.
 pub const MAX_TOOLS_PER_PROVIDER: usize = 128;
+
+/// What a call of a tool does outside the run, as `effects` of a plugin tool
+/// say it. `Send` and `Pay` make an agent ask a person before each call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum HostToolEffect {
+    /// Reads data (a search, a lookup, the battery level).
+    Read,
+    /// Changes data the app keeps (a note, a contact, a setting).
+    Write,
+    /// Sends something to people: a message, an email, a post.
+    Send,
+    /// Moves money: a payment, a purchase, a transfer.
+    Pay,
+}
+
+impl From<HostToolEffect> for ToolEffect {
+    fn from(effect: HostToolEffect) -> Self {
+        match effect {
+            HostToolEffect::Read => Self::Read,
+            HostToolEffect::Write => Self::Write,
+            HostToolEffect::Send => Self::Send,
+            HostToolEffect::Pay => Self::Pay,
+        }
+    }
+}
 
 /// A tool the app offers to agents.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -46,6 +74,11 @@ pub struct HostToolSpec {
     /// Time limit of one call in milliseconds (default 30 000, at most 600 000).
     #[uniffi(default)]
     pub timeout_ms: Option<u64>,
+    /// What a call does outside the run (default none). With `Send` or `Pay`,
+    /// an agent asks a person before each call unless its `auto_approve` names
+    /// the tool.
+    #[uniffi(default)]
+    pub effects: Vec<HostToolEffect>,
 }
 
 /// One call of a tool, as the app receives it.
@@ -162,8 +195,14 @@ impl HostTools {
             if timeout_ms == 0 || timeout_ms > MAX_TOOL_TIMEOUT_MS {
                 return Err(invalid(format!("{what}: timeout_ms must be between 1 and {MAX_TOOL_TIMEOUT_MS}")));
             }
+            let mut effects: Vec<ToolEffect> = Vec::with_capacity(spec.effects.len());
+            for effect in spec.effects.into_iter().map(ToolEffect::from) {
+                if !effects.contains(&effect) {
+                    effects.push(effect);
+                }
+            }
             tools.push(Declared {
-                spec: ToolSpec { name: spec.name, description: spec.description, parameters, effects: Vec::new() },
+                spec: ToolSpec::new(spec.name, spec.description, parameters).with_effects(effects),
                 timeout: Duration::from_millis(timeout_ms),
             });
         }
@@ -385,6 +424,7 @@ mod tests {
             description: "d".into(),
             parameters_json: parameters.into(),
             timeout_ms,
+            effects: Vec::new(),
         };
         let object = r#"{"type":"object"}"#;
         let check = |provider: &str, specs: Vec<HostToolSpec>| HostTools::new(provider, specs, Arc::new(Never));

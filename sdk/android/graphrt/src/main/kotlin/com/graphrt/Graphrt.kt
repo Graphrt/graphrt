@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import uniffi.graphrt_ffi.HostToolCall
+import uniffi.graphrt_ffi.HostToolEffect
 import uniffi.graphrt_ffi.HostToolResult
 import uniffi.graphrt_ffi.HostToolSpec
 import uniffi.graphrt_ffi.PausedRun
@@ -60,18 +61,27 @@ class ToolsBuilder internal constructor() {
     /**
      * A tool the model can call. [parametersJson] is the JSON Schema of its arguments
      * object; [timeoutMs] limits one call (30 s by default), after which the call's
-     * coroutine is cancelled. Throw [ToolCallException.Failed] to tell the model why
-     * the tool failed.
+     * coroutine is cancelled. [effects] say what a call does outside the run: with
+     * [HostToolEffect.SEND] or [HostToolEffect.PAY] an agent asks a person before each
+     * call, unless its `auto_approve` names the tool. Throw [ToolCallException.Failed]
+     * to tell the model why the tool failed.
      */
     fun tool(
         name: String,
         description: String,
         parametersJson: String = """{"type":"object","properties":{}}""",
         timeoutMs: ULong? = null,
+        effects: List<HostToolEffect> = emptyList(),
         handler: ToolHandler,
     ) {
         require(name !in handlers) { "tool `$name` is declared twice" }
-        specs += HostToolSpec(name = name, description = description, parametersJson = parametersJson, timeoutMs = timeoutMs)
+        specs += HostToolSpec(
+            name = name,
+            description = description,
+            parametersJson = parametersJson,
+            timeoutMs = timeoutMs,
+            effects = effects,
+        )
         handlers[name] = handler
     }
 }

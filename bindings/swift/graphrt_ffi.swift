@@ -3476,6 +3476,12 @@ public struct HostToolSpec: Equatable, Hashable {
      * Time limit of one call in milliseconds (default 30 000, at most 600 000).
      */
     public var timeoutMs: UInt64?
+    /**
+     * What a call does outside the run (default none). With `Send` or `Pay`,
+     * an agent asks a person before each call unless its `auto_approve` names
+     * the tool.
+     */
+    public var effects: [HostToolEffect]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3492,11 +3498,17 @@ public struct HostToolSpec: Equatable, Hashable {
          */parametersJson: String, 
         /**
          * Time limit of one call in milliseconds (default 30 000, at most 600 000).
-         */timeoutMs: UInt64? = nil) {
+         */timeoutMs: UInt64? = nil, 
+        /**
+         * What a call does outside the run (default none). With `Send` or `Pay`,
+         * an agent asks a person before each call unless its `auto_approve` names
+         * the tool.
+         */effects: [HostToolEffect] = []) {
         self.name = name
         self.description = description
         self.parametersJson = parametersJson
         self.timeoutMs = timeoutMs
+        self.effects = effects
     }
 
     
@@ -3518,7 +3530,8 @@ public struct FfiConverterTypeHostToolSpec: FfiConverterRustBuffer {
                 name: FfiConverterString.read(from: &buf), 
                 description: FfiConverterString.read(from: &buf), 
                 parametersJson: FfiConverterString.read(from: &buf), 
-                timeoutMs: FfiConverterOptionUInt64.read(from: &buf)
+                timeoutMs: FfiConverterOptionUInt64.read(from: &buf), 
+                effects: FfiConverterSequenceTypeHostToolEffect.read(from: &buf)
         )
     }
 
@@ -3527,6 +3540,7 @@ public struct FfiConverterTypeHostToolSpec: FfiConverterRustBuffer {
         FfiConverterString.write(value.description, into: &buf)
         FfiConverterString.write(value.parametersJson, into: &buf)
         FfiConverterOptionUInt64.write(value.timeoutMs, into: &buf)
+        FfiConverterSequenceTypeHostToolEffect.write(value.effects, into: &buf)
     }
 }
 
@@ -3778,6 +3792,11 @@ public struct PendingToolCall: Equatable, Hashable {
      * The arguments, as JSON (secret values masked).
      */
     public var argumentsJson: String
+    /**
+     * What the call would do outside the run, as its tool declares it
+     * (empty when the tool declares nothing). Show it to the person who approves.
+     */
+    public var effects: [HostToolEffect]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3790,10 +3809,15 @@ public struct PendingToolCall: Equatable, Hashable {
          */name: String, 
         /**
          * The arguments, as JSON (secret values masked).
-         */argumentsJson: String) {
+         */argumentsJson: String, 
+        /**
+         * What the call would do outside the run, as its tool declares it
+         * (empty when the tool declares nothing). Show it to the person who approves.
+         */effects: [HostToolEffect] = []) {
         self.id = id
         self.name = name
         self.argumentsJson = argumentsJson
+        self.effects = effects
     }
 
     
@@ -3814,7 +3838,8 @@ public struct FfiConverterTypePendingToolCall: FfiConverterRustBuffer {
             try PendingToolCall(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                argumentsJson: FfiConverterString.read(from: &buf)
+                argumentsJson: FfiConverterString.read(from: &buf), 
+                effects: FfiConverterSequenceTypeHostToolEffect.read(from: &buf)
         )
     }
 
@@ -3822,6 +3847,7 @@ public struct FfiConverterTypePendingToolCall: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.argumentsJson, into: &buf)
+        FfiConverterSequenceTypeHostToolEffect.write(value.effects, into: &buf)
     }
 }
 
@@ -4418,6 +4444,102 @@ public func FfiConverterTypeGraphrtError_lift(_ buf: RustBuffer) throws -> Graph
 public func FfiConverterTypeGraphrtError_lower(_ value: GraphrtError) -> RustBuffer {
     return FfiConverterTypeGraphrtError.lower(value)
 }
+
+
+/**
+ * What a call of a tool does outside the run, as `effects` of a plugin tool
+ * say it. `Send` and `Pay` make an agent ask a person before each call.
+ */
+
+public enum HostToolEffect: Equatable, Hashable {
+    
+    /**
+     * Reads data (a search, a lookup, the battery level).
+     */
+    case read
+    /**
+     * Changes data the app keeps (a note, a contact, a setting).
+     */
+    case write
+    /**
+     * Sends something to people: a message, an email, a post.
+     */
+    case send
+    /**
+     * Moves money: a payment, a purchase, a transfer.
+     */
+    case pay
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension HostToolEffect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHostToolEffect: FfiConverterRustBuffer {
+    typealias SwiftType = HostToolEffect
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HostToolEffect {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .read
+        
+        case 2: return .write
+        
+        case 3: return .send
+        
+        case 4: return .pay
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: HostToolEffect, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .read:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .write:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .send:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .pay:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHostToolEffect_lift(_ buf: RustBuffer) throws -> HostToolEffect {
+    return try FfiConverterTypeHostToolEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHostToolEffect_lower(_ value: HostToolEffect) -> RustBuffer {
+    return FfiConverterTypeHostToolEffect.lower(value)
+}
+
 
 
 /**
@@ -5445,6 +5567,31 @@ fileprivate struct FfiConverterSequenceTypeSkillInfo: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSkillInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHostToolEffect: FfiConverterRustBuffer {
+    typealias SwiftType = [HostToolEffect]
+
+    public static func write(_ value: [HostToolEffect], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHostToolEffect.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HostToolEffect] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HostToolEffect]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHostToolEffect.read(from: &buf))
         }
         return seq
     }
