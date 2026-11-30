@@ -15,6 +15,11 @@ on:
       tag:
         description: "Existing tag to (re)build, e.g. v0.1.0"
         required: true
+      macos_runner:
+        description: "macOS runner: macos-15-intel when the arm64 pool cannot take the jobs (the aarch64 binary is then cross compiled and not smoke tested)"
+        type: choice
+        options: [arm64, macos-15-intel]
+        default: arm64
 
 permissions:
   contents: read
@@ -75,11 +80,13 @@ jobs:
     with:
       linux: true
       ref: ${{ needs.tag.outputs.ref }}
+      macos-runner: ${{ inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || '' }}
 
   build:
     name: build ${{ matrix.target }}
     needs: [tag, test]
-    runs-on: ${{ matrix.os }}
+    # `macos` is macos-latest (arm64), or Intel when a dispatched run asks for it.
+    runs-on: ${{ matrix.os == 'macos' && (inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-latest') || matrix.os }}
     timeout-minutes: 90
     env:
       # Link the C runtime statically: the .exe then runs without the Visual C++
@@ -92,8 +99,8 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, zig: true, smoke: true }
-          - { os: macos-latest, target: aarch64-apple-darwin, zig: false, smoke: true }
-          - { os: macos-latest, target: x86_64-apple-darwin, zig: false, smoke: false }
+          - { os: macos, target: aarch64-apple-darwin, zig: false, smoke: true }
+          - { os: macos, target: x86_64-apple-darwin, zig: false, smoke: false }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, zig: false, smoke: true }
     steps:
       - name: Keep LF line endings
@@ -153,7 +160,8 @@ jobs:
           echo "agent=dist/${BIN}-${{ matrix.target }}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
           echo "gateway=dist/${BIN}-gateway-${{ matrix.target }}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
       - name: Smoke test the packaged binaries
-        if: matrix.smoke
+        # An Intel runner cannot execute the aarch64 binary it cross compiled.
+        if: matrix.smoke && !(matrix.target == 'aarch64-apple-darwin' && inputs.macos_runner == 'macos-15-intel')
         shell: bash
         run: |
           sh scripts/smoke-release-binary.sh "${{ steps.package.outputs.agent }}"
@@ -222,7 +230,7 @@ jobs:
   swift-sdk:
     name: Swift SDK (XCFramework + Swift package)
     needs: [tag, test]
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
