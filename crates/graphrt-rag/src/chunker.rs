@@ -1,8 +1,9 @@
 //! Text chunking: Markdown-aware recursive splitting with overlap.
 //!
-//! The text is first divided into sections at Markdown headings (each chunk
-//! remembers its heading path) and, with [`ChunkerConfig::split_pages`], at
-//! page markers. Each section is then split recursively on progressively finer
+//! The text is first divided into sections at headings (each chunk remembers
+//! its heading path) and, with [`ChunkerConfig::split_pages`], at page markers.
+//! Headings are Markdown headings or, in text without any (PDFs and plain
+//! text), heading lines such as `3. Payment` or `Pasal 4 Pembayaran`. Each section is then split recursively on progressively finer
 //! separators (by default paragraphs, lines, sentences, words, and finally
 //! characters) until every piece fits in `max_chars`. Pieces shorter than
 //! `min_chars` are merged with a neighbour when the result still fits.
@@ -19,7 +20,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RagError;
-use crate::pages::{PAGE_MARKER_END, PAGE_MARKER_START};
+use crate::pages::{PAGE_MARKER_END, PAGE_MARKER_START, strip_page_markers};
 
 /// Characters per token used by the token helpers (a common rule of thumb for
 /// English and Indonesian text with BPE tokenizers).
@@ -70,7 +71,9 @@ pub struct ChunkerConfig {
     /// (at most half of `max_chars`; larger values are reduced to that).
     #[serde(default = "default_overlap")]
     pub overlap: usize,
-    /// Split at Markdown headings and record them as chunk metadata.
+    /// Split at headings and record them as chunk metadata: Markdown headings, or,
+    /// in text without any (PDFs, plain text), one-line paragraphs such as
+    /// `3. Payment` or `Pasal 4 Pembayaran` that introduce a longer paragraph.
     #[serde(default = "yes")]
     pub markdown: bool,
     /// Parent-child mode: split the text into parents of up to this many characters,
@@ -311,7 +314,7 @@ fn chunk_with_parents(text: &str, config: &ChunkerConfig, parent_max: usize, spl
 fn chunk_flat(text: &str, config: &ChunkerConfig, splitters: &[Splitter]) -> Vec<TextChunk> {
     let max = config.max_chars.max(1);
     let overlap = config.overlap.min(max / 2);
-    let mut sections = if config.markdown { markdown_sections(text) } else { vec![(None, 0..text.len())] };
+    let mut sections = if config.markdown { heading_sections(text) } else { vec![(None, 0..text.len())] };
     if config.split_pages {
         sections = split_sections_at_pages(text, sections);
     }
@@ -446,6 +449,140 @@ fn markdown_sections(text: &str) -> Vec<(Option<String>, Range<usize>)> {
     let body = text.get(current_start..).unwrap_or_default();
     if !body.trim().is_empty() {
         sections.push((current_heading, current_start..text.len()));
+    }
+    sections
+}
+
+/// Sections at Markdown headings, or, when the text has none, at plain-text
+/// heading lines (`plain_text_heading`).
+fn heading_sections(text: &str) -> Vec<(Option<String>, Range<usize>)> {
+    let sections = markdown_sections(text);
+    if sections.iter().any(|(heading, _)| heading.is_some()) { sections } else { plain_text_sections(text) }
+}
+
+/// Words that start a heading line in front of a number, e.g. `Pasal 4` or `Section 2.1`.
+const HEADING_WORDS: &[&str] =
+    &["pasal", "bab", "bagian", "lampiran", "article", "section", "chapter", "part", "appendix", "clause"];
+
+/// Longest heading line, in characters.
+const MAX_HEADING_CHARS: usize = 80;
+
+/// A section number: `3`, `3.`, `3)`, `2.1`, `2.1.`, `IV.`, `B.` or `B)`. After a
+/// heading word (`BAB IV`), a Roman numeral needs no closing mark.
+fn is_section_number(token: &str, after_word: bool) -> bool {
+    let body = token.trim_end_matches(['.', ')']);
+    let closed = body.len() < token.len();
+    if body.is_empty() {
+        return false;
+    }
+    let numeric =
+        body.split('.').all(|part| !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit()));
+    let roman = (closed || after_word) && body.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
+    let letter = closed && body.len() == 1 && body.chars().all(|c| c.is_ascii_uppercase());
+    numeric || roman || letter
+}
+
+/// A one-line paragraph that looks like a heading, with its numbering style
+/// (`1.`-like numbers share a style, as do lines starting with the same heading word).
+struct HeadingLine {
+    text: String,
+    style: String,
+}
+
+/// A paragraph that is one short line starting with a section number or a heading
+/// word (`1. Pembatalan`, `Pasal 3 Pengiriman`, `IV. Payment`) and not ending like a
+/// sentence or a lead-in (`.`, `,`, `;`, `:`, `?`, `!`).
+fn heading_line(paragraph: &str) -> Option<HeadingLine> {
+    let line = strip_page_markers(paragraph);
+    let line = line.trim();
+    if line.is_empty() || line.contains('\n') || line.chars().count() > MAX_HEADING_CHARS {
+        return None;
+    }
+    if line.ends_with(['.', ',', ';', ':', '?', '!']) {
+        return None;
+    }
+    let mut words = line.split_whitespace();
+    let first = words.next()?;
+    let second = words.next()?;
+    let word = first.to_lowercase();
+    let worded = HEADING_WORDS.contains(&word.as_str()) && is_section_number(second, true);
+    let numbered = !worded && is_section_number(first, false);
+    let titled = worded || second.chars().any(char::is_alphabetic);
+    if !(numbered || worded) || !titled {
+        return None;
+    }
+    let style = if worded {
+        word
+    } else {
+        let close = first.chars().last().filter(|c| matches!(c, '.' | ')')).map(String::from).unwrap_or_default();
+        let kind = if first.starts_with(|c: char| c.is_ascii_digit()) { "number" } else { "letter" };
+        format!("{kind}{close}")
+    };
+    Some(HeadingLine { text: line.to_owned(), style })
+}
+
+/// The heading text of [`heading_line`].
+#[cfg(test)]
+fn plain_text_heading(paragraph: &str) -> Option<String> {
+    heading_line(paragraph).map(|heading| heading.text)
+}
+
+/// Byte ranges of paragraphs (runs of non-blank lines).
+fn paragraphs(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut open: Option<Range<usize>> = None;
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        if strip_page_markers(line).trim().is_empty() {
+            if let Some(paragraph) = open.take() {
+                out.push(paragraph);
+            }
+            continue;
+        }
+        let end = start + line.trim_end().len();
+        open = Some(match open {
+            Some(paragraph) => paragraph.start..end,
+            None => start..end,
+        });
+    }
+    out.extend(open);
+    out
+}
+
+/// Sections of text without Markdown headings, cut before each heading line that
+/// introduces a body: a [`heading_line`] paragraph followed by a paragraph that is
+/// longer and not a heading itself, and not preceded by a line of the same style.
+/// A numbered list of short items is therefore never cut into one section per item.
+fn plain_text_sections(text: &str) -> Vec<(Option<String>, Range<usize>)> {
+    let paragraphs = paragraphs(text);
+    let lines: Vec<Option<HeadingLine>> =
+        paragraphs.iter().map(|range| heading_line(text.get(range.clone()).unwrap_or_default())).collect();
+    let visible = |range: &Range<usize>| char_len(&strip_page_markers(text.get(range.clone()).unwrap_or_default()));
+    let mut sections: Vec<(Option<String>, Range<usize>)> = Vec::new();
+    let mut current: (Option<String>, usize) = (None, 0);
+    for (index, range) in paragraphs.iter().enumerate() {
+        let Some(Some(heading)) = lines.get(index) else { continue };
+        let Some(next) = paragraphs.get(index + 1) else { continue };
+        let next_is_body = lines.get(index + 1).is_some_and(Option::is_none) && visible(next) > char_len(&heading.text);
+        let list_item = index
+            .checked_sub(1)
+            .and_then(|previous| lines.get(previous))
+            .is_some_and(|previous| previous.as_ref().is_some_and(|previous| previous.style == heading.style));
+        if !next_is_body || list_item {
+            continue;
+        }
+        if text.get(current.1..range.start).is_some_and(|body| !strip_page_markers(body).trim().is_empty()) {
+            sections.push((current.0.take(), current.1..range.start));
+        }
+        current = (Some(heading.text.clone()), range.start);
+    }
+    if text.get(current.1..).is_some_and(|body| !strip_page_markers(body).trim().is_empty()) {
+        sections.push((current.0, current.1..text.len()));
+    }
+    if sections.is_empty() {
+        sections.push((None, 0..text.len()));
     }
     sections
 }
@@ -787,5 +924,79 @@ mod tests {
         // Defaults are not written out.
         let written = serde_json::to_value(ChunkerConfig::default()).unwrap_or_default();
         assert!(written.get("separators").is_none() && written.get("min_chars").is_none());
+    }
+
+    /// The service policy PDF of the Desktop retrieval check, as the PDF extractor
+    /// returns it: numbered heading lines, wrapped body lines, a page marker.
+    fn policy_text() -> String {
+        let (page1, page2) =
+            (format!("{PAGE_MARKER_START}1{PAGE_MARKER_END}"), format!("{PAGE_MARKER_START}2{PAGE_MARKER_END}"));
+        format!(
+            "{page1}1. Pembatalan dan pengembalian dana\n\nPesanan yang dibatalkan paling lambat tujuh hari sebelum tanggal acara mendapat pengembalian\ndana penuh ke rekening pelanggan. Pembatalan kurang dari tiga hari tidak dapat dikembalikan.\n\n\
+             2. Alergen\n\nDapur kami juga mengolah kacang tanah, udang, susu dan telur. Pelanggan dengan alergi wajib\nmemberi tahu saat memesan.\n\n\
+             3. Halal\n\nSeluruh menu dimasak tanpa daging babi dan tanpa alkohol. Dapur kami memegang sertifikat halal.\n\n\
+             {page2}6. Payment\n\nWe accept bank transfer to BCA or Mandiri, QRIS and corporate invoices with fourteen-day terms.\n\n\
+             7. Keluhan\n\nJika rasa atau porsi tidak sesuai, kirim foto dan nomor pesanan paling lambat dua jam setelah\nmakanan diterima. Tim kami membalas dalam satu jam kerja.\n",
+        )
+    }
+
+    #[test]
+    fn numbered_heading_lines_of_a_pdf_start_their_own_passages() {
+        let chunks = chunk_text(&policy_text(), &ChunkerConfig::default());
+        let headings: Vec<Option<&str>> = chunks.iter().map(|c| c.heading.as_deref()).collect();
+        assert_eq!(
+            headings,
+            vec![
+                Some("1. Pembatalan dan pengembalian dana"),
+                Some("2. Alergen"),
+                Some("3. Halal"),
+                Some("6. Payment"),
+                Some("7. Keluhan"),
+            ]
+        );
+        let complaint = chunks.iter().find(|c| c.text.contains("Jika rasa atau porsi")).map(|c| c.text.as_str());
+        assert!(complaint.is_some_and(|t| t.starts_with("7. Keluhan") && !t.contains("Payment")), "{complaint:?}");
+        // Before, the next heading line ended the previous passage ("... dikembalikan.\n\n2. Alergen").
+        assert!(chunks.iter().all(|c| !c.text.trim_end().ends_with("Alergen")));
+    }
+
+    #[test]
+    fn pasal_and_section_lines_are_headings_too() {
+        let text = "Pasal 3 Pengiriman\n\nPengiriman gratis di dalam kota untuk pesanan 30 kotak atau lebih.\n\n\
+                    Section 4.1 Payment terms\n\nInvoices are paid within fourteen days of delivery.\n\n\
+                    BAB IV Penutup\n\nPanduan ini berlaku mulai Januari 2026 sampai ada perubahan.";
+        let headings: Vec<String> =
+            chunk_text(text, &ChunkerConfig::default()).into_iter().filter_map(|c| c.heading).collect();
+        assert_eq!(headings, vec!["Pasal 3 Pengiriman", "Section 4.1 Payment terms", "BAB IV Penutup"]);
+    }
+
+    #[test]
+    fn lists_sentences_and_years_are_not_headings() {
+        // A numbered list of short items stays together.
+        let list = "Bring these:\n\n1. Nasi kotak\n\n2. Air mineral\n\n3. Sendok plastik\n\nThank you for ordering with us today.";
+        assert!(chunk_text(list, &ChunkerConfig::default()).iter().all(|c| c.heading.is_none()));
+        for line in [
+            "1. Pesanan dikonfirmasi setelah uang muka dibayar.",
+            "2026 Laporan tahunan",
+            "Pasal tambahan",
+            "3. Syarat berikut berlaku:",
+            "12345 Jalan Raya",
+        ] {
+            assert_eq!(plain_text_heading(line), None, "{line}");
+        }
+        assert_eq!(plain_text_heading("IV. Payment").as_deref(), Some("IV. Payment"));
+        assert_eq!(plain_text_heading("B) Pengiriman").as_deref(), Some("B) Pengiriman"));
+    }
+
+    #[test]
+    fn markdown_headings_win_and_the_setting_turns_headings_off() {
+        let markdown = "# Guide\n\n1. Install\n\nRun the installer and follow the steps on screen.";
+        let chunks = chunk_text(markdown, &ChunkerConfig::default());
+        assert!(
+            chunks.iter().all(|c| c.heading.as_deref() == Some("Guide")),
+            "Markdown documents keep Markdown headings"
+        );
+        let off = ChunkerConfig { markdown: false, ..ChunkerConfig::default() };
+        assert!(chunk_text(&policy_text(), &off).iter().all(|c| c.heading.is_none()));
     }
 }
