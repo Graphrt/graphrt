@@ -3524,6 +3524,65 @@
           ],
           "default": "tagged"
         },
+        "grounding": {
+          "type": "object",
+          "properties": {
+            "facts": {
+              "type": "array",
+              "items": {
+                "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 2
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                  }
+                ]
+              }
+            },
+            "customer": {
+              "type": "array",
+              "items": {
+                "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 2
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                  }
+                ]
+              }
+            },
+            "fallback": {
+              "type": "string"
+            },
+            "confirm": {
+              "type": "string",
+              "enum": [
+                "off",
+                "model"
+              ],
+              "default": "off"
+            }
+          },
+          "required": [
+            "fallback"
+          ]
+        },
         "context_window": {
           "description": "What happens when the conversation outgrows the model's context window. `auto` (the default) trims it when the provider refuses a request for its size, or when `max_tokens` is passed, and sends the request again. `summarize` also keeps a rolling summary of what was removed. `off` trims nothing.",
           "oneOf": [

@@ -5,6 +5,7 @@ pub mod classifier;
 pub mod common;
 pub(crate) mod descriptors;
 pub mod extractor;
+pub mod grounding;
 pub mod llm;
 pub mod schema;
 #[cfg(feature = "typesafe")]

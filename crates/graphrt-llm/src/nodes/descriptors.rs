@@ -67,7 +67,16 @@ pub(crate) fn llm() -> NodeDescriptor {
                 "structured_output": nested(json!({ "enabled": { "type": "boolean" }, "schema": { "type": "object" } }), &[]),
                 "structured_output_enabled": { "type": "boolean" },
                 "structured_output_switch_on": { "type": "boolean" },
-                "reasoning_format": { "type": "string", "enum": ["tagged", "separated"], "default": "tagged" }
+                "reasoning_format": { "type": "string", "enum": ["tagged", "separated"], "default": "tagged" },
+                "grounding": nested(
+                    json!({
+                        "facts": { "type": "array", "items": selector() },
+                        "customer": { "type": "array", "items": selector() },
+                        "fallback": { "type": "string" },
+                        "confirm": { "type": "string", "enum": ["off", "model"], "default": "off" }
+                    }),
+                    &["fallback"]
+                )
             })),
             &["model"],
         ))
@@ -76,6 +85,12 @@ pub(crate) fn llm() -> NodeDescriptor {
         .output(usage_output())
         .output(OutputDescriptor::new("finish_reason", ValueType::String))
         .output(OutputDescriptor::new("structured_output", ValueType::Object).describe("Parsed JSON when structured output is enabled"))
+        .output(OutputDescriptor::new("grounded", ValueType::Boolean).describe("With `grounding`: false when nothing the facts hold was left and `text` is the fallback"))
+        .output(OutputDescriptor::new("unknown", ValueType::Boolean).describe("With `grounding`: the answer says it does not know something the customer asked"))
+        .output(OutputDescriptor::new("draft", ValueType::String).describe("With `grounding`: the answer as the model wrote it"))
+        .output(OutputDescriptor::new("unsupported", ValueType::ArrayObject).describe("With `grounding`: the sentences left out, `[{sentence, reason}]`"))
+        .output(OutputDescriptor::new("confirmed", ValueType::ArrayString).describe("With `grounding` and `confirm: model`: the sentences the model confirmed"))
+        .output(OutputDescriptor::new("check_usage", ValueType::Object).describe("With `grounding` and `confirm: model`: the tokens of the confirming call"))
 }
 
 /// `properties` with the `context_window` setting of the `llm` and `agent`

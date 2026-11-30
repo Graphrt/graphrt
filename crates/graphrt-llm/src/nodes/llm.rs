@@ -77,6 +77,10 @@ pub struct LlmConfig {
     /// [`crate::context`]). Needs the cargo feature `context`.
     #[serde(default)]
     pub context_window: Option<Json>,
+    /// Checks the answer against its sources before it leaves the node (see
+    /// [`super::grounding`]). Answers are not streamed while it is on.
+    #[serde(default)]
+    pub grounding: Option<super::grounding::GroundingConfig>,
 }
 
 impl LlmConfig {
@@ -116,6 +120,12 @@ impl LlmNode {
             return Err(ConfigError::new(doc, "prompt_template must contain at least one message"));
         }
         let schema = config.output_schema();
+        if schema.is_some() && config.grounding.is_some() {
+            return Err(ConfigError::new(
+                doc,
+                "`grounding` checks a text answer; it does not go with structured output",
+            ));
+        }
         let model_name = Value::from(config.model.name.as_str());
         let provider = Value::from(config.model.provider.as_str());
         #[cfg(not(feature = "context"))]
@@ -172,6 +182,8 @@ impl LlmNode {
 
         let model = model_for(&ctx, &cfg.model)?;
         let mode = match cfg.reasoning_format {
+            // Only the checked answer may reach anyone.
+            _ if cfg.grounding.is_some() => StreamMode::Off,
             ReasoningFormat::Tagged => StreamMode::Raw,
             ReasoningFormat::Separated => StreamMode::SeparateThink,
         };
@@ -243,6 +255,25 @@ impl LlmNode {
             reasoning = if reasoning.is_empty() { model_reasoning } else { format!("{model_reasoning}\n{reasoning}") };
         }
 
+        let (text, usage, grounding_outputs) = match &cfg.grounding {
+            Some(grounding) => {
+                let checked = grounding.check(&ctx, model.as_ref(), &cfg.model, &text, context.as_deref()).await?;
+                let mut usage = usage;
+                let mut outputs = vec![
+                    ("grounded", Value::from(checked.grounded)),
+                    ("unknown", Value::from(checked.admits_unknown)),
+                    ("draft", Value::from(text.as_str())),
+                    ("unsupported", checked.unsupported),
+                ];
+                if let Some(spent) = &checked.usage {
+                    usage.add(spent);
+                    outputs.push(("confirmed", Value::array(checked.confirmed.into_iter().map(Value::from))));
+                    outputs.push(("check_usage", usage_value(spent)));
+                }
+                (checked.text, usage, Some(outputs))
+            }
+            None => (text, usage, None),
+        };
         let mut output = NodeOutput::new()
             .with("text", text.as_str())
             .with("usage", usage_value(&usage))
@@ -252,6 +283,9 @@ impl LlmNode {
             .meta("provider", self.provider.clone());
         if !reasoning.is_empty() {
             output = output.with("reasoning", reasoning);
+        }
+        for (name, value) in grounding_outputs.into_iter().flatten() {
+            output = output.with(name, value);
         }
         let mut warnings: Vec<Value> = warnings.into_iter().map(Value::from).collect();
         if let FinishCheck::Unknown(reason) = &finish {
@@ -299,6 +333,9 @@ impl Node for LlmNode {
             out.extend(memory.selectors());
         }
         out.extend(cfg.model.selectors());
+        if let Some(grounding) = &cfg.grounding {
+            out.extend(grounding.selectors());
+        }
         #[cfg(feature = "context")]
         out.extend(self.context.selectors());
         out
@@ -586,6 +623,88 @@ mod tests {
         );
         let warnings = out.metadata["warnings"].to_text();
         assert!(warnings.contains("dropped `format`") && warnings.contains("language"), "{warnings}");
+    }
+
+    fn grounded_node(confirm: &str) -> LlmNode {
+        LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "langgenius/openai/openai", "name": "gpt"},
+            "prompt_template": [
+                {"role": "system", "text": "Our express laundry is 99k with free delivery."},
+                {"role": "user", "text": "{{#start.message#}}"}
+            ],
+            "grounding": {
+                "facts": [["sys", "chatbot_facts"], ["missing", "value"]],
+                "customer": [["start", "message"]],
+                "fallback": "Sorry, I don't know {{#start.message#}} yet.",
+                "confirm": confirm
+            }
+        })))
+        .unwrap()
+    }
+
+    fn laundry_pool(message: &str) -> VariablePool {
+        let mut pool = VariablePool::new();
+        pool.insert("sys", "chatbot_facts", Value::from("Laundry: 8k per kg, express 15k per kg."));
+        pool.insert("start", "message", Value::from(message));
+        pool
+    }
+
+    fn answer(text: &str) -> Vec<ChatDelta> {
+        vec![ChatDelta::Text(text.into()), ChatDelta::Finish(crate::types::FinishReason::Stop)]
+    }
+
+    #[tokio::test]
+    async fn a_grounded_answer_keeps_what_the_facts_hold_and_is_not_streamed() {
+        let model = Arc::new(MockModel::new(vec![answer("Express is $15k per kg. We also offer free delivery.")]));
+        let (ctx, events) = ctx_with(Arc::clone(&model), laundry_pool("How much is express?"));
+        let out = completed(grounded_node("off").run(ctx).await);
+        assert_eq!(out.outputs["text"], Value::from("Express is 15k per kg."));
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+        assert_eq!(out.outputs["draft"], Value::from("Express is $15k per kg. We also offer free delivery."));
+        let unsupported = out.outputs["unsupported"].to_json();
+        assert_eq!(unsupported[0]["sentence"], "We also offer free delivery.");
+        assert!(events.lock().unwrap().iter().all(|event| !matches!(event, Event::NodeChunk { .. })));
+    }
+
+    #[tokio::test]
+    async fn the_prompt_is_no_source_and_the_fallback_is_a_template() {
+        // The prompt says 99k and free delivery: a builder model wrote it, the facts do not say so.
+        let model = Arc::new(MockModel::new(vec![answer("Express is 99k, with free delivery.")]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), laundry_pool("express?"));
+        let out = completed(grounded_node("off").run(ctx).await);
+        assert_eq!(out.outputs["text"], Value::from("Sorry, I don't know express? yet."));
+        assert_eq!(out.outputs["grounded"], Value::from(false));
+        assert_eq!(model.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_confirms_words_the_check_missed_but_never_numbers() {
+        let model = Arc::new(MockModel::new(vec![
+            answer("Yes, the express service washes your clothes within a day. It costs 20k."),
+            answer("1. [1] ALL\n2. [1] ALL"),
+        ]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), laundry_pool("Is express fast?"));
+        let out = completed(grounded_node("model").run(ctx).await);
+        assert_eq!(out.outputs["text"], Value::from("Yes, the express service washes your clothes within a day."));
+        assert_eq!(out.outputs["confirmed"].to_json()[0], "Yes, the express service washes your clothes within a day.");
+        assert!(out.outputs.get("check_usage").is_some());
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].temperature, Some(0.0));
+        let asked = requests[1].messages[1].text();
+        assert!(asked.contains("1. Yes, the express service") && !asked.contains("20k"), "{asked}");
+    }
+
+    #[test]
+    fn grounding_does_not_go_with_structured_output() {
+        let error = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "structured_output": {"schema": {"type": "object"}},
+            "grounding": {"fallback": "?"}
+        })))
+        .unwrap_err();
+        assert!(error.to_string().contains("structured output"), "{error}");
     }
 
     #[tokio::test]

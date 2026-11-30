@@ -102,8 +102,21 @@ fn sandboxed_env() -> Environment<'static> {
     env.set_recursion_limit(RECURSION_LIMIT);
     env.set_auto_escape_callback(|_| AutoEscape::None);
     env.set_undefined_behavior(UndefinedBehavior::Lenient);
-    env.add_filter("grounded", |text: String, sources: minijinja::Value| super::grounding::grounded(&text, &sources));
+    env.add_filter("grounded", |text: String, sources: minijinja::Value| {
+        crate::grounding::grounded_numbers(&text, &source_texts(&sources))
+    });
     env
+}
+
+/// The texts of the `grounded` filter's sources: a text or a list of texts.
+fn source_texts(sources: &minijinja::Value) -> Vec<String> {
+    match sources.kind() {
+        minijinja::value::ValueKind::Seq => {
+            sources.try_iter().map(|items| items.map(|item| item.to_string()).collect()).unwrap_or_default()
+        }
+        minijinja::value::ValueKind::Undefined | minijinja::value::ValueKind::None => Vec::new(),
+        _ => vec![sources.to_string()],
+    }
 }
 
 /// Render target that refuses to grow past [`MAX_OUTPUT_BYTES`].

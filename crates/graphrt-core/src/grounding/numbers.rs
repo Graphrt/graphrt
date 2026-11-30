@@ -1,17 +1,9 @@
-//! The `grounded` template filter: a reply may only state numbers and currencies its sources hold.
-//!
-//! `{{ reply | grounded([facts, message]) }}` gives the reply back when every number in it is
-//! in one of the sources, and an empty text when one is not, so the template can say "I don't
-//! know" or hand over instead of sending a made-up price. A currency the sources never name is
-//! taken out of the reply rather than refusing it: a small model writes "$15k" or "120k KES"
-//! for a laundry whose price list says "15k".
+//! Numbers and currencies in a reply, compared by value with the ones its sources hold.
 //!
 //! Numbers are compared by value: `15k`, `15.000`, `15,000`, `15 ribu` and `15rb` are all
 //! 15000, `1.5 jt` is 1500000. A clock time counts as its hour either way (`8pm` matches `20`,
 //! `20:00` matches `8 pm`). The numbers 0, 1 and 2 without a currency count as words ("1 box",
 //! "2 options"), not as facts.
-
-use minijinja::value::{Value as JinjaValue, ValueKind};
 
 /// Currencies by what a reply writes for them; the first name is the one compared.
 const CURRENCIES: &[&[&str]] = &[
@@ -61,31 +53,50 @@ const MULTIPLIERS: &[(&str, f64)] = &[
     ("million", 1_000_000.0),
 ];
 
-/// The `grounded` filter: `text` with currencies its sources do not name taken out, or `""`
-/// when it states a number they do not hold. `sources` is a text or a list of texts.
-pub(super) fn grounded(text: &str, sources: &JinjaValue) -> String {
-    let source_text = source_texts(sources).join("\n");
-    let known: Vec<f64> = numbers(&source_text).iter().flat_map(|number| number.values.clone()).collect();
-    let known_currencies = currencies_in(&source_text);
-    for number in numbers(text) {
-        if number.is_a_word() {
-            continue;
-        }
-        if !number.values.iter().any(|value| known.iter().any(|known| same(*known, *value))) {
-            return String::new();
-        }
-    }
-    without_unknown_currencies(text, &known_currencies)
+/// The numbers and currencies some texts hold.
+#[derive(Debug, Default)]
+pub(super) struct KnownNumbers {
+    values: Vec<f64>,
+    currencies: Vec<&'static str>,
 }
 
-fn source_texts(sources: &JinjaValue) -> Vec<String> {
-    match sources.kind() {
-        ValueKind::Seq => {
-            sources.try_iter().map(|items| items.map(|item| item.to_string()).collect()).unwrap_or_default()
+impl KnownNumbers {
+    pub(super) fn of(text: &str) -> Self {
+        Self {
+            values: numbers(text).iter().flat_map(|number| number.values.clone()).collect(),
+            currencies: currencies_in(text),
         }
-        ValueKind::Undefined | ValueKind::None => Vec::new(),
-        _ => vec![sources.to_string()],
     }
+
+    fn holds(&self, number: &Written) -> bool {
+        number.values.iter().any(|value| self.values.iter().any(|known| same(*known, *value)))
+    }
+
+    /// The first number `text` states that is not known, as written (`20k`).
+    pub(super) fn first_unknown(&self, text: &str) -> Option<String> {
+        numbers(text).into_iter().find(|number| !number.is_a_word() && !self.holds(number)).map(|number| number.written)
+    }
+
+    /// Whether `text` states a number that is known (a fact it repeats).
+    pub(super) fn repeats_one(&self, text: &str) -> bool {
+        numbers(text).iter().any(|number| !number.is_a_word() && self.holds(number))
+    }
+
+    /// `text` without the currency words and signs of currencies not known.
+    pub(super) fn without_unknown_currencies(&self, text: &str) -> String {
+        without_unknown_currencies(text, &self.currencies)
+    }
+}
+
+/// The `grounded` template filter of round 5: `text` with currencies `sources` do not name taken
+/// out, or `""` when it states a number they do not hold.
+#[cfg(any(feature = "jinja", test))]
+pub(crate) fn grounded(text: &str, sources: &[String]) -> String {
+    let known = KnownNumbers::of(&sources.join("\n"));
+    if known.first_unknown(text).is_some() {
+        return String::new();
+    }
+    known.without_unknown_currencies(text)
 }
 
 fn same(left: f64, right: f64) -> bool {
@@ -96,6 +107,8 @@ fn same(left: f64, right: f64) -> bool {
 /// currency, a multiplier or a fraction.
 #[derive(Debug)]
 struct Written {
+    /// The number as the text writes it, with its multiplier (`15k`, `8 pm`).
+    written: String,
     values: Vec<f64>,
     plain_small: bool,
 }
@@ -107,7 +120,7 @@ impl Written {
 }
 
 /// Lowercase words of `text` (letters, digits and currency signs), in order.
-fn tokens(text: &str) -> Vec<String> {
+pub(super) fn tokens(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut word = String::new();
     let flush = |word: &mut String, tokens: &mut Vec<String>| {
@@ -166,7 +179,7 @@ fn numbers(text: &str) -> Vec<Written> {
             if let Ok(minutes) = minutes.parse::<f64>()
                 && minutes > 0.0
             {
-                found.push(Written { values: vec![minutes], plain_small: false });
+                found.push(Written { written: token.clone(), values: vec![minutes], plain_small: false });
             }
         } else if let Some(value) = parse_number(token) {
             let multiplier =
@@ -174,7 +187,7 @@ fn numbers(text: &str) -> Vec<Written> {
             values.push(value * multiplier.unwrap_or(1.0));
             let plain_small = multiplier.is_none() && !with_currency && !token.contains(['.', ',']) && value <= 2.0;
             if plain_small {
-                found.push(Written { values, plain_small });
+                found.push(Written { written: token.clone(), values, plain_small });
                 continue;
             }
         }
@@ -184,7 +197,12 @@ fn numbers(text: &str) -> Vec<Written> {
             values.extend(hours);
         }
         if !values.is_empty() {
-            found.push(Written { values, plain_small: false });
+            let written = match next {
+                Some(word) if MULTIPLIERS.iter().any(|(multiplier, _)| *multiplier == word) => format!("{token}{word}"),
+                Some(word @ ("am" | "pm")) => format!("{token} {word}"),
+                _ => token.clone(),
+            };
+            found.push(Written { written, values, plain_small: false });
         }
     }
     found
@@ -202,6 +220,11 @@ fn parse_number(token: &str) -> Option<f64> {
         [whole, fraction] => format!("{whole}.{fraction}").parse().ok(),
         _ => None,
     }
+}
+
+/// Whether `word` names a currency or multiplies a number (`k`, `ribu`, `rp`).
+pub(super) fn is_currency_or_multiplier(word: &str) -> bool {
+    currency_of(word).is_some() || MULTIPLIERS.iter().any(|(multiplier, _)| *multiplier == word)
 }
 
 fn currency_of(word: &str) -> Option<&'static str> {
@@ -282,8 +305,8 @@ fn next_to_a_number(before: &str, after: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn sources(texts: &[&str]) -> JinjaValue {
-        JinjaValue::from(texts.iter().map(|text| JinjaValue::from(*text)).collect::<Vec<_>>())
+    fn sources(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|text| (*text).to_owned()).collect()
     }
 
     const LAUNDRY: &str =
@@ -350,9 +373,6 @@ mod tests {
         assert_eq!(values("9-20"), [9.0, 20.0]);
         assert!(values("Monday to Saturday").is_empty());
         assert_eq!(grounded("", &sources(&["x"])), "");
-        assert_eq!(
-            grounded("Open Monday to Saturday.", &JinjaValue::from("closed Sunday")),
-            "Open Monday to Saturday."
-        );
+        assert_eq!(grounded("Open Monday to Saturday.", &sources(&["closed Sunday"])), "Open Monday to Saturday.");
     }
 }
