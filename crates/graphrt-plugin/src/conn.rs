@@ -81,14 +81,16 @@ impl Shared {
     fn register(&self, id: String, pending: Pending) -> Result<(), CallError> {
         let mut guard = self.pending.lock().map_err(|_| CallError::Protocol("connection state poisoned".into()))?;
         match guard.as_mut() {
-            // A second request with the id of one in flight would take its answer.
-            Some(map) if map.contains_key(&id) => {
-                Err(CallError::Protocol(format!("request id `{id}` is already in flight on this connection")))
-            }
-            Some(map) => {
-                map.insert(id, pending);
-                Ok(())
-            }
+            Some(map) => match map.entry(id) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(pending);
+                    Ok(())
+                }
+                // A second request with the id of one in flight would take its answer.
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    Err(CallError::Protocol("request id already in flight on this connection".into()))
+                }
+            },
             None => Err(CallError::Crashed(self.reason())),
         }
     }
@@ -535,7 +537,7 @@ mod tests {
         assert!(line.contains("initialize"), "{line}");
 
         let second = conn.call("r-1".into(), "node.run", serde_json::json!({}), None, false).await;
-        assert!(matches!(&second, Err(CallError::Protocol(m)) if m.contains("r-1")), "{second:?}");
+        assert!(matches!(&second, Err(CallError::Protocol(m)) if m.contains("in flight")), "{second:?}");
 
         server_w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"r-1\",\"result\":{\"ok\":true}}\n").await.unwrap();
         let first = tokio::time::timeout(std::time::Duration::from_secs(5), first).await.unwrap().unwrap();
