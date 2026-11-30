@@ -537,12 +537,33 @@ struct SlowStore {
     lock: tokio::sync::Mutex<()>,
     /// Duration of each write, in microseconds (changed while the test runs).
     write_micros: AtomicU64,
+    /// When the store was made: the clock of `trace`.
+    started: Instant,
+    /// Each write: when it was asked for, when it got the lock and when it
+    /// ended (ms since `started`), for the message of a failed assertion.
+    trace: Mutex<Vec<String>>,
 }
 
 impl SlowStore {
     fn new(inner: Arc<graphrt_cli::store::MemoryStore>, write: Duration) -> Self {
         let micros = u64::try_from(write.as_micros()).unwrap();
-        Self { inner, lock: tokio::sync::Mutex::new(()), write_micros: AtomicU64::new(micros) }
+        Self {
+            inner,
+            lock: tokio::sync::Mutex::new(()),
+            write_micros: AtomicU64::new(micros),
+            started: Instant::now(),
+            trace: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Milliseconds since the store was made.
+    fn now_ms(&self) -> u128 {
+        self.started.elapsed().as_millis()
+    }
+
+    /// The writes so far, one line each.
+    fn trace(&self) -> String {
+        self.trace.lock().unwrap().join("\n")
     }
 
     /// From now on each write takes `write`.
@@ -552,13 +573,18 @@ impl SlowStore {
 
     /// Run `write` once the store lock is free and the write's duration passed.
     /// The memory store writes when called, so the call is made at the end.
-    async fn slowly<T, F: std::future::Future<Output = T>>(&self, write: impl FnOnce() -> F) -> T {
+    async fn slowly<T, F: std::future::Future<Output = T>>(&self, what: String, write: impl FnOnce() -> F) -> T {
+        let asked = self.now_ms();
         let _serialised = self.lock.lock().await;
+        let locked = self.now_ms();
         let micros = self.write_micros.load(Ordering::SeqCst);
         if micros > 0 {
             tokio::time::sleep(Duration::from_micros(micros)).await;
         }
-        write().await
+        let result = write().await;
+        let line = format!("{asked:>5} ms {what}: lock at {locked} ms, done at {} ms", self.now_ms());
+        self.trace.lock().unwrap().push(line);
+        result
     }
 }
 
@@ -567,20 +593,22 @@ impl RunStore for SlowStore {
         &self,
         record: graphrt_core::store::RunRecord,
     ) -> futures::future::BoxFuture<'_, graphrt_core::store::StoreResult<()>> {
-        Box::pin(self.slowly(move || self.inner.create(record)))
+        Box::pin(self.slowly(format!("create {}", record.run_id), move || self.inner.create(record)))
     }
     fn put(
         &self,
         record: graphrt_core::store::RunRecord,
     ) -> futures::future::BoxFuture<'_, graphrt_core::store::StoreResult<()>> {
-        Box::pin(self.slowly(move || self.inner.put(record)))
+        Box::pin(self.slowly(format!("put {} {:?}", record.run_id, record.status), move || self.inner.put(record)))
     }
     fn put_if(
         &self,
         record: graphrt_core::store::RunRecord,
         expected_epoch: u64,
     ) -> futures::future::BoxFuture<'_, graphrt_core::store::StoreResult<()>> {
-        Box::pin(self.slowly(move || self.inner.put_if(record, expected_epoch)))
+        Box::pin(self.slowly(format!("put_if {} {:?}", record.run_id, record.status), move || {
+            self.inner.put_if(record, expected_epoch)
+        }))
     }
     fn get<'a>(
         &'a self,
@@ -595,7 +623,7 @@ impl RunStore for SlowStore {
         self.inner.list(filter)
     }
     fn delete<'a>(&'a self, run_id: &'a str) -> futures::future::BoxFuture<'a, graphrt_core::store::StoreResult<bool>> {
-        Box::pin(self.slowly(move || self.inner.delete(run_id)))
+        Box::pin(self.slowly(format!("delete {run_id}"), move || self.inner.delete(run_id)))
     }
     fn append_events<'a>(
         &'a self,
@@ -603,7 +631,9 @@ impl RunStore for SlowStore {
         first_index: u64,
         events: &'a [graphrt_core::store::StoredEvent],
     ) -> futures::future::BoxFuture<'a, graphrt_core::store::StoreResult<u64>> {
-        Box::pin(self.slowly(move || self.inner.append_events(run_id, first_index, events)))
+        Box::pin(self.slowly(format!("append_events {run_id} x{}", events.len()), move || {
+            self.inner.append_events(run_id, first_index, events)
+        }))
     }
     fn events<'a>(
         &'a self,
@@ -617,7 +647,7 @@ impl RunStore for SlowStore {
         run_id: &'a str,
         snapshot: &'a graphrt_core::Snapshot,
     ) -> futures::future::BoxFuture<'a, graphrt_core::store::StoreResult<()>> {
-        Box::pin(self.slowly(move || self.inner.save_snapshot(run_id, snapshot)))
+        Box::pin(self.slowly(format!("save_snapshot {run_id}"), move || self.inner.save_snapshot(run_id, snapshot)))
     }
     fn load_snapshot<'a>(
         &'a self,
@@ -630,7 +660,7 @@ impl RunStore for SlowStore {
         run_id: &'a str,
         now_ms: u64,
     ) -> futures::future::BoxFuture<'a, graphrt_core::store::StoreResult<graphrt_core::store::RunRecord>> {
-        Box::pin(self.slowly(move || self.inner.claim_resume(run_id, now_ms)))
+        Box::pin(self.slowly(format!("claim_resume {run_id}"), move || self.inner.claim_resume(run_id, now_ms)))
     }
     fn recover_interrupted(
         &self,
@@ -646,7 +676,9 @@ impl RunStore for SlowStore {
         &'a self,
         write: graphrt_core::store::FinalWrite<'a>,
     ) -> futures::future::BoxFuture<'a, graphrt_core::store::StoreResult<()>> {
-        Box::pin(self.slowly(move || self.inner.finish(write)))
+        Box::pin(self.slowly(format!("finish {} {:?}", write.record.run_id, write.record.status), move || {
+            self.inner.finish(write)
+        }))
     }
 }
 
@@ -658,8 +690,8 @@ impl RunStore for SlowStore {
 async fn drain_leaves_time_for_a_slow_serialised_store() {
     let (upstream, port) = start_upstream().await;
     let wf = workflows_dir("slow-store", port);
-    let store = SlowStore::new(Arc::new(graphrt_cli::store::MemoryStore::new()), Duration::from_millis(40));
-    let state = state_with(&wf, Arc::new(store)).await;
+    let store = Arc::new(SlowStore::new(Arc::new(graphrt_cli::store::MemoryStore::new()), Duration::from_millis(40)));
+    let state = state_with(&wf, Arc::clone(&store) as Arc<dyn RunStore>).await;
     let app = router(Arc::clone(&state), 1 << 20);
     for _ in 0..10 {
         let (status, _, body) = send(&app, post("/v1/workflows/work/runs", json!({ "async": true }))).await;
@@ -668,10 +700,19 @@ async fn drain_leaves_time_for_a_slow_serialised_store() {
     wait_until("10 upstream calls", || upstream.calls.load(Ordering::SeqCst) == 10).await;
 
     let timeout = Duration::from_secs(3);
+    let drain_started = store.now_ms();
     let report = drain(&state, timeout, "SIGTERM", None).await;
-    assert!(report.elapsed <= timeout + Duration::from_millis(250), "{report}");
-    assert_eq!((report.runs, report.paused, report.failed, report.unfinished), (10, 10, 0, 0), "{report}");
-    assert!(report.preempted, "{report}");
+    // On a failure: when the drain started, every store write, and the state each run was left in.
+    let runs = store.inner.list(graphrt_core::store::RunFilter::default()).await.unwrap().runs;
+    let states: Vec<String> = runs.iter().map(|run| format!("{} {:?}", run.run_id, run.status)).collect();
+    let diagnostics = format!(
+        "{report}\ndrain started at {drain_started} ms, preempt at {:?} after it\nruns: {states:?}\nstore writes:\n{}",
+        preempt_at(timeout, 10, reserve_per_run(Duration::from_millis(40))),
+        store.trace()
+    );
+    assert!(report.elapsed <= timeout + Duration::from_millis(250), "{diagnostics}");
+    assert_eq!((report.runs, report.paused, report.failed, report.unfinished), (10, 10, 0, 0), "{diagnostics}");
+    assert!(report.preempted, "{diagnostics}");
     let _ = std::fs::remove_dir_all(&wf);
 }
 
