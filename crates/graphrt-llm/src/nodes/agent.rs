@@ -1345,6 +1345,12 @@ impl AgentNode {
         // Whether the budget limited the turn's output below the node's own limit.
         let capped = std::sync::atomic::AtomicBool::new(false);
         let request = |messages: Vec<Message>, tools: Vec<ToolSpec>| -> Result<ChatRequest, NodeError> {
+            // The forced final turn says so in words too: the tool results are what the model has.
+            let messages = if offer.offered && offer.final_turn {
+                crate::nodes::common::final_turn_messages(messages)
+            } else {
+                messages
+            };
             let mut request = cfg.model.request(messages, &ctx.pool)?;
             if offer.offered {
                 request.tools = tools;
@@ -3036,6 +3042,11 @@ mod tests {
         assert_eq!(requests[0].tool_choice, Some(ToolChoice::Auto));
         assert!(!requests[1].tools.is_empty(), "tool definitions stay for the history's tool calls");
         assert_eq!(requests[1].tool_choice, Some(ToolChoice::None));
+        // The final turn also says it in words, after the tool result, and only that turn does.
+        let last = requests[1].messages.last().unwrap();
+        assert_eq!((last.role, last.text()), (Role::System, crate::nodes::common::FINAL_TURN_INSTRUCTION.to_owned()));
+        assert_eq!(requests[1].messages[requests[1].messages.len() - 2].role, Role::Tool);
+        assert!(requests[0].messages.iter().all(|m| m.text() != crate::nodes::common::FINAL_TURN_INSTRUCTION));
     }
 
     fn text_chunks(s: &Setup) -> Vec<String> {

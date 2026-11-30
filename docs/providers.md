@@ -281,8 +281,12 @@ variables (deployment `GRAPHRT_LIVE_AZURE_OPENAI_EMBEDDING_DEPLOYMENT`, default
 `text-embedding-3-small`). Neither runs in the nightly workflow (no Azure secret there).
 
 Observed on gpt-5.4 deployments (2026-11-30): asked to answer a tool result with
-`tool_choice: none`, they often reply that they cannot fetch the data instead of using
-it. An agent node sends `none` only on its forced final turn.
+`tool_choice: none` and nothing else, they often reply that they cannot fetch the data
+instead of using it. An agent node's forced final turn therefore also sends a system
+message telling the model to answer from the tool results it has
+(`graphrt_llm::nodes::common::FINAL_TURN_INSTRUCTION`); `tests/live_final_turn.rs`
+checks that on real models (`GRAPHRT_LIVE_OPENAI_MODELS`,
+`GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS`).
 
 The [`Live providers` workflow](../.github/workflows/live-providers.yml) runs
 this matrix nightly and on manual dispatch (never on pull requests), one job per

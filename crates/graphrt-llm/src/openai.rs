@@ -848,4 +848,17 @@ mod tests {
         assert_eq!(body["max_completion_tokens"], 5);
         assert!(body.get("max_tokens").is_none());
     }
+
+    #[test]
+    fn forced_final_turn_keeps_the_tool_history_and_says_to_answer_after_it() {
+        let req = crate::nodes::common::final_turn_request_for_tests();
+        let body = build_body(&req, &OpenAiConfig::default()).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "tool", "system"]);
+        assert_eq!(messages[4]["content"], crate::nodes::common::FINAL_TURN_INSTRUCTION);
+        assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "get_weather");
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(body["tools"][0]["function"]["name"], "get_weather");
+    }
 }

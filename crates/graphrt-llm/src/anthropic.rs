@@ -651,4 +651,19 @@ mod tests {
         let err = d.decode(ev).unwrap_err();
         assert!(err.is_retryable());
     }
+
+    #[test]
+    fn forced_final_turn_puts_the_instruction_in_the_system_prompt() {
+        let req = crate::nodes::common::final_turn_request_for_tests();
+        let body = build_body(&req).unwrap();
+        let system = body["system"].to_string();
+        assert!(system.contains("helpful assistant") && system.contains("cannot call any more tools"), "{system}");
+        let messages = body["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user"], "roles still alternate");
+        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+        assert_eq!(body["tool_choice"]["type"], "none");
+        assert_eq!(body["tools"][0]["name"], "get_weather");
+        let _ = crate::nodes::common::FINAL_TURN_INSTRUCTION;
+    }
 }

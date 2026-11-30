@@ -1036,4 +1036,19 @@ mod tests {
         let bytes = event("contentBlockDelta", json!({"delta": {"text": "x"}}));
         assert!(matches!(decode_all(&bytes), Err(LlmError::Decode(_))));
     }
+
+    #[test]
+    fn forced_final_turn_puts_the_instruction_in_the_system_prompt() {
+        // Converse cannot forbid a tool call: the instruction is what keeps the model answering.
+        let req = crate::nodes::common::final_turn_request_for_tests();
+        let body = build_body(&req).unwrap();
+        let system: Vec<&str> =
+            body["system"].as_array().unwrap().iter().map(|s| s["text"].as_str().unwrap()).collect();
+        assert_eq!(system.last().copied(), Some(crate::nodes::common::FINAL_TURN_INSTRUCTION));
+        let messages = body["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
+        assert!(messages[2]["content"][0].get("toolResult").is_some());
+        assert!(body["toolConfig"]["tools"].as_array().is_some_and(|tools| !tools.is_empty()));
+    }
 }

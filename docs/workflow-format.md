@@ -545,7 +545,10 @@ retry_safe_tools: [crm/search]   # optional: tools called again when an attempt 
 ```
 
 Runs a tool-calling loop until the model answers without tools (the last
-allowed iteration runs without tools). Tools in `require_approval` pause the run
+allowed iteration runs without tools: their definitions stay, for the tool
+calls in the history, calls are forbidden, and a system message tells the
+model to answer now from the tool results it has; a budget that affords only
+an answer ends the same way). Tools in `require_approval` pause the run
 (kind `tool_approval`); resume with `{"approved": true}` or
 `{"approvals": {"<call id>": true}}`. So do tools whose provider declares a
 `send` or `pay` effect (a plugin manifest's `effects`, see

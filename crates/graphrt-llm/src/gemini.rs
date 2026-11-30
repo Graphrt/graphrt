@@ -1200,4 +1200,20 @@ mod tests {
         );
         assert!(!format!("{model:?}").contains("AIza-secret"));
     }
+
+    #[test]
+    fn forced_final_turn_puts_the_instruction_in_the_system_instruction() {
+        let req = crate::nodes::common::final_turn_request_for_tests();
+        let body = build_body(&req).unwrap();
+        let system = body["systemInstruction"]["parts"][0]["text"].as_str().unwrap();
+        assert!(
+            system.contains("helpful assistant") && system.ends_with(crate::nodes::common::FINAL_TURN_INSTRUCTION),
+            "{system}"
+        );
+        let contents = body["contents"].as_array().unwrap();
+        let roles: Vec<&str> = contents.iter().map(|c| c["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "model", "user"]);
+        assert!(contents[2]["parts"][0].get("functionResponse").is_some());
+        assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
+    }
 }
