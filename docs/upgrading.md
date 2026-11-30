@@ -4,9 +4,9 @@ This page lists what changes for you when you move from Graphrt 0.6 to 1.0:
 the breaking changes, with what to do about each, and the data Graphrt keeps
 on disk, with its format version and how it moves to 1.0.
 
-The breaking changes and the store version marks below already ship in
-0.7.0, so moving to 0.7.0 applies them. Where this page says 0.6, it means
-0.6.5 and older.
+The breaking changes and the store version marks below already ship in 0.7.0
+and 0.8.0 (each heading names the version), so moving to 0.8.0 applies them.
+Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
 apart from the behaviour changes below. What is stable from 1.0 on is in
@@ -128,6 +128,39 @@ the request ran out of time (`None` for other transports, or without the
 `timeout-diagnosis` feature). Match it as `CallError::Timeout { ms, .. }`.
 Custom `Transport` implementations need no change: the new
 `timeout_diagnosis` method has a default.
+
+### Env files must be private (0.8.0)
+
+On Linux and macOS, `--env-file` (`run`, `serve`, `eval`, `kb`) and the
+`env_file` of a project config (`graphrt.yaml`) refuse a file that users other
+than its owner may read or change (any group or other permission bit, such as
+mode 644). The error names the file and `chmod 600`, never a value.
+
+| Where | What to do |
+| --- | --- |
+| Your own env files | `chmod 600 .env` |
+| A file whose mode cannot change, such as a mounted container secret | `--allow-shared-env-file` or `GRAPHRT_ALLOW_SHARED_ENV_FILE=1` |
+
+Windows is unchanged.
+
+### Rust: `graphrt-llm` config and response structs have new fields (0.8.0)
+
+Struct literals of these types need the new public fields. Configs read from a
+workflow need no change.
+
+| Type | New field | In a literal |
+| --- | --- | --- |
+| `graphrt_llm::nodes::common::ModelConfig` | `fallbacks` (models tried when the provider is down) | `fallbacks: Vec::new()` |
+| `graphrt_llm::nodes::common::PromptMessage` | `file` (a prompt file the host did not read) | `file: None` |
+| `graphrt_llm::nodes::grounding::GroundingConfig` | `check`, `numbers`, `on_fail` | `check: Default::default(), numbers: None, on_fail: Default::default()` |
+| `graphrt_llm::ChatResponse` | `failover` (set when a fallback model answered) | `failover: None`, or `..Default::default()` |
+
+### Rust: `RunRequest` of the plugin SDK has new fields (0.8.0)
+
+`graphrt_plugin_sdk::RunRequest` has the public fields `workflow_dir` and
+`run_dir` (the workflow's folder and the folder the run started in, `None`
+when the host does not know). Struct literals, for example in plugin tests,
+need `workflow_dir: None, run_dir: None`.
 
 ## Stores and their formats
 
