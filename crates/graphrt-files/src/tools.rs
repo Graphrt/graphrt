@@ -199,6 +199,7 @@ impl FileTools {
             name: name.to_owned(),
             description,
             parameters,
+            effects: Vec::new(),
         };
         let path_property = json!({
             "type": "string",

@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from graphrt_plugin import MAX_TOOL_IMAGE_BYTES, PluginError, ToolContext, tool_result  # noqa: E402
+from graphrt_plugin import MAX_TOOL_IMAGE_BYTES, Plugin, PluginError, ToolContext, tool_result  # noqa: E402
 
 PLUGIN = textwrap.dedent(
     """
@@ -99,6 +99,27 @@ class ToolImagesTest(unittest.TestCase):
         url = tool_result({"text": "", "images": [{"url": "https://x/a.png"}]})
         self.assertEqual(url["images"], [{"url": "https://x/a.png"}])
 
+
+
+class ToolEffectsTest(unittest.TestCase):
+    def test_declared_effects_go_into_the_tool_spec(self):
+        plugin = Plugin("shop")
+
+        @plugin.tool("notify", effects=["send"])
+        async def notify(args):
+            return "sent"
+
+        @plugin.tool("find")
+        async def find(args):
+            return "found"
+
+        self.assertEqual(plugin._tools["notify"].spec["effects"], ["send"])
+        self.assertNotIn("effects", plugin._tools["find"].spec)
+
+    def test_unknown_effects_are_refused(self):
+        plugin = Plugin("shop")
+        with self.assertRaises(ValueError):
+            plugin.tool("wipe", effects=["delete"])(lambda args: None)
 
 if __name__ == "__main__":
     unittest.main()

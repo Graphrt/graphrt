@@ -113,6 +113,7 @@ impl ImageTools {
             name: name.to_owned(),
             description: description.to_owned(),
             parameters,
+            effects: Vec::new(),
         };
         let path = json!({ "type": "string", "description": "Path of an image that is in the workspace, exactly as its file is named." });
         let output = json!({ "type": "string", "description": "Path of the new file. Omit to get a name next to the original." });

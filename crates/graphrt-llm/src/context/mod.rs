@@ -1775,7 +1775,12 @@ mod tests {
         let config = model_config(json!({}));
         let session = window.session(&s.ctx, s.model.as_ref(), &config, Scope::default());
         let tools: Vec<ToolSpec> = (0..10)
-            .map(|n| ToolSpec { name: format!("t{n}"), description: "d".repeat(1_400), parameters: json!({}) })
+            .map(|n| ToolSpec {
+                name: format!("t{n}"),
+                description: "d".repeat(1_400),
+                parameters: json!({}),
+                effects: Vec::new(),
+            })
             .collect();
         let mut messages = conversation(5, 3_500);
         let mut state = ContextState::default();

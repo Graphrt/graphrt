@@ -370,7 +370,14 @@
       "properties": {
         "name": { "description": "Not blank; unique within the plugin.", "type": "string", "pattern": "\\S" },
         "description": { "type": "string" },
-        "parameters": { "description": "JSON Schema of the arguments object." }
+        "parameters": { "description": "JSON Schema of the arguments object." },
+        "effects": {
+          "description": "What a call does besides answering: read, write, send (a message, email, post, comment) or pay (moves money). An agent asks a person before a call of a send or pay tool unless its `auto_approve` names the tool.",
+          "type": "array",
+          "items": { "enum": ["read", "write", "send", "pay"] },
+          "uniqueItems": true,
+          "default": []
+        }
       }
     }
   }

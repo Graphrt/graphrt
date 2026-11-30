@@ -163,6 +163,7 @@ mod chat {
             name: "get_weather".into(),
             description: "Current weather for a city.".into(),
             parameters: json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}),
+            effects: Vec::new(),
         }
     }
 

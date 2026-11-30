@@ -57,6 +57,7 @@ impl ToolRuntime for Web {
             name: "fetch".into(),
             description: "Reads the shop's refund policy page.".into(),
             parameters: json!({"type": "object", "properties": {}}),
+            effects: Vec::new(),
         };
         Box::pin(async move { Ok(vec![spec]) })
     }

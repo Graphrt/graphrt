@@ -524,6 +524,10 @@ impl PluginManifest {
             if tool.name.trim().is_empty() || has_control || !tool_names.insert(tool.name.as_str()) {
                 return bad(format!("invalid or duplicate tool name `{}`", tool.name.escape_debug()));
             }
+            let mut effects = std::collections::HashSet::new();
+            if let Some(twice) = tool.effects.iter().find(|effect| !effects.insert(**effect)) {
+                return bad(format!("tool `{}`: effect `{}` is listed twice", tool.name, twice.as_str()));
+            }
         }
         let mut trigger_ids = std::collections::HashSet::new();
         for trigger in &self.triggers {
@@ -963,6 +967,40 @@ mod tests {
         v["tools"] = serde_json::json!([{"name": "lookup\u{1b}[2J", "description": "x", "parameters": {}}]);
         let error = PluginManifest::from_json(&v.to_string()).unwrap_err().to_string();
         assert!(error.contains("tool name"), "{error}");
+    }
+
+    /// `effects` says what a tool does besides answering; a manifest without it
+    /// keeps working, a value the host does not know or a repeated one is an error.
+    #[test]
+    fn tool_effects_are_parsed_and_checked() {
+        use graphrt_core::tool::ToolEffect;
+        let with_tools = |tools: serde_json::Value| {
+            let mut v = base();
+            v["tools"] = tools;
+            PluginManifest::from_json(&v.to_string())
+        };
+        let plain = with_tools(serde_json::json!([{"name": "find", "description": "d", "parameters": {}}])).unwrap();
+        assert!(plain.tools[0].effects.is_empty() && !plain.tools[0].needs_approval());
+        let tools = serde_json::json!([
+            {"name": "find", "description": "d", "parameters": {}, "effects": ["read"]},
+            {"name": "send_message", "description": "d", "parameters": {}, "effects": ["write", "send"]},
+            {"name": "refund", "description": "d", "parameters": {}, "effects": ["pay"]},
+        ]);
+        let manifest = with_tools(tools).unwrap();
+        let effects: Vec<&[ToolEffect]> = manifest.tools.iter().map(|t| t.effects.as_slice()).collect();
+        assert_eq!(effects, [&[ToolEffect::Read][..], &[ToolEffect::Write, ToolEffect::Send], &[ToolEffect::Pay]]);
+        let approval: Vec<bool> = manifest.tools.iter().map(graphrt_core::tool::ToolSpec::needs_approval).collect();
+        assert_eq!(approval, [false, true, true]);
+        // Written back, a manifest keeps them.
+        let again = PluginManifest::from_json(&serde_json::to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(again.tools, manifest.tools);
+        let unknown =
+            with_tools(serde_json::json!([{"name": "t", "description": "d", "parameters": {}, "effects": ["delete"]}]));
+        assert!(unknown.unwrap_err().to_string().contains("delete"));
+        let twice = with_tools(
+            serde_json::json!([{"name": "t", "description": "d", "parameters": {}, "effects": ["send", "send"]}]),
+        );
+        assert!(twice.unwrap_err().to_string().contains("effect `send` is listed twice"));
     }
 
     #[test]

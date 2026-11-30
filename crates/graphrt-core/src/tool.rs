@@ -18,6 +18,70 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON Schema of the arguments object.
     pub parameters: serde_json::Value,
+    /// What a call does besides answering, as the provider declares it (a
+    /// plugin manifest's `effects`). Never sent to models. Empty: nothing
+    /// declared. An `agent` node asks for approval before a call whose tool
+    /// [sends or pays](ToolEffect::needs_approval), unless the node
+    /// auto approves it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<ToolEffect>,
+}
+
+impl ToolSpec {
+    /// A tool without declared effects.
+    pub fn new(name: impl Into<String>, description: impl Into<String>, parameters: serde_json::Value) -> Self {
+        Self { name: name.into(), description: description.into(), parameters, effects: Vec::new() }
+    }
+
+    /// The same tool, declaring `effects`.
+    #[must_use]
+    pub fn with_effects(mut self, effects: Vec<ToolEffect>) -> Self {
+        self.effects = effects;
+        self
+    }
+
+    /// Whether a person should approve a call of this tool before it runs:
+    /// it sends a message or pays.
+    pub fn needs_approval(&self) -> bool {
+        self.effects.iter().any(|effect| effect.needs_approval())
+    }
+}
+
+/// One kind of effect a tool call has outside the run, declared by its
+/// provider (`effects` of a plugin manifest's tool).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolEffect {
+    /// Reads data (a search, a lookup).
+    Read,
+    /// Changes data the tool's service keeps (a record, a file, a setting).
+    Write,
+    /// Sends something to people or the public: a message, an email, a post,
+    /// a comment, a review reply.
+    Send,
+    /// Moves money: a payment, a refund, a payout, an order that charges.
+    Pay,
+}
+
+impl ToolEffect {
+    /// Every effect, in declaration order.
+    pub const ALL: [ToolEffect; 4] = [ToolEffect::Read, ToolEffect::Write, ToolEffect::Send, ToolEffect::Pay];
+
+    /// The effect as written in a manifest (`read`, `write`, `send`, `pay`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Send => "send",
+            Self::Pay => "pay",
+        }
+    }
+
+    /// Whether a call with this effect waits for a person by default: `send`
+    /// and `pay`, which cannot be taken back.
+    pub fn needs_approval(self) -> bool {
+        matches!(self, Self::Send | Self::Pay)
+    }
 }
 
 /// Result of a tool call.

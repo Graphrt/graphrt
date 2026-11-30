@@ -525,8 +525,12 @@ mod tests {
                 Message::tool("c1", "result"),
             ],
         );
-        req.tools =
-            vec![ToolSpec { name: "search".into(), description: "d".into(), parameters: json!({"type": "object"}) }];
+        req.tools = vec![ToolSpec {
+            name: "search".into(),
+            description: "d".into(),
+            parameters: json!({"type": "object"}),
+            effects: Vec::new(),
+        }];
         req.tool_choice = Some(ToolChoice::Tool("search".into()));
         req.max_tokens = Some(10);
         req.response_format =

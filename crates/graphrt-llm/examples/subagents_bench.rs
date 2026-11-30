@@ -47,7 +47,12 @@ async fn time(root: Arc<Graph>, tool: &str, linked: bool) -> Duration {
     let borrowed: Vec<(&str, &str, &str)> =
         calls.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect();
     let model = Arc::new(MockModel::new(vec![MockModel::tool_calls(&borrowed), MockModel::text("done")]));
-    let spec = ToolSpec { name: "echo".into(), description: "echo".into(), parameters: json!({"type": "object"}) };
+    let spec = ToolSpec {
+        name: "echo".into(),
+        description: "echo".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let tools = NativeTools::new().with(spec, |_args: Json| async move { Ok(ToolOutput::text("q")) });
     let mut registry = ToolRegistry::new();
     registry.add("native", Arc::new(tools));

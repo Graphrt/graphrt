@@ -66,6 +66,7 @@ fn services(key: &str, stock: &Stock, hold_first: bool) -> Services {
         name: "stock".into(),
         description: "Units in stock of one item".into(),
         parameters: json!({"type": "object", "properties": {"item": {"type": "string"}}, "required": ["item"]}),
+        effects: Vec::new(),
     };
     let calls = Arc::clone(&stock.calls);
     let started = Arc::clone(&stock.started);

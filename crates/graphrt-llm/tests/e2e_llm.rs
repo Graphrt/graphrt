@@ -172,6 +172,7 @@ fn sleepy_tools(calls: Arc<AtomicU32>) -> ToolRegistry {
         description: format!("{name} two numbers"),
         parameters: json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
                            "required": ["a", "b"]}),
+        effects: Vec::new(),
     };
     let num = |args: &Json, key: &str| args.get(key).and_then(Json::as_i64).unwrap_or(0);
     let add_calls = calls.clone();

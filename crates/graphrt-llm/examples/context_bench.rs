@@ -51,7 +51,12 @@ struct PageTool;
 
 impl ToolRuntime for PageTool {
     fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
-        let spec = ToolSpec { name: "page".into(), description: "fetch a page".into(), parameters: json!({}) };
+        let spec = ToolSpec {
+            name: "page".into(),
+            description: "fetch a page".into(),
+            parameters: json!({}),
+            effects: Vec::new(),
+        };
         Box::pin(async move { Ok(vec![spec]) })
     }
 

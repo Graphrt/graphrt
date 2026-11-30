@@ -155,7 +155,12 @@ pub(crate) fn specs(ctx: &NodeContext, config: &Subagents) -> Result<Vec<ToolSpe
             ));
         }
         let parameters = children.inputs_schema(&entry.workflow)?;
-        specs.push(ToolSpec { name: entry.workflow.clone(), description: entry.description.clone(), parameters });
+        specs.push(ToolSpec {
+            name: entry.workflow.clone(),
+            description: entry.description.clone(),
+            parameters,
+            effects: Vec::new(),
+        });
     }
     Ok(specs)
 }

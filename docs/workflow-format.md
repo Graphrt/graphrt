@@ -482,6 +482,7 @@ max_iterations: 10
 max_tool_calls_per_turn: 8
 parallel_tool_calls: true
 require_approval: [mcp:github/create_issue]   # or ["*"]
+auto_approve: [telegram/send_message]   # optional: send or pay tools that run without a person
 memory: { window: { enabled: true, size: 20 } }
 keep_tool_images: 3   # optional (default 3): images of only the last 3 image-bearing tool results; null keeps all
 stream_tool_turns: true   # optional (default true): stream every turn's text per token; false buffers turns that may call tools
@@ -504,7 +505,11 @@ retry_safe_tools: [crm/search]   # optional: tools called again when an attempt 
 Runs a tool-calling loop until the model answers without tools (the last
 allowed iteration runs without tools). Tools in `require_approval` pause the run
 (kind `tool_approval`); resume with `{"approved": true}` or
-`{"approvals": {"<call id>": true}}`. Tool results can include images, which
+`{"approvals": {"<call id>": true}}`. So do tools whose provider declares a
+`send` or `pay` effect (a plugin manifest's `effects`, see
+[plugin-manifest.md](plugin-manifest.md#tools)), unless `auto_approve` names
+them; the pause lists each waiting call's `effects`. A tool in both lists
+waits. Tool results can include images, which
 the model sees (see [tool-images.md](tool-images.md)). Outputs `text`,
 `tool_calls`, `ui`, `files`, `iterations`, `usage`. `ui` lists the UI blocks (see
 "UI blocks") found in the structured data of successful tool results; they are

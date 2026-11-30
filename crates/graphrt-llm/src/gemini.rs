@@ -918,6 +918,7 @@ mod tests {
             name: "weather".into(),
             description: "d".into(),
             parameters: json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"], "additionalProperties": false}),
+            effects: Vec::new(),
         }])
         .with_tool_choice(ToolChoice::Tool("weather".into()))
         .with_temperature(0.2)

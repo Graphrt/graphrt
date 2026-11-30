@@ -491,8 +491,12 @@ mod tests {
                 Message::tool("tu2", "43"),
             ],
         );
-        req.tools =
-            vec![ToolSpec { name: "get".into(), description: "d".into(), parameters: json!({"type": "object"}) }];
+        req.tools = vec![ToolSpec {
+            name: "get".into(),
+            description: "d".into(),
+            parameters: json!({"type": "object"}),
+            effects: Vec::new(),
+        }];
         req.tool_choice = Some(ToolChoice::Required);
         req.stop = vec!["END".into()];
         req.response_format = Some(ResponseFormat::JsonObject);
@@ -625,7 +629,12 @@ mod tests {
     #[test]
     fn final_turn_keeps_tools_with_choice_none() {
         let req = ChatRequest::new("m", vec![Message::user("x")])
-            .with_tools(vec![ToolSpec { name: "t".into(), description: "d".into(), parameters: json!({}) }])
+            .with_tools(vec![ToolSpec {
+                name: "t".into(),
+                description: "d".into(),
+                parameters: json!({}),
+                effects: Vec::new(),
+            }])
             .with_tool_choice(ToolChoice::None);
         let body = build_body(&req).unwrap();
         assert_eq!(body["tool_choice"]["type"], "none");

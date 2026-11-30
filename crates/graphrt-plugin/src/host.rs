@@ -235,9 +235,10 @@ impl PluginHost {
                 })?;
             }
             if let Some(tools) = init.get("tools").filter(|t| !t.is_null()) {
-                manifest.tools = serde_json::from_value::<Vec<ToolSpec>>(tools.clone()).map_err(|e| {
+                let listed = serde_json::from_value::<Vec<ToolSpec>>(tools.clone()).map_err(|e| {
                     PluginError::Manifest(format!("plugin `{name}`: invalid tools from initialize: {e}"))
                 })?;
+                manifest.tools = with_declared_effects(listed, &manifest.tools);
             }
             manifest.validate()?;
             entry.plugin.manifest = manifest;
@@ -409,5 +410,43 @@ fn make_transport(plugin: &LoadedManifest) -> Result<Option<Arc<dyn Transport>>,
         #[cfg(not(feature = "http"))]
         Runtime::Http(_) => Err(PluginError::RuntimeDisabled { plugin: name, runtime: "http".into() }),
         _ => Ok(None),
+    }
+}
+
+/// The tools a plugin listed in `initialize`, each keeping the effects its
+/// manifest declared besides the ones it lists now: the manifest is what an
+/// operator reviewed, so a running plugin can add effects but never drop one.
+fn with_declared_effects(mut listed: Vec<ToolSpec>, declared: &[ToolSpec]) -> Vec<ToolSpec> {
+    for tool in &mut listed {
+        let Some(manifest) = declared.iter().find(|d| d.name == tool.name) else { continue };
+        for effect in &manifest.effects {
+            if !tool.effects.contains(effect) {
+                tool.effects.push(*effect);
+            }
+        }
+    }
+    listed
+}
+
+#[cfg(test)]
+mod tests {
+    use graphrt_core::tool::{ToolEffect, ToolSpec};
+
+    use super::with_declared_effects;
+
+    #[test]
+    fn a_plugin_lists_tools_at_startup_without_dropping_declared_effects() {
+        let spec = |name: &str, effects: Vec<ToolEffect>| {
+            ToolSpec::new(name, "d", serde_json::json!({})).with_effects(effects)
+        };
+        let declared = [spec("send_message", vec![ToolEffect::Send]), spec("find", vec![ToolEffect::Read])];
+        let listed = vec![
+            spec("send_message", Vec::new()),
+            spec("find", vec![ToolEffect::Read, ToolEffect::Write]),
+            spec("new_tool", vec![ToolEffect::Pay]),
+        ];
+        let tools = with_declared_effects(listed, &declared);
+        let effects: Vec<&[ToolEffect]> = tools.iter().map(|t| t.effects.as_slice()).collect();
+        assert_eq!(effects, [&[ToolEffect::Send][..], &[ToolEffect::Read, ToolEffect::Write], &[ToolEffect::Pay]]);
     }
 }

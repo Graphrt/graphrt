@@ -238,6 +238,38 @@ Each `tools[]` entry is offered to `tool` and `agent` nodes under provider
 | `name` | string | required | Not blank, unique in the manifest. |
 | `description` | string | required | Shown to models. |
 | `parameters` | any JSON | required | JSON Schema of the arguments object. |
+| `effects` | array of `read`, `write`, `send`, `pay` | `[]` | What a call does besides answering. Each value at most once. Never shown to models. |
+
+`effects` tells hosts which calls a person should see first:
+
+| Effect | For a tool that | Agent default |
+| --- | --- | --- |
+| `read` | reads data (a search, a lookup) | runs |
+| `write` | changes data its service keeps (a record, a file, a setting) | runs |
+| `send` | sends something to people or the public (a message, an email, a post, a comment, a review reply) | waits for approval |
+| `pay` | moves money (a payment, a refund, a payout, an order that charges) | waits for approval |
+
+An `agent` node pauses before a call of a `send` or `pay` tool (pause kind
+`tool_approval`, the same as `require_approval`), and the pause lists the
+call's `effects`. The workflow lets such a tool run without a person by naming
+it in the agent's `auto_approve` (`provider/name`, a tool name, or `*`); a
+tool in both `auto_approve` and `require_approval` waits. A skill grant
+without asking also lets it run. A `tool` node calls the tool the workflow
+names, so it never waits. A tool without `effects` behaves as before.
+
+```json
+"tools": [
+  { "name": "send_message", "description": "Send a Telegram message",
+    "parameters": { "type": "object" }, "effects": ["send"] },
+  { "name": "get_updates", "description": "Read new messages",
+    "parameters": { "type": "object" }, "effects": ["read"] }
+]
+```
+
+A plugin that lists its tools again in `initialize` (the SDKs do) can add
+effects there, but the host keeps every effect the manifest declares, so the
+manifest an operator reviewed stays the lower bound. Declare a tool's effects
+in the manifest even when an SDK also sends them.
 
 ## Triggers
 
@@ -429,3 +461,4 @@ becomes a guarantee.
 | 1 | unreleased | `runtime: mcp` (MCP server presets) and `templates` (new optional field and value, not breaking). |
 | 1 | unreleased | Optional `triggers` (not breaking: a new optional field). |
 | 1 | unreleased | Optional `services` (not breaking: a new optional field). |
+| 1 | unreleased | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |

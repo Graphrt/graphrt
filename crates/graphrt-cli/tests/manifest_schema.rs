@@ -164,7 +164,8 @@ fn schema_lists_exactly_the_fields_the_parser_accepts() {
     }
     // `ToolSpec` accepts unknown keys, so its fields are listed by hand.
     let tool = &definitions["tool"];
-    assert_eq!(schema_properties(tool), BTreeSet::from(["name".into(), "description".into(), "parameters".into()]));
+    let tool_fields = ["name", "description", "parameters", "effects"].map(str::to_owned);
+    assert_eq!(schema_properties(tool), BTreeSet::from(tool_fields));
     assert_eq!(tool["required"], json!(["name", "description", "parameters"]));
 }
 
@@ -253,6 +254,28 @@ fn agreement_cases() -> Vec<(&'static str, Value)> {
         ("output without type", with_node(json!({ "kind": "acme.x", "title": "X", "outputs": [{ "name": "o" }] }))),
         ("tool", edit(|m| m["tools"] = json!([{ "name": "t", "description": "d", "parameters": {}, "x-extra": 1 }]))),
         ("tool without parameters", edit(|m| m["tools"] = json!([{ "name": "t", "description": "d" }]))),
+        (
+            "tool that sends and pays",
+            edit(|m| {
+                m["tools"] = json!([{ "name": "t", "description": "d", "parameters": {}, "effects": ["send", "pay"] }])
+            }),
+        ),
+        (
+            "tool with an unknown effect",
+            edit(|m| {
+                m["tools"] = json!([{ "name": "t", "description": "d", "parameters": {}, "effects": ["delete"] }])
+            }),
+        ),
+        (
+            "tool with an effect twice",
+            edit(|m| {
+                m["tools"] = json!([{ "name": "t", "description": "d", "parameters": {}, "effects": ["send", "send"] }])
+            }),
+        ),
+        (
+            "tool effects not a list",
+            edit(|m| m["tools"] = json!([{ "name": "t", "description": "d", "parameters": {}, "effects": "send" }])),
+        ),
         ("tool with empty name", edit(|m| m["tools"] = json!([{ "name": " ", "description": "d", "parameters": {} }]))),
         ("allow_unprefixed_kinds", edit(|m| m["allow_unprefixed_kinds"] = json!(true))),
         (

@@ -183,10 +183,19 @@ struct Setup {
 
 fn engine(root: Arc<Graph>, s: &Setup, limits: Limits) -> Engine {
     let log = Arc::clone(&s.sent);
-    let spec =
-        ToolSpec { name: "send".into(), description: "send a mail".into(), parameters: json!({"type": "object"}) };
+    let spec = ToolSpec {
+        name: "send".into(),
+        description: "send a mail".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let naps = Arc::clone(&s.naps);
-    let nap = ToolSpec { name: "nap".into(), description: "sleep".into(), parameters: json!({"type": "object"}) };
+    let nap = ToolSpec {
+        name: "nap".into(),
+        description: "sleep".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let tools = NativeTools::new().with(nap, move |_: Json| {
         let naps = Arc::clone(&naps);
         async move {
@@ -197,7 +206,12 @@ fn engine(root: Arc<Graph>, s: &Setup, limits: Limits) -> Engine {
             Ok(ToolOutput::text("rested"))
         }
     });
-    let echo = ToolSpec { name: "echo".into(), description: "echo".into(), parameters: json!({"type": "object"}) };
+    let echo = ToolSpec {
+        name: "echo".into(),
+        description: "echo".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let tools = tools.with(echo, |args: Json| async move {
         let text = args.get("text").and_then(Json::as_str).unwrap_or_default().to_owned();
         if text.starts_with("fail:") {
@@ -870,7 +884,12 @@ async fn no_more_children_run_at_once_than_the_agent_allows() {
 async fn a_child_uses_the_services_its_host_gave_its_workflow() {
     let s = setup(vec![MockModel::tool_calls(&[("c1", "napper", "{}")]), MockModel::text("done")], vec![]);
     let root = lead(json!([{"workflow": "napper", "description": "Rests"}]), json!({}));
-    let nap = ToolSpec { name: "nap".into(), description: "sleep".into(), parameters: json!({"type": "object"}) };
+    let nap = ToolSpec {
+        name: "nap".into(),
+        description: "sleep".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let tools = NativeTools::new().with(nap, |_: Json| async { Ok(ToolOutput::text("own rest")) });
     let mut registry = ToolRegistry::new();
     registry.add("mail", Arc::new(tools));

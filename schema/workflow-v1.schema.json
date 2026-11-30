@@ -537,6 +537,13 @@
             "type": "string"
           }
         },
+        "auto_approve": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tools that run without approval although they declare a send or pay effect"
+        },
         "max_tool_output_chars": {
           "type": "integer",
           "minimum": 1,

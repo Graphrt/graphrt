@@ -69,6 +69,7 @@ fn add_tools() -> ToolRegistry {
         name: "add".into(),
         description: "add two numbers".into(),
         parameters: json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}),
+        effects: Vec::new(),
     };
     let tools = NativeTools::new().with(spec, |args| async move {
         let n = |k: &str| args.get(k).and_then(Json::as_i64).unwrap_or(0);

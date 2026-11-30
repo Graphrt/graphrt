@@ -136,6 +136,19 @@ async fn python_example_streams_and_branches() {
     assert!(!out.is_error);
 }
 
+/// The manifest's `effects` reach the tool registry, also after the plugin
+/// listed its tools again in `initialize` (the Python SDK does, without them).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn declared_tool_effects_survive_the_plugin_start() {
+    let setup = load(&[fixture("testkit")]);
+    let e = engine(&setup, single_node("testkit.echo", json!({})));
+    let _started = collect(&e, RunInput::new()).await;
+    let runtime = setup.tools.get("testkit").unwrap();
+    let specs = runtime.list().await.unwrap();
+    assert_eq!(specs[0].name, "add");
+    assert_eq!(specs[0].effects, [graphrt_core::tool::ToolEffect::Read]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_is_rendered_and_events_flow() {
     let setup = load(&[fixture("testkit")]);

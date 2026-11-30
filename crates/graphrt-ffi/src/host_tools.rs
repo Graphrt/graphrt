@@ -163,7 +163,7 @@ impl HostTools {
                 return Err(invalid(format!("{what}: timeout_ms must be between 1 and {MAX_TOOL_TIMEOUT_MS}")));
             }
             tools.push(Declared {
-                spec: ToolSpec { name: spec.name, description: spec.description, parameters },
+                spec: ToolSpec { name: spec.name, description: spec.description, parameters, effects: Vec::new() },
                 timeout: Duration::from_millis(timeout_ms),
             });
         }

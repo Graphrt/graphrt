@@ -86,6 +86,7 @@ fn math_tools(fail_two: bool) -> ToolRegistry {
         name: name.into(),
         description: name.into(),
         parameters: json!({"type": "object", "properties": {"n": {"type": "number"}}}),
+        effects: Vec::new(),
     };
     let tools = NativeTools::new()
         .with(spec("double"), move |args| async move {
@@ -589,7 +590,12 @@ async fn tool_node_runs_inside_parallel_iteration() {
     let calls = Arc::new(AtomicU32::new(0));
     let counter = calls.clone();
     let tools = NativeTools::new().with(
-        ToolSpec { name: "inc".into(), description: "add one".into(), parameters: json!({"type": "object"}) },
+        ToolSpec {
+            name: "inc".into(),
+            description: "add one".into(),
+            parameters: json!({"type": "object"}),
+            effects: Vec::new(),
+        },
         move |args| {
             let counter = counter.clone();
             async move {

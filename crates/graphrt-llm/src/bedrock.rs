@@ -792,6 +792,7 @@ mod tests {
             name: "get".into(),
             description: "d".into(),
             parameters: json!({"type": "object"}),
+            effects: Vec::new(),
         }])
         .with_tool_choice(ToolChoice::Required)
         .with_max_tokens(256)

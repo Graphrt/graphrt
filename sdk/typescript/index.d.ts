@@ -64,6 +64,12 @@ export interface ToolSpec {
   name: string;
   description?: string;
   parameters?: Record<string, unknown>;
+  /**
+   * What a call does besides answering. An agent asks a person before a call of
+   * a `send` or `pay` tool unless the workflow auto approves it. Declare them in
+   * the manifest too: the host keeps the manifest's effects.
+   */
+  effects?: Array<"read" | "write" | "send" | "pay">;
 }
 
 /** Feature a host lists in `initialize` when tool results may carry `images`. */
