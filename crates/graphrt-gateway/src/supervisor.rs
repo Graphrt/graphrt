@@ -402,13 +402,15 @@ fn answer_chunk_id(id: &str) -> Option<(u64, u64)> {
 }
 
 /// The stored form of an agent event: the JSON as sent, without the inline
-/// snapshot of `run_paused` (stores keep it separately).
+/// snapshot of `run_paused` and its signature (stores keep the snapshot
+/// separately, and the agent's signature means nothing to a client).
 fn stored_event(data: &str) -> StoredEvent {
     let mut value: Json = serde_json::from_slice(data.as_bytes()).unwrap_or(Json::Null);
     if let Some(object) = value.as_object_mut()
         && object.get("type").and_then(Json::as_str) == Some("run_paused")
     {
         object.remove("snapshot");
+        object.remove("snapshot_signature");
     }
     serde_json::value::RawValue::from_string(value.to_string())
         .unwrap_or_else(|_| serde_json::value::RawValue::NULL.to_owned())

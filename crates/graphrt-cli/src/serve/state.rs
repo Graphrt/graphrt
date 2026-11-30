@@ -82,6 +82,8 @@ pub struct AppState {
     pub(super) header_inputs: HashMap<String, HeaderBindings>,
     /// Keep run inputs in run records (`--store-inputs`).
     pub(super) store_inputs: bool,
+    /// Accept client snapshots without this server's signature (`--allow-unsigned-snapshots`).
+    pub(super) allow_unsigned_snapshots: bool,
     /// End-user JWT verification of run starts (`--verify-jwt`).
     #[cfg(feature = "jwt")]
     pub(super) user_auth: Option<Arc<crate::user_auth::UserAuth>>,
@@ -162,11 +164,17 @@ pub struct AppState {
     /// owner routes (`/v1/skills`, `/v1/learning`) are refused then.
     #[cfg(any(feature = "skills", feature = "learning", feature = "memory"))]
     pub(super) owner_api_closed: AtomicBool,
+    /// Set for an agent behind a gateway that listens beyond loopback without
+    /// an API key: every route that takes the key is refused then. Not behind
+    /// the `trust-gateway` feature, so it costs the gateway agent no code of
+    /// its own (its size is held to what the feature adds).
+    pub(super) public_api_closed: AtomicBool,
 }
 
 impl AppState {
     /// Create state from compiled engines.
     pub fn new(workflows: IndexMap<String, ServedWorkflow>, api_key: Option<String>) -> Self {
+        super::snapshot_signature::init(api_key.as_deref());
         let memory = Arc::new(MemoryStore::new());
         let store_writes = Arc::new(WriteLatency::default());
         Self {
@@ -188,6 +196,7 @@ impl AppState {
             webhooks: crate::webhooks::Webhooks::default(),
             header_inputs: HashMap::new(),
             store_inputs: false,
+            allow_unsigned_snapshots: false,
             #[cfg(feature = "jwt")]
             user_auth: None,
             #[cfg(feature = "jwt")]
@@ -233,6 +242,7 @@ impl AppState {
             console: None,
             #[cfg(any(feature = "skills", feature = "learning", feature = "memory"))]
             owner_api_closed: AtomicBool::new(false),
+            public_api_closed: AtomicBool::new(false),
             #[cfg(feature = "learning")]
             lessons: graphrt_learn::LessonStore::default_root()
                 .map(|root| Arc::new(graphrt_learn::LessonStore::open(root))),
@@ -408,6 +418,14 @@ impl AppState {
     #[cfg(any(feature = "skills", feature = "learning", feature = "memory"))]
     pub fn close_owner_api(&self) {
         self.owner_api_closed.store(true, Ordering::Relaxed);
+    }
+
+    /// Refuse every route that takes the API key: for an agent behind a
+    /// gateway that has no key and listens beyond loopback, whose `/v1` API
+    /// would be open to anyone who reaches the port. The signed
+    /// `/internal/v1` routes keep working.
+    pub fn close_public_api(&self) {
+        self.public_api_closed.store(true, Ordering::Relaxed);
     }
 
     /// Whether [`AppState::close_owner_api`] was called.
@@ -768,6 +786,14 @@ impl AppState {
     /// Keep each run's inputs (secrets masked) in its run record.
     pub fn with_store_inputs(mut self, store_inputs: bool) -> Self {
         self.store_inputs = store_inputs;
+        self
+    }
+
+    /// Accept a client snapshot on resume without this server's
+    /// `snapshot_signature` (`--allow-unsigned-snapshots`). Off by default:
+    /// an unsigned snapshot can forge node state or lower the spent budget.
+    pub fn with_unsigned_snapshots(mut self, allow: bool) -> Self {
+        self.allow_unsigned_snapshots = allow;
         self
     }
 

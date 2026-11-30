@@ -670,8 +670,9 @@ fn keyless_status(port: u16, method: &str, path: &str) -> u16 {
 }
 
 /// The started binary decides this, so the test starts the binary: on a
-/// network address without an API key the owner routes answer `403`, on
-/// loopback the person at the computer is the owner.
+/// network address without an API key (`--insecure-open`, which such a server
+/// needs to start at all) the owner routes answer `403`, on loopback the
+/// person at the computer is the owner.
 #[test]
 fn the_binary_closes_the_owner_routes_on_a_network_address_without_a_key() {
     let root = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-serve-keyless-owner").unwrap();
@@ -681,6 +682,7 @@ fn the_binary_closes_the_owner_routes_on_a_network_address_without_a_key() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"))
             .args(["serve", file.to_str().unwrap(), "--addr", &format!("{host}:{port}"), "--no-default-plugins"])
+            .arg("--insecure-open")
             .env_remove("GRAPHRT_API_KEY")
             .env("GRAPHRT_SKILLS_DIR", root.join("skills"))
             .env("GRAPHRT_LEARNING_DIR", root.join("learning"))

@@ -99,9 +99,12 @@ pub(super) fn result_json(run_id: &str, outcome: live::Outcome, scope: EventScop
         Some(Event::RunAborted { reason, elapsed_ms }) => serde_json::json!({
             "run_id": run_id, "status": "aborted", "reason": reason, "elapsed_ms": elapsed_ms,
         }),
-        Some(Event::RunPaused { reasons, snapshot }) => serde_json::json!({
-            "run_id": run_id, "status": "paused", "reasons": reasons, "snapshot": snapshot, "answer": answer,
-        }),
+        Some(Event::RunPaused { reasons, snapshot }) => super::snapshot_signature::attach(
+            serde_json::json!({
+                "run_id": run_id, "status": "paused", "reasons": reasons, "snapshot": snapshot, "answer": answer,
+            }),
+            &snapshot,
+        ),
         _ => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "run ended without a terminal event"),
     };
     match scope {

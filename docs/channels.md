@@ -58,6 +58,7 @@ of letters, digits, `_` and `-`) and tell the server its public address:
 
 ```sh
 export TELEGRAM_WEBHOOK_SECRET=$(openssl rand -hex 32)
+export GRAPHRT_API_KEY=$(openssl rand -hex 32)   # needed on 0.0.0.0
 graphrt serve flows/ --channel telegram=support --store ./runs \
   --addr 0.0.0.0:8080 --public-url https://agent.example.com
 ```
@@ -89,7 +90,7 @@ WhatsApp delivers by webhook only, so the server needs a public HTTPS address.
    | `WHATSAPP_APP_SECRET` | App settings > Basic, "App secret" |
    | `WHATSAPP_VERIFY_TOKEN` | Any text you choose now and type again in step 4 |
 
-3. Start the server:
+3. Start the server (with `GRAPHRT_API_KEY` in `.env`: it is needed on `0.0.0.0`):
 
    ```sh
    graphrt serve flows/ --channel whatsapp=support --store ./runs \

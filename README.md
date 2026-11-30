@@ -67,7 +67,7 @@ cargo install graphrt-cli --features skills,learning    # + `graphrt skill` and 
 cargo install graphrt-cli --features gateway-all        # + `graphrt gateway` and `graphrt deploy`
 
 # container (linux/amd64, linux/arm64)
-docker run --rm -p 8080:8080 -v "$PWD/flows:/workflows" ghcr.io/graphrt/graphrt
+docker run --rm -p 8080:8080 -v "$PWD/flows:/workflows" -e GRAPHRT_API_KEY=change-me ghcr.io/graphrt/graphrt
 docker run --rm ghcr.io/graphrt/graphrt:gateway gateway --help   # gateway build
 ```
 

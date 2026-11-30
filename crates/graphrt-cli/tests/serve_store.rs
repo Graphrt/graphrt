@@ -330,12 +330,84 @@ async fn old_snapshot_resume_still_works() {
     let paused: Json = serde_json::from_str(&body).unwrap();
     assert_eq!(paused["status"], "paused");
     let run_id = paused["run_id"].as_str().unwrap();
+    assert!(paused["snapshot_signature"].as_str().is_some_and(|s| s.starts_with("v1.")), "{body}");
     let resume = json!({
         "snapshot": paused["snapshot"],
+        "snapshot_signature": paused["snapshot_signature"],
         "inputs": { "review": { "action": "approve", "values": { "note": "y" } } },
     });
     let (status, body) = send(&app, post(&format!("/v1/runs/{run_id}/resume"), resume)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let result: Json = serde_json::from_str(&body).unwrap();
     assert_eq!(result["answer"], "Approved 9 (y)");
+}
+
+/// A client snapshot is the whole state of a run: without the server's
+/// signature a caller could mark the approval node done or zero the spent
+/// budget. An unsigned, changed or foreign signed snapshot is refused and the
+/// run stays paused; `--allow-unsigned-snapshots` accepts it as before.
+#[tokio::test]
+async fn a_client_snapshot_needs_the_servers_signature() {
+    let wf = workflows_dir("signed");
+    let app = router(state_with(&wf, Arc::new(MemoryStore::new())).await, 1 << 20);
+    let (status, body) =
+        send(&app, post("/v1/workflows/approval/runs", json!({ "inputs": { "amount": 9, "reason": "x" } }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let paused: Json = serde_json::from_str(&body).unwrap();
+    let run_id = paused["run_id"].as_str().unwrap();
+    let signature = paused["snapshot_signature"].clone();
+    let inputs = json!({ "review": { "action": "approve", "values": { "note": "y" } } });
+    let mut cheaper = paused["snapshot"].clone();
+    cheaper["steps"] = json!(0);
+    cheaper["usage"]["total_tokens"] = json!(0);
+    for refused in [
+        json!({ "snapshot": paused["snapshot"], "inputs": inputs }),
+        json!({ "snapshot": paused["snapshot"], "snapshot_signature": "v1.00", "inputs": inputs }),
+        json!({ "snapshot": cheaper, "snapshot_signature": signature, "inputs": inputs }),
+    ] {
+        let (status, body) = send(&app, post(&format!("/v1/runs/{run_id}/resume"), refused)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("snapshot_signature"), "{body}");
+    }
+    // The refusals left the run paused: the stored snapshot still resumes it.
+    let (status, body) = send(&app, post(&format!("/v1/runs/{run_id}/resume"), json!({ "inputs": inputs }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A streaming caller gets the signature with `run_paused`, and it resumes.
+    let start = json!({ "stream": true, "inputs": { "amount": 9, "reason": "x" } });
+    let (_, sse) = send(&app, post("/v1/workflows/approval/runs", start)).await;
+    let data = sse
+        .split("\n\n")
+        .find(|message| message.contains("event: run_paused"))
+        .and_then(|message| message.lines().find_map(|line| line.strip_prefix("data:")))
+        .unwrap_or_else(|| panic!("no run_paused in {sse}"));
+    let paused: Json = serde_json::from_str(data.trim()).unwrap();
+    let run_id = paused["snapshot"]["run_id"].as_str().unwrap();
+    let resume = json!({
+        "snapshot": paused["snapshot"],
+        "snapshot_signature": paused["snapshot_signature"],
+        "inputs": inputs,
+    });
+    let (status, body) = send(&app, post(&format!("/v1/runs/{run_id}/resume"), resume)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let files = discover(&wf).expect("discover");
+    let options = ServiceOptions {
+        env_file: vec![("API_KEY".to_owned(), SECRET.to_owned())],
+        plugins: graphrt_cli::extensions::PluginOptions { no_default: true, ..Default::default() },
+        ..ServiceOptions::default()
+    };
+    let open = build_state(&files, &options, Limits::default(), None)
+        .await
+        .expect("state")
+        .with_store(Arc::new(MemoryStore::new()))
+        .with_unsigned_snapshots(true);
+    let app = router(Arc::new(open), 1 << 20);
+    let (_, body) =
+        send(&app, post("/v1/workflows/approval/runs", json!({ "inputs": { "amount": 9, "reason": "x" } }))).await;
+    let paused: Json = serde_json::from_str(&body).unwrap();
+    let run_id = paused["run_id"].as_str().unwrap();
+    let unsigned = json!({ "snapshot": paused["snapshot"], "inputs": inputs });
+    let (status, body) = send(&app, post(&format!("/v1/runs/{run_id}/resume"), unsigned)).await;
+    assert_eq!(status, StatusCode::OK, "with --allow-unsigned-snapshots: {body}");
 }

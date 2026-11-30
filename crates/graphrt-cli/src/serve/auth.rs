@@ -154,6 +154,9 @@ impl AppState {
 
     /// `401` unless `headers` carry the API key (`None` too when no key is set).
     pub(crate) fn refuse_without_api_key(&self, headers: &HeaderMap) -> Option<Response> {
+        if self.public_api_closed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(error_response(StatusCode::FORBIDDEN, "behind a gateway without an API key: use the gateway"));
+        }
         let expected = self.api_key.as_ref()?;
         let provided = bearer(headers);
         if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {

@@ -1104,6 +1104,19 @@ pub struct ServeArgs {
     /// `Authorization: Bearer <key>`.
     #[arg(long, value_name = "VAR", default_value = "GRAPHRT_API_KEY")]
     pub api_key_env: String,
+    /// Start without an API key on an address other hosts can reach (anything
+    /// but loopback, a Unix socket or a named pipe). Without this flag such a
+    /// server refuses to start: anyone who reaches the port could start runs
+    /// with its credentials. Use it only behind something that authenticates
+    /// callers itself (a private network, an identity aware proxy).
+    #[arg(long)]
+    pub insecure_open: bool,
+    /// Accept a `snapshot` in `POST /v1/runs/{id}/resume` without the
+    /// `snapshot_signature` this server gave out with it. Without this flag an
+    /// unsigned or changed snapshot is refused: a caller could otherwise forge
+    /// node state (skip an approval) or lower what the run has spent.
+    #[arg(long)]
+    pub allow_unsigned_snapshots: bool,
     /// Maximum request body size in bytes.
     #[arg(long, default_value_t = 2 * 1024 * 1024)]
     pub max_body_bytes: usize,
