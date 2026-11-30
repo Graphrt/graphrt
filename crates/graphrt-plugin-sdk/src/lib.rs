@@ -65,6 +65,12 @@ pub struct RunRequest {
     pub config: Value,
     /// Present when the node resumes after pausing.
     pub resume: Option<Resume>,
+    /// Absolute folder of the workflow file, for paths the config gives
+    /// relative to it. `None` when the host does not know (a served workflow)
+    /// or is an older one.
+    pub workflow_dir: Option<String>,
+    /// Folder the run was started in (`graphrt run`), `None` when unknown.
+    pub run_dir: Option<String>,
 }
 
 /// Resume data for a node that paused.
@@ -587,6 +593,8 @@ impl Plugin {
             idempotency_key: params.get("idempotency_key").and_then(Value::as_str).unwrap_or_default().to_owned(),
             config: params.get("config").cloned().unwrap_or(Value::Object(Map::new())),
             resume,
+            workflow_dir: params.get("workflow_dir").and_then(Value::as_str).map(str::to_owned),
+            run_dir: params.get("run_dir").and_then(Value::as_str).map(str::to_owned),
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(Notify::new());

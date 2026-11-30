@@ -663,6 +663,48 @@ pub fn limits(args: &crate::args::ServiceArgs) -> Limits {
     limits
 }
 
+/// Set to `1` to load env files other users may read (`--allow-shared-env-file`).
+pub const ALLOW_SHARED_ENV_FILE_ENV: &str = "GRAPHRT_ALLOW_SHARED_ENV_FILE";
+
+/// Read and parse the env file at `path`. On Unix a file other users may read
+/// (any group or other permission bit) is refused, as ssh refuses a shared
+/// key, unless `allow_shared` or `$GRAPHRT_ALLOW_SHARED_ENV_FILE=1`. Errors
+/// name the file, never a value in it.
+///
+/// @throws CliError - a usage error when the file cannot be read or is shared.
+pub fn read_env_file(path: &Path, allow_shared: bool) -> Result<Vec<(String, String)>, CliError> {
+    let allowed = allow_shared || std::env::var(ALLOW_SHARED_ENV_FILE_ENV).is_ok_and(|v| v == "1" || v == "true");
+    if !allowed {
+        check_private(path)?;
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| CliError::usage(format!("cannot read env file `{}`: {e}", path.display())))?;
+    Ok(parse_env_file(&text))
+}
+
+/// Refuse an env file that users other than its owner may read or write.
+#[cfg(unix)]
+fn check_private(path: &Path) -> Result<(), CliError> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| CliError::usage(format!("cannot read env file `{}`: {e}", path.display())))?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(CliError::usage(format!(
+            "env file `{0}` can be read or changed by other users (mode {mode:03o}): run `chmod 600 {0}`, \
+             or pass --allow-shared-env-file",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Windows has no mode bits: its ACLs are left to the operator.
+#[cfg(not(unix))]
+fn check_private(_path: &Path) -> Result<(), CliError> {
+    Ok(())
+}
+
 /// Parse a `.env` file: `KEY=VALUE` lines, `#` comments, optional `export ` prefix
 /// and optional single or double quotes around the value.
 pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
@@ -990,6 +1032,26 @@ pub(crate) fn check_calls<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_env_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("graphrt-env-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".env");
+        std::fs::write(&file, "API_KEY=sk-very-secret\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = read_env_file(&file, false).unwrap_err().to_string();
+        assert!(error.contains("chmod 600") && error.contains("644"), "{error}");
+        assert!(!error.contains("sk-very-secret"), "{error}");
+        assert_eq!(read_env_file(&file, true).unwrap(), [("API_KEY".to_owned(), "sk-very-secret".to_owned())]);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_env_file(&file, false).unwrap().len(), 1);
+        let missing = read_env_file(&dir.join("missing.env"), false).unwrap_err().to_string();
+        assert!(missing.contains("missing.env"), "{missing}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn env_file_parsing() {

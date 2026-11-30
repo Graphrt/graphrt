@@ -31,6 +31,13 @@ export interface RunRequest {
   /** Node config with variables resolved by the host. */
   config: Record<string, any>;
   resume: Resume | null;
+  /**
+   * Absolute folder of the workflow file, for paths the config gives relative
+   * to it. `null` when the host does not know (a served workflow) or is an older one.
+   */
+  workflowDir: string | null;
+  /** Folder the run was started in (`graphrt run`), `null` when unknown. */
+  runDir: string | null;
 }
 
 export interface RunResult {

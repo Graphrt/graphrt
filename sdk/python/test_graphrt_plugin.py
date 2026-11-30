@@ -38,6 +38,10 @@ PLUGIN = textwrap.dedent(
     def sync_who(args, context):
         return context.secrets.get("user_jwt", "anonymous")
 
+    @plugin.node("where.dirs")
+    async def where(ctx, req):
+        return {{"outputs": {{"workflow_dir": req.workflow_dir, "run_dir": req.run_dir}}}}
+
     plugin.run()
     """
 )
@@ -146,3 +150,20 @@ class ToolContextTest(unittest.TestCase):
         self.assertEqual(ToolContext.from_params({"secrets": ["x"]}).secrets, {})
         self.assertEqual(ToolContext.from_params({"secrets": {"a": "1", "b": 2}}).secrets, {"a": "1"})
         self.assertEqual(repr(ToolContext({"a": "secret-value"})), "ToolContext(secrets=['a'])")
+
+
+class RunRequestTest(unittest.TestCase):
+    def test_the_workflow_and_run_folders_reach_the_node(self):
+        def run(rid, **extra):
+            params = {"request_id": rid, "kind": "where.dirs", "node_id": "n", "attempt": 1, "config": {}, **extra}
+            return {"id": rid, "method": "node.run", "params": params}
+
+        replies = exchange(
+            [
+                {"id": "i", "method": "initialize", "params": {}},
+                run("a", workflow_dir="/shop/workflows", run_dir="/shop"),
+                run("b"),
+            ]
+        )
+        self.assertEqual(replies["a"]["result"]["outputs"], {"workflow_dir": "/shop/workflows", "run_dir": "/shop"})
+        self.assertEqual(replies["b"]["result"]["outputs"], {"workflow_dir": None, "run_dir": None})

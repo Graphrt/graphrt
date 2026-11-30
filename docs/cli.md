@@ -34,7 +34,8 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--inputs-json FILE\|-` | JSON object with start inputs, from a file or stdin. `--input` flags override it. |
 | `--sys key=value` | System variable (`sys.*`), e.g. `--sys query="hi"`, `--sys 'history:=[...]'`. |
 | `-o, --output text\|json\|events` | `text` (default): live ordered answer text on stdout, or the outputs as JSON when the workflow has no answer; status on stderr. `json`: one result object. `events`: every event as NDJSON. |
-| `--env-file FILE` | dotenv file. Supplies model keys and the workflow's declared `env.*` variables. |
+| `--env-file FILE` | dotenv file. Supplies model keys and the workflow's declared `env.*` variables. On Linux and macOS it is refused when users other than its owner may read or change it (any group or other permission bit, as ssh refuses a shared key): `chmod 600 FILE`. Errors name the file, never a value in it. Also for `serve`, `eval` and `kb`. |
+| `--allow-shared-env-file` | Load an env file other users may read (a mounted container secret whose mode cannot change). Also `$GRAPHRT_ALLOW_SHARED_ENV_FILE=1`. |
 | `--mcp FILE` | MCP servers (`{"mcpServers": {...}}`) available to `tool` and `agent` nodes. |
 | `--allow-private-network` | Allow `http-request` to reach private / loopback addresses. |
 | `--providers FILE` | Model providers file (YAML/JSON), layered over the environment providers. Defaults to `$GRAPHRT_PROVIDERS`. See below. |
@@ -57,8 +58,51 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--session-id ID`, `--user-id ID`, `--tag TAG`, `--metadata key=value` | Caller context stamped on every OpenTelemetry span of the run (`session.id`, `user.id`, `langfuse.*`); see [observability](observability.md#sessions-users-tags-and-metadata). `--tag` and `--metadata` repeat. |
 | `--plugins DIR` | Plugin directory: one plugin, a directory of plugins, or a `.wasm` module. Searched before `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. Repeatable. Also accepted by `serve`, `validate`, `inspect`, `nodes` and `plugin list/info`. |
 | `--no-default-plugins` | Ignore `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. |
+| `--config FILE` | Project config to read instead of the one found next to the workflow (see [project config](#project-config-graphrtyaml)). Also on `validate` and `inspect`. |
+| `--no-config` | Read no project config. |
 
 Ctrl-C aborts the run and cancels in-flight nodes.
+
+Every run gets two system variables, unless `--sys` sets them:
+`sys.workflow_dir`, the absolute folder of the workflow file, and
+`sys.run_dir`, the folder `graphrt run` was started in. A workflow reads a
+file next to it whatever the current directory is
+(`data_dir: "{{#sys.workflow_dir#}}/../data"`), and plugins receive both in
+every `node.run` request (see [plugins](plugins.md#noderun)).
+
+### Project config (`graphrt.yaml`)
+
+A project that runs its workflows with the same flags every time writes them
+once in `graphrt.yaml`, and `graphrt run workflows/report.yaml` needs nothing
+else. `run`, `validate` and `inspect` read the first `graphrt.yaml` (or
+`graphrt.yml`) in the workflow's folder or a folder above it, else in the
+current directory or a folder above it. `--config FILE` names another one and
+`--no-config` reads none. `graphrt inspect` shows which file was read and what
+it sets.
+
+```yaml
+# graphrt.yaml at the root of the project
+plugins: [plugins]                   # like --plugins, searched before the default paths
+default_plugins: false               # like --no-default-plugins
+trust_plugins: [sales]               # like --trust-plugin
+env_file: ~/.config/shop/report.env  # like --env-file: a missing or shared file is an error
+providers: providers.yaml            # like --providers
+mcp: mcp.json                        # like --mcp
+knowledge: kb.yaml                   # like --knowledge
+workflows: workflows                 # like run --workflows
+model: openai/gpt-4o-mini            # like --model
+run:
+  timeout_ms: 900000                 # like --timeout-ms
+  max_steps: 5000                    # like --max-steps
+  max_tokens_per_run: 200000         # like --max-tokens-per-run
+  max_cost_per_run: 0.50             # like --max-cost-per-run
+```
+
+Every key is optional and an unknown key is an error. Relative paths are read
+against the folder of `graphrt.yaml`, `~/` against the home folder. A flag wins
+over the file (plugin folders of `--plugins` are searched first, then the
+file's), and the file wins over the environment (`$GRAPHRT_PROVIDERS`). The
+file holds paths and budgets only: keep secrets in the env file it names.
 
 ### Environment variables
 

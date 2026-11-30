@@ -214,8 +214,12 @@ pub struct KbArgs {
     #[arg(long, value_name = "FILE")]
     pub knowledge: PathBuf,
     /// Load environment variables (embedding API keys) from a dotenv file.
+    /// Refused on Unix when other users may read it (`chmod 600 FILE`).
     #[arg(long, value_name = "FILE")]
     pub env_file: Option<PathBuf>,
+    /// Load an env file that other users may read. Also `$GRAPHRT_ALLOW_SHARED_ENV_FILE=1`.
+    #[arg(long)]
+    pub allow_shared_env_file: bool,
     #[command(subcommand)]
     pub command: KbCommand,
 }
@@ -265,6 +269,22 @@ pub struct WorkflowArg {
     pub workflow: PathBuf,
     #[command(flatten)]
     pub plugins: PluginArgs,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// How a command finds the project config (`graphrt.yaml`).
+#[derive(Debug, Args, Clone, Default)]
+pub struct ProjectArgs {
+    /// Project config to read [default: the first `graphrt.yaml` in the
+    /// workflow's folder or above it, else in the current directory or above].
+    #[cfg(feature = "project")]
+    #[arg(long = "config", value_name = "FILE")]
+    pub config: Option<PathBuf>,
+    /// Read no project config.
+    #[cfg(feature = "project")]
+    #[arg(long = "no-config", conflicts_with = "config")]
+    pub no_config: bool,
 }
 
 /// Options of `graphrt validate`.
@@ -277,6 +297,8 @@ pub struct ValidateArgs {
     pub format: crate::diagnostics::DiagnosticFormat,
     #[command(flatten)]
     pub plugins: PluginArgs,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// Options of `graphrt schema`.
@@ -313,6 +335,14 @@ impl PluginArgs {
             pool: crate::extensions::PluginPool::default(),
             allow_private_network: false,
         }
+    }
+}
+
+impl ProjectArgs {
+    /// How to find the project config.
+    #[cfg(feature = "project")]
+    pub fn lookup(&self) -> crate::project::Lookup {
+        crate::project::Lookup::from_flags(self.config.as_deref(), self.no_config)
     }
 }
 
@@ -859,8 +889,13 @@ pub enum OutputMode {
 #[derive(Debug, Args, Clone, Default)]
 pub struct ServiceArgs {
     /// Load environment variables from a dotenv file (model keys and workflow `env.*`).
+    /// Refused on Unix when other users may read it (`chmod 600 FILE`).
     #[arg(long, value_name = "FILE")]
     pub env_file: Option<PathBuf>,
+    /// Load an env file that other users may read (see `--env-file`). Also
+    /// `$GRAPHRT_ALLOW_SHARED_ENV_FILE=1`.
+    #[arg(long)]
+    pub allow_shared_env_file: bool,
     /// MCP servers file (`{"mcpServers": {...}}`) exposing tools to tool/agent nodes.
     #[arg(long, value_name = "FILE")]
     pub mcp: Option<PathBuf>,
@@ -1036,6 +1071,8 @@ pub struct RunArgs {
     pub metadata: Vec<String>,
     #[command(flatten)]
     pub services: ServiceArgs,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// Options of `graphrt eval`.

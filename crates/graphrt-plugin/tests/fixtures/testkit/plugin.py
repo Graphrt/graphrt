@@ -26,7 +26,15 @@ async def echo(ctx, req):
     await ctx.chunk("text", "lo")
     await ctx.progress("step", {"n": 1})
     ctx.log("echo ran")
-    return {"outputs": {"config": req.config, "attempt": req.attempt, "node_id": req.node_id}}
+    return {
+        "outputs": {
+            "config": req.config,
+            "attempt": req.attempt,
+            "node_id": req.node_id,
+            "workflow_dir": req.workflow_dir,
+            "run_dir": req.run_dir,
+        }
+    }
 
 
 @plugin.node("testkit.sleep")

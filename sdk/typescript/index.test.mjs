@@ -114,3 +114,21 @@ test("toolContext keeps only string secrets", () => {
   assert.deepEqual(toolContext({ secrets: { a: "1", b: 2 } }), { secrets: { a: "1" } });
   assert.ok(Object.isFrozen(toolContext({ secrets: { a: "1" } }).secrets));
 });
+
+test("node requests carry the workflow and run folders, null when the host does not send them", async () => {
+  const plugin = new Plugin("where").node("where.dirs", async (_ctx, req) => ({
+    outputs: { workflowDir: req.workflowDir, runDir: req.runDir },
+  }));
+  const run = (id, extra) => ({
+    id,
+    method: "node.run",
+    params: { request_id: id, kind: "where.dirs", node_id: "n", attempt: 1, config: {}, ...extra },
+  });
+  const replies = await exchange(plugin, [
+    { id: "i", method: "initialize", params: {} },
+    run("a", { workflow_dir: "/shop/workflows", run_dir: "/shop" }),
+    run("b", {}),
+  ]);
+  assert.deepEqual(replies.find((r) => r.id === "a").result.outputs, { workflowDir: "/shop/workflows", runDir: "/shop" });
+  assert.deepEqual(replies.find((r) => r.id === "b").result.outputs, { workflowDir: null, runDir: null });
+});

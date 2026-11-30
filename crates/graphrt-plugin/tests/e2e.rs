@@ -157,7 +157,8 @@ async fn config_is_rendered_and_events_flow() {
         json!({"greeting": "hi {{#start.text#}}", "value_selector": ["start", "text"], "nested": {"t": "{{#start.text#}}"}}),
     );
     let e = engine(&setup, doc);
-    let events = collect(&e, RunInput::new().input("text", "Ada")).await;
+    let input = RunInput::new().input("text", "Ada").sys("workflow_dir", "/projects/shop/workflows");
+    let events = collect(&e, input).await;
     assert!(matches!(terminal(&events), Event::RunSucceeded { .. }), "{:?}", terminal(&events));
     let echoed = events
         .iter()
@@ -174,6 +175,9 @@ async fn config_is_rendered_and_events_flow() {
     assert_eq!(echoed["config"]["nested"]["t"], "Ada");
     assert_eq!(echoed["attempt"], 1);
     assert_eq!(echoed["node_id"], "p");
+    // The folders the host knows reach the plugin, the others are null.
+    assert_eq!(echoed["workflow_dir"], "/projects/shop/workflows");
+    assert_eq!(echoed["run_dir"], serde_json::Value::Null);
     assert_eq!(chunks(&events, "p"), "hello");
     assert!(events.iter().any(|e| matches!(e, Event::NodeProgress { name, .. } if name == "step")));
 }

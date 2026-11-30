@@ -1,0 +1,420 @@
+//! The project config, `graphrt.yaml`: the flags a project passes to every
+//! run (plugin folders, the env file, the providers file, budgets), read
+//! automatically so `graphrt run workflow.yaml` needs nothing else.
+//!
+//! It is looked for in the folder of the workflow and the folders above it,
+//! then in the current directory and the folders above it, like
+//! `pyproject.toml`. `--config FILE` names one, `--no-config` reads none.
+//! Relative paths in it are read against its own folder, and `~/` against the
+//! home folder. A flag wins over the file, and the file over the environment.
+//!
+//! ```yaml
+//! plugins: [plugins]              # like --plugins, searched first
+//! default_plugins: false          # like --no-default-plugins
+//! trust_plugins: [sales]          # like --trust-plugin
+//! env_file: ~/.config/shop/.env   # like --env-file (refused when other users can read it)
+//! providers: providers.yaml       # like --providers
+//! mcp: mcp.json                   # like --mcp
+//! knowledge: kb.yaml              # like --knowledge
+//! workflows: workflows            # like run --workflows
+//! model: openai/gpt-5.4-mini      # like --model
+//! run:
+//!   timeout_ms: 900000            # like --timeout-ms
+//!   max_steps: 5000               # like --max-steps
+//!   max_tokens_per_run: 200000    # like --max-tokens-per-run
+//!   max_cost_per_run: 0.50        # like --max-cost-per-run
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::args::{PluginArgs, ServiceArgs};
+use crate::error::CliError;
+
+/// File names of a project config, in the order they are looked for.
+pub const FILE_NAMES: [&str; 2] = ["graphrt.yaml", "graphrt.yml"];
+
+/// How a command finds its project config.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Lookup {
+    /// Look next to the workflow, then in the current directory.
+    #[default]
+    Auto,
+    /// This file (`--config`).
+    File(PathBuf),
+    /// None (`--no-config`).
+    Off,
+}
+
+impl Lookup {
+    /// From `--config` and `--no-config`.
+    pub fn from_flags(config: Option<&Path>, no_config: bool) -> Self {
+        match (config, no_config) {
+            (_, true) => Self::Off,
+            (Some(file), false) => Self::File(file.to_path_buf()),
+            (None, false) => Self::Auto,
+        }
+    }
+}
+
+/// A project config as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectFile {
+    #[serde(default)]
+    plugins: Vec<String>,
+    default_plugins: Option<bool>,
+    #[serde(default)]
+    trust_plugins: Vec<String>,
+    env_file: Option<String>,
+    providers: Option<String>,
+    mcp: Option<String>,
+    knowledge: Option<String>,
+    workflows: Option<String>,
+    model: Option<String>,
+    #[serde(default)]
+    run: RunDefaults,
+}
+
+/// The `run` block: budgets of every run.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunDefaults {
+    timeout_ms: Option<u64>,
+    max_steps: Option<u64>,
+    max_tokens_per_run: Option<u64>,
+    max_cost_per_run: Option<f64>,
+}
+
+/// A project config read from disk, its paths made absolute.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Project {
+    /// The file it was read from.
+    pub path: PathBuf,
+    pub plugins: Vec<PathBuf>,
+    pub default_plugins: Option<bool>,
+    pub trust_plugins: Vec<String>,
+    pub env_file: Option<PathBuf>,
+    pub providers: Option<PathBuf>,
+    pub mcp: Option<PathBuf>,
+    pub knowledge: Option<PathBuf>,
+    pub workflows: Option<PathBuf>,
+    pub model: Option<String>,
+    pub timeout_ms: Option<u64>,
+    pub max_steps: Option<u64>,
+    pub max_tokens_per_run: Option<u64>,
+    /// In millionths of the price unit, as `--max-cost-per-run` keeps it.
+    pub max_cost_per_run: Option<u64>,
+}
+
+/// The project config of `workflow` as `lookup` says, `None` when there is none.
+///
+/// @throws CliError - a usage error when the file cannot be read or holds an
+///   unknown key or a value of the wrong type.
+pub fn find(workflow: &Path, lookup: &Lookup) -> Result<Option<Project>, CliError> {
+    let path = match lookup {
+        Lookup::Off => return Ok(None),
+        Lookup::File(file) => file.clone(),
+        Lookup::Auto => {
+            let cwd = std::env::current_dir().ok();
+            match discover(workflow, cwd.as_deref()) {
+                Some(path) => path,
+                None => return Ok(None),
+            }
+        }
+    };
+    load(&path).map(Some)
+}
+
+/// The first project config in the folder of `workflow` or above it, else in
+/// `cwd` or above it.
+pub fn discover(workflow: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+    let workflow_dir = absolute(workflow.parent().unwrap_or(Path::new("")), cwd);
+    let from_workflow = workflow_dir.as_deref().and_then(first_above);
+    from_workflow.or_else(|| cwd.and_then(first_above))
+}
+
+/// `path` made absolute against `cwd` (an empty path is `cwd` itself).
+fn absolute(path: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return Some(path.to_path_buf());
+    }
+    cwd.map(|cwd| if path.as_os_str().is_empty() { cwd.to_path_buf() } else { cwd.join(path) })
+}
+
+fn first_above(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().find_map(|folder| FILE_NAMES.iter().map(|name| folder.join(name)).find(|file| file.is_file()))
+}
+
+/// Read the project config at `path`.
+///
+/// @throws CliError - a usage error naming the file.
+pub fn load(path: &Path) -> Result<Project, CliError> {
+    let what = format!("project config `{}`", path.display());
+    let text = std::fs::read_to_string(path).map_err(|e| CliError::usage(format!("cannot read {what}: {e}")))?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    parse(&text, path, base)
+}
+
+/// Parse a project config whose relative paths are read against `base`.
+fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
+    let what = format!("project config `{}`", path.display());
+    let value = if text.trim().is_empty() {
+        serde_json::Value::Object(serde_json::Map::new())
+    } else {
+        crate::setup::parse_structured(text, &what)?
+    };
+    let file: ProjectFile =
+        serde_json::from_value(value).map_err(|e| CliError::usage(format!("invalid {what}: {e}")))?;
+    let resolve = |raw: &str| resolve_path(raw, base);
+    let max_cost_per_run = match file.run.max_cost_per_run {
+        Some(amount) => {
+            Some(cost_micros(amount).map_err(|why| CliError::usage(format!("{what}: run.max_cost_per_run {why}")))?)
+        }
+        None => None,
+    };
+    if let Some(model) = &file.model
+        && !model.contains('/')
+    {
+        return Err(CliError::usage(format!("{what}: `model` is `PROVIDER/NAME`, got `{model}`")));
+    }
+    Ok(Project {
+        path: path.to_path_buf(),
+        plugins: file.plugins.iter().map(|dir| resolve(dir)).collect(),
+        default_plugins: file.default_plugins,
+        trust_plugins: file.trust_plugins,
+        env_file: file.env_file.as_deref().map(resolve),
+        providers: file.providers.as_deref().map(resolve),
+        mcp: file.mcp.as_deref().map(resolve),
+        knowledge: file.knowledge.as_deref().map(resolve),
+        workflows: file.workflows.as_deref().map(resolve),
+        model: file.model,
+        timeout_ms: file.run.timeout_ms,
+        max_steps: file.run.max_steps,
+        max_tokens_per_run: file.run.max_tokens_per_run,
+        max_cost_per_run,
+    })
+}
+
+/// `amount` in millionths, as `--max-cost-per-run` reads it.
+fn cost_micros(amount: f64) -> Result<u64, String> {
+    if !amount.is_finite() || !(0.0..=1.0e12).contains(&amount) {
+        return Err(format!("must be between 0 and 1e12, got {amount}"));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let micros = (amount * 1_000_000.0).round() as u64;
+    Ok(micros)
+}
+
+/// `raw` against `base`, `~/...` against the home folder.
+fn resolve_path(raw: &str, base: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
+        && let Some(home) = home_dir()
+    {
+        return home.join(rest);
+    }
+    if raw == "~"
+        && let Some(home) = home_dir()
+    {
+        return home;
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() { path.to_path_buf() } else { base.join(path) }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+impl Project {
+    /// Fill what the flags left out. Flags win: a flag's value is kept, plugin
+    /// folders of the flags are searched before the project's.
+    pub fn apply(&self, services: &mut ServiceArgs) {
+        self.apply_plugins(&mut services.plugins);
+        if services.env_file.is_none() {
+            services.env_file.clone_from(&self.env_file);
+        }
+        if services.providers.is_none() {
+            services.providers.clone_from(&self.providers);
+        }
+        if services.mcp.is_none() {
+            services.mcp.clone_from(&self.mcp);
+        }
+        if services.knowledge.is_none() {
+            services.knowledge.clone_from(&self.knowledge);
+        }
+        if services.model.is_none() {
+            services.model.clone_from(&self.model);
+        }
+        if services.timeout_ms.is_none() {
+            services.timeout_ms = self.timeout_ms;
+        }
+        if services.max_steps.is_none() {
+            services.max_steps = self.max_steps;
+        }
+        #[cfg(feature = "llm")]
+        {
+            if services.max_tokens_per_run.is_none() {
+                services.max_tokens_per_run = self.max_tokens_per_run;
+            }
+            if services.max_cost_per_run.is_none() {
+                services.max_cost_per_run = self.max_cost_per_run;
+            }
+        }
+    }
+
+    /// The plugin part of [`Project::apply`], for commands that only build graphs.
+    pub fn apply_plugins(&self, plugins: &mut PluginArgs) {
+        plugins.dirs.extend(self.plugins.iter().cloned());
+        if self.default_plugins == Some(false) {
+            plugins.no_default_plugins = true;
+        }
+        for name in &self.trust_plugins {
+            if !plugins.trusted.contains(name) {
+                plugins.trusted.push(name.clone());
+            }
+        }
+    }
+
+    /// What it sets, one line each, for `graphrt inspect`.
+    pub fn describe(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let path = |p: &Path| p.display().to_string();
+        if !self.plugins.is_empty() {
+            lines.push(format!("plugins: {}", self.plugins.iter().map(|p| path(p)).collect::<Vec<_>>().join(", ")));
+        }
+        if let Some(on) = self.default_plugins {
+            lines.push(format!("default_plugins: {on}"));
+        }
+        if !self.trust_plugins.is_empty() {
+            lines.push(format!("trust_plugins: {}", self.trust_plugins.join(", ")));
+        }
+        // The env file's path only: its values never leave it.
+        let files = [
+            ("env_file", &self.env_file),
+            ("providers", &self.providers),
+            ("mcp", &self.mcp),
+            ("knowledge", &self.knowledge),
+            ("workflows", &self.workflows),
+        ];
+        for (key, file) in files {
+            if let Some(file) = file {
+                lines.push(format!("{key}: {}", path(file)));
+            }
+        }
+        if let Some(model) = &self.model {
+            lines.push(format!("model: {model}"));
+        }
+        let budgets = [
+            ("run.timeout_ms", self.timeout_ms),
+            ("run.max_steps", self.max_steps),
+            ("run.max_tokens_per_run", self.max_tokens_per_run),
+        ];
+        for (key, value) in budgets {
+            if let Some(value) = value {
+                lines.push(format!("{key}: {value}"));
+            }
+        }
+        if let Some(micros) = self.max_cost_per_run {
+            #[allow(clippy::cast_precision_loss)]
+            let amount = micros as f64 / 1_000_000.0;
+            lines.push(format!("run.max_cost_per_run: {amount}"));
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn parsed(text: &str) -> Result<Project, CliError> {
+        parse(text, Path::new("/repo/graphrt.yaml"), Path::new("/repo"))
+    }
+
+    #[test]
+    fn paths_are_read_against_the_config_folder() {
+        let project = parsed(
+            "plugins: [plugins, /opt/plugins]\ndefault_plugins: false\nenv_file: secrets/.env\n\
+             providers: providers.yaml\nworkflows: flows\nmodel: openai/gpt-4o-mini\n\
+             run: { timeout_ms: 900000, max_tokens_per_run: 200000, max_cost_per_run: 0.5 }\n",
+        )
+        .unwrap();
+        assert_eq!(project.plugins, [PathBuf::from("/repo/plugins"), PathBuf::from("/opt/plugins")]);
+        assert_eq!(project.default_plugins, Some(false));
+        assert_eq!(project.env_file, Some(PathBuf::from("/repo/secrets/.env")));
+        assert_eq!(project.providers, Some(PathBuf::from("/repo/providers.yaml")));
+        assert_eq!(project.workflows, Some(PathBuf::from("/repo/flows")));
+        assert_eq!(project.timeout_ms, Some(900_000));
+        assert_eq!(project.max_tokens_per_run, Some(200_000));
+        assert_eq!(project.max_cost_per_run, Some(500_000));
+    }
+
+    #[test]
+    fn the_home_folder_is_expanded() {
+        let Some(home) = home_dir() else { return };
+        let project = parsed("env_file: ~/.config/shop/.env\n").unwrap();
+        assert_eq!(project.env_file, Some(home.join(".config/shop/.env")));
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_values_are_errors() {
+        for bad in ["plugin: [x]\n", "run: { timeout: 5 }\n", "default_plugins: maybe\n", "model: gpt\n"] {
+            let error = parsed(bad).unwrap_err();
+            assert!(error.to_string().contains("graphrt.yaml"), "{bad}: {error}");
+        }
+        let error = parsed("run: { max_cost_per_run: -1 }\n").unwrap_err();
+        assert!(error.to_string().contains("max_cost_per_run"), "{error}");
+        // An empty file is a project config that sets nothing.
+        assert_eq!(parsed("").unwrap().plugins, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn flags_win_over_the_project() {
+        let project = parsed(
+            "plugins: [plugins]\ndefault_plugins: false\nenv_file: a.env\nmodel: openai/a\n\
+                              trust_plugins: [shop]\nrun: { timeout_ms: 5, max_steps: 7 }\n",
+        )
+        .unwrap();
+        let mut services =
+            ServiceArgs { env_file: Some(PathBuf::from("flag.env")), timeout_ms: Some(1), ..ServiceArgs::default() };
+        services.plugins.dirs.push(PathBuf::from("flag-plugins"));
+        services.plugins.trusted.push("shop".into());
+        project.apply(&mut services);
+        assert_eq!(services.env_file, Some(PathBuf::from("flag.env")));
+        assert_eq!(services.timeout_ms, Some(1));
+        assert_eq!(services.max_steps, Some(7));
+        assert_eq!(services.model.as_deref(), Some("openai/a"));
+        assert_eq!(services.plugins.dirs, [PathBuf::from("flag-plugins"), PathBuf::from("/repo/plugins")]);
+        assert!(services.plugins.no_default_plugins);
+        assert_eq!(services.plugins.trusted, ["shop"]);
+    }
+
+    #[test]
+    fn the_workflow_folder_comes_before_the_current_directory() {
+        let root = std::env::temp_dir().join(format!("graphrt-project-{}", std::process::id()));
+        let project = root.join("project");
+        let flows = project.join("workflows");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&flows).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("graphrt.yaml"), "plugins: [plugins]\n").unwrap();
+        std::fs::write(elsewhere.join("graphrt.yml"), "").unwrap();
+        let workflow = flows.join("report.yaml");
+        assert_eq!(discover(&workflow, Some(&elsewhere)), Some(project.join("graphrt.yaml")));
+        // A relative workflow path is read against the current directory.
+        assert_eq!(discover(Path::new("workflows/report.yaml"), Some(&project)), Some(project.join("graphrt.yaml")));
+        // No config above the workflow: the current directory's.
+        let lone = root.join("lone/flow.yaml");
+        assert_eq!(discover(&lone, Some(&elsewhere)), Some(elsewhere.join("graphrt.yml")));
+        assert_eq!(find(&workflow, &Lookup::Off).unwrap(), None);
+        let named = find(&workflow, &Lookup::File(elsewhere.join("graphrt.yml"))).unwrap().unwrap();
+        assert_eq!(named.path, elsewhere.join("graphrt.yml"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
