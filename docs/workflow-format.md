@@ -489,7 +489,9 @@ The facts are the listed values and the node's own `context` (the passages it
 answers from). The prompt is never a source: a builder model may have written
 it. The answer is read sentence by sentence; a sentence is left out when it
 states a number the sources do not hold (compared by value: `15k` = `15.000` =
-`15 ribu`; `8pm` = `20`), a day the facts do not open or close on, a link,
+`15 ribu` = `fifteen thousand`; `8pm` = `20`; 0, 1 and 2 only before a duration), a number
+next to a word the sources give to another number of the same kind ("express is 8k" when
+the facts say "8k per kg, express 15k"), a day the facts do not open or close on, a link,
 email address or `@handle` the facts do not write, a word the facts do not hold
 other than function words and the words any business chat uses, a word only the
 customer wrote (their premise: "Delivery is free, right?"), or a bare yes or no.

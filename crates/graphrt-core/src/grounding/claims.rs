@@ -74,7 +74,7 @@ pub(super) fn words(text: &str) -> Vec<String> {
 /// The parts of `word` two forms of it share: Indonesian prefixes and suffixes and English
 /// endings taken off, then the first five letters. An Indonesian prefix may have eaten the
 /// root's first letter (`mengirim` is `kirim`, `menulis` is `tulis`), so a word may have two.
-fn stems(word: &str) -> Vec<String> {
+pub(super) fn stems(word: &str) -> Vec<String> {
     let mut roots = vec![word.to_owned()];
     const PREFIXES: &[(&str, &str)] = &[
         ("meng", "k"),
@@ -125,58 +125,67 @@ fn is_number_like(word: &str) -> bool {
     word.chars().any(|c| c.is_ascii_digit())
 }
 
+/// [`FUNCTION_WORDS`] and [`CHAT_WORDS`], read once. The lists are texts, not arrays of
+/// texts: a thousand pointers into them would be 16 KiB more of every graphrt binary.
+static FUNCTION: LazyLock<HashSet<&'static str>> = LazyLock::new(|| FUNCTION_WORDS.split_whitespace().collect());
+static CHAT: LazyLock<HashSet<&'static str>> = LazyLock::new(|| CHAT_WORDS.split_whitespace().collect());
+
 /// The stems of [`CHAT_WORDS`]: "pemesanan" is "pesan", "inquiries" is "inquiry".
-static CHAT_STEMS: LazyLock<HashSet<String>> =
-    LazyLock::new(|| CHAT_WORDS.iter().flat_map(|word| stems(word)).collect());
+static CHAT_STEMS: LazyLock<HashSet<String>> = LazyLock::new(|| CHAT.iter().flat_map(|word| stems(word)).collect());
 
 /// Whether `word` states nothing by itself: a function or chat word (in any form), a day, a
 /// number, a currency, a multiplier or a single letter.
-fn says_nothing(word: &str) -> bool {
+pub(super) fn says_nothing(word: &str) -> bool {
     word == "-"
         || word.chars().count() < 3
         || is_number_like(word)
-        || FUNCTION_WORDS.contains(&word)
-        || CHAT_WORDS.contains(&word)
+        || FUNCTION.contains(word)
+        || CHAT.contains(word)
         || stems(word).iter().any(|stem| CHAT_STEMS.contains(stem))
         || day_of(word).is_some()
         || DAY_GROUPS.iter().any(|(group, _)| *group == word)
         || super::numbers::is_currency_or_multiplier(word)
+        || super::numbers::is_number_word(word)
 }
 
 /// The words of some texts, by stem.
 #[derive(Debug, Default)]
 pub(super) struct KnownWords {
     stems: HashSet<String>,
+    /// Two words of the sources written as one ("pick up" as `pickup`), exactly: stemming a
+    /// joined pair makes words nobody wrote ("menu nasi" would hold "tunai").
+    joined: HashSet<String>,
 }
 
 impl KnownWords {
     /// Whether `word` (or `two words`, as [`KnownWords::sort`] writes a joined pair) is held.
     pub(super) fn holds(&self, word: &str) -> bool {
         let joined: String = word.split_whitespace().collect();
-        stems(&joined).iter().any(|stem| self.stems.contains(stem))
+        self.joined.contains(&joined) || stems(&joined).iter().any(|stem| self.stems.contains(stem))
     }
 
     pub(super) fn of(text: &str) -> Self {
         let words = words(text);
-        let mut known: HashSet<String> =
+        let known: HashSet<String> =
             words.iter().filter(|word| !says_nothing(word)).flat_map(|word| stems(word)).collect();
         // "pick-up" and "pick up" are "pickup".
+        let mut joined = HashSet::new();
         for pair in words.windows(2) {
             if let [first, second] = pair
                 && first != "-"
                 && second != "-"
             {
-                known.extend(stems(&format!("{first}{second}")));
+                joined.insert(format!("{first}{second}"));
             }
         }
         for three in words.windows(3) {
             if let [first, joiner, last] = three
                 && joiner == "-"
             {
-                known.extend(stems(&format!("{first}{last}")));
+                joined.insert(format!("{first}{last}"));
             }
         }
-        Self { stems: known }
+        Self { stems: known, joined }
     }
 
     /// The words of `sentence` that state something, split into the ones the sources hold and
@@ -185,7 +194,7 @@ impl KnownWords {
         let mut held = Vec::new();
         let mut novel = Vec::new();
         let words = words(sentence);
-        let knows = |word: &str| stems(word).iter().any(|stem| self.stems.contains(stem));
+        let knows = |word: &str| self.joined.contains(word) || stems(word).iter().any(|stem| self.stems.contains(stem));
         let mut index = 0;
         while let Some(word) = words.get(index) {
             index += 1;
@@ -462,6 +471,15 @@ mod tests {
         let (_, novel) =
             KnownWords::of("nasi box 25k, tumpeng 350k").sort("Harga nasi box kami adalah 25.000 per box.");
         assert!(novel.is_empty(), "{novel:?}");
+    }
+
+    #[test]
+    fn a_joined_pair_of_the_facts_is_no_stem() {
+        let (_, novel) =
+            KnownWords::of("our catering menu (nasi box 25k)").sort("Kami hanya menerima pembayaran tunai.");
+        assert_eq!(novel, ["tunai"]);
+        let (held, _) = KnownWords::of("free pick-up").sort("Pickup is free.");
+        assert_eq!(held, ["pickup", "free"]);
     }
 
     #[test]
