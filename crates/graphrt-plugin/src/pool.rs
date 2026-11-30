@@ -272,6 +272,10 @@ impl Transport for ProcessPool {
         }
     }
 
+    fn timeout_diagnosis(&self, id: &str) -> Option<String> {
+        self.member_of(id).and_then(|member| member.transport.timeout_diagnosis(id))
+    }
+
     fn is_warm(&self) -> bool {
         self.ready() > 0
     }

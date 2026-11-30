@@ -43,6 +43,7 @@ mod pool;
 mod process;
 mod protocol;
 mod render;
+mod trace;
 mod transport;
 
 pub use conn::{Connection, NotifySink};

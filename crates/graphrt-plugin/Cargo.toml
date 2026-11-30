@@ -13,9 +13,14 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature"]
+default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature", "timeout-diagnosis"]
 # Plugins running as child processes speaking JSON-RPC over stdio.
 process = ["tokio/process"]
+# A request to a process plugin that gets no answer in time says why it may
+# have hung: whether the process still runs (or how it exited), whether the
+# request was written and flushed, the last bytes read from its stdout and its
+# stderr tail. Off in the slim CLI builds, which then report the timeout only.
+timeout-diagnosis = []
 # Plugins served over HTTP.
 http = ["dep:reqwest", "dep:rustls"]
 # YAML manifests (`graphrt-plugin.yaml`).

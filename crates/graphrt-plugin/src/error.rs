@@ -44,12 +44,19 @@ pub enum CallError {
     /// The plugin violated the protocol.
     #[error("protocol error: {0}")]
     Protocol(String),
-    /// The request timed out.
-    #[error("plugin request timed out after {0} ms")]
-    Timeout(u64),
+    /// The request got no answer within `ms`. `diagnosis` says what the
+    /// transport saw at that moment, when it can tell (a process plugin: whether
+    /// the process still runs or how it exited, whether the request was written
+    /// and flushed, what was last read from its output, its stderr tail).
+    #[error("plugin request timed out after {ms} ms{}", diagnosis_suffix(diagnosis.as_deref()))]
+    Timeout { ms: u64, diagnosis: Option<String> },
     /// Transport-level failure (HTTP).
     #[error("transport error: {0}")]
     Transport(String),
+}
+
+fn diagnosis_suffix(diagnosis: Option<&str>) -> String {
+    diagnosis.map(|d| format!(" ({d})")).unwrap_or_default()
 }
 
 /// JSON-RPC "method not found".
@@ -82,7 +89,10 @@ impl CallError {
             CallError::Crashed(m) => NodeError::new("plugin_crashed", format!("plugin `{plugin}` crashed: {m}")),
             CallError::Start(m) => NodeError::new("plugin_start", format!("plugin `{plugin}` failed to start: {m}")),
             CallError::Protocol(m) => NodeError::fatal("plugin_protocol", format!("plugin `{plugin}`: {m}")),
-            CallError::Timeout(ms) => NodeError::new("timeout", format!("plugin `{plugin}` timed out after {ms} ms")),
+            CallError::Timeout { ms, diagnosis } => NodeError::new(
+                "timeout",
+                format!("plugin `{plugin}` timed out after {ms} ms{}", diagnosis_suffix(diagnosis.as_deref())),
+            ),
             CallError::Transport(m) => NodeError::new("plugin_transport", format!("plugin `{plugin}`: {m}")),
         }
     }

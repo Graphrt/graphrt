@@ -64,6 +64,14 @@ pub trait Transport: Send + Sync + fmt::Debug {
         self.note_answer();
     }
 
+    /// What the transport sees of request `id` that got no answer in time,
+    /// asked while the request is still pending (see [`CallError::Timeout`]).
+    /// Default: nothing.
+    fn timeout_diagnosis(&self, id: &str) -> Option<String> {
+        let _ = id;
+        None
+    }
+
     /// Whether a request would be served without starting anything (a process
     /// plugin whose process is up). Default: `true`.
     fn is_warm(&self) -> bool {
@@ -99,10 +107,13 @@ pub(crate) fn check_initialize(result: &serde_json::Value) -> Result<(), CallErr
 }
 
 /// Race `fut` against `timeout` on `clock` (no timeout when the clock has no timers).
+/// On a timeout `diagnose` runs before `fut` is dropped (on return), while the
+/// request is still pending, and its text goes into the [`CallError::Timeout`].
 pub(crate) async fn with_timeout<T>(
     clock: &Arc<dyn Clock>,
     timeout: Duration,
     fut: impl std::future::Future<Output = Result<T, CallError>>,
+    diagnose: impl FnOnce() -> Option<String>,
 ) -> Result<T, CallError> {
     if !clock.supports_timers() {
         return fut.await;
@@ -112,7 +123,8 @@ pub(crate) async fn with_timeout<T>(
     match futures::future::select(fut, sleep).await {
         futures::future::Either::Left((result, _)) => result,
         futures::future::Either::Right(((), _)) => {
-            Err(CallError::Timeout(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)))
+            let diagnosis = diagnose();
+            Err(CallError::Timeout { ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX), diagnosis })
         }
     }
 }
@@ -146,7 +158,7 @@ impl IoTransport {
             .get_or_try_init(|| async {
                 let id = self.conn.next_id();
                 let fut = self.conn.call(id, "initialize", initialize_params(self.max_message_bytes), None, false);
-                let result = with_timeout(clock, INITIALIZE_TIMEOUT, fut).await?;
+                let result = with_timeout(clock, INITIALIZE_TIMEOUT, fut, || None).await?;
                 check_initialize(&result)?;
                 Ok::<_, CallError>(result)
             })

@@ -158,7 +158,8 @@ impl HttpTransport {
                 let id = self.next_id();
                 let params = initialize_params(self.max_message_bytes);
                 let result =
-                    with_timeout(clock, INITIALIZE_TIMEOUT, self.post(&id, "initialize", &params, None)).await?;
+                    with_timeout(clock, INITIALIZE_TIMEOUT, self.post(&id, "initialize", &params, None), || None)
+                        .await?;
                 check_initialize(&result)?;
                 Ok::<_, CallError>(result)
             })

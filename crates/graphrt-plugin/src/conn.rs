@@ -15,6 +15,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::error::CallError;
 use crate::protocol::{self, Incoming, Notification};
+use crate::trace::{IoTrace, WriteMark};
+
+/// One outgoing line and the mark its writer updates.
+type Outgoing = (String, WriteMark);
 
 /// Receives notifications for one in-flight request.
 pub type NotifySink = Arc<dyn Fn(Notification) + Send + Sync>;
@@ -25,6 +29,9 @@ pub(crate) type CrashDetail = Arc<dyn Fn() -> String + Send + Sync>;
 struct Pending {
     reply: oneshot::Sender<Result<serde_json::Value, CallError>>,
     sink: Option<NotifySink>,
+    /// How far the request's line got (see [`crate::trace`]).
+    #[cfg_attr(not(feature = "timeout-diagnosis"), allow(dead_code))]
+    mark: WriteMark,
 }
 
 #[derive(Default)]
@@ -40,6 +47,8 @@ struct Shared {
     label: Mutex<String>,
     /// Woken when the connection closes (see [`Connection::closed`]).
     closed_signal: tokio::sync::Notify,
+    /// Byte stream activity, for timeout reports.
+    trace: IoTrace,
 }
 
 /// Most recent `log` notifications, bounded by line count and total bytes.
@@ -165,7 +174,7 @@ pub(crate) fn forward_log(plugin: &str, level: &str, message: &str) {
 /// A live connection to a plugin.
 pub struct Connection {
     shared: Arc<Shared>,
-    writer: mpsc::UnboundedSender<String>,
+    writer: mpsc::UnboundedSender<Outgoing>,
     next_id: AtomicU64,
     max_message_bytes: usize,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -209,7 +218,7 @@ impl Connection {
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let shared = Arc::new(Shared::new());
-        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let (tx, rx) = mpsc::unbounded_channel::<Outgoing>();
         let writer_task = graphrt_core::task::spawn(write_loop(writer, rx, shared.clone()));
         let reader_task = graphrt_core::task::spawn(read_loop(
             BufReader::new(reader),
@@ -269,7 +278,17 @@ impl Connection {
 
     /// Send a notification (fire and forget).
     pub fn notify(&self, method: &str, params: &serde_json::Value) {
-        let _closed = self.writer.send(protocol::notification(method, params));
+        let _closed = self.writer.send((protocol::notification(method, params), WriteMark::untracked()));
+    }
+
+    /// What became of request `id` and what the plugin last wrote: for the
+    /// report of a request that got no answer in time. Call it while the
+    /// request is still pending.
+    #[cfg(feature = "timeout-diagnosis")]
+    pub(crate) fn diagnose(&self, id: &str) -> String {
+        let mark =
+            self.shared.pending.lock().ok().and_then(|p| p.as_ref().and_then(|m| m.get(id).map(|e| e.mark.clone())));
+        self.shared.trace.describe(id, mark.as_ref())
     }
 
     /// Send a request with id `id` and wait for its response. Notifications whose
@@ -296,14 +315,15 @@ impl Connection {
             )));
         }
         let (reply, rx) = oneshot::channel();
-        self.shared.register(id.clone(), Pending { reply, sink })?;
+        let mark = WriteMark::tracked();
+        self.shared.register(id.clone(), Pending { reply, sink, mark: mark.clone() })?;
         let mut guard = CancelGuard {
             id: id.clone(),
             shared: self.shared.clone(),
             writer: self.writer.clone(),
             armed: cancel_on_drop,
         };
-        if self.writer.send(line).is_err() {
+        if self.writer.send((line, mark)).is_err() {
             guard.armed = false;
             self.shared.take_pending(&id);
             return Err(CallError::Crashed(self.shared.reason()));
@@ -318,7 +338,7 @@ impl Connection {
 struct CancelGuard {
     id: String,
     shared: Arc<Shared>,
-    writer: mpsc::UnboundedSender<String>,
+    writer: mpsc::UnboundedSender<Outgoing>,
     armed: bool,
 }
 
@@ -326,40 +346,43 @@ impl Drop for CancelGuard {
     fn drop(&mut self) {
         if self.shared.take_pending(&self.id).is_some() && self.armed {
             let params = serde_json::json!({"request_id": self.id});
-            let _closed = self.writer.send(protocol::notification("node.cancel", &params));
+            let _closed = self.writer.send((protocol::notification("node.cancel", &params), WriteMark::untracked()));
         }
     }
 }
 
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut rx: mpsc::UnboundedReceiver<String>,
+    mut rx: mpsc::UnboundedReceiver<Outgoing>,
     shared: Arc<Shared>,
 ) {
-    while let Some(mut line) = rx.recv().await {
+    while let Some((mut line, mark)) = rx.recv().await {
         line.push('\n');
+        mark.writing(&shared.trace);
         let written = async {
             writer.write_all(line.as_bytes()).await?;
             writer.flush().await
         };
         if let Err(e) = written.await {
+            mark.failed(&shared.trace);
             shared.close(format!("cannot write to plugin: {e}"));
             return;
         }
+        mark.flushed(&shared.trace);
     }
 }
 
 async fn read_loop<R: AsyncBufRead + Unpin>(
     mut reader: R,
     shared: Arc<Shared>,
-    writer: mpsc::UnboundedSender<String>,
+    writer: mpsc::UnboundedSender<Outgoing>,
     max_message_bytes: usize,
     crash_detail: Option<CrashDetail>,
 ) {
     let mut buf = Vec::new();
     let reason = loop {
         buf.clear();
-        match read_line_capped(&mut reader, &mut buf, max_message_bytes).await {
+        match read_line_capped(&mut reader, &mut buf, max_message_bytes, &shared.trace).await {
             Ok(0) => break "plugin closed its output (process exited?)".to_owned(),
             Ok(_) => {}
             Err(e) => break e,
@@ -381,7 +404,7 @@ async fn read_loop<R: AsyncBufRead + Unpin>(
             },
             Ok(Incoming::Notification(n)) => route_notification(&shared, n),
             Ok(Incoming::Request { id, method }) => {
-                let _closed = writer.send(protocol::method_not_found(&id, &method));
+                let _closed = writer.send((protocol::method_not_found(&id, &method), WriteMark::untracked()));
             }
             Err(e) => break e.to_string(),
         }
@@ -428,6 +451,7 @@ async fn read_line_capped<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     buf: &mut Vec<u8>,
     max: usize,
+    trace: &IoTrace,
 ) -> Result<usize, String> {
     loop {
         let available = reader.fill_buf().await.map_err(|e| format!("cannot read from plugin: {e}"))?;
@@ -441,6 +465,7 @@ async fn read_line_capped<R: AsyncBufRead + Unpin>(
         if buf.len().saturating_add(chunk.len()) > max.saturating_add(1) {
             return Err(format!("plugin message exceeds the {max}-byte limit"));
         }
+        trace.on_read(chunk);
         buf.extend_from_slice(chunk);
         let used = chunk.len();
         reader.consume(used);
@@ -462,7 +487,9 @@ mod tests {
         conn.close("gone");
         // Even a caller that passed the `is_closed` check must not register a request
         // after the drain; `register` refuses it under the same lock.
-        let err = conn.shared.register("x".into(), Pending { reply: oneshot::channel().0, sink: None });
+        let err = conn
+            .shared
+            .register("x".into(), Pending { reply: oneshot::channel().0, sink: None, mark: WriteMark::untracked() });
         assert!(matches!(err, Err(CallError::Crashed(m)) if m == "gone"));
         let res = conn.call("r-1".into(), "node.run", serde_json::json!({}), None, false).await;
         assert!(matches!(res, Err(CallError::Crashed(_))));
