@@ -148,13 +148,16 @@ pub(super) fn says_nothing(word: &str) -> bool {
 #[derive(Debug, Default)]
 pub(super) struct KnownWords {
     stems: HashSet<String>,
+    /// Two words of the sources written as one ("pick up" as `pickup`), exactly: stemming a
+    /// joined pair makes words nobody wrote ("menu nasi" would hold "tunai").
+    joined: HashSet<String>,
 }
 
 impl KnownWords {
     /// Whether `word` (or `two words`, as [`KnownWords::sort`] writes a joined pair) is held.
     pub(super) fn holds(&self, word: &str) -> bool {
         let joined: String = word.split_whitespace().collect();
-        stems(&joined).iter().any(|stem| self.stems.contains(stem))
+        self.joined.contains(&joined) || stems(&joined).iter().any(|stem| self.stems.contains(stem))
     }
 
     pub(super) fn of(text: &str) -> Self {
@@ -162,22 +165,23 @@ impl KnownWords {
         let mut known: HashSet<String> =
             words.iter().filter(|word| !says_nothing(word)).flat_map(|word| stems(word)).collect();
         // "pick-up" and "pick up" are "pickup".
+        let mut joined = HashSet::new();
         for pair in words.windows(2) {
             if let [first, second] = pair
                 && first != "-"
                 && second != "-"
             {
-                known.extend(stems(&format!("{first}{second}")));
+                joined.insert(format!("{first}{second}"));
             }
         }
         for three in words.windows(3) {
             if let [first, joiner, last] = three
                 && joiner == "-"
             {
-                known.extend(stems(&format!("{first}{last}")));
+                joined.insert(format!("{first}{last}"));
             }
         }
-        Self { stems: known }
+        Self { stems: known, joined }
     }
 
     /// The words of `sentence` that state something, split into the ones the sources hold and
@@ -186,7 +190,7 @@ impl KnownWords {
         let mut held = Vec::new();
         let mut novel = Vec::new();
         let words = words(sentence);
-        let knows = |word: &str| stems(word).iter().any(|stem| self.stems.contains(stem));
+        let knows = |word: &str| self.joined.contains(word) || stems(word).iter().any(|stem| self.stems.contains(stem));
         let mut index = 0;
         while let Some(word) = words.get(index) {
             index += 1;
@@ -463,6 +467,15 @@ mod tests {
         let (_, novel) =
             KnownWords::of("nasi box 25k, tumpeng 350k").sort("Harga nasi box kami adalah 25.000 per box.");
         assert!(novel.is_empty(), "{novel:?}");
+    }
+
+    #[test]
+    fn a_joined_pair_of_the_facts_is_no_stem() {
+        let (_, novel) =
+            KnownWords::of("our catering menu (nasi box 25k)").sort("Kami hanya menerima pembayaran tunai.");
+        assert_eq!(novel, ["tunai"]);
+        let (held, _) = KnownWords::of("free pick-up").sort("Pickup is free.");
+        assert_eq!(held, ["pickup", "free"]);
     }
 
     #[test]
