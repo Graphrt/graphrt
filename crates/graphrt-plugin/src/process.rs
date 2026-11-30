@@ -60,7 +60,6 @@ pub struct ProcessTransport {
     kill_pending: Mutex<Option<String>>,
     /// Fast-path flag mirroring `kill_pending.is_some()`.
     kill_requested: AtomicBool,
-    next_id: AtomicU64,
     stderr: Arc<Mutex<VecDeque<u8>>>,
     /// How the last process exited (code or signal), for crash reports.
     exit_status: Arc<Mutex<Option<String>>>,
@@ -88,7 +87,6 @@ impl ProcessTransport {
             timeouts: AtomicU64::new(0),
             kill_pending: Mutex::new(None),
             kill_requested: AtomicBool::new(false),
-            next_id: AtomicU64::new(1),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             exit_status: Arc::new(Mutex::new(None)),
             #[cfg(feature = "timeout-diagnosis")]
@@ -459,7 +457,7 @@ fn stderr_text(buf: &Mutex<VecDeque<u8>>, max: usize) -> String {
 
 impl Transport for ProcessTransport {
     fn next_id(&self) -> String {
-        format!("r-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+        crate::conn::next_request_id()
     }
 
     fn call<'a>(
@@ -539,6 +537,33 @@ mod tests {
         .unwrap();
         let crate::manifest::Runtime::Process(runtime) = manifest.runtime.clone() else { panic!("process runtime") };
         ProcessTransport::new(LoadedManifest { manifest, dir: PathBuf::from(".") }, runtime)
+    }
+
+    /// The ids one process sees: the `initialize` handshake takes the
+    /// connection's ids, every later request the transport's.
+    fn handshake_and_request_ids(transport: &ProcessTransport) -> (Vec<String>, Vec<String>) {
+        let (client, _server) = tokio::io::duplex(1024);
+        let (r, w) = tokio::io::split(client);
+        let conn = Connection::new(r, w, 1 << 20);
+        let handshake = (0..3).map(|_| conn.next_id()).collect();
+        let requests = (0..3).map(|_| transport.next_id()).collect();
+        (handshake, requests)
+    }
+
+    #[tokio::test]
+    async fn the_handshake_and_the_first_request_never_share_an_id() {
+        let (handshake, requests) = handshake_and_request_ids(&transport(false));
+        assert!(handshake.iter().all(|id| !requests.contains(id)), "handshake {handshake:?}, requests {requests:?}");
+    }
+
+    #[tokio::test]
+    async fn a_restarted_process_gets_ids_the_old_one_never_saw() {
+        let transport = transport(false);
+        let (first_handshake, first_requests) = handshake_and_request_ids(&transport);
+        let (restarted_handshake, restarted_requests) = handshake_and_request_ids(&transport);
+        let first: Vec<&String> = first_handshake.iter().chain(&first_requests).collect();
+        let restarted: Vec<&String> = restarted_handshake.iter().chain(&restarted_requests).collect();
+        assert!(first.iter().all(|id| !restarted.contains(id)), "first {first:?}, restarted {restarted:?}");
     }
 
     /// What an AppImage's `AppRun` leaves for the plugin (see `graphrt_core::child_env`).

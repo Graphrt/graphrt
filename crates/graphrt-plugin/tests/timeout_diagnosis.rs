@@ -135,7 +135,12 @@ async fn a_handshake_timeout_reports_how_the_process_exited() {
     };
     assert_eq!(*ms, 15_000);
     assert!(diagnosis.contains("process exited with code 3"), "{diagnosis}");
-    assert!(diagnosis.contains("request `r-1` written and flushed"), "{diagnosis}");
+    // Request ids are unique per host process, so the handshake's number depends on the tests before it.
+    let written = diagnosis.split_once("request `r-").and_then(|(_, rest)| rest.split_once('`'));
+    assert!(
+        written.is_some_and(|(n, rest)| n.parse::<u64>().is_ok() && rest.starts_with(" written and flushed")),
+        "{diagnosis}"
+    );
     assert!(diagnosis.contains("nothing read from the plugin's output"), "{diagnosis}");
     assert!(diagnosis.contains("leaving my child behind"), "{diagnosis}");
     assert!(error.to_string().starts_with("plugin request timed out after 15000 ms (process exited"), "{error}");

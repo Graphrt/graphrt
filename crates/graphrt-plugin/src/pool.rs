@@ -85,7 +85,6 @@ struct Inner {
     epoch: Instant,
     signals: Arc<Signals>,
     keeper_started: AtomicBool,
-    next_id: AtomicU64,
 }
 
 impl Drop for Inner {
@@ -130,7 +129,6 @@ impl ProcessPool {
                 epoch: Instant::now(),
                 signals: Arc::default(),
                 keeper_started: AtomicBool::new(false),
-                next_id: AtomicU64::new(1),
             }),
         }
     }
@@ -204,7 +202,7 @@ impl Drop for InFlight<'_> {
 impl Transport for ProcessPool {
     fn next_id(&self) -> String {
         let member = self.pick().map_or(0, |(index, _)| index);
-        format!("p{member}-{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed))
+        format!("p{member}-{}", crate::conn::next_request_number())
     }
 
     fn call<'a>(
