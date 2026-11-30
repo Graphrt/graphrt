@@ -1,9 +1,9 @@
 //! OpenAI-compatible chat completions provider.
 //!
 //! Works with any endpoint implementing `POST {base_url}/chat/completions` with
-//! streaming: OpenAI, Azure OpenAI (set [`AuthStyle::Header`] with `api-key`
-//! and an `api-version` query parameter), Ollama, vLLM, LM Studio, Groq,
-//! OpenRouter, DeepSeek, Together, Mistral and others.
+//! streaming: OpenAI, Azure OpenAI ([`OpenAiConfig::azure`]: its v1 API, the key
+//! in the `api-key` header), Ollama, vLLM, LM Studio, Groq, OpenRouter, DeepSeek,
+//! Together, Mistral and others.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -104,6 +104,60 @@ impl OpenAiConfig {
     pub fn credential_name(mut self, name: impl Into<String>) -> Self {
         self.credential_name = name.into();
         self
+    }
+}
+
+/// The provider name of Azure OpenAI in a registry built from the environment
+/// ([`crate::ModelRegistry::from_vars`]).
+pub const AZURE_OPENAI_PROVIDER: &str = "azure-openai";
+
+/// The path of Azure OpenAI's v1 API under a resource endpoint.
+pub const AZURE_OPENAI_V1_PATH: &str = "/openai/v1";
+
+/// The v1 API root of an Azure OpenAI resource, `https://<resource>.openai.azure.com/openai/v1`,
+/// from its endpoint as the Azure portal shows it (`https://<resource>.openai.azure.com/`, a
+/// `cognitiveservices.azure.com` or `services.ai.azure.com` host, or any URL on the resource:
+/// only the scheme and host are kept). Plain `http` is accepted only for `localhost`, since the
+/// key travels in a header.
+///
+/// # Errors
+/// [`LlmError::Config`] when `endpoint` is not an `https` URL with a host.
+pub fn azure_openai_v1_base_url(endpoint: &str) -> Result<String, LlmError> {
+    let endpoint = endpoint.trim();
+    let invalid = |why: &str| LlmError::Config(format!("Azure OpenAI endpoint `{endpoint}` {why}"));
+    let (scheme, rest) = endpoint.split_once("://").ok_or_else(|| invalid("is not a URL"))?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace) {
+        return Err(invalid("has no valid host"));
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(host, _port)| host);
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    match scheme.as_str() {
+        "https" => {}
+        "http" if local => {}
+        _ => return Err(invalid("must start with https://")),
+    }
+    Ok(format!("{scheme}://{}{AZURE_OPENAI_V1_PATH}", authority.to_ascii_lowercase()))
+}
+
+impl OpenAiConfig {
+    /// Azure OpenAI through its v1 API: one provider for every deployment of the resource
+    /// (the model name of a request is the deployment name), the key in the `api-key`
+    /// header and `max_completion_tokens` (which reasoning deployments require). The v1 API
+    /// takes no `api-version`; push one onto `query` only for preview features (`preview`).
+    ///
+    /// # Errors
+    /// [`LlmError::Config`] for an endpoint [`azure_openai_v1_base_url`] refuses.
+    pub fn azure(endpoint: &str, api_key: impl Into<String>) -> Result<Self, LlmError> {
+        Ok(Self {
+            base_url: azure_openai_v1_base_url(endpoint)?,
+            api_key: Some(api_key.into()),
+            auth: AuthStyle::Header("api-key".to_owned()),
+            use_max_completion_tokens: true,
+            credential_name: AZURE_OPENAI_PROVIDER.to_owned(),
+            ..Self::default()
+        })
     }
 }
 
@@ -742,5 +796,49 @@ mod tests {
     fn debug_redacts_key() {
         let cfg = OpenAiConfig::new("https://x", Some("sk-secret".into()));
         assert!(!format!("{cfg:?}").contains("sk-secret"));
+    }
+
+    #[test]
+    fn azure_endpoints_become_the_v1_root_of_the_resource() {
+        for (endpoint, root) in [
+            ("https://acme.openai.azure.com/", "https://acme.openai.azure.com/openai/v1"),
+            ("https://ACME.openai.azure.com", "https://acme.openai.azure.com/openai/v1"),
+            (" https://acme.openai.azure.com/openai/v1/ ", "https://acme.openai.azure.com/openai/v1"),
+            (
+                "https://acme.openai.azure.com/openai/deployments/gpt4o/chat/completions?api-version=2024-06-01",
+                "https://acme.openai.azure.com/openai/v1",
+            ),
+            ("https://acme.cognitiveservices.azure.com/", "https://acme.cognitiveservices.azure.com/openai/v1"),
+            ("https://acme.services.ai.azure.com/api/projects/p1", "https://acme.services.ai.azure.com/openai/v1"),
+            ("http://127.0.0.1:8080", "http://127.0.0.1:8080/openai/v1"),
+            ("http://localhost:9/x", "http://localhost:9/openai/v1"),
+        ] {
+            assert_eq!(azure_openai_v1_base_url(endpoint).unwrap(), root, "{endpoint}");
+        }
+        for endpoint in [
+            "acme.openai.azure.com",
+            "http://acme.openai.azure.com",
+            "ftp://acme.openai.azure.com",
+            "https://",
+            "https:///openai/v1",
+            "https://user:pw@acme.openai.azure.com",
+        ] {
+            assert!(matches!(azure_openai_v1_base_url(endpoint), Err(LlmError::Config(_))), "{endpoint} accepted");
+        }
+    }
+
+    #[test]
+    fn azure_config_sends_the_key_as_api_key_and_max_completion_tokens() {
+        let cfg = OpenAiConfig::azure("https://acme.openai.azure.com", "azure-secret").unwrap();
+        assert_eq!(cfg.base_url, "https://acme.openai.azure.com/openai/v1");
+        assert_eq!(cfg.auth, AuthStyle::Header("api-key".into()));
+        assert!(cfg.use_max_completion_tokens && cfg.query.is_empty());
+        assert_eq!(cfg.credential_name, AZURE_OPENAI_PROVIDER);
+        assert!(!format!("{cfg:?}").contains("azure-secret"));
+        let request = ChatRequest::new("gpt-4o-deployment", vec![Message::user("hi")]).with_max_tokens(5);
+        let body = build_body(&request, &cfg).unwrap();
+        assert_eq!(body["model"], "gpt-4o-deployment");
+        assert_eq!(body["max_completion_tokens"], 5);
+        assert!(body.get("max_tokens").is_none());
     }
 }

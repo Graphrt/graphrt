@@ -31,6 +31,31 @@
         "$ref": "#/$defs/target"
       }
     },
+    "model_providers": {
+      "type": "array",
+      "description": "The model providers a deployed server registers from its environment (deploy --secret), with the variables each needs and may read. Absent in tools older than the field.",
+      "items": {
+        "type": "object",
+        "required": [
+          "provider",
+          "env"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "env": {
+            "$ref": "#/$defs/strings"
+          },
+          "optional_env": {
+            "$ref": "#/$defs/strings"
+          },
+          "models": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "agent_file": {
       "type": "object",
       "description": "What the agent file carries to every target, in builds with a direct target: a workflow file alone brings no subagents, a bundle brings them (manifest `workflows`) with the budgets of its runs (manifest `limits`, the lower of the host's and the bundle's applies). `build`, `file` and `from` are words for people. Absent in tools older than the field.",

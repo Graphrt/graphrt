@@ -171,7 +171,30 @@ pub fn capabilities() -> Value {
     });
     #[cfg(any(feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
     with_agent_file(&mut value);
+    #[cfg(feature = "llm")]
+    if let Some(fields) = value.as_object_mut() {
+        fields.insert("model_providers".to_owned(), model_providers());
+    }
     value
+}
+
+/// The model providers a deployed `graphrt serve` registers from its environment (the
+/// `--secret`s of a deploy), with the variables each needs and may read
+/// (`graphrt_llm::ModelRegistry::from_vars`, docs/providers.md). An app sends a provider's
+/// key to a target only when the provider is listed here.
+#[cfg(feature = "llm")]
+fn model_providers() -> Value {
+    json!([
+        { "provider": "openai", "env": ["OPENAI_API_KEY"], "optional_env": ["OPENAI_BASE_URL"] },
+        { "provider": "anthropic", "env": ["ANTHROPIC_API_KEY"], "optional_env": ["ANTHROPIC_BASE_URL"] },
+        { "provider": "gemini", "env": ["GEMINI_API_KEY"], "optional_env": ["GEMINI_BASE_URL"] },
+        {
+            "provider": graphrt_llm::openai::AZURE_OPENAI_PROVIDER,
+            "env": ["AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY"],
+            "optional_env": ["AZURE_OPENAI_API_VERSION"],
+            "models": "deployment names of the resource (v1 API)",
+        },
+    ])
 }
 
 /// What builds with a direct target add: memory per target, and what the
@@ -276,5 +299,22 @@ mod tests {
         assert!(prefixes.contains(&Value::from("OPENAI_")) && prefixes.contains(&Value::from("GRAPHRT_")));
         assert!(value["agent_file"]["env"]["credential_names"].is_array());
         assert_eq!(value["agent_file"]["knowledge"]["host_embedders"], json!(["openai", "openai-compatible"]));
+    }
+    #[cfg(feature = "llm")]
+    #[test]
+    fn model_providers_name_the_variables_a_deploy_sends() {
+        let value = capabilities();
+        let providers = value["model_providers"].as_array().cloned().unwrap_or_default();
+        let azure =
+            providers.iter().find(|provider| provider["provider"] == "azure-openai").cloned().unwrap_or_default();
+        assert_eq!(azure["env"], json!(["AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY"]));
+        assert!(providers.iter().any(|provider| provider["provider"] == "openai"));
+        // Every variable listed builds that provider from the environment.
+        let vars: Vec<(String, String)> = vec![
+            ("AZURE_OPENAI_ENDPOINT".to_owned(), "https://acme.openai.azure.com".to_owned()),
+            ("AZURE_OPENAI_API_KEY".to_owned(), "k".to_owned()),
+        ];
+        let registry = graphrt_llm::ModelRegistry::from_vars(&vars).unwrap_or_default();
+        assert!(registry.get("azure-openai").is_ok());
     }
 }

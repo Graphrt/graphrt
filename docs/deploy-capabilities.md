@@ -57,3 +57,4 @@ makes no network call. The schema is
 | `channels_refused` | channels the target cannot run at all |
 | `memory` | whether the target keeps long term memory between instances (`kept`), in which directory of the store (`dir`), or why an agent that remembers is refused (`refused`, Lambda) |
 | `agent_file` | (top level) what the agent file carries to every target: `subagents` and `limits` travel in a bundle (manifest `workflows` and `limits`), prices in its providers file, memory follows `long_term_memory` of the workflows |
+| `model_providers` | (top level) the model providers a deployed server registers from its environment, with the variables each needs (`env`) and may read (`optional_env`): send a provider's keys as `--secret`s only when it is listed. `azure-openai` takes the resource endpoint and key; its model names are deployment names. Absent in tools older than the field |
