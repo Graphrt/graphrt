@@ -105,7 +105,9 @@ final class AssistantModel: ObservableObject {
                 "send_message",
                 description: "Send a text message.",
                 parametersJson: #"{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}},"required":["to","text"]}"#,
-                timeoutMs: 10_000
+                timeoutMs: 10_000,
+                // It sends: the agent asks the person before each call.
+                effects: [.send]
             ) { argumentsJson in
                 let args = try JSONDecoder().decode([String: String].self, from: Data(argumentsJson.utf8))
                 guard let to = args["to"], !to.isEmpty else { throw ToolCallError.Failed(reason: "no recipient") }

@@ -62,7 +62,7 @@ fn device_tools() -> Vec<HostToolSpec> {
             description: "Send a text message.".into(),
             parameters_json: r#"{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}},"required":["to","text"]}"#.into(),
             timeout_ms: Some(5_000),
-            effects: Vec::new(),
+            effects: vec![HostToolEffect::Send],
         },
     ]
 }
@@ -199,19 +199,16 @@ fn the_raw_result_of_a_paused_run_reads_as_a_paused_run() {
     assert_eq!(paused.requests()[0].kind, RequestKind::ToolApproval);
 }
 
-/// The sample agent without `require_approval`, so only the tools' effects
-/// decide, with `extra` in its place.
-fn agent_without_require_approval(extra: &str) -> String {
-    let yaml = AGENT.replace("      require_approval: [device/send_message]\n", extra);
-    assert_ne!(yaml, AGENT, "the sample agent lists send_message in require_approval");
+/// The sample agent with `extra` after its tool list.
+fn agent_with(extra: &str) -> String {
+    let yaml = AGENT.replacen("      tools: [device/*]\n", &format!("      tools: [device/*]\n{extra}"), 1);
+    assert_ne!(yaml, AGENT, "the sample agent lists `tools: [device/*]`");
     yaml
 }
 
-/// The device tools, with `send_message` declaring that it sends.
-fn sending_device_tools() -> Vec<HostToolSpec> {
-    let mut tools = device_tools();
-    tools[1].effects = vec![HostToolEffect::Send];
-    tools
+/// The device tools, with no effects declared.
+fn device_tools_without_effects() -> Vec<HostToolSpec> {
+    device_tools().into_iter().map(|tool| HostToolSpec { effects: Vec::new(), ..tool }).collect()
 }
 
 fn workflow_with(yaml: &str, tools: Vec<HostToolSpec>, provider: Arc<dyn ToolProvider>) -> Arc<WorkflowHandle> {
@@ -231,9 +228,10 @@ fn finished_run(workflow: &WorkflowHandle) -> graphrt_ffi::RunResult {
 }
 
 #[test]
-fn a_host_tool_that_sends_waits_for_approval_without_require_approval() {
+fn a_host_tool_that_sends_waits_for_approval() {
     let device = Arc::new(Device::default());
-    let workflow = workflow_with(&agent_without_require_approval(""), sending_device_tools(), device.clone());
+    let workflow = workflow(device.clone());
+    assert!(!AGENT.contains("require_approval"), "the effect alone asks for approval");
 
     let (paused, events) = paused_run(&workflow);
     assert!(
@@ -263,8 +261,8 @@ fn a_host_tool_that_sends_waits_for_approval_without_require_approval() {
 #[test]
 fn auto_approve_runs_a_host_tool_that_sends_without_a_person() {
     let device = Arc::new(Device::default());
-    let yaml = agent_without_require_approval("      auto_approve: [device/send_message]\n");
-    let workflow = workflow_with(&yaml, sending_device_tools(), device.clone());
+    let yaml = agent_with("      auto_approve: [device/send_message]\n");
+    let workflow = workflow_with(&yaml, device_tools(), device.clone());
     let result = finished_run(&workflow);
     assert_eq!(result.status, RunStatus::Succeeded, "{result:?}");
     assert_eq!(result.answer, "Done: sent to Ada");
@@ -274,7 +272,7 @@ fn auto_approve_runs_a_host_tool_that_sends_without_a_person() {
 #[test]
 fn a_host_tool_without_effects_runs_without_approval_as_before() {
     let device = Arc::new(Device::default());
-    let workflow = workflow_with(&agent_without_require_approval(""), device_tools(), device.clone());
+    let workflow = workflow_with(AGENT, device_tools_without_effects(), device.clone());
     let result = finished_run(&workflow);
     assert_eq!(result.answer, "Done: sent to Ada");
     assert_eq!(*device.sent.lock().unwrap(), ["Ada"]);

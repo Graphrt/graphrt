@@ -90,7 +90,10 @@ The manifest records what a host must provide:
 - `plugins` — bundled plugins, with runtime and portability;
 - `providers` — model providers referenced (`model.provider`), configured by the host;
 - `env` — declared environment variables (names only; values never travel);
-- `graphrt` — the runtime version requirement (`>=major.minor`).
+- `graphrt` — the runtime version requirement: `>=major.minor` of the graphrt
+  that built the bundle, or `>=` the highest `min_graphrt_version` of its
+  plugins when that is newer (see
+  [plugin-manifest.md](plugin-manifest.md#minimum-graphrt-version)).
 
 `graphrt bundle inspect` (or `Bundle::check` in Rust) reports whether this build
 can run the bundle after registering its WebAssembly plugins.

@@ -30,6 +30,8 @@ pub struct BundleBuilder {
     files: BTreeMap<String, Vec<u8>>,
     plugins: Vec<PluginRef>,
     limits: Option<BundleLimits>,
+    /// Highest `min_graphrt_version` of the plugins added so far.
+    plugin_min_graphrt: Option<[u64; 3]>,
 }
 
 impl BundleBuilder {
@@ -100,6 +102,14 @@ impl BundleBuilder {
             return Err(BundleError::Build(format!("plugin `{name}` added twice")));
         }
         check_no_inline_secrets(&manifest, &format!("plugin `{name}` manifest"))?;
+        if let Some(minimum) = manifest.get("min_graphrt_version") {
+            let numbers = minimum.as_str().and_then(|text| release_numbers(text.trim())).ok_or_else(|| {
+                BundleError::Build(format!(
+                    "plugin `{name}`: min_graphrt_version `{minimum}` is not a version (MAJOR.MINOR.PATCH, e.g. 1.0.0)"
+                ))
+            })?;
+            self.plugin_min_graphrt = self.plugin_min_graphrt.max(Some(numbers));
+        }
         let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| BundleError::Build(e.to_string()))?;
         let prefix = format!("plugins/{name}");
         for (rel, bytes) in read_tree(dir)? {
@@ -238,7 +248,7 @@ impl BundleBuilder {
             entry,
             workflows: self.workflows,
             requires: Requires {
-                graphrt: runtime_requirement(),
+                graphrt: runtime_requirement(self.plugin_min_graphrt),
                 node_kinds: node_kinds.into_iter().collect(),
                 plugins: self.plugins,
                 providers: providers.into_iter().collect(),
@@ -262,14 +272,35 @@ fn reserved(path: &str) -> Result<(), BundleError> {
     Ok(())
 }
 
-/// `>=major.minor` of this runtime.
-fn runtime_requirement() -> String {
+/// `>=major.minor` of this runtime, or `>=` the highest `min_graphrt_version`
+/// of the bundled plugins when that is newer, so a host too old for one of
+/// them refuses the bundle before it loads any plugin.
+fn runtime_requirement(plugin_minimum: Option<[u64; 3]>) -> String {
     let version = env!("CARGO_PKG_VERSION");
     let mut parts = version.split('.');
-    match (parts.next(), parts.next()) {
-        (Some(major), Some(minor)) => format!(">={major}.{minor}"),
-        _ => String::new(),
+    let (Some(major), Some(minor)) = (parts.next(), parts.next()) else { return String::new() };
+    let builder = [major, minor].map(|part| part.parse::<u64>().ok());
+    match (plugin_minimum, builder) {
+        (Some([pa, pb, pc]), [Some(major), Some(minor)]) if [pa, pb, pc] > [major, minor, 0] => {
+            format!(">={pa}.{pb}.{pc}")
+        }
+        _ => format!(">={major}.{minor}"),
     }
+}
+
+/// `MAJOR.MINOR.PATCH` as numbers, or `None` when `text` is not of that form
+/// (the rule of a plugin manifest's `min_graphrt_version`).
+fn release_numbers(text: &str) -> Option<[u64; 3]> {
+    let mut parts = text.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
 }
 
 fn parse_structured(text: &str, what: &str) -> Result<serde_json::Value, BundleError> {
@@ -399,6 +430,16 @@ mod tests {
 
     #[test]
     fn requirement_is_major_minor() {
-        assert!(runtime_requirement().starts_with(">="));
+        assert!(runtime_requirement(None).starts_with(">="));
+        assert_eq!(runtime_requirement(Some([0, 0, 1])), runtime_requirement(None), "an older plugin minimum");
+        assert_eq!(runtime_requirement(Some([999, 0, 3])), ">=999.0.3");
+    }
+
+    #[test]
+    fn plugin_minimums_are_three_numbers() {
+        assert_eq!(release_numbers("1.10.2"), Some([1, 10, 2]));
+        for bad in ["1.0", "1", "v1.0.0", "1.0.0-rc.1", "1.0.0.0", "1..0", ""] {
+            assert_eq!(release_numbers(bad), None, "{bad}");
+        }
     }
 }

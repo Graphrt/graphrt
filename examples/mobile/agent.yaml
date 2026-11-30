@@ -3,7 +3,8 @@
 # model is the scripted provider `demo` of the runtime config, and the tools are
 # native tools the app registers as provider `device`:
 #   device/battery_level   runs at once
-#   device/send_message    waits for the person's approval
+#   device/send_message    declares the effect `send`, so it waits for the
+#                          person's approval
 # The script asks for the battery level, then for a message to Ada, then
 # answers with what the message tool returned. See docs/mobile.md.
 version: "1"
@@ -22,7 +23,6 @@ graph:
       instruction: You help with the phone. Ask before you send anything.
       query: "{{#start.query#}}"
       tools: [device/*]
-      require_approval: [device/send_message]
       max_iterations: 6
 
     - id: reply

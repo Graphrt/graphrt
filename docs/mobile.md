@@ -66,8 +66,8 @@ Xcode can add `sdk/swift` as a local package.
 The examples use the agent of the sample apps,
 [`examples/mobile/agent.yaml`](../examples/mobile/agent.yaml): an `agent` node
 with the tools `device/battery_level` and `device/send_message`, where
-`send_message` is listed in `require_approval`, and an `answer` node that
-streams the agent's text.
+`send_message` declares the effect `SEND` (so the agent asks before each
+call), and an `answer` node that streams the agent's text.
 
 ### 1. A runtime with native tools
 

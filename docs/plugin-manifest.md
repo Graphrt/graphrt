@@ -88,8 +88,11 @@ a protocol feature, or a behaviour it relies on (for example `effects`, which
 
 The plugin catalog copies the field into the plugin's entry, next to
 `min_app_version` (the oldest Graphrt Desktop), so apps can tell before a
-download. A plugin in a bundle (`.grt`) is also covered by the bundle's own
-`requires.graphrt` (see [bundles.md](bundles.md#requirements-and-compatibility)).
+download. `graphrt bundle build` raises a bundle's `requires.graphrt` to the
+highest `min_graphrt_version` of the plugins it carries (`>=1.2.0`), so a host
+too old for one of them refuses the whole bundle before it loads a plugin, and
+refuses to build a bundle whose plugin has an invalid value (see
+[bundles.md](bundles.md#requirements-and-compatibility)).
 
 ## Runtime fields
 
