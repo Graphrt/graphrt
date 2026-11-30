@@ -48,10 +48,35 @@
 //! [`graphrt_core::grounding::figures`] (rounding, percentages and ratios, notations). With
 //! structured output every string of `structured_output` is checked, and each unsupported
 //! number is reported with the path of its field. Outputs: `grounded` (bool) and `unsupported`
-//! (`[{field, number, sentence}]`). With `on_fail: fallback` a text answer with an unsupported
-//! number becomes the `fallback` and `draft` keeps it; `on_fail: output` changes nothing.
+//! (`[{field, number, sentence, reason}]`). With `on_fail: fallback` a text answer with an
+//! unsupported number becomes the `fallback` and `draft` keeps it; `on_fail: output` changes
+//! nothing; `on_fail: error` fails the node (for an `on_error` branch).
+//!
+//! # Attribution (`attribution`)
+//!
+//! A true number can still stand next to the wrong entity. With `attribution`, the facts are
+//! also grouped by entity, and every figure must stand next to an entity that holds it
+//! ([`graphrt_core::grounding::entities`]):
+//!
+//! ```yaml
+//! grounding:
+//!   facts: [[figures, json]]
+//!   check: numbers
+//!   attribution:
+//!     entities: [[prep, categories], { from: [figures, json, stores], label: name }]
+//!     groups: [all categories]            # group words that name no entity
+//!     scopes: { "stores[*].note": "{{#prep.top_store#}}" }   # or [prep, scopes]
+//!     skip: { integers_up_to: 10 }
+//!   on_fail: output
+//! ```
+//!
+//! A misattributed figure is reported in `unsupported` with `reason: attribution`, the entity
+//! the text gives it to (`named`) and the entities whose facts hold it (`owners`).
+
+use std::collections::BTreeMap;
 
 use graphrt_core::event::Usage;
+use graphrt_core::grounding::entities::{AttributionRules, Entities};
 use graphrt_core::grounding::figures::{Figures, NumberRules, Tolerance};
 use graphrt_core::grounding::{Checked, Review, Sources, fact_sentences, shares_a_fact};
 use graphrt_core::template::Template;
@@ -96,6 +121,8 @@ pub enum OnFail {
     Fallback,
     /// The answer is kept as written: `grounded` and `unsupported` say what was found.
     Output,
+    /// The node fails with the unsupported numbers (`check: numbers`), for an `on_error` branch.
+    Error,
 }
 
 /// `numbers` of a `grounding` block: how numbers are compared.
@@ -126,6 +153,149 @@ impl NumbersConfig {
     }
 }
 
+/// `attribution` of a `grounding` block: every figure must stand next to an entity that holds it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttributionConfig {
+    /// Values holding the entities and their facts.
+    entities: Vec<EntitySource>,
+    /// Group words that name no entity of their own ("all stores").
+    #[serde(default)]
+    groups: Vec<String>,
+    /// The entity each field is about, for sentences that name none.
+    #[serde(default)]
+    scopes: Option<Scopes>,
+    #[serde(default)]
+    skip: SkipConfig,
+}
+
+/// Where entities come from: a value of records labelled `entity` (or an object of facts per
+/// label), or `{from, label}` for records labelled by another field.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum EntitySource {
+    Value(Selector),
+    Labelled(LabelledSource),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelledSource {
+    from: Selector,
+    #[serde(default = "default_label_key")]
+    label: String,
+}
+
+fn default_label_key() -> String {
+    "entity".to_owned()
+}
+
+/// The entity of each field: a value computed by the workflow, or field patterns to label
+/// templates.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum Scopes {
+    Value(Selector),
+    Fields(BTreeMap<String, String>),
+}
+
+/// Figures the attribution check does not judge.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkipConfig {
+    /// Numbers written with digits alone up to this value (counts such as "3 stores").
+    #[serde(default = "default_integers_up_to")]
+    integers_up_to: u32,
+}
+
+impl Default for SkipConfig {
+    fn default() -> Self {
+        Self { integers_up_to: default_integers_up_to() }
+    }
+}
+
+fn default_integers_up_to() -> u32 {
+    10
+}
+
+impl EntitySource {
+    fn selector(&self) -> &Selector {
+        match self {
+            Self::Value(selector) | Self::Labelled(LabelledSource { from: selector, .. }) => selector,
+        }
+    }
+
+    fn label_key(&self) -> &str {
+        match self {
+            Self::Value(_) => "entity",
+            Self::Labelled(LabelledSource { label, .. }) => label,
+        }
+    }
+}
+
+/// What the attribution check reads at run time.
+struct Attribution {
+    entities: Entities,
+    /// Field patterns (`stores[*].note`) and the label of the entity each is about.
+    scopes: Vec<(String, String)>,
+    rules: AttributionRules,
+}
+
+impl Attribution {
+    /// The label of the entity `field` is about: the scope written for the field itself, else
+    /// for the list or object it is in (`notes` for `notes[2]`). `[*]` stands for any index.
+    fn scope_of(&self, field: &str) -> Option<&str> {
+        let pattern = any_index(field);
+        let mut best: Option<(usize, &str)> = None;
+        for (key, label) in &self.scopes {
+            let covers = |path: &str| {
+                path == key
+                    || path
+                        .strip_prefix(key.as_str())
+                        .is_some_and(|rest| rest.starts_with('[') || rest.starts_with('.'))
+            };
+            if (covers(field) || covers(&pattern)) && best.is_none_or(|(length, _)| key.len() > length) {
+                best = Some((key.len(), label));
+            }
+        }
+        best.map(|(_, label)| label)
+    }
+}
+
+/// `field` with every index written `[*]`: `stores[2].note` is `stores[*].note`.
+fn any_index(field: &str) -> String {
+    let mut pattern = String::with_capacity(field.len());
+    let mut rest = field;
+    while let Some(open) = rest.find('[') {
+        let (before, after) = rest.split_at(open);
+        pattern.push_str(before);
+        match after.find(']') {
+            Some(close) if after.get(1..close).is_some_and(|index| index.chars().all(|c| c.is_ascii_digit())) => {
+                pattern.push_str("[*]");
+                rest = after.get(close + 1..).unwrap_or_default();
+            }
+            _ => {
+                pattern.push('[');
+                rest = after.get(1..).unwrap_or_default();
+            }
+        }
+    }
+    pattern.push_str(rest);
+    pattern
+}
+
+/// The JSON of a value, reading a string as JSON when it is (a code node may return text).
+fn json_of(value: &Value) -> serde_json::Value {
+    match value {
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| value.to_json()),
+        other => other.to_json(),
+    }
+}
+
+fn grounding_error(message: String) -> NodeError {
+    NodeError::fatal("grounding", message)
+}
+
 /// The `grounding` block of an `llm` node.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +316,9 @@ pub struct GroundingConfig {
     /// How numbers are compared (`check: numbers`).
     #[serde(default)]
     pub numbers: Option<NumbersConfig>,
+    /// Every figure must stand next to an entity that holds it (`check: numbers`).
+    #[serde(default)]
+    pub attribution: Option<AttributionConfig>,
     #[serde(default)]
     pub on_fail: OnFail,
 }
@@ -153,7 +326,7 @@ pub struct GroundingConfig {
 /// What the numbers check found.
 pub(super) struct NumbersReport {
     pub grounded: bool,
-    /// `[{field, number, sentence}]`.
+    /// `[{field, number, sentence, reason}]`, and `named` and `owners` for `reason: attribution`.
     pub unsupported: Value,
 }
 
@@ -179,10 +352,17 @@ impl GroundingConfig {
                  `check: numbers` and `on_fail: output`",
             ),
             (Check::Sentences, OnFail::Output) => Some("`on_fail: output` goes with `check: numbers`"),
+            (Check::Sentences, OnFail::Error) => Some("`on_fail: error` goes with `check: numbers`"),
             (Check::Numbers, OnFail::Fallback) if structured => {
-                Some("with structured output, `grounding` reports what it found: set `on_fail: output`")
+                Some("with structured output, `grounding` reports what it found: set `on_fail: output` (or `error`)")
             }
             _ if self.numbers.is_some() && self.check != Check::Numbers => Some("`numbers` goes with `check: numbers`"),
+            _ if self.attribution.is_some() && self.check != Check::Numbers => {
+                Some("`attribution` goes with `check: numbers`")
+            }
+            _ if self.attribution.as_ref().is_some_and(|attribution| attribution.entities.is_empty()) => {
+                Some("`attribution` needs `entities`: the values that hold the entities and their facts")
+            }
             (_, OnFail::Fallback) if self.fallback.is_none() => Some(
                 "`grounding` needs a `fallback` (the text sent instead), or `check: numbers` with `on_fail: output`",
             ),
@@ -200,18 +380,83 @@ impl GroundingConfig {
         self.check == Check::Numbers
     }
 
+    /// Whether an answer the check does not pass fails the node.
+    pub(super) fn fails_the_node(&self) -> bool {
+        self.on_fail == OnFail::Error
+    }
+
     pub(super) fn selectors(&self) -> Vec<Selector> {
         let mut selectors: Vec<Selector> = self.facts.iter().chain(&self.customer).cloned().collect();
         if let Some(fallback) = &self.fallback {
             selectors.extend(Template::parse(fallback).selectors().cloned());
         }
+        if let Some(attribution) = &self.attribution {
+            selectors.extend(attribution.entities.iter().map(|source| source.selector().clone()));
+            match &attribution.scopes {
+                Some(Scopes::Value(selector)) => selectors.push(selector.clone()),
+                Some(Scopes::Fields(fields)) => {
+                    for label in fields.values() {
+                        selectors.extend(Template::parse(label).selectors().cloned());
+                    }
+                }
+                None => {}
+            }
+        }
         selectors
     }
 
-    /// The numbers the facts (the listed values, the node's `context`) and the customer hold.
+    /// The entities and scopes of `attribution`, read from the pool.
+    fn attribution(&self, pool: &VariablePool) -> Result<Option<Attribution>, NodeError> {
+        let Some(config) = &self.attribution else { return Ok(None) };
+        let mut entities = Entities::new();
+        for source in &config.entities {
+            // A missing value is skipped, as missing facts are.
+            let Some(value) = pool.get(source.selector()) else { continue };
+            entities.add_json(&json_of(&value), source.label_key()).map_err(|problem| {
+                grounding_error(format!("`attribution.entities` {}: {problem}", source.selector()))
+            })?;
+        }
+        for group in &config.groups {
+            entities.add_group(group);
+        }
+        let scopes = match &config.scopes {
+            None => Vec::new(),
+            Some(Scopes::Fields(fields)) => {
+                fields.iter().map(|(field, label)| (field.clone(), Template::parse(label).render(pool))).collect()
+            }
+            Some(Scopes::Value(selector)) => match pool.get(selector).map(|value| json_of(&value)) {
+                None | Some(serde_json::Value::Null) => Vec::new(),
+                Some(serde_json::Value::Object(fields)) => fields
+                    .into_iter()
+                    .map(|(field, label)| match label {
+                        serde_json::Value::String(label) => Ok((field, label)),
+                        serde_json::Value::Null => Ok((field, String::new())),
+                        _ => Err(grounding_error(format!(
+                            "`attribution.scopes` {selector}: the scope of `{field}` must be an entity label (a string)"
+                        ))),
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => {
+                    return Err(grounding_error(format!(
+                        "`attribution.scopes` {selector}: expected an object of field to entity label"
+                    )));
+                }
+            },
+        };
+        let rules = AttributionRules {
+            numbers: self.numbers.unwrap_or_default().rules(),
+            integers_up_to: f64::from(config.skip.integers_up_to),
+        };
+        Ok(Some(Attribution { entities, scopes, rules }))
+    }
+
+    /// The numbers the facts (the listed values, the entities of `attribution`, the node's
+    /// `context`) and the customer hold.
     fn figures(&self, pool: &VariablePool, context: Option<&str>) -> Figures {
         let mut figures = Figures::new();
-        for selector in self.facts.iter().chain(&self.customer) {
+        let entities =
+            self.attribution.iter().flat_map(|attribution| &attribution.entities).map(EntitySource::selector);
+        for selector in self.facts.iter().chain(&self.customer).chain(entities) {
             match pool.get(selector) {
                 Some(Value::String(text)) => figures.add_text(&text),
                 Some(value) => figures.add_json(&value.to_json()),
@@ -225,11 +470,17 @@ impl GroundingConfig {
     }
 
     /// The numbers check of `text` (`check: numbers`), reported under the field `text`.
-    pub(super) fn check_numbers_text(&self, pool: &VariablePool, context: Option<&str>, text: &str) -> NumbersReport {
+    pub(super) fn check_numbers_text(
+        &self,
+        pool: &VariablePool,
+        context: Option<&str>,
+        text: &str,
+    ) -> Result<NumbersReport, NodeError> {
         let figures = self.figures(pool, context);
+        let attribution = self.attribution(pool)?;
         let mut found = Vec::new();
-        self.check_field(&figures, "text", text, &mut found);
-        NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) }
+        self.check_field(&figures, attribution.as_ref(), "text", text, &mut found);
+        Ok(NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) })
     }
 
     /// The numbers check of every string of a structured output, each reported by its path
@@ -239,40 +490,98 @@ impl GroundingConfig {
         pool: &VariablePool,
         context: Option<&str>,
         output: &serde_json::Value,
-    ) -> NumbersReport {
+    ) -> Result<NumbersReport, NodeError> {
         let figures = self.figures(pool, context);
+        let attribution = self.attribution(pool)?;
         let mut found = Vec::new();
-        self.walk(&figures, String::new(), output, &mut found);
-        NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) }
+        self.walk(&figures, attribution.as_ref(), String::new(), output, &mut found);
+        Ok(NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) })
     }
 
-    fn walk(&self, figures: &Figures, path: String, value: &serde_json::Value, found: &mut Vec<Value>) {
+    fn walk(
+        &self,
+        figures: &Figures,
+        attribution: Option<&Attribution>,
+        path: String,
+        value: &serde_json::Value,
+        found: &mut Vec<Value>,
+    ) {
         match value {
-            serde_json::Value::String(text) => self.check_field(figures, &path, text, found),
+            serde_json::Value::String(text) => self.check_field(figures, attribution, &path, text, found),
             serde_json::Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    self.walk(figures, format!("{path}[{index}]"), item, found);
+                    self.walk(figures, attribution, format!("{path}[{index}]"), item, found);
                 }
             }
             serde_json::Value::Object(fields) => {
                 for (name, item) in fields {
                     let path = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
-                    self.walk(figures, path, item, found);
+                    self.walk(figures, attribution, path, item, found);
                 }
             }
             _ => {}
         }
     }
 
-    fn check_field(&self, figures: &Figures, field: &str, text: &str, found: &mut Vec<Value>) {
+    fn check_field(
+        &self,
+        figures: &Figures,
+        attribution: Option<&Attribution>,
+        field: &str,
+        text: &str,
+        found: &mut Vec<Value>,
+    ) {
         let rules = self.numbers.unwrap_or_default().rules();
         for unsupported in figures.unsupported(text, rules) {
             found.push(Value::object([
                 ("field", Value::from(field)),
                 ("number", Value::from(unsupported.number)),
                 ("sentence", Value::from(unsupported.sentence)),
+                ("reason", Value::from("value")),
             ]));
         }
+        let Some(attribution) = attribution else { return };
+        for wrong in attribution.entities.misattributed(text, attribution.scope_of(field), attribution.rules) {
+            found.push(Value::object([
+                ("field", Value::from(field)),
+                ("number", Value::from(wrong.number)),
+                ("sentence", Value::from(wrong.sentence)),
+                ("reason", Value::from("attribution")),
+                ("named", Value::from(wrong.named)),
+                ("owners", Value::array(wrong.owners.into_iter().map(Value::from))),
+            ]));
+        }
+    }
+
+    /// The error of a node whose answer the numbers check did not pass (`on_fail: error`).
+    pub(super) fn failure(report: &NumbersReport) -> NodeError {
+        let items = report.unsupported.to_json();
+        let listed: Vec<String> = items
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|item| {
+                let text = |key: &str| item.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                match item.get("owners").and_then(serde_json::Value::as_array) {
+                    Some(owners) => {
+                        let owners: Vec<&str> = owners.iter().filter_map(serde_json::Value::as_str).collect();
+                        format!(
+                            "{} in `{}` belongs to {}, not {}",
+                            text("number"),
+                            text("field"),
+                            owners.join(" / "),
+                            text("named")
+                        )
+                    }
+                    None => format!("{} in `{}` is not in the facts", text("number"), text("field")),
+                }
+            })
+            .collect();
+        NodeError::new(
+            "ungrounded",
+            format!("the answer states numbers the facts do not support: {}", listed.join(", ")),
+        )
     }
 
     /// The `fallback`, rendered.

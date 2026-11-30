@@ -619,10 +619,10 @@ grounding:
 The facts are the listed values (a JSON value's numbers as they are, a JSON
 `1.234` is never a thousand), the node's `context` and the `customer` values.
 With structured output every string of `structured_output` is checked, and
-`on_fail` must be `output`. Outputs: `grounded` (bool) and `unsupported`,
-`[{field, number, sentence}]` with the path of the field (`summary`,
-`stores[2].note`, or `text` for a text answer), so a revision prompt can name
-what to fix:
+`on_fail` must be `output` or `error`. Outputs: `grounded` (bool) and
+`unsupported`, `[{field, number, sentence, reason}]` with the path of the field
+(`summary`, `stores[2].note`, or `text` for a text answer) and `reason: value`
+(or `attribution`, see below), so a revision prompt can name what to fix:
 
 ```yaml
 - id: revise
@@ -635,6 +635,96 @@ what to fix:
 `on_fail: output` changes nothing in the answer, which then streams as usual.
 `on_fail: fallback` (text answers) sends the `fallback` instead of an answer
 with an unsupported number, with the answer in `draft`.
+`on_fail: error` fails the node with the unsupported numbers in the error
+message (kind `ungrounded`). A node `retry` asks the model again, and
+`on_error: { strategy: fail-branch }` sends the run down another branch.
+
+#### Grounded attribution (`attribution`)
+
+A true number can still stand next to the wrong entity: "Garden Tools took 31%
+of revenue" when 31% is the share of Electronics. With `attribution`, the
+numbers check also groups the facts by entity (a store, a product category, a
+campaign) and asks that every figure stands next to an entity whose facts hold
+it:
+
+```yaml
+grounding:
+  facts: [[figures, json]]
+  check: numbers
+  numbers: { tolerance: rounding, ratios_as_percent: true }
+  attribution:
+    entities:
+      - [prep, categories]                          # records labelled `entity`
+      - { from: [figures, json, stores], label: name }   # records labelled by another field
+    groups: [all categories, the shop]              # group words that name no entity
+    scopes:                                         # the entity of a field that names none
+      "stores[*].note": "{{#prep.top_store#}}"      # or a selector: scopes: [prep, scopes]
+    skip: { integers_up_to: 10 }                    # default 10
+  on_fail: output
+```
+
+Entities are values of the run, in one of two shapes:
+
+```json
+[
+  { "entity": "Electronics", "aliases": ["gadgets"], "revenue": 48200, "share": 0.3125 },
+  { "entity": "Garden Tools", "revenue": 21900, "share": 0.1419 },
+  { "entity": "All categories", "group": true, "revenue": 154250 }
+]
+```
+
+or an object of facts per label, `{"Electronics": {"revenue": 48200},
+"Garden Tools": {"revenue": 21900}}`. Every number of a record (other than the
+label, `aliases` and `group`) is a fact of its entity, its strings are read as
+texts, and records with the same label make one entity, so rows such as
+`{"entity": "North", "metric": "visits", "value": 830}` work too. A record
+without a label names nothing. The entities are facts of the numbers check as
+well, so they need not be listed in `facts` again. A value that is not one of
+these shapes fails the node (kind `grounding`), and a missing one is skipped.
+
+How a figure is read:
+
+- **Names**: the text names an entity by its label or an alias, as whole
+  words, in any case, with any run of spaces between the words. The longest
+  label wins ("Garden Tools" before "Garden"), and the digits of a label
+  ("Store 12") are not figures.
+- **Given to**: a figure belongs, in the text, to the entity named closest
+  before it in its clause, else the first one named after it in the clause,
+  else the same in its sentence, else the entity of its field (`scopes`).
+  Clauses end at a comma or semicolon followed by a space, a bracket, a dash
+  between spaces and words such as "while", "whereas", "but", "sedangkan",
+  "namun". "31% of revenue came from gadgets, 14% from garden" gives 14% to
+  garden.
+- **Groups**: a group (`group: true`, or a word in `groups`) names no entity of
+  its own. A figure next to a group belongs to the entity the sentence names,
+  else to the scope when the scope holds it. A group with no facts allows any
+  figure, and a group with facts (the total of all categories) must hold it.
+- **Misattributed**: a figure that some entities hold and the entity it is
+  given to does not. A figure no entity holds is left to the value check, a
+  figure given to no entity is not judged, and so are counts written with
+  digits up to `skip.integers_up_to` ("3 stores") and years from 1900 to
+  2100. Figures compare as in the numbers check (rounding, ratios as percent,
+  notations).
+- **Scopes**: a key is a field path, `[*]` stands for any index, and a key
+  also covers the fields inside it (`highlights` covers `highlights[2]`). The
+  longest key wins. A value is an entity label (a template), and a label no
+  entity has holds nothing, so every figure an entity holds is then
+  misattributed. `scopes` may also be a selector of such an object, computed
+  by an earlier node, where a `null` label means no scope.
+
+Each misattributed figure is one item of `unsupported`, with `reason:
+attribution`, the label of the entity the text gives it to (`named`) and the
+labels of the entities that hold it (`owners`):
+
+```json
+{ "field": "highlights[1]", "number": "48,200", "sentence": "Toys reached 48,200 in revenue.",
+  "reason": "attribution", "named": "Toys", "owners": ["Electronics"] }
+```
+
+The check is lexical: it does not judge metrics (Toys' order count written as
+its revenue passes), and a sentence that names two entities around one figure
+may give it to the wrong one. It is made to keep true reports out of
+`unsupported`, so it judges only what the text and the facts tie together.
 
 ### `agent`
 

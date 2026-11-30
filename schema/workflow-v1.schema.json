@@ -3717,14 +3717,123 @@
               },
               "required": []
             },
+            "attribution": {
+              "type": "object",
+              "properties": {
+                "entities": {
+                  "type": "array",
+                  "description": "Values holding the entities and their facts: a list of records labelled `entity` (with optional `aliases` and `group`), an object of facts per label, or `{from, label}` for records labelled by another field",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                        "oneOf": [
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "minItems": 2
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                            "oneOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "minItems": 2
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                              }
+                            ]
+                          },
+                          "label": {
+                            "type": "string",
+                            "default": "entity"
+                          }
+                        },
+                        "required": [
+                          "from"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Group words that name no entity of their own"
+                },
+                "scopes": {
+                  "description": "The entity each field is about, for sentences that name none: field patterns (`stores[*].note`) to label templates, or a selector of such an object",
+                  "oneOf": [
+                    {
+                      "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                      "oneOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 2
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  ]
+                },
+                "skip": {
+                  "type": "object",
+                  "properties": {
+                    "integers_up_to": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 10
+                    }
+                  },
+                  "required": []
+                }
+              },
+              "required": [
+                "entities"
+              ]
+            },
             "on_fail": {
               "type": "string",
               "enum": [
                 "fallback",
-                "output"
+                "output",
+                "error"
               ],
               "default": "fallback",
-              "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`)"
+              "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`). `error`: fail the node with them (`check: numbers`)"
             }
           },
           "required": []
