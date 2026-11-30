@@ -112,7 +112,16 @@ test("a question of a paused run is answered in the chat", async () => {
   assert.ok(yes);
   yes.click();
   await until("the rest of the answer", () => chat.session?.state.messages.at(-1)?.state === "done");
-  assert.equal([...root.querySelectorAll(".bubble")].at(-1)?.textContent, "sent (now)");
+  // On a failure: every message the session holds and every bubble drawn.
+  const messages = (chat.session?.state.messages ?? []).map(({ id, role, state, text }) => ({
+    id,
+    role,
+    state,
+    text,
+  }));
+  const bubbles = [...root.querySelectorAll(".bubble")].map((bubble) => bubble.textContent);
+  const seen = JSON.stringify({ messages, bubbles });
+  assert.equal(bubbles.at(-1), "sent (now)", seen);
   assert.equal(root.querySelector("graphrt-block"), null, "the answered question is gone");
   chat.remove();
 });
