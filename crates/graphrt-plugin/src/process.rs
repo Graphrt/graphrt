@@ -18,7 +18,7 @@ use crate::conn::{Connection, NotifySink};
 use crate::discover::verify_checksums;
 use crate::error::CallError;
 use crate::manifest::{LoadedManifest, ProcessRuntime};
-use crate::transport::{INITIALIZE_TIMEOUT, Transport, check_initialize, initialize_params, with_timeout};
+use crate::transport::{INITIALIZE_TIMEOUT, Transport, check_initialize, initialize_params, with_timeout_diagnosed};
 
 /// Host variables always passed to plugin processes (shared with stdio MCP
 /// servers; see [`graphrt_core::child_env`]).
@@ -216,8 +216,7 @@ impl ProcessTransport {
             Some(self.crash_detail()),
         ));
         conn.set_label(&self.plugin.manifest.name);
-        let id = conn.next_id();
-        let init = initialize(&conn, &id, clock, max_message_bytes, || self.diagnosis(&conn, &id)).await?;
+        let init = initialize(&conn, clock, max_message_bytes, |id| self.diagnosis(&conn, id)).await?;
         Ok(Live { conn, init })
     }
 
@@ -377,23 +376,22 @@ fn supervise(
     kill_tx
 }
 
-/// The `initialize` handshake (request `id`). A process that dies during it
-/// failed to start. `diagnose` describes a handshake that got no answer in time.
+/// The `initialize` handshake. A process that dies during it failed to start.
+/// `diagnose` describes the handshake request (its id) when it gets no answer in time.
 async fn initialize(
     conn: &Connection,
-    id: &str,
     clock: &Arc<dyn Clock>,
     max_message_bytes: usize,
-    diagnose: impl FnOnce() -> Option<String>,
+    diagnose: impl FnOnce(&str) -> Option<String>,
 ) -> Result<serde_json::Value, CallError> {
+    let id = conn.next_id();
     let params = initialize_params(max_message_bytes);
+    let call = conn.call(id.clone(), "initialize", params, None, false);
     let init =
-        with_timeout(clock, INITIALIZE_TIMEOUT, conn.call(id.to_owned(), "initialize", params, None, false), diagnose)
-            .await
-            .map_err(|e| match e {
-                CallError::Crashed(m) => CallError::Start(m),
-                other => other,
-            })?;
+        with_timeout_diagnosed(clock, INITIALIZE_TIMEOUT, call, || diagnose(&id)).await.map_err(|e| match e {
+            CallError::Crashed(m) => CallError::Start(m),
+            other => other,
+        })?;
     check_initialize(&init)?;
     Ok(init)
 }

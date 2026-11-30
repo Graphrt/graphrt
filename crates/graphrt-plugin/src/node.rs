@@ -20,7 +20,7 @@ use crate::error::CallError;
 use crate::manifest::PluginManifest;
 use crate::protocol::{RunResultMsg, ToolResultMsg};
 use crate::render::{collect_selectors, render_config};
-use crate::transport::{Transport, with_timeout};
+use crate::transport::{Transport, with_timeout, with_timeout_diagnosed};
 
 /// State shared by every node and tool of one plugin.
 pub(crate) struct PluginShared {
@@ -180,7 +180,7 @@ impl Node for PluginNode {
             let started = match ctx.remaining() {
                 // The handshake's own timeout reports what the process did; the
                 // run's deadline only says it ran out.
-                Some(left) => with_timeout(&ctx.clock, left, started, || None).await,
+                Some(left) => with_timeout(&ctx.clock, left, started).await,
                 None => started.await,
             };
             started.map_err(|e| e.into_node_error(plugin))?;
@@ -198,8 +198,9 @@ impl Node for PluginNode {
                 id: id.clone(),
                 settled: false,
             };
-            let call = self.shared.transport.call(id.clone(), "node.run", params, Some(sink), true, &ctx.clock);
-            let result = with_timeout(&ctx.clock, timeout, call, || self.shared.transport.timeout_diagnosis(&id)).await;
+            let call = self.shared.transport.call(id, "node.run", params, Some(sink), true, &ctx.clock);
+            let diagnose = || self.shared.transport.timeout_diagnosis(&guard.id);
+            let result = with_timeout_diagnosed(&ctx.clock, timeout, call, diagnose).await;
             guard.settled = true;
             track(self.shared.transport.as_ref(), &guard.id, &result);
             let result = result.map_err(|e| e.into_node_error(plugin))?;
@@ -307,9 +308,8 @@ impl ToolRuntime for PluginTools {
             let clock = graphrt_core::node::default_clock();
             let id = self.shared.transport.next_id();
             self.shared.transport.ready_for(&id, &clock).await.map_err(|e| self.error("tool.list", e))?;
-            let call = self.shared.transport.call(id.clone(), "tool.list", serde_json::json!({}), None, false, &clock);
-            let diagnose = || self.shared.transport.timeout_diagnosis(&id);
-            match with_timeout(&clock, self.shared.timeout, call, diagnose).await {
+            let call = self.shared.transport.call(id, "tool.list", serde_json::json!({}), None, false, &clock);
+            match with_timeout(&clock, self.shared.timeout, call).await {
                 Ok(result) => {
                     let tools = result.get("tools").cloned().ok_or_else(|| {
                         self.error("tool.list", CallError::Protocol("result has no `tools` array".into()))
@@ -372,7 +372,7 @@ impl ToolRuntime for PluginTools {
                 &clock,
             );
             let diagnose = || self.shared.transport.timeout_diagnosis(&id);
-            let result = with_timeout(&clock, self.shared.timeout, call, diagnose).await;
+            let result = with_timeout_diagnosed(&clock, self.shared.timeout, call, diagnose).await;
             track(self.shared.transport.as_ref(), &id, &result);
             let result = result.map_err(|e| self.error(name, e))?;
             let msg = ToolResultMsg::parse(result).map_err(|e| self.error(name, e))?;

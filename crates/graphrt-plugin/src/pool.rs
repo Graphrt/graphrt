@@ -272,6 +272,7 @@ impl Transport for ProcessPool {
         }
     }
 
+    #[cfg(feature = "timeout-diagnosis")]
     fn timeout_diagnosis(&self, id: &str) -> Option<String> {
         self.member_of(id).and_then(|member| member.transport.timeout_diagnosis(id))
     }
