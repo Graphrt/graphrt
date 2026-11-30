@@ -320,15 +320,56 @@ mod tests {
     /// No write took the stall yet.
     const NOT_STALLED: u64 = u64::MAX;
 
-    /// A lease volume whose next write stalls for `stall_ms` once it is set:
-    /// the heartbeat's write then sits inside the lease lock, as it did on
-    /// Windows CI for about three seconds.
+    /// How long one test step waits, on the real clock, for something the
+    /// heartbeat threads do. Only reached when they never do it.
+    const REAL_DEADLINE: Duration = Duration::from_secs(30);
+
+    /// How long a step waits for the next liveness mark (one is due every 100 ms).
+    const MARK_DEADLINE: Duration = Duration::from_secs(5);
+
+    /// A clock the test moves by hand: the fence and the passive judge time by
+    /// it, so a slow runner can delay the threads but never age the lease.
+    fn manual_clock() -> (Arc<AtomicU64>, Clock) {
+        let now = Arc::new(AtomicU64::new(0));
+        let read = Arc::clone(&now);
+        (now, Arc::new(move || read.load(Ordering::SeqCst)))
+    }
+
+    /// Holds a lease write until the test opens it.
+    #[derive(Default)]
+    struct Gate {
+        armed: AtomicBool,
+        open: Mutex<bool>,
+        opened: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn release(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+
+        /// Blocks until [`Self::release`]: the deadline only turns a test that
+        /// never opens it into a failed write instead of a hang.
+        fn wait(&self) -> std::io::Result<()> {
+            let open = self.open.lock().unwrap();
+            let (open, timeout) = self.opened.wait_timeout_while(open, REAL_DEADLINE, |open| !*open).unwrap();
+            if timeout.timed_out() && !*open {
+                return Err(std::io::Error::other("the test never released the stalled write"));
+            }
+            Ok(())
+        }
+    }
+
+    /// A lease volume whose next write stalls, once armed, until the test
+    /// releases it: the heartbeat's write then sits inside the lease lock, as
+    /// it did on Windows CI for about three seconds.
     struct SlowVolume {
         inner: FileLease,
-        stall_ms: Arc<AtomicU64>,
+        stall: Arc<Gate>,
         /// The heartbeat counter of the write that took the stall.
         stalled_seq: Arc<AtomicU64>,
-        /// Every write: counter, ms since the test began, ms it took.
+        /// Every write: counter, ms since the test began, ms it took (real clock).
         writes: Arc<Mutex<Vec<(u64, u128, u128)>>>,
         began: Instant,
     }
@@ -345,11 +386,10 @@ mod tests {
         }
         fn write(&mut self, record: &LeaseRecord) -> std::io::Result<()> {
             let started = Instant::now();
-            let stall = self.stall_ms.swap(0, Ordering::SeqCst);
-            if stall > 0 {
+            if self.stall.armed.swap(false, Ordering::SeqCst) {
                 self.stalled_seq.store(record.seq, Ordering::SeqCst);
+                self.stall.wait()?;
             }
-            std::thread::sleep(Duration::from_millis(stall));
             let written = self.inner.write(record);
             let entry = (record.seq, (started - self.began).as_millis(), started.elapsed().as_millis());
             self.writes.lock().unwrap().push(entry);
@@ -373,18 +413,35 @@ mod tests {
         Identity { node: node.into(), host: "h1".into(), pid }
     }
 
+    /// Polls `condition` on the real clock until it holds or `within` passes.
+    fn wait_until(within: Duration, mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + within;
+        while !condition() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
     #[test]
     fn an_active_whose_lease_write_stalls_is_not_taken_for_frozen() {
         let dir = std::env::temp_dir().join(format!("graphrt-gw-slow-volume-{}", std::process::id()));
         let _cleanup = std::fs::remove_dir_all(&dir);
         let ha: HaConfig = graphrt_core::yaml::from_str("heartbeat_ms: 100\nstale_after_ms: 600\n", false).unwrap();
         let settings = LeaseSettings { takeover: Takeover::Auto, stale_after_ms: 600, kill_stale_holder: true };
-        let clock = monotonic_clock();
+        // The fence (self fence window 500 ms) and the passive (stale after 600 ms) read
+        // this clock, and only the test moves it: one heartbeat period at a time, each
+        // after the active showed it is alive. The heartbeat threads still run on real
+        // time, so a busy runner (Windows) makes the test slower, never wrong.
+        let (now, clock) = manual_clock();
 
         let began = Instant::now();
+        let stall = Arc::new(Gate::default());
         let mut volume = SlowVolume {
             inner: FileLease::open(&dir, "a").unwrap(),
-            stall_ms: Arc::default(),
+            stall: Arc::clone(&stall),
             stalled_seq: Arc::new(AtomicU64::new(NOT_STALLED)),
             writes: Arc::default(),
             began,
@@ -393,44 +450,49 @@ mod tests {
         let holder = Holder::new(identity("a", 1), &promotion);
         let fence = Arc::new(Fence::new(promotion.token, ha.self_fence_window_ms(), clock.clone()));
         fence.confirm();
-        let (stall, stalled_seq, writes) =
-            (Arc::clone(&volume.stall_ms), Arc::clone(&volume.stalled_seq), Arc::clone(&volume.writes));
+        let (stalled_seq, writes) = (Arc::clone(&volume.stalled_seq), Arc::clone(&volume.writes));
         let heartbeat = spawn_heartbeat(volume, dir.clone(), holder, Arc::clone(&fence), &ha, clock.clone());
-
-        // A passive on the same host polls while the active's next lease write stalls for 3 s,
-        // five times `stale_after`. It watches until a write after the stalled one landed: the
-        // volume's own writes can take seconds more on a busy runner (Windows), so no fixed
-        // window says when that is. The deadline only turns a heartbeat that never comes back
-        // into a failure instead of a hang.
-        std::thread::sleep(Duration::from_millis(300));
-        let started = Instant::now();
-        stall.store(3_000, Ordering::SeqCst);
         let mut medium = FileLease::open(&dir, "b").unwrap();
         let mut passive = Candidate::new(identity("b", 2), settings);
-        let deadline = Duration::from_secs(60);
+        let mark_seq = |medium: &mut FileLease| medium.read_mark().ok().flatten().map_or(0, |mark| mark.seq);
+
+        // The active's next lease write stalls, holding the lease lock, for 3 s of the
+        // clock: five times `stale_after`.
+        stall.armed.store(true, Ordering::SeqCst);
+        assert!(
+            wait_until(REAL_DEADLINE, || stalled_seq.load(Ordering::SeqCst) != NOT_STALLED),
+            "no heartbeat took the stall"
+        );
+        let stalled = stalled_seq.load(Ordering::SeqCst);
+        let stall_ms = 3_000;
         let mut lock_was_busy = false;
-        loop {
+        while now.load(Ordering::SeqCst) < stall_ms {
+            // The liveness mark keeps moving while the lease write is stuck. Without it the
+            // clock moves on anyway, and the passive or the fence below catch the frozen look.
+            let seen = mark_seq(&mut medium);
+            let marked = wait_until(MARK_DEADLINE, || mark_seq(&mut medium) > seen);
+            now.fetch_add(ha.heartbeat_ms, Ordering::SeqCst);
+            let at = now.load(Ordering::SeqCst);
             lock_was_busy |= !medium.try_lock_mutex().unwrap();
             medium.unlock_mutex();
             let promotion = passive.step(&mut medium, clock()).unwrap();
-            assert_eq!(promotion, None, "the passive took a live active at {:?}", started.elapsed());
-            assert!(fence.check_local().is_ok(), "the active fenced itself off at {:?}", started.elapsed());
-            let stalled = stalled_seq.load(Ordering::SeqCst);
-            let landed = FileLease::peek(&dir).ok().flatten().map(|record| record.seq);
-            if stalled != NOT_STALLED && landed.is_some_and(|seq| seq > stalled) {
-                break;
-            }
-            assert!(
-                started.elapsed() < deadline,
-                "no lease write landed after the stalled one (seq {stalled}) in {deadline:?}; \
-                 writes (seq, at ms, took ms): {:?}",
-                writes.lock().unwrap()
-            );
-            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(promotion, None, "the passive took a live active at {at} ms (mark moved: {marked})");
+            assert_eq!(fence.check_local(), Ok(()), "the active fenced itself off at {at} ms (mark moved: {marked})");
         }
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(3_000), "the passive watched for the whole stall, not {waited:?}");
         assert!(lock_was_busy, "the stall held the lease lock, as a slow write does");
+
+        // Released, the stalled write and the next ones land.
+        stall.release();
+        let landed = wait_until(REAL_DEADLINE, || {
+            FileLease::peek(&dir).ok().flatten().is_some_and(|record| record.seq > stalled)
+        });
+        assert!(
+            landed,
+            "no lease write landed after the stalled one (seq {stalled}), writes (seq, at ms, took ms): {:?}",
+            writes.lock().unwrap()
+        );
+        assert_eq!(passive.step(&mut medium, clock()).unwrap(), None);
+        assert_eq!(fence.check_local(), Ok(()));
         assert!(!fence.is_tripped());
         eprintln!("writes (seq, at ms, took ms): {:?}", writes.lock().unwrap());
 
