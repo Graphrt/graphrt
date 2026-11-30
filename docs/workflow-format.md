@@ -689,12 +689,15 @@ How a figure is read:
   label wins ("Garden Tools" before "Garden"), and the digits of a label
   ("Store 12") are not figures.
 - **Given to**: a figure belongs, in the text, to the entity named closest
-  before it in its clause, else the first one named after it in the clause,
-  else the same in its sentence, else the entity of its field (`scopes`).
-  Clauses end at a comma or semicolon followed by a space, a bracket, a dash
-  between spaces and words such as "while", "whereas", "but", "sedangkan",
-  "namun". "31% of revenue came from gadgets, 14% from garden" gives 14% to
-  garden.
+  before it in its clause. When none is, a figure that opens its clause
+  belongs to the first entity named after it in the clause, and any other
+  figure to the entity named closest before it in its sentence, else the
+  first one after it, else the entity of its field (`scopes`). Clauses end at
+  a comma or semicolon followed by a space, a bracket, a dash between spaces
+  and words such as "while", "whereas", "but", "sedangkan", "namun", but not
+  inside a label ("Buy One, Get One"). "31% of revenue came from gadgets, 14%
+  from garden" gives 14% to garden, and "Toys, which took 15,350 with 3 new
+  buyers" gives 15,350 to Toys.
 - **Groups**: a group (`group: true`, or a word in `groups`) names no entity of
   its own. A figure next to a group belongs to the entity the sentence names,
   else to the scope when the scope holds it. A group with no facts allows any

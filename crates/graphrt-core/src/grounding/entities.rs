@@ -8,10 +8,12 @@
 //! - The text **names** an entity by its label or an alias, as a whole word, in any case, with
 //!   any run of spaces between the words of the label. The longest label wins
 //!   ("Garden Tools" before "Garden"), and a label is never read as figures ("Store 12").
-//! - A figure is **given to** the entity named closest before it in its clause, else the first
-//!   one named after it in its clause, else the same in its sentence, else the entity the field
-//!   is about (its *scope*). Clauses end at a comma or a semicolon followed by a space, a
-//!   bracket, a dash between spaces and words such as "while", "but", "sedangkan".
+//! - A figure is **given to** the entity named closest before it in its clause. When none is, a
+//!   figure that opens its clause goes to the first entity named after it in the clause, any
+//!   other to the entity named closest before it in its sentence, else the first one after it,
+//!   else the entity the field is about (its *scope*). Clauses end at a comma or a semicolon
+//!   followed by a space, a bracket, a dash between spaces and words such as "while", "but",
+//!   "sedangkan", never inside a label.
 //! - A **group** ("all categories", "campaigns") names no entity of its own: when a figure is
 //!   given to a group, the entity the sentence names decides, else the scope when it holds the
 //!   figure. A group with no facts allows any figure; a group with facts (the total of all
@@ -248,7 +250,7 @@ impl Entities {
         owners: &[usize],
     ) -> Option<usize> {
         let (sentence_start, sentence_end) = sentence_span(text, start);
-        let (clause_start, clause_end) = clause_span(text, sentence_start, sentence_end, start);
+        let (clause_start, clause_end) = clause_span(text, sentence_start, sentence_end, start, mentions);
         let within = |from: usize, to: usize, specific: bool| -> Vec<Mention> {
             mentions
                 .iter()
@@ -257,9 +259,19 @@ impl Entities {
                 .copied()
                 .collect()
         };
+        // A figure that opens its clause ("..., 14% from garden") is about the entity after it
+        // in the clause. Otherwise the clause continues what the sentence said before ("...,
+        // which delivered 100% with 1 new customer"): the entity before it in the sentence.
+        let opens_the_clause = text.get(clause_start..start).is_some_and(|before| {
+            !before.trim_end_matches(|c: char| c.is_alphabetic() || c == '$').contains(char::is_alphabetic)
+        });
         let pick = |specific: bool| {
-            closest(&within(clause_start, clause_end, specific), start, end)
-                .or_else(|| closest(&within(sentence_start, sentence_end, specific), start, end))
+            let clause = within(clause_start, clause_end, specific);
+            let sentence = within(sentence_start, sentence_end, specific);
+            before(&clause, start)
+                .or_else(|| if opens_the_clause { after(&clause, end) } else { None })
+                .or_else(|| before(&sentence, start))
+                .or_else(|| after(&sentence, end))
         };
         let named = pick(false).or(scope)?;
         let Some(group) = self.list.get(named).filter(|entity| entity.group) else {
@@ -314,13 +326,21 @@ impl Entities {
     }
 }
 
-/// The mention closest before `start` (by where it ends), else the first after `end`.
-fn closest(mentions: &[Mention], start: usize, end: usize) -> Option<usize> {
+/// The entity of the mention closest before `start` (by where it ends).
+fn before(mentions: &[Mention], start: usize) -> Option<usize> {
     mentions
         .iter()
         .filter(|mention| mention.end <= start)
         .max_by_key(|mention| mention.end)
-        .or_else(|| mentions.iter().filter(|mention| mention.start >= end).min_by_key(|mention| mention.start))
+        .map(|mention| mention.entity)
+}
+
+/// The entity of the first mention after `end`.
+fn after(mentions: &[Mention], end: usize) -> Option<usize> {
+    mentions
+        .iter()
+        .filter(|mention| mention.start >= end)
+        .min_by_key(|mention| mention.start)
         .map(|mention| mention.entity)
 }
 
@@ -369,7 +389,14 @@ fn blank(text: &str, mentions: &[Mention]) -> String {
 }
 
 /// The byte span of the clause around `at`, inside the sentence `sentence_start..sentence_end`.
-fn clause_span(text: &str, sentence_start: usize, sentence_end: usize, at: usize) -> (usize, usize) {
+/// A comma or a word inside a label ("Buy One, Get One") ends no clause.
+fn clause_span(
+    text: &str,
+    sentence_start: usize,
+    sentence_end: usize,
+    at: usize,
+    mentions: &[Mention],
+) -> (usize, usize) {
     let sentence = text.get(sentence_start..sentence_end).unwrap_or_default();
     let mut breaks: Vec<(usize, usize)> = Vec::new();
     let chars: Vec<(usize, char)> = sentence.char_indices().collect();
@@ -403,6 +430,10 @@ fn clause_span(text: &str, sentence_start: usize, sentence_end: usize, at: usize
             word_start = None;
         }
     }
+    breaks.retain(|(from, to)| {
+        let (from, to) = (sentence_start + from, sentence_start + to);
+        !mentions.iter().any(|mention| from < mention.end && to > mention.start)
+    });
     let at = at.saturating_sub(sentence_start);
     let start = breaks.iter().filter(|(_, end)| *end <= at).map(|(_, end)| *end).max().unwrap_or(0);
     let end = breaks.iter().filter(|(from, _)| *from >= at).map(|(from, _)| *from).min().unwrap_or(sentence.len());
@@ -555,6 +586,24 @@ mod tests {
         assert_eq!(found("31% of revenue came from gadgets, 14% from garden.", None), []);
         assert_eq!(found("14% of revenue came from gadgets, 31% from garden.", None).len(), 2);
         assert_eq!(found("Electronics revenue is 48,200 whereas Toys 21,900.", None)[0].1, "Toys");
+        // A clause that continues the sentence is about the entity before it, not a phrase after.
+        let mut entities = shop();
+        entities.add("New Buyers", &[], false, &json!({"share": 0.2}));
+        let text = "Orders came from Toys, which took 15,350 with 3 new buyers.";
+        assert!(entities.misattributed(text, None, rules()).is_empty());
+        assert_eq!(found("Electronics led, ahead of Toys with 48,200.", None)[0].1, "Toys");
+    }
+
+    #[test]
+    fn a_comma_inside_a_label_ends_no_clause() {
+        let mut offers = Entities::new();
+        offers.add("Buy One, Get One", &[], false, &json!({"share": 0.1277}));
+        offers.add("Get One", &[], false, &json!({"share": 0.617}));
+        offers.add("Flat 20 Off", &[], false, &json!({"share": 0.0426}));
+        let text = "Get One led with 61.70%, followed by Buy One, Get One at 12.77% and Flat 20 Off at 4.26%.";
+        assert!(offers.misattributed(text, None, rules()).is_empty());
+        let swapped = "Get One led with 12.77%, followed by Buy One, Get One at 61.70%.";
+        assert_eq!(offers.misattributed(swapped, None, rules()).len(), 2);
     }
 
     #[test]
