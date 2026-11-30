@@ -29,8 +29,12 @@ struct Recorder {
 
 impl ToolRuntime for Recorder {
     fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
-        let spec =
-            |name: &str| ToolSpec { name: name.into(), description: "d".into(), parameters: json!({"type": "object"}) };
+        let spec = |name: &str| ToolSpec {
+            name: name.into(),
+            description: "d".into(),
+            parameters: json!({"type": "object"}),
+            effects: Vec::new(),
+        };
         Box::pin(async move { Ok(vec![spec("send"), spec("lookup"), spec("load_skill")]) })
     }
 

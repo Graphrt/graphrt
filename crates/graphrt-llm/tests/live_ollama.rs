@@ -277,6 +277,7 @@ fn tools(calls: Arc<AtomicU32>) -> ToolRegistry {
                 name: "get_weather".into(),
                 description: "Current weather for a city.".into(),
                 parameters: json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}),
+                effects: Vec::new(),
             },
             move |args| {
                 let calls = weather_calls.clone();
@@ -294,6 +295,7 @@ fn tools(calls: Arc<AtomicU32>) -> ToolRegistry {
                 description: "Add two numbers.".into(),
                 parameters: json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
                                    "required": ["a", "b"]}),
+                effects: Vec::new(),
             },
             move |args| {
                 let calls = calls.clone();

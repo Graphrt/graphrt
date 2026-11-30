@@ -37,7 +37,12 @@ fn agent_doc() -> serde_json::Value {
 fn services() -> Services {
     let mut script: Vec<_> = (0..TURNS).map(|n| MockModel::tool_calls(&[(&format!("c{n}"), "fetch", "{}")])).collect();
     script.push(MockModel::text("done"));
-    let spec = ToolSpec { name: "fetch".into(), description: "fetch".into(), parameters: json!({"type": "object"}) };
+    let spec = ToolSpec {
+        name: "fetch".into(),
+        description: "fetch".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let page = "x".repeat(1_000);
     let tools = NativeTools::new().with(spec, move |_| {
         let page = page.clone();

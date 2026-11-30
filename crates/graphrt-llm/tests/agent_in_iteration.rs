@@ -47,8 +47,12 @@ fn engine(model: &Arc<MockModel>, sent: &Arc<Mutex<Vec<String>>>, parallel: bool
     graphrt_llm::register(&mut registry);
     let graph = Arc::new(Graph::build(Workflow::from_value(doc).unwrap(), &registry).unwrap());
     let log = Arc::clone(sent);
-    let spec =
-        ToolSpec { name: "send".into(), description: "send a mail".into(), parameters: json!({"type": "object"}) };
+    let spec = ToolSpec {
+        name: "send".into(),
+        description: "send a mail".into(),
+        parameters: json!({"type": "object"}),
+        effects: Vec::new(),
+    };
     let tools = NativeTools::new().with(spec, move |args: Json| {
         let log = Arc::clone(&log);
         async move {

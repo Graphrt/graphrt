@@ -38,6 +38,7 @@ impl ToolRuntime for Recorder {
             name: name.into(),
             description: name.into(),
             parameters: json!({"type": "object"}),
+            effects: Vec::new(),
         };
         Box::pin(async move { Ok(vec![spec("send"), spec("lookup"), spec("slow")]) })
     }

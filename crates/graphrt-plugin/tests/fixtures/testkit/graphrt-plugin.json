@@ -23,6 +23,6 @@
     { "kind": "testkit.nan", "title": "Returns NaN" }
   ],
   "tools": [
-    { "name": "add", "description": "Add two numbers", "parameters": { "type": "object" } }
+    { "name": "add", "description": "Add two numbers", "parameters": { "type": "object" }, "effects": ["read"] }
   ]
 }

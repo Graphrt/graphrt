@@ -194,6 +194,11 @@ pub struct AgentConfig {
     /// Tools that need host approval: `provider/name`, a tool name, or `*` for all.
     #[serde(default)]
     pub require_approval: Vec<String>,
+    /// Tools that run without approval although they declare a `send` or `pay`
+    /// effect (which waits for approval otherwise): the same patterns as
+    /// `require_approval`. A tool in both lists waits.
+    #[serde(default)]
+    pub auto_approve: Vec<String>,
     /// Tool results longer than this (in characters) are truncated. Default 32 000.
     #[serde(default = "default_max_tool_output")]
     pub max_tool_output_chars: usize,
@@ -354,6 +359,30 @@ impl BoundTool {
     fn asks_first(&self) -> bool {
         false
     }
+
+    /// Whether only skill grants that say "without asking" offer this tool:
+    /// the owner chose that, for a tool that sends or pays too.
+    #[cfg(feature = "skills")]
+    fn granted_without_asking(&self) -> bool {
+        !self.gates.is_empty() && !self.ask
+    }
+
+    #[cfg(not(feature = "skills"))]
+    #[allow(clippy::unused_self)]
+    fn granted_without_asking(&self) -> bool {
+        false
+    }
+}
+
+/// Whether one of `patterns` (`*`, a tool name, its exposed name or
+/// `provider/name`) names `tool`.
+fn matches_tool(patterns: &[String], tool: &BoundTool) -> bool {
+    patterns.iter().any(|pattern| {
+        pattern == "*"
+            || *pattern == tool.exposed
+            || *pattern == tool.name
+            || pattern.split_once('/').is_some_and(|(provider, name)| provider == tool.provider && name == tool.name)
+    })
 }
 
 /// The tools of one run, with what came with them.
@@ -438,6 +467,7 @@ impl Binder {
                     name: exposed,
                     description: spec.description.clone(),
                     parameters: spec.parameters.clone(),
+                    effects: spec.effects.clone(),
                 },
                 context: None,
                 #[cfg(feature = "skills")]
@@ -885,11 +915,16 @@ impl AgentNode {
         Ok(())
     }
 
+    /// Whether a call of `tool` waits for a person: the agent lists it in
+    /// `require_approval`, a skill grant asks first, or the tool declares a
+    /// `send` or `pay` effect that neither `auto_approve` nor a skill grant
+    /// without asking lets through.
     fn needs_approval(&self, tool: &BoundTool) -> bool {
         tool.asks_first()
-            || self.config.require_approval.iter().any(|r| {
-                r == "*" || *r == tool.exposed || *r == tool.name || *r == format!("{}/{}", tool.provider, tool.name)
-            })
+            || matches_tool(&self.config.require_approval, tool)
+            || (tool.spec.needs_approval()
+                && !tool.granted_without_asking()
+                && !matches_tool(&self.config.auto_approve, tool))
     }
 
     fn call_needs_approval(&self, tools: &[BoundTool], call: &ToolCall) -> bool {
@@ -1509,7 +1544,17 @@ impl AgentNode {
         let calls: Vec<Json> = state
             .pending
             .iter()
-            .map(|c| json!({"id": c.id, "name": c.name, "arguments": log_arguments(c, tools)}))
+            .map(|c| {
+                let mut call = json!({"id": c.id, "name": c.name, "arguments": log_arguments(c, tools)});
+                // What the call would do, for whoever approves it.
+                if let Some(tool) = bound_tool(tools, c).filter(|tool| !tool.spec.effects.is_empty())
+                    && let Some(fields) = call.as_object_mut()
+                {
+                    let effects: Vec<&str> = tool.spec.effects.iter().map(|e| e.as_str()).collect();
+                    fields.insert("effects".to_owned(), json!(effects));
+                }
+                call
+            })
             .collect();
         let saved = serde_json::to_value(state)
             .map_err(|e| NodeError::fatal("agent_state", format!("cannot save agent state: {e}")))?;
@@ -2346,7 +2391,7 @@ mod tests {
     use crate::types::Role;
     use graphrt_core::event::Event;
     use graphrt_core::node::Resume;
-    use graphrt_core::tool::ToolError;
+    use graphrt_core::tool::{ToolEffect, ToolError};
     use graphrt_core::{Services, VariablePool};
     use std::sync::Mutex;
 
@@ -2364,11 +2409,13 @@ mod tests {
                         name: "add".into(),
                         description: "add numbers".into(),
                         parameters: json!({"type": "object"}),
+                        effects: Vec::new(),
                     },
                     ToolSpec {
                         name: "fail".into(),
                         description: "always fails".into(),
                         parameters: json!({"type": "object"}),
+                        effects: Vec::new(),
                     },
                 ])
             })
@@ -2400,7 +2447,12 @@ mod tests {
 
     impl ToolRuntime for ScreenTools {
         fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
-            let spec = |name: &str| ToolSpec { name: name.into(), description: "d".into(), parameters: json!({}) };
+            let spec = |name: &str| ToolSpec {
+                name: name.into(),
+                description: "d".into(),
+                parameters: json!({}),
+                effects: Vec::new(),
+            };
             Box::pin(
                 async move { Ok(vec![spec("screenshot"), spec("bad_image"), spec("chart"), spec("broken_chart")]) },
             )
@@ -2433,6 +2485,7 @@ mod tests {
     struct Setup {
         model: Arc<MockModel>,
         tools: Arc<MathTools>,
+        shop: Arc<ShopTools>,
         events: Arc<Mutex<Vec<Event>>>,
     }
 
@@ -2440,7 +2493,38 @@ mod tests {
         Setup {
             model: Arc::new(MockModel::new(responses)),
             tools: Arc::new(MathTools::default()),
+            shop: Arc::new(ShopTools::default()),
             events: Arc::default(),
+        }
+    }
+
+    /// Tools declaring effects: `lookup` reads, `notify` sends, `refund` pays.
+    #[derive(Debug, Default)]
+    struct ShopTools {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl ToolRuntime for ShopTools {
+        fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
+            let spec = |name: &str, effect: ToolEffect| {
+                ToolSpec::new(name, name, json!({"type": "object"})).with_effects(vec![effect])
+            };
+            let tools = vec![
+                spec("lookup", ToolEffect::Read),
+                spec("notify", ToolEffect::Send),
+                spec("refund", ToolEffect::Pay),
+            ];
+            Box::pin(async move { Ok(tools) })
+        }
+
+        fn call<'a>(
+            &'a self,
+            name: &'a str,
+            _arguments: Json,
+            _context: &'a ToolCallContext,
+        ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
+            self.calls.lock().unwrap().push(name.to_owned());
+            Box::pin(async move { Ok(ToolOutput::text("ok")) })
         }
     }
 
@@ -2448,6 +2532,7 @@ mod tests {
         let mut tool_registry = ToolRegistry::new();
         tool_registry.add("math", Arc::clone(&s.tools) as Arc<dyn ToolRuntime>);
         tool_registry.add("screen", Arc::new(ScreenTools) as Arc<dyn ToolRuntime>);
+        tool_registry.add("shop", Arc::clone(&s.shop) as Arc<dyn ToolRuntime>);
         let services = Services::new()
             .with(ModelRegistry::new().with("openai", Arc::clone(&s.model) as Arc<dyn crate::ChatModel>))
             .with(tool_registry);
@@ -2553,6 +2638,7 @@ mod tests {
                         },
                         "required": ["path", "max_width"]
                     }),
+                    effects: Vec::new(),
                 }])
             })
         }
@@ -2674,7 +2760,8 @@ mod tests {
 
     impl ToolRuntime for VaultTools {
         fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
-            let spec = ToolSpec { name: "whoami".into(), description: "d".into(), parameters: json!({}) };
+            let spec =
+                ToolSpec { name: "whoami".into(), description: "d".into(), parameters: json!({}), effects: Vec::new() };
             Box::pin(async move { Ok(vec![spec]) })
         }
 
@@ -3108,6 +3195,49 @@ mod tests {
         assert_eq!(s.tools.calls.lock().unwrap().as_slice(), ["add"]);
     }
 
+    /// A tool that sends or pays waits for a person without being listed in
+    /// `require_approval`; one that only reads runs. The pause says what each
+    /// waiting call would do.
+    #[tokio::test]
+    async fn send_and_pay_tools_wait_for_approval_by_default() {
+        let calls = [("c1", "lookup", "{}"), ("c2", "notify", "{}"), ("c3", "refund", "{}")];
+        let s = setup(vec![MockModel::tool_calls(&calls), MockModel::text("done")]);
+        let node = agent(json!({"tools": ["shop/*"]}));
+        let NodeOutcome::Paused(paused) = node.run(ctx(&s)).await.unwrap() else { panic!("expected pause") };
+        assert_eq!(paused.kind, "tool_approval");
+        let waiting = paused.data.to_json();
+        let names: Vec<&str> =
+            waiting["calls"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["notify", "refund"]);
+        assert_eq!(waiting["calls"][0]["effects"], json!(["send"]));
+        assert_eq!(waiting["calls"][1]["effects"], json!(["pay"]));
+        assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["lookup"], "only the read ran");
+
+        let state: Json = serde_json::from_str(&paused.state.to_string()).unwrap();
+        let input = Value::from_json(json!({"approved": true}));
+        let out = completed(node.run(ctx(&s).with_resume(Some(Resume { state, input: Some(input) }))).await);
+        assert_eq!(out.outputs["text"], Value::from("done"));
+        assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["lookup", "notify", "refund"]);
+    }
+
+    /// `auto_approve` lets a send or pay tool run without a person;
+    /// `require_approval` wins when a tool is in both.
+    #[tokio::test]
+    async fn auto_approve_lets_named_effect_tools_run() {
+        let calls = [("c1", "notify", "{}"), ("c2", "refund", "{}")];
+        let s = setup(vec![MockModel::tool_calls(&calls), MockModel::text("done")]);
+        let node = agent(json!({"tools": ["shop/*"], "auto_approve": ["shop/notify", "refund"]}));
+        let out = completed(node.run(ctx(&s)).await);
+        assert_eq!(out.outputs["text"], Value::from("done"));
+        assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["notify", "refund"]);
+
+        let s = setup(vec![MockModel::tool_calls(&calls), MockModel::text("done")]);
+        let node = agent(json!({"tools": ["shop/*"], "auto_approve": ["*"], "require_approval": ["shop/refund"]}));
+        let NodeOutcome::Paused(paused) = node.run(ctx(&s)).await.unwrap() else { panic!("expected pause") };
+        assert_eq!(paused.data.to_json()["calls"][0]["name"], "refund");
+        assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["notify"]);
+    }
+
     #[tokio::test]
     async fn denied_calls_are_reported_to_the_model() {
         let s = setup(vec![MockModel::tool_calls(&[("c1", "add", "{}")]), MockModel::text("fine")]);
@@ -3178,7 +3308,12 @@ mod tests {
     #[cfg(feature = "context")]
     impl ToolRuntime for PageTools {
         fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
-            let spec = ToolSpec { name: "page".into(), description: "fetch a page".into(), parameters: json!({}) };
+            let spec = ToolSpec {
+                name: "page".into(),
+                description: "fetch a page".into(),
+                parameters: json!({}),
+                effects: Vec::new(),
+            };
             Box::pin(async move { Ok(vec![spec]) })
         }
 
@@ -3713,7 +3848,12 @@ mod tests {
     #[cfg(feature = "tool-files")]
     impl ToolRuntime for ExportTools {
         fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
-            let spec = |name: &str| ToolSpec { name: name.into(), description: "d".into(), parameters: json!({}) };
+            let spec = |name: &str| ToolSpec {
+                name: name.into(),
+                description: "d".into(),
+                parameters: json!({}),
+                effects: Vec::new(),
+            };
             Box::pin(async move { Ok(vec![spec("export"), spec("export_failed")]) })
         }
 

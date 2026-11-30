@@ -68,6 +68,7 @@ impl ToolRuntime for Pages {
                 "properties": {"number": {"type": "integer"}},
                 "required": ["number"]
             }),
+            effects: Vec::new(),
         };
         Box::pin(async move { Ok(vec![spec]) })
     }

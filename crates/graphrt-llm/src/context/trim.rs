@@ -614,11 +614,17 @@ mod tests {
 
     #[test]
     fn tool_definitions_are_estimated_from_their_schema() {
-        let small = ToolSpec { name: "a".into(), description: "b".into(), parameters: serde_json::json!({}) };
+        let small = ToolSpec {
+            name: "a".into(),
+            description: "b".into(),
+            parameters: serde_json::json!({}),
+            effects: Vec::new(),
+        };
         let large = ToolSpec {
             name: "a".into(),
             description: "b".repeat(700),
             parameters: serde_json::json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+            effects: Vec::new(),
         };
         assert!(estimate_tools(&[large]) > estimate_tools(&[small]) + 200);
         assert_eq!(estimate_tools(&[]), 0);

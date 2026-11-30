@@ -295,6 +295,7 @@ type ToolFn = Arc<dyn Fn(serde_json::Value) -> BoxFuture<'static, Result<ToolOut
 ///             "properties": { "text": { "type": "string" } },
 ///             "required": ["text"]
 ///         }),
+///         effects: Vec::new(),
 ///     },
 ///     |args| async move { Ok(ToolOutput::text(args["text"].as_str().unwrap_or_default())) },
 /// );
@@ -543,6 +544,7 @@ mod tests {
             name: "echo".into(),
             description: "echo".into(),
             parameters: serde_json::json!({"type": "object", "required": ["text"]}),
+            effects: Vec::new(),
         }
     }
 

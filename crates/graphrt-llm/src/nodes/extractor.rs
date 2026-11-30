@@ -181,6 +181,7 @@ impl ExtractorNode {
                 name: EXTRACT_TOOL.to_owned(),
                 description: "Record the parameters extracted from the user's input.".to_owned(),
                 parameters: self.schema.clone(),
+                effects: Vec::new(),
             }];
             request.tool_choice = Some(ToolChoice::Tool(EXTRACT_TOOL.to_owned()));
         }

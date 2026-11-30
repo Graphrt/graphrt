@@ -56,7 +56,11 @@ __all__ = [
     "MAX_TOOL_IMAGES",
     "MAX_TOOL_IMAGE_BYTES",
     "TOOL_IMAGE_MEDIA_TYPES",
+    "TOOL_EFFECTS",
 ]
+
+#: What a tool call may do besides answering (``effects`` of a tool).
+TOOL_EFFECTS = ("read", "write", "send", "pay")
 
 PROTOCOL_VERSION = 1
 # Default line limit; the host announces its own in `initialize` (`max_message_bytes`).
@@ -289,10 +293,17 @@ class Plugin:
 
         return register
 
-    def tool(self, name: str, description: str = "", parameters: Optional[Dict[str, Any]] = None
-             ) -> Callable[[ToolHandler], ToolHandler]:
+    def tool(self, name: str, description: str = "", parameters: Optional[Dict[str, Any]] = None,
+             effects: Optional[List[str]] = None) -> Callable[[ToolHandler], ToolHandler]:
         """Decorator registering a tool ``async def handler(arguments)`` or
         ``async def handler(arguments, context)``.
+
+        ``effects`` says what a call does besides answering: any of ``"read"``,
+        ``"write"``, ``"send"`` (a message, email, post or comment) and ``"pay"``
+        (moves money). An agent asks a person before calling a ``send`` or
+        ``pay`` tool unless the workflow auto approves it. Declare them in the
+        manifest too: the host keeps the manifest's effects whatever the plugin
+        lists here.
 
         ``context`` is a :class:`ToolContext`; ``context.secrets`` holds per-call
         values from the host (empty unless the plugin requests
@@ -305,7 +316,13 @@ class Plugin:
         """
 
         def register(fn: ToolHandler) -> ToolHandler:
-            spec = {"name": name, "description": description, "parameters": parameters or {"type": "object"}}
+            spec: Dict[str, Any] = {"name": name, "description": description,
+                                    "parameters": parameters or {"type": "object"}}
+            if effects:
+                unknown = [e for e in effects if e not in TOOL_EFFECTS]
+                if unknown:
+                    raise ValueError(f"tool {name!r}: unknown effects {unknown} (expected {', '.join(TOOL_EFFECTS)})")
+                spec["effects"] = list(effects)
             self._tools[name] = _Tool(spec, fn, _accepts_context(fn))
             return fn
 

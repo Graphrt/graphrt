@@ -73,7 +73,7 @@ impl Manifest {
 
     /// Offer a tool (served by [`Plugin::call_tool`]).
     pub fn tool(mut self, name: &str, description: &str, parameters: Value) -> Self {
-        self.tools.push(ToolSpec { name: name.into(), description: description.into(), parameters });
+        self.tools.push(ToolSpec { name: name.into(), description: description.into(), parameters, effects: Vec::new() });
         self
     }
 

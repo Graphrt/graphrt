@@ -82,11 +82,13 @@ async fn a_real_model_delegates_to_listed_workflows_and_an_approval_in_a_child_p
         name: "price".into(),
         description: "The price of a product".into(),
         parameters: json!({"type": "object", "properties": {"product": {"type": "string"}}, "required": ["product"]}),
+        effects: Vec::new(),
     };
     let mail = ToolSpec {
         name: "mail".into(),
         description: "Send a mail to the customer".into(),
         parameters: json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
+        effects: Vec::new(),
     };
     let tools = NativeTools::new()
         .with(price, |args: Json| async move {

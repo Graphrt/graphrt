@@ -11,6 +11,7 @@ pub fn tool_spec(tool: &Tool) -> ToolSpec {
         name: tool.name.to_string(),
         description,
         parameters: serde_json::Value::Object((*tool.input_schema).clone()),
+        effects: Vec::new(),
     }
 }
 

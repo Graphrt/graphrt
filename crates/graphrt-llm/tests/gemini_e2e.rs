@@ -153,6 +153,7 @@ async fn agent_tool_loop_over_gemini() {
         name: "add".into(),
         description: "add two numbers".into(),
         parameters: json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}),
+        effects: Vec::new(),
     };
     let tools = NativeTools::new().with(spec, move |args| {
         let counter = counter.clone();

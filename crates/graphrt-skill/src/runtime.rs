@@ -155,6 +155,7 @@ impl ScopedSkills {
                 "required": ["name"],
                 "additionalProperties": false
             }),
+            effects: Vec::new(),
         }];
         if self.has_resources {
             specs.push(ToolSpec {
@@ -170,6 +171,7 @@ impl ScopedSkills {
                     "required": ["name", "path"],
                     "additionalProperties": false
                 }),
+                effects: Vec::new(),
             });
         }
         specs

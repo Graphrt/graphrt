@@ -339,6 +339,11 @@ pub(crate) fn agent() -> NodeDescriptor {
                 "memory": memory(),
                 "vision": vision(),
                 "require_approval": { "type": "array", "items": { "type": "string" } },
+                "auto_approve": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Tools that run without approval although they declare a send or pay effect"
+                },
                 "max_tool_output_chars": { "type": "integer", "minimum": 1, "default": 32000 },
                 "keep_tool_images": { "type": ["integer", "null"], "minimum": 0, "default": 3 },
                 "stream_tool_turns": { "type": "boolean", "default": true },

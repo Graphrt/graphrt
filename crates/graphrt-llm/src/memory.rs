@@ -621,6 +621,7 @@ fn specs(write: bool, forget: bool) -> Vec<ToolSpec> {
             },
             "required": ["query"]
         }),
+        effects: Vec::new(),
     }];
     if write {
         specs.push(ToolSpec {
@@ -638,6 +639,7 @@ fn specs(write: bool, forget: bool) -> Vec<ToolSpec> {
                 },
                 "required": ["text"]
             }),
+            effects: Vec::new(),
         });
     }
     if forget {
@@ -650,6 +652,7 @@ fn specs(write: bool, forget: bool) -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {"id": {"type": "string"}, "query": {"type": "string"}}
             }),
+            effects: Vec::new(),
         });
     }
     specs

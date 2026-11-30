@@ -98,6 +98,7 @@ impl DocumentTools {
             name: name.to_owned(),
             description: description.to_owned(),
             parameters,
+            effects: Vec::new(),
         };
         let overwrite = json!({ "type": "boolean", "description": "Replace an existing file (default false)." });
         let title = json!({ "type": "string", "description": "Title in the document properties." });

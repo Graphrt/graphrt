@@ -414,7 +414,10 @@ impl Plugin {
         self
     }
 
-    /// Register a tool. `spec` is `{name, description, parameters}`.
+    /// Register a tool. `spec` is `{name, description, parameters}`, plus
+    /// optional `effects` (`read`, `write`, `send`, `pay`): an agent asks a
+    /// person before a call of a `send` or `pay` tool. Declare them in the
+    /// manifest too, the host keeps the manifest's effects.
     pub fn tool<F, Fut>(mut self, spec: Value, handler: F) -> Self
     where
         F: Fn(ToolCall) -> Fut + Send + Sync + 'static,
