@@ -12,7 +12,7 @@
 //! `gpt-4o-mini`) picks the OpenAI model.
 
 #![cfg(all(feature = "openai", feature = "mock"))]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
 
 use std::sync::Arc;
 
