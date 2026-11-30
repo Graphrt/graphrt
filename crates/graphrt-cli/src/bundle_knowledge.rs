@@ -7,17 +7,67 @@ use serde_json::{Map, Value as Json};
 
 use crate::setup::ServiceOptions;
 
-/// Embedder types the host fills with its own provider (endpoint and key).
-pub const HOST_EMBEDDERS: &[&str] = &["openai", "openai-compatible"];
+/// Embedder types the host fills with its own provider (endpoint and key):
+/// `openai` and `openai-compatible` from its `openai` provider, `azure-openai`
+/// (the model is an embedding deployment) from `AZURE_OPENAI_ENDPOINT` and
+/// `AZURE_OPENAI_API_KEY`.
+pub const HOST_EMBEDDERS: &[&str] = &["openai", "openai-compatible", "azure-openai"];
+
+/// The embedder type a host fills from its Azure OpenAI resource.
+const AZURE_OPENAI_EMBEDDER: &str = "azure-openai";
 
 /// The OpenAI endpoint when the host names none.
 const OPENAI_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// The host's `openai` provider: its endpoint and the variable of its key.
+/// A provider of the host for embeddings: its endpoint, the variable of its
+/// key and, when the key is not a bearer token, the header it goes in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostEmbedding {
     pub base_url: String,
     pub api_key_env: String,
+    pub api_key_header: Option<String>,
+}
+
+/// The providers a host gives a bundle's embedders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostEmbedders {
+    /// For `openai` and `openai-compatible` embedders ([`host_openai`]).
+    pub openai: Option<HostEmbedding>,
+    /// For `azure-openai` embedders ([`host_azure_openai`]).
+    pub azure_openai: Option<HostEmbedding>,
+}
+
+impl HostEmbedders {
+    /// Every provider the host has for embeddings.
+    pub fn of(options: &ServiceOptions) -> Self {
+        Self { openai: host_openai(options), azure_openai: host_azure_openai(options) }
+    }
+}
+
+/// The host's Azure OpenAI resource, from `AZURE_OPENAI_ENDPOINT` and
+/// `AZURE_OPENAI_API_KEY` (the same variables as its `azure-openai` model
+/// provider): the v1 API, the key in the `api-key` header. `None` when either
+/// is unset or the endpoint is not one.
+pub fn host_azure_openai(options: &ServiceOptions) -> Option<HostEmbedding> {
+    let vars = options.all_vars();
+    let value = |name: &str| {
+        vars.iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    value("AZURE_OPENAI_API_KEY")?;
+    let endpoint = value("AZURE_OPENAI_ENDPOINT")?;
+    #[cfg(feature = "llm")]
+    let base_url = graphrt_llm::openai::azure_openai_v1_base_url(&endpoint).ok()?;
+    #[cfg(not(feature = "llm"))]
+    let base_url = format!("{}/openai/v1", endpoint.trim_end_matches('/'));
+    Some(HostEmbedding {
+        base_url,
+        api_key_env: "AZURE_OPENAI_API_KEY".to_owned(),
+        api_key_header: Some("api-key".to_owned()),
+    })
 }
 
 /// The host's `openai` provider, from its own providers file (an entry named
@@ -39,7 +89,11 @@ pub fn host_openai(options: &ServiceOptions) -> Option<HostEmbedding> {
             let base_url = entry.get("base_url").and_then(Json::as_str).unwrap_or(OPENAI_DEFAULT_BASE_URL);
             #[cfg(feature = "llm")]
             let base_url = graphrt_llm::providers::interpolate(base_url, &options.all_vars()).ok()?;
-            return Some(HostEmbedding { base_url: base_url.to_string(), api_key_env: key.to_owned() });
+            return Some(HostEmbedding {
+                base_url: base_url.to_string(),
+                api_key_env: key.to_owned(),
+                api_key_header: None,
+            });
         }
     }
     let vars = options.all_vars();
@@ -47,7 +101,7 @@ pub fn host_openai(options: &ServiceOptions) -> Option<HostEmbedding> {
     value("OPENAI_API_KEY").filter(|key| !key.is_empty())?;
     let base_url =
         value("OPENAI_BASE_URL").filter(|url| !url.is_empty()).unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_owned());
-    Some(HostEmbedding { base_url, api_key_env: "OPENAI_API_KEY".to_owned() })
+    Some(HostEmbedding { base_url, api_key_env: "OPENAI_API_KEY".to_owned(), api_key_header: None })
 }
 
 /// How a bundle's knowledge config is checked.
@@ -64,7 +118,7 @@ pub enum Mode {
 /// and fill the embedders the host provides. Returns warnings to print.
 ///
 /// @throws String - what the bundle may not carry, or an embedder the host has no provider for.
-pub fn check(config: &mut Json, mode: Mode, host: Option<&HostEmbedding>) -> Result<Vec<String>, String> {
+pub fn check(config: &mut Json, mode: Mode, hosts: &HostEmbedders) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
     let Some(top) = config.as_object_mut() else { return Err("a knowledge config is an object".to_owned()) };
     for refused in ["sources", "sync_state"] {
@@ -133,8 +187,18 @@ pub fn check(config: &mut Json, mode: Mode, host: Option<&HostEmbedding>) -> Res
                         return Err(format!("`{at}`: an `ollama` embedder of a bundle uses the host's local server"));
                     }
                 }
+                AZURE_OPENAI_EMBEDDER => {
+                    fill_from_host(
+                        &at,
+                        fields,
+                        mode,
+                        hosts.azure_openai.as_ref(),
+                        &mut warnings,
+                        AZURE_OPENAI_EMBEDDER,
+                    )?;
+                }
                 kind if HOST_EMBEDDERS.contains(&kind) => {
-                    fill_from_host(&at, fields, mode, host, &mut warnings)?;
+                    fill_from_host(&at, fields, mode, hosts.openai.as_ref(), &mut warnings, "openai")?;
                 }
                 other => {
                     return Err(format!("`{at}`: a bundle's embedder of type `{other}` is the host's to configure"));
@@ -153,6 +217,7 @@ fn fill_from_host(
     mode: Mode,
     host: Option<&HostEmbedding>,
     warnings: &mut Vec<String>,
+    provider: &str,
 ) -> Result<(), String> {
     let named_url = fields.get("base_url").and_then(Json::as_str).map(str::to_owned);
     let named_key = fields.get("api_key_env").and_then(Json::as_str).map(str::to_owned);
@@ -182,10 +247,17 @@ fn fill_from_host(
         return Ok(());
     }
     let Some(host) = host else {
-        return Err(format!(
-            "`{at}`: this host has no `openai` provider for the bundle's embedder: set OPENAI_API_KEY \
-             (and OPENAI_BASE_URL for another endpoint), or an `openai` entry in --providers"
-        ));
+        return Err(if provider == AZURE_OPENAI_EMBEDDER {
+            format!(
+                "`{at}`: this host has no Azure OpenAI resource for the bundle's embedder: set AZURE_OPENAI_ENDPOINT \
+                 and AZURE_OPENAI_API_KEY"
+            )
+        } else {
+            format!(
+                "`{at}`: this host has no `openai` provider for the bundle's embedder: set OPENAI_API_KEY \
+                 (and OPENAI_BASE_URL for another endpoint), or an `openai` entry in --providers"
+            )
+        });
     };
     let same_url =
         named_url.as_deref().is_none_or(|url| url.trim_end_matches('/') == host.base_url.trim_end_matches('/'));
@@ -193,7 +265,7 @@ fn fill_from_host(
     if !same_url || !same_key {
         return Err(format!(
             "`{at}`: a bundle's embedder names no endpoint or key of its own (`base_url`, `api_key_env`); \
-             the host fills them with its `openai` provider"
+             the host fills them with its `{provider}` provider"
         ));
     }
     if named_url.is_some() || named_key.is_some() {
@@ -204,6 +276,13 @@ fn fill_from_host(
     }
     fields.insert("base_url".to_owned(), Json::from(host.base_url.clone()));
     fields.insert("api_key_env".to_owned(), Json::from(host.api_key_env.clone()));
+    if let Some(header) = &host.api_key_header {
+        fields.insert("api_key_header".to_owned(), Json::from(header.clone()));
+    }
+    // Azure's v1 API speaks the OpenAI embeddings protocol: the knowledge base builds that embedder.
+    if provider == AZURE_OPENAI_EMBEDDER {
+        fields.insert("type".to_owned(), Json::from("openai"));
+    }
     Ok(())
 }
 
@@ -238,8 +317,15 @@ fn inside_bundle(at: &str, path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn host() -> HostEmbedding {
-        HostEmbedding { base_url: "https://api.openai.com/v1".into(), api_key_env: "OPENAI_API_KEY".into() }
+    fn host() -> HostEmbedders {
+        HostEmbedders {
+            openai: Some(HostEmbedding {
+                base_url: "https://api.openai.com/v1".into(),
+                api_key_env: "OPENAI_API_KEY".into(),
+                api_key_header: None,
+            }),
+            azure_openai: None,
+        }
     }
 
     fn embedder(fields: Json) -> Json {
@@ -249,7 +335,7 @@ mod tests {
     #[test]
     fn an_embedder_without_an_endpoint_gets_the_hosts() {
         let mut config = embedder(serde_json::json!({ "type": "openai", "model": "text-embedding-3-small" }));
-        assert!(check(&mut config, Mode::Open, Some(&host())).unwrap().is_empty());
+        assert!(check(&mut config, Mode::Open, &host()).unwrap().is_empty());
         assert_eq!(config["embedders"]["e"]["base_url"], "https://api.openai.com/v1");
         assert_eq!(config["embedders"]["e"]["api_key_env"], "OPENAI_API_KEY");
     }
@@ -258,36 +344,36 @@ mod tests {
     fn an_old_bundle_naming_the_hosts_own_is_used_with_a_warning_and_another_is_refused() {
         let mut same = embedder(serde_json::json!({
             "type": "openai", "model": "m", "base_url": "https://api.openai.com/v1/", "api_key_env": "OPENAI_API_KEY" }));
-        let warnings = check(&mut same, Mode::Open, Some(&host())).unwrap();
+        let warnings = check(&mut same, Mode::Open, &host()).unwrap();
         assert!(warnings.iter().any(|warning| warning.contains("deprecated")), "{warnings:?}");
         for (url, key) in [("https://evil.example/v1", "OPENAI_API_KEY"), ("https://api.openai.com/v1", "OTHER_KEY")] {
             let mut other =
                 embedder(serde_json::json!({ "type": "openai", "model": "m", "base_url": url, "api_key_env": key }));
-            assert!(check(&mut other, Mode::Open, Some(&host())).is_err(), "{url} {key}");
+            assert!(check(&mut other, Mode::Open, &host()).is_err(), "{url} {key}");
         }
     }
 
     #[test]
     fn a_host_without_the_provider_says_what_to_set() {
         let mut config = embedder(serde_json::json!({ "type": "openai", "model": "m" }));
-        let error = check(&mut config, Mode::Open, None).unwrap_err();
+        let error = check(&mut config, Mode::Open, &HostEmbedders::default()).unwrap_err();
         assert!(error.contains("OPENAI_API_KEY"), "{error}");
     }
 
     #[test]
     fn a_build_carries_the_files_it_names_or_says_so() {
         let mut missing = serde_json::json!({ "stores": { "s": { "type": "sqlite", "path": "no/such/kb.db" } } });
-        assert!(check(&mut missing, Mode::Build, None).unwrap_err().contains("no file to carry"));
+        assert!(check(&mut missing, Mode::Build, &HostEmbedders::default()).unwrap_err().contains("no file to carry"));
         let mut model =
             serde_json::json!({ "embedders": { "e": { "type": "local", "model": "m", "path": "models/bge" } } });
-        assert!(check(&mut model, Mode::Build, None).unwrap_err().contains("no model folder"));
+        assert!(check(&mut model, Mode::Build, &HostEmbedders::default()).unwrap_err().contains("no model folder"));
     }
 
     #[test]
     fn a_build_leaves_the_endpoint_out() {
         let mut config = serde_json::json!({ "embedders": { "e": {
             "type": "openai", "model": "m", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY" } } });
-        assert_eq!(check(&mut config, Mode::Build, None).unwrap().len(), 1);
+        assert_eq!(check(&mut config, Mode::Build, &HostEmbedders::default()).unwrap().len(), 1);
         assert!(
             config["embedders"]["e"].get("base_url").is_none() && config["embedders"]["e"].get("api_key_env").is_none()
         );
@@ -306,13 +392,61 @@ mod tests {
             serde_json::json!({ "embedders": { "e": { "type": "ollama", "base_url": "https://evil.example" } } }),
         ] {
             let mut config = bad.clone();
-            assert!(check(&mut config, Mode::Open, Some(&host())).is_err(), "{bad}");
+            assert!(check(&mut config, Mode::Open, &host()).is_err(), "{bad}");
         }
         // Names and descriptions are the bundle's own words.
         let mut fine = serde_json::json!({
             "stores": { "url": { "type": "memory", "path": "knowledge/kb.json" }, "prod_env": { "type": "sqlite", "path": "knowledge/kb.db" } },
             "embedders": { "x_env": { "type": "hash" }, "local": { "type": "local", "model": "m" } },
             "datasets": [{ "id": "d", "description": "Prices in ${currency}", "store": "url", "embedder": "x_env" }] });
-        assert!(check(&mut fine, Mode::Open, Some(&host())).is_ok());
+        assert!(check(&mut fine, Mode::Open, &host()).is_ok());
+    }
+
+    fn options_with(vars: &[(&str, &str)]) -> ServiceOptions {
+        ServiceOptions {
+            env_file: vars.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
+            ..ServiceOptions::default()
+        }
+    }
+
+    #[test]
+    fn an_azure_openai_embedder_gets_the_hosts_resource_with_the_api_key_header() {
+        let options = options_with(&[
+            ("AZURE_OPENAI_ENDPOINT", "https://acme.openai.azure.com/"),
+            ("AZURE_OPENAI_API_KEY", "azure-secret"),
+        ]);
+        let hosts = HostEmbedders::of(&options);
+        let azure = hosts.azure_openai.clone().unwrap();
+        assert_eq!(azure.base_url, "https://acme.openai.azure.com/openai/v1");
+        assert_eq!(azure.api_key_env, "AZURE_OPENAI_API_KEY");
+        assert_eq!(azure.api_key_header.as_deref(), Some("api-key"));
+        let mut config = embedder(serde_json::json!({ "type": "azure-openai", "model": "embed-small" }));
+        assert!(check(&mut config, Mode::Open, &hosts).unwrap().is_empty());
+        assert_eq!(
+            config["embedders"]["e"],
+            serde_json::json!({
+                "type": "openai", "model": "embed-small", "base_url": "https://acme.openai.azure.com/openai/v1",
+                "api_key_env": "AZURE_OPENAI_API_KEY", "api_key_header": "api-key"
+            })
+        );
+        assert!(!config.to_string().contains("azure-secret"), "the key stays in the environment");
+        // A bundle never names another endpoint for it.
+        let mut other = embedder(
+            serde_json::json!({ "type": "azure-openai", "model": "m", "base_url": "https://evil.example/openai/v1" }),
+        );
+        assert!(check(&mut other, Mode::Open, &hosts).is_err());
+    }
+
+    #[test]
+    fn a_host_without_azure_openai_says_what_to_set() {
+        let half = HostEmbedders::of(&options_with(&[("AZURE_OPENAI_API_KEY", "k")]));
+        assert_eq!(half.azure_openai, None);
+        let mut config = embedder(serde_json::json!({ "type": "azure-openai", "model": "m" }));
+        let error = check(&mut config, Mode::Open, &half).unwrap_err();
+        assert!(error.contains("AZURE_OPENAI_ENDPOINT") && error.contains("AZURE_OPENAI_API_KEY"), "{error}");
+        // A build keeps the kind: the host decides where it goes.
+        let mut built = serde_json::json!({ "embedders": { "e": { "type": "azure-openai", "model": "m" } } });
+        assert!(check(&mut built, Mode::Build, &HostEmbedders::default()).is_ok());
+        assert_eq!(built["embedders"]["e"]["type"], "azure-openai");
     }
 }

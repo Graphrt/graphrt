@@ -32,6 +32,7 @@ LM Studio and Ollama.
 | Variables | Provider |
 | --- | --- |
 | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` | `openai` |
+| `DEEPSEEK_API_KEY`, optional `DEEPSEEK_BASE_URL` (default `https://api.deepseek.com/v1`) | `deepseek` |
 | `OLLAMA_HOST` (default `http://localhost:11434`; always registered) | `ollama` |
 | `GRAPHRT_OPENAI_COMPAT_<NAME>_BASE_URL`, optional `GRAPHRT_OPENAI_COMPAT_<NAME>_API_KEY` | `<name>` (lower-case) |
 | `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, optional `AZURE_OPENAI_API_VERSION` | `azure-openai` |

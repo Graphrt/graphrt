@@ -1,6 +1,9 @@
-//! Azure OpenAI from the environment against a fake Azure server: the v1 path, the key in
-//! the `api-key` header (never `Authorization`), the deployment as the model, no `api-version`
-//! unless `AZURE_OPENAI_API_VERSION` asks for one, and Azure's errors mapped to typed errors.
+//! Providers a host builds from its environment, against fake servers.
+//!
+//! Azure OpenAI: the v1 path, the key in the `api-key` header (never `Authorization`), the
+//! deployment as the model, no `api-version` unless `AZURE_OPENAI_API_VERSION` asks for one, and
+//! Azure's errors mapped to typed errors. DeepSeek: `DEEPSEEK_API_KEY` as a bearer token on the
+//! OpenAI-compatible path, `max_tokens`, and `DEEPSEEK_BASE_URL` for another endpoint.
 
 #![cfg(feature = "openai")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -185,4 +188,43 @@ fn azure_needs_both_variables() {
         ("AZURE_OPENAI_API_KEY".to_owned(), KEY.to_owned()),
     ];
     assert!(matches!(ModelRegistry::from_vars(&bad), Err(LlmError::Config(_))), "plain http to Azure is refused");
+}
+
+#[tokio::test]
+async fn deepseek_from_env_sends_the_key_as_a_bearer_token() {
+    let (base, log) = serve(Arc::new(|_| azure_ok())).await;
+    let vars = vec![
+        ("DEEPSEEK_API_KEY".to_owned(), "ds-secret\n".to_owned()),
+        ("DEEPSEEK_BASE_URL".to_owned(), format!("{base}/v1")),
+    ];
+    let registry = ModelRegistry::from_vars(&vars).unwrap();
+    let request = ChatRequest::new("deepseek-chat", vec![Message::user("hi")]).with_max_tokens(9);
+    let response = collect(registry.get("deepseek").unwrap().chat(request).await.unwrap(), |_| {}).await.unwrap();
+    assert_eq!(response.text, "hello");
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    assert_eq!(seen[0].header("authorization"), Some("Bearer ds-secret"));
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body["model"], "deepseek-chat");
+    assert_eq!(body["max_tokens"], 9, "DeepSeek takes max_tokens");
+}
+
+#[test]
+fn deepseek_defaults_to_its_own_endpoint_and_needs_a_key() {
+    let registry = ModelRegistry::from_vars(&[("DEEPSEEK_API_KEY".to_owned(), "k".to_owned())]).unwrap();
+    let debug = format!("{:?}", registry.get("deepseek").unwrap());
+    assert!(debug.contains("https://api.deepseek.com/v1") && !debug.contains("\"k\""), "{debug}");
+    let only_url = vec![("DEEPSEEK_BASE_URL".to_owned(), "https://api.deepseek.com/v1".to_owned())];
+    assert!(ModelRegistry::from_vars(&only_url).unwrap().get("deepseek").is_err());
+}
+
+#[test]
+fn deepseek_named_the_older_way_keeps_working() {
+    let vars = vec![
+        ("DEEPSEEK_API_KEY".to_owned(), "k".to_owned()),
+        ("GRAPHRT_OPENAI_COMPAT_DEEPSEEK_BASE_URL".to_owned(), "https://proxy.example/v1".to_owned()),
+        ("GRAPHRT_OPENAI_COMPAT_DEEPSEEK_API_KEY".to_owned(), "k2".to_owned()),
+    ];
+    let registry = ModelRegistry::from_vars(&vars).unwrap();
+    assert!(format!("{:?}", registry.get("deepseek").unwrap()).contains("https://proxy.example/v1"));
 }

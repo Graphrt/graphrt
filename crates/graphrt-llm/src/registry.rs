@@ -271,6 +271,7 @@ impl ModelRegistry {
     /// | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` | `anthropic` |
     /// | `OLLAMA_HOST` (default `http://localhost:11434`; always registered) | `ollama` |
     /// | `GRAPHRT_OPENAI_COMPAT_<NAME>_BASE_URL`, optional `..._API_KEY` | `<name>` (lowercase) |
+    /// | `DEEPSEEK_API_KEY`, optional `DEEPSEEK_BASE_URL` (default `https://api.deepseek.com/v1`) | `deepseek` |
     /// | `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, optional `AZURE_OPENAI_API_VERSION` | `azure-openai` (v1 API; model = deployment name) |
     /// | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, optional `GEMINI_BASE_URL` | `gemini` |
     /// | `AWS_REGION` (or `AWS_DEFAULT_REGION`) plus `AWS_BEARER_TOKEN_BEDROCK` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`), optional `BEDROCK_ENDPOINT_URL` | `bedrock` |
@@ -322,6 +323,17 @@ impl ModelRegistry {
                     );
                 }
                 (None, None) => {}
+            }
+            // DeepSeek through its OpenAI-compatible API (`max_tokens`, as DeepSeek expects). A host
+            // that already names it with `GRAPHRT_OPENAI_COMPAT_DEEPSEEK_BASE_URL` keeps that one.
+            if let Some(key) =
+                get("DEEPSEEK_API_KEY").filter(|_| get("GRAPHRT_OPENAI_COMPAT_DEEPSEEK_BASE_URL").is_none())
+            {
+                let base = get("DEEPSEEK_BASE_URL").unwrap_or_else(|| crate::openai::DEEPSEEK_BASE_URL.to_owned());
+                registry.try_add(
+                    crate::openai::DEEPSEEK_PROVIDER,
+                    Arc::new(OpenAiModel::new(OpenAiConfig::new(base, Some(key)))?),
+                )?;
             }
             const PREFIX: &str = "GRAPHRT_OPENAI_COMPAT_";
             for (name, value) in vars {
