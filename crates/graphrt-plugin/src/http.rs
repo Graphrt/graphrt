@@ -4,7 +4,6 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -22,7 +21,6 @@ pub struct HttpTransport {
     runtime: HttpRuntime,
     client: reqwest::Client,
     max_message_bytes: usize,
-    next_id: AtomicU64,
     initialized: tokio::sync::OnceCell<serde_json::Value>,
 }
 
@@ -48,7 +46,6 @@ impl HttpTransport {
             runtime,
             client,
             max_message_bytes: plugin.manifest.limits.max_message_bytes,
-            next_id: AtomicU64::new(1),
             initialized: tokio::sync::OnceCell::new(),
         })
     }
@@ -202,7 +199,7 @@ async fn error_from_status(status: u16, mut resp: reqwest::Response) -> CallErro
 
 impl Transport for HttpTransport {
     fn next_id(&self) -> String {
-        format!("r-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+        crate::conn::next_request_id()
     }
 
     fn call<'a>(

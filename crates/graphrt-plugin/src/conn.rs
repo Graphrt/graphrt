@@ -81,6 +81,10 @@ impl Shared {
     fn register(&self, id: String, pending: Pending) -> Result<(), CallError> {
         let mut guard = self.pending.lock().map_err(|_| CallError::Protocol("connection state poisoned".into()))?;
         match guard.as_mut() {
+            // A second request with the id of one in flight would take its answer.
+            Some(map) if map.contains_key(&id) => {
+                Err(CallError::Protocol(format!("request id `{id}` is already in flight on this connection")))
+            }
             Some(map) => {
                 map.insert(id, pending);
                 Ok(())
@@ -171,11 +175,25 @@ pub(crate) fn forward_log(plugin: &str, level: &str, message: &str) {
     }
 }
 
+/// Source of every request id this host process hands out. One counter for
+/// all connections and transports, so the `initialize` handshake, the requests
+/// after it and the requests of a restarted plugin process never share an id.
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A request id never handed out before in this host process.
+pub(crate) fn next_request_id() -> String {
+    format!("r-{}", next_request_number())
+}
+
+/// The number behind [`next_request_id`], for transports with their own id prefix.
+pub(crate) fn next_request_number() -> u64 {
+    NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A live connection to a plugin.
 pub struct Connection {
     shared: Arc<Shared>,
     writer: mpsc::UnboundedSender<Outgoing>,
-    next_id: AtomicU64,
     max_message_bytes: usize,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Resource kept alive with the connection (e.g. the child-process guard).
@@ -227,14 +245,7 @@ impl Connection {
             max_message_bytes,
             crash_detail,
         ));
-        Self {
-            shared,
-            writer: tx,
-            next_id: AtomicU64::new(1),
-            max_message_bytes,
-            tasks: vec![reader_task, writer_task],
-            _guard: guard,
-        }
+        Self { shared, writer: tx, max_message_bytes, tasks: vec![reader_task, writer_task], _guard: guard }
     }
 
     /// Whether the connection is closed (the plugin exited or broke the protocol).
@@ -253,9 +264,9 @@ impl Connection {
         }
     }
 
-    /// A fresh request id, unique within this connection.
+    /// A fresh request id, unique within this host process (see [`next_request_id`]).
     pub fn next_id(&self) -> String {
-        format!("r-{}", self.next_id.fetch_add(1, Ordering::Relaxed))
+        next_request_id()
     }
 
     /// Recent `log` notifications from the plugin (`level: message`).
@@ -400,7 +411,8 @@ async fn read_loop<R: AsyncBufRead + Unpin>(
                     let _receiver_gone = pending.reply.send(result);
                 }
                 // Usually a late answer to a request that timed out or was cancelled.
-                None => forward_log(&shared.label(), "debug", &format!("ignored response to unknown request `{id}`")),
+                // It reaches no other request: ids are never reused.
+                None => forward_log(&shared.label(), "warn", &format!("ignored response to unknown request `{id}`")),
             },
             Ok(Incoming::Notification(n)) => route_notification(&shared, n),
             Ok(Incoming::Request { id, method }) => {
@@ -493,6 +505,41 @@ mod tests {
         assert!(matches!(err, Err(CallError::Crashed(m)) if m == "gone"));
         let res = conn.call("r-1".into(), "node.run", serde_json::json!({}), None, false).await;
         assert!(matches!(res, Err(CallError::Crashed(_))));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn ids_handed_out_in_parallel_are_unique() {
+        let handles: Vec<_> =
+            (0..8).map(|_| std::thread::spawn(|| (0..1000).map(|_| next_request_id()).collect::<Vec<_>>())).collect();
+        let mut seen = std::collections::HashSet::new();
+        for handle in handles {
+            for id in handle.join().unwrap() {
+                assert!(seen.insert(id.clone()), "{id} handed out twice");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_reusing_an_in_flight_id_is_refused_and_the_first_still_gets_its_answer() {
+        let (client, server) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(client);
+        let conn = Arc::new(Connection::new(r, w, 1 << 20));
+        let (server_r, mut server_w) = tokio::io::split(server);
+        let mut lines = BufReader::new(server_r).lines();
+
+        let first = tokio::spawn({
+            let conn = Arc::clone(&conn);
+            async move { conn.call("r-1".into(), "initialize", serde_json::json!({}), None, false).await }
+        });
+        let line = lines.next_line().await.unwrap().unwrap();
+        assert!(line.contains("initialize"), "{line}");
+
+        let second = conn.call("r-1".into(), "node.run", serde_json::json!({}), None, false).await;
+        assert!(matches!(&second, Err(CallError::Protocol(m)) if m.contains("r-1")), "{second:?}");
+
+        server_w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"r-1\",\"result\":{\"ok\":true}}\n").await.unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), first).await.unwrap().unwrap();
+        assert_eq!(first.unwrap(), serde_json::json!({"ok": true}));
     }
 
     #[test]
