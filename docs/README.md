@@ -7,6 +7,9 @@ desktop app and plugins work together, and which surfaces are stable or preview.
 [Stability](stability.md) says which surfaces are stable from 1.0 and which
 are preview (may change in a minor release).
 
+[Upgrading to 1.0](upgrading.md) lists the breaking changes from 0.6 and the
+format version of every store, and how stores of 0.6 move to 1.0.
+
 ## Writing workflows
 
 - [Workflow format](workflow-format.md): nodes, variables, templates, edges, conversation history

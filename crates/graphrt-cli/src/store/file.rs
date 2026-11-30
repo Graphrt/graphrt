@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! <dir>/.lock                     exclusive lock taken around every operation
+//! <dir>/format                    format of the layout, a number ([`STORE_FORMAT`])
 //! <dir>/runs/<run_id>/record.json run record (atomic replace)
 //! <dir>/runs/<run_id>/events.jsonl one stored event per line (append)
 //! <dir>/runs/<run_id>/snapshot.json snapshot of a paused run (atomic replace)
@@ -22,6 +23,10 @@
 //! Every operation holds an OS file lock on `<dir>/.lock`, which serializes
 //! access from threads and from other processes sharing the directory.
 //! Listing reads every record, so it is meant for thousands of runs, not millions.
+//!
+//! Directories of graphrt 0.6 and older have no `format` file. Their layout is
+//! format 1, and opening one writes the file. A directory of a newer format is
+//! refused, so an older build never rewrites records it does not understand.
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -40,6 +45,10 @@ use graphrt_core::{Snapshot, private_fs};
 use super::memory::{DEFAULT_MAX_EVENTS, MAX_PAGE, check_version, claim, mark_interrupted, purgeable};
 use crate::error::CliError;
 
+/// Format of the layout this build reads and writes.
+pub const STORE_FORMAT: u32 = 1;
+
+const FORMAT: &str = "format";
 const RECORD: &str = "record.json";
 const EVENTS: &str = "events.jsonl";
 const SNAPSHOT: &str = "snapshot.json";
@@ -69,13 +78,9 @@ impl FileStore {
     pub fn open(dir: &Path) -> Result<Self, CliError> {
         private_fs::create_dir_all(&dir.join("runs"))
             .map_err(|e| CliError::usage(format!("cannot create run store `{}`: {e}", dir.display())))?;
-        Ok(Self {
-            inner: Arc::new(Inner {
-                root: dir.to_path_buf(),
-                max_events: DEFAULT_MAX_EVENTS,
-                tmp_counter: AtomicU64::new(0),
-            }),
-        })
+        let inner = Inner { root: dir.to_path_buf(), max_events: DEFAULT_MAX_EVENTS, tmp_counter: AtomicU64::new(0) };
+        inner.check_format().map_err(|e| CliError::usage(format!("run store `{}`: {e}", dir.display())))?;
+        Ok(Self { inner: Arc::new(inner) })
     }
 
     /// Keep at most `max` events per run.
@@ -157,6 +162,25 @@ impl Inner {
         let file = opened.map_err(|e| io("cannot open store lock", &e))?;
         file.lock().map_err(|e| io("cannot lock store", &e))?;
         Ok(LockGuard(file))
+    }
+
+    /// Refuses a newer format, and writes the format file into a directory that has none.
+    fn check_format(&self) -> StoreResult<()> {
+        let _lock = self.lock()?;
+        match fs::read_to_string(self.root.join(FORMAT)) {
+            Ok(text) => match text.trim().parse::<u32>() {
+                Ok(found) if found <= STORE_FORMAT => Ok(()),
+                Ok(found) => Err(StoreError::Conflict(format!(
+                    "store format {found}, this graphrt reads up to {STORE_FORMAT}: upgrade graphrt to open it"
+                ))),
+                Err(_) => Err(StoreError::Corrupt(format!("`{FORMAT}` holds `{}`, not a format number", text.trim()))),
+            },
+            // 0.6 and older wrote no format file, and their layout is format 1.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.atomic_write(&self.root, FORMAT, format!("{STORE_FORMAT}\n").as_bytes())
+            }
+            Err(e) => Err(io("cannot read the store format", &e)),
+        }
     }
 
     fn run_dir(&self, run_id: &str) -> StoreResult<PathBuf> {

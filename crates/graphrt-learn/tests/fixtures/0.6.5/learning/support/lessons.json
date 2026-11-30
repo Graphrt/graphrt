@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "policy": {
+    "auto_approve_user_feedback": false,
+    "max_lessons_per_scope": 100,
+    "max_open_proposals": 50,
+    "max_note_chars": 4000,
+    "proposal_ttl_days": 30
+  },
+  "lessons": [
+    {
+      "id": "l_77a724f9bc1a1aaf",
+      "agent": "support",
+      "ids_scoped": true,
+      "kind": "procedure",
+      "text": "Quote the order number in every reply",
+      "status": "approved",
+      "trust": "owner",
+      "risk": "low",
+      "origin": {
+        "signal": "manual",
+        "author": "owner"
+      },
+      "created_at_ms": 1796005560150,
+      "updated_at_ms": 1796005560150,
+      "decided_by": "owner"
+    },
+    {
+      "id": "l_0b31bdaaf84dcb1f",
+      "agent": "support",
+      "user": "api/user-1",
+      "ids_scoped": true,
+      "kind": "preference",
+      "text": "Address the user by first name",
+      "status": "approved",
+      "trust": "owner",
+      "risk": "low",
+      "origin": {
+        "signal": "manual",
+        "author": "owner"
+      },
+      "created_at_ms": 1796005560152,
+      "updated_at_ms": 1796005560152,
+      "decided_by": "owner"
+    }
+  ]
+}

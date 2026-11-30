@@ -1,0 +1,53 @@
+{
+  "run_id": "run-18ecb197875059ee-1",
+  "workflow": "approval",
+  "fingerprint": "283ec698544c5995",
+  "status": "paused",
+  "created_ms": 1796005615782,
+  "updated_ms": 1796005615782,
+  "pause_reasons": [
+    {
+      "frame": "",
+      "node_id": "review",
+      "kind": "human_input",
+      "data": {
+        "prompt": "Approve an expense of 1200 for: New laptop?",
+        "fields": [
+          {
+            "name": "note",
+            "label": "Comment",
+            "type": "text",
+            "required": false,
+            "default": null
+          }
+        ],
+        "actions": [
+          {
+            "id": "approve",
+            "title": "Approve"
+          },
+          {
+            "id": "reject",
+            "title": "Reject"
+          }
+        ],
+        "timeout_ms": null,
+        "on_expire": {
+          "kind": "stop"
+        }
+      }
+    }
+  ],
+  "outputs": {},
+  "answer": "",
+  "error": null,
+  "error_type": null,
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  },
+  "event_count": 6,
+  "events_truncated": false,
+  "epoch": 0
+}

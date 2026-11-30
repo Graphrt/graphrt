@@ -31,6 +31,13 @@ const STATEMENT_CACHE: usize = 64;
 /// Largest page of `list`.
 pub const MAX_PAGE: usize = 1_000;
 
+/// Version of [`SCHEMA`], kept in SQLite's `user_version`. Stores written by
+/// graphrt 0.6 and older read 0: they hold the same tables and are stamped 1
+/// when first opened. A later version that changes the tables migrates from
+/// the number it finds, and a store of a newer version is refused, so an older
+/// build never writes rows it does not understand.
+pub const SCHEMA_VERSION: i64 = 1;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
@@ -125,6 +132,23 @@ fn corrupt(error: impl std::fmt::Display) -> StoreError {
     StoreError::Corrupt(error.to_string())
 }
 
+/// Creates the tables and brings the schema to [`SCHEMA_VERSION`].
+fn migrate(connection: &Connection, path: Option<&Path>) -> StoreResult<()> {
+    let found: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(io_error)?;
+    if found > SCHEMA_VERSION {
+        let name = path.map_or_else(|| ":memory:".to_owned(), |path| path.display().to_string());
+        return Err(StoreError::Conflict(format!(
+            "gateway store `{name}` has schema version {found}, this graphrt reads up to {SCHEMA_VERSION}: upgrade graphrt to open it"
+        )));
+    }
+    connection.execute_batch(SCHEMA).map_err(io_error)?;
+    // Version 0 (0.6 and older) has the tables of version 1: only the stamp is missing.
+    if found < SCHEMA_VERSION {
+        connection.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(io_error)?;
+    }
+    Ok(())
+}
+
 fn status_text(status: RunStatus) -> String {
     serde_json::to_value(status).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
 }
@@ -154,7 +178,7 @@ impl SqliteStore {
         connection
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF; PRAGMA busy_timeout = 5000;")
             .map_err(io_error)?;
-        connection.execute_batch(SCHEMA).map_err(io_error)?;
+        migrate(&connection, path.as_deref())?;
         // Every statement of this module fits, so none is parsed twice.
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Ok(Self {

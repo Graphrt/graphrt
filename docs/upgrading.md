@@ -1,0 +1,161 @@
+# Upgrading to 1.0
+
+This page lists what changes for you when you move from Graphrt 0.6 to 1.0:
+the breaking changes, with what to do about each, and the data Graphrt keeps
+on disk, with its format version and how it moves to 1.0.
+
+Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
+apart from the behaviour changes below. What is stable from 1.0 on is in
+[stability.md](stability.md), and which versions of the runtime, SDK, desktop
+app and plugins work together is in [compatibility.md](compatibility.md).
+
+## Checklist
+
+1. Back up the data directories you use (see [Stores](#stores-and-their-formats)):
+   the run store (`--store`), the gateway database, the memory and lesson
+   stores.
+2. Read the [breaking changes](#breaking-changes) and apply the ones that
+   match your setup. Most setups need at most two: an API key for `serve`,
+   and `auto_approve` for agents whose tools send messages or take payments.
+3. Install 1.0 and start it on the same directories. Stores of 0.6 open in
+   place and need no migration command.
+
+## Breaking changes
+
+### Bundles read none of the host's env until the host names it (0.6.5)
+
+Since 0.6.5 a bundle (`.grt`) gets no environment variable of the host unless
+the host lists it. A run that needs a variable it was not given fails with
+`env_refused`.
+
+| Where | What to do |
+| --- | --- |
+| `graphrt serve` and `graphrt run` | `--bundle-env NAME` (repeatable) or `GRAPHRT_BUNDLE_ENV`. A name that reads like a credential (model keys, cloud credentials, `GRAPHRT_*`) also needs `--bundle-env-allow-credential NAME` or `GRAPHRT_BUNDLE_ENV_CREDENTIALS` |
+| Android and iOS (`loadBundle`) | `allowEnv(names)` on the workflow handle, and `allowCredential(names)` for a credential |
+| `graphrt deploy --direct` | Nothing: a direct deploy names the secrets it sets (`--secret`) |
+
+Workflow files of the host (`loadWorkflow`, `graphrt serve flows/`) are
+unchanged. See [bundles.md](bundles.md) and [mobile.md](mobile.md).
+
+### `graphrt serve` needs an API key on a network address
+
+`graphrt serve` without an API key refuses to start on an address other hosts
+can reach (anything but loopback, a Unix socket or a named pipe). 0.6 printed
+a warning and served the API open.
+
+Do one of these:
+
+- set `GRAPHRT_API_KEY` (or the variable `--api-key-env` names), and send it as
+  `Authorization: Bearer <key>`,
+- listen on `127.0.0.1` (the default `--addr`) and put a proxy in front,
+- pass `--insecure-open` to serve the API open on purpose.
+
+The container image listens on `0.0.0.0`, so a container needs the key (or
+the flag) too. Graphrt Desktop's **Put it online** already sets a key.
+
+### Client snapshots must carry their signature
+
+`POST /v1/runs/{id}/resume` with a `snapshot` in the body must also send the
+`snapshot_signature` the server gave out with it, unchanged. The server puts
+it in the paused response and in the `run_paused` event. An unsigned or
+changed snapshot is `400`.
+
+- Clients that resume from the stored snapshot (no `snapshot` in the body)
+  need no change.
+- Clients that keep the snapshot themselves store `snapshot_signature` next
+  to it and send both back.
+- `--allow-unsigned-snapshots` restores the 0.6 behaviour.
+
+The signing key is derived from the API key, so replicas that share the key
+and restarts keep accepting signatures. Changing the API key makes every
+signature given out before invalid: resume those runs from the stored
+snapshot, or finish them before you rotate the key.
+
+### `--trust-gateway` without an API key serves only the gateway routes
+
+An agent behind a gateway (`graphrt serve --trust-gateway`) without an API key,
+listening on an address other hosts can reach, answers `403` on every route
+that needs the key. It still serves the signed `/internal/v1` routes the
+gateway calls and the health checks. On loopback, a Unix socket or a named
+pipe nothing changes.
+
+If clients reached such an agent directly, give it `GRAPHRT_API_KEY` or send
+them through the gateway.
+
+### Tools that send or pay wait for approval
+
+A plugin manifest can say what each tool does (`effects`: `read`, `write`,
+`send`, `pay`, see [plugin-manifest.md](plugin-manifest.md#tools)). An `agent`
+node now asks for approval (pause kind `tool_approval`) before it calls a tool
+that declares `send` or `pay`, even when the tool is not in
+`require_approval`. Plugins of the catalog mark their messaging and payment
+tools this way, so check the agents that use them.
+
+To keep a tool running without a person, name it in `auto_approve`:
+
+```yaml
+- id: support
+  type: agent
+  tools: [telegram/send_message, stripe/create_payment_link]
+  auto_approve: [telegram/send_message]
+```
+
+Tools without `effects` behave as in 0.6. See
+[workflow-format.md](workflow-format.md) for the `agent` node.
+
+### Rust: `ToolSpec` has a new field
+
+`graphrt_core::tool::ToolSpec` has a public field `effects`. Struct literals
+need `effects: Vec::new()`, or build specs with
+`ToolSpec::new(name, description, parameters)` and `with_effects`.
+
+## Stores and their formats
+
+Every store Graphrt writes says which version of its format it holds. A build
+reads every version up to its own and refuses a newer one with a message that
+names both, so an older build never rewrites data it does not understand. A
+store of an older version is brought forward when it is opened.
+
+| Store | Where | Format version in 1.0 | Where the version is kept | From 0.6 |
+| --- | --- | --- | --- | --- |
+| Run store, directory | `graphrt serve --store DIR` (`$GRAPHRT_STORE`) | 1 | `DIR/format` (a number) | Same layout. 0.6 wrote no `format` file, and 1.0 writes it when it opens the directory |
+| Run store, S3 | `--store s3://bucket/prefix` | 1 | Not stored | Same layout as 0.6 |
+| Gateway database | `store:` of `gateway.yaml` (SQLite) | 1 | SQLite `user_version` | Same tables. 0.6 left `user_version` at 0, and 1.0 sets it to 1 when it opens the database |
+| Snapshots of paused runs | in the run store and the gateway database | 1 | `format` of each snapshot | Unchanged |
+| Memory | `--memory-dir` (`$GRAPHRT_MEMORY_DIR`, `~/.graphrt/memory`) | 1 | `format` of each `agent.json`, `notes.json` and graph file | Unchanged |
+| Lessons | `$GRAPHRT_LEARNING_DIR` (`~/.graphrt/learning`) | 1 | `schema` of each `lessons.json` | Unchanged |
+| Knowledge base (SQLite vector store) | `path:` of a `sqlite` store in the knowledge config | 1 | `schema_version` row of `graphrt_meta` | Unchanged |
+| Conversations | `DIR/conversations` of the run store | 1 | Follows the run store | Unchanged |
+
+### What happens on the first start of 1.0
+
+- **Run store directory.** 1.0 reads the records, events and snapshots of 0.6
+  as they are and writes `DIR/format` containing `1`. Paused runs of 0.6
+  resume on 1.0 when the workflow is the same (the graph fingerprint is
+  checked, as before).
+- **Gateway database.** 1.0 opens the tables of 0.6 and sets `user_version`
+  to 1. Backups made with the gateway's backup loop (`VACUUM INTO`) keep the
+  version.
+- **Memory, lessons, knowledge bases.** Their files already carry version 1,
+  and 1.0 reads and writes them as 0.6 did.
+
+Nothing is rewritten in bulk, so the first start takes as long as any other.
+
+### Going back to 0.6
+
+1.0 does not change the layout of any store, only adds the version marks, and
+0.6 ignores them. A store that 1.0 used still opens in 0.6.5. Paused runs keep
+working in both directions, but a client snapshot signed by 1.0 means nothing
+to 0.6, and a 1.0 server refuses an unsigned snapshot from a 0.6 client.
+
+### Later versions
+
+When a later 1.x release changes a store, it raises that store's version,
+migrates older versions forward when it opens them, and says so in the
+changelog. A 1.0 build refuses a store of a higher version (`upgrade graphrt
+to open it`) instead of reading it partly. Keep a backup before you try a new
+release on production data, so you can go back to the version you came from.
+
+The tests in `crates/*/tests/store_upgrade.rs` open stores written by the
+released 0.6.5 binaries (`tests/fixtures/0.6.5`) on every change, so a change
+that would break them fails CI.
