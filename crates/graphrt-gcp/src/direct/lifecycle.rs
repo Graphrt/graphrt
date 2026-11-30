@@ -11,9 +11,9 @@ use super::google::{Body, Method};
 use super::naming::{secret_id_for, tag_for};
 use super::resources::{AGENTS_PREFIX, DeploymentSecret, STORE_PREFIX};
 use super::service::{
-    AGENT_LABEL, MODE_LABEL, PAUSED_LABEL, RevisionPlan, STORE_LABEL, Target, VERSION_ANNOTATION, WORKFLOW_LABEL,
-    candidate_traffic, check_ours, current_targets, failure_message, promoted_traffic, render_service, render_template,
-    short_name, traffic_summary, without_tag,
+    AGENT_LABEL, IMAGE_ANNOTATION, MODE_LABEL, PAUSED_LABEL, RevisionPlan, STORE_LABEL, Target, VERSION_ANNOTATION,
+    WORKFLOW_LABEL, candidate_traffic, check_ours, current_targets, failure_message, promoted_traffic, render_service,
+    render_template, short_name, traffic_summary, without_tag,
 };
 use super::{
     API_KEY_ENV, CloudRunDirect, DeployOutcome, DeployRequest, DeploymentState, DeploymentStatus, DirectError,
@@ -491,7 +491,7 @@ impl CloudRunDirect {
             workflow: label(serving_revision, WORKFLOW_LABEL),
             mode: label(serving_revision, MODE_LABEL),
             last_deployed_at: serving_revision.and_then(create_time),
-            image: serving_revision.and_then(image_of),
+            image: serving_revision.and_then(|revision| deployed_image(revision, &service)),
             traffic: traffic_summary(&targets, |name| revisions.get(name).and_then(version_of)),
             store: self.store_summary(in_use).await?,
             project: self.project().to_owned(),
@@ -700,6 +700,22 @@ fn version_of(revision: &Value) -> Option<String> {
     revision.pointer(&annotation).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The image a revision was deployed with, tag included (`…/graphrt:0.7.0`). Cloud Run reports a
+/// revision's own image by digest, so the tag comes from the revision's annotation, else (revisions
+/// of older graphrt) from the service template when it is the same version, else the digest.
+fn deployed_image(revision: &Value, service: &Value) -> Option<String> {
+    let annotated = revision
+        .pointer(&format!("/annotations/{}", IMAGE_ANNOTATION.replace('/', "~1")))
+        .and_then(Value::as_str)
+        .filter(|image| !image.is_empty())
+        .map(str::to_owned);
+    let template = service.get("template").filter(|template| {
+        let version = version_of(revision);
+        version.is_some() && version_of(template) == version
+    });
+    annotated.or_else(|| template.and_then(image_of)).or_else(|| image_of(revision))
+}
+
 /// The image of a revision's (first and only) container.
 fn image_of(revision: &Value) -> Option<String> {
     revision.pointer("/containers/0/image").and_then(Value::as_str).filter(|image| !image.is_empty()).map(str::to_owned)
@@ -791,6 +807,25 @@ mod tests {
         assert_eq!(agent_dir_of(b"abc"), "ba7816bf8f01cfea");
         assert_eq!(agent_object_name("Support Bot.GRT", "Support-Bot"), "Support-Bot.grt");
         assert_eq!(default_image(), format!("ghcr.io/graphrt/graphrt:{}", env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn the_deployed_image_keeps_its_tag() {
+        let digest = "asia-southeast2-docker.pkg.dev/p/graphrt-ghcr/graphrt/graphrt@sha256:23c5";
+        let tagged = "asia-southeast2-docker.pkg.dev/p/graphrt-ghcr/graphrt/graphrt:0.6.4";
+        let old_revision = json!({"annotations": {"graphrt.dev/version": "v1"}, "containers": [{"image": digest}]});
+        let service = |version: &str| json!({"template": {"annotations": {"graphrt.dev/version": version}, "containers": [{"image": tagged}]}});
+        assert_eq!(
+            deployed_image(&old_revision, &service("v1")).as_deref(),
+            Some(tagged),
+            "same version: the template"
+        );
+        assert_eq!(deployed_image(&old_revision, &service("v2")).as_deref(), Some(digest), "rolled back: the digest");
+        let annotated = json!({
+            "annotations": {"graphrt.dev/version": "v1", "graphrt.dev/image": "ghcr-mirror/graphrt:0.7.0"},
+            "containers": [{"image": digest}]
+        });
+        assert_eq!(deployed_image(&annotated, &service("v2")).as_deref(), Some("ghcr-mirror/graphrt:0.7.0"));
     }
 
     #[test]

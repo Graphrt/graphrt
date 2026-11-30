@@ -21,6 +21,9 @@ const CONCURRENCY: u32 = 80;
 const REQUEST_TIMEOUT: &str = "3600s";
 /// Annotation of a revision with its version label as given.
 pub(super) const VERSION_ANNOTATION: &str = "graphrt.dev/version";
+/// Annotation of a revision with the image it was deployed with, tag included: Cloud Run
+/// reports a revision's own image by digest.
+pub(super) const IMAGE_ANNOTATION: &str = "graphrt.dev/image";
 /// Revision label: the version's traffic tag.
 pub(super) const VERSION_LABEL: &str = "graphrt-version";
 /// Revision label: the workflow name.
@@ -111,7 +114,7 @@ pub(super) fn render_template(plan: &RevisionPlan<'_>) -> Value {
     }
     json!({
         "labels": labels,
-        "annotations": { VERSION_ANNOTATION: request.version },
+        "annotations": { VERSION_ANNOTATION: request.version, IMAGE_ANNOTATION: plan.image },
         "serviceAccount": plan.service_account,
         "executionEnvironment": "EXECUTION_ENVIRONMENT_GEN2",
         // One instance with a store: Cloud Storage FUSE has no locks across instances.
@@ -359,6 +362,7 @@ mod tests {
         assert_eq!(template["scaling"], json!({ "minInstanceCount": 0, "maxInstanceCount": 1 }));
         assert_eq!(container["resources"]["cpuIdle"], true);
         assert_eq!(template["annotations"][VERSION_ANNOTATION], "v1");
+        assert_eq!(template["annotations"][IMAGE_ANNOTATION], template["containers"][0]["image"]);
         assert_eq!(template["labels"][VERSION_LABEL], "ver-v1");
     }
 
