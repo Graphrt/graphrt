@@ -162,7 +162,7 @@ impl KnownWords {
 
     pub(super) fn of(text: &str) -> Self {
         let words = words(text);
-        let mut known: HashSet<String> =
+        let known: HashSet<String> =
             words.iter().filter(|word| !says_nothing(word)).flat_map(|word| stems(word)).collect();
         // "pick-up" and "pick up" are "pickup".
         let mut joined = HashSet::new();
