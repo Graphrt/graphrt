@@ -8,8 +8,8 @@ use futures::future::BoxFuture;
 
 use crate::error::RagError;
 use crate::types::{
-    Embedder, Hit, KeywordQuery, PARENT_KEY, Reranker, RetrievalRequest, Retriever, StoredChunk, VectorQuery,
-    VectorStore,
+    Embedder, Hit, KeywordQuery, KeywordScoring, PARENT_KEY, Reranker, RetrievalRequest, Retriever, StoredChunk,
+    VectorQuery, VectorStore,
 };
 
 /// How many candidates each search returns before merging (multiple of `top_k`).
@@ -91,6 +91,8 @@ impl Retriever for StoreRetriever {
                         text: query,
                         top_k: candidates,
                         filter: request.filter.as_ref(),
+                        // Keyword-only search ranks by the plain share, as before.
+                        scoring: if use_vector { KeywordScoring::Coordinated } else { KeywordScoring::Share },
                     })
                     .await?
             } else {

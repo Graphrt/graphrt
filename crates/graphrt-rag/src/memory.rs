@@ -25,8 +25,8 @@ use futures::future::BoxFuture;
 use crate::error::RagError;
 use crate::filter::MetadataFilter;
 use crate::types::{
-    DocumentSummary, Hit, KeywordQuery, PER_CHUNK_KEYS, StoredChunk, VectorQuery, VectorStore, check_vector,
-    is_disabled,
+    DocumentSummary, Hit, KeywordQuery, KeywordScoring, PER_CHUNK_KEYS, StoredChunk, VectorQuery, VectorStore,
+    check_vector, is_disabled,
 };
 
 /// BM25 parameters.
@@ -255,7 +255,9 @@ impl MemoryStore {
     /// by the sum of the query terms' IDF, which is what a chunk of average length
     /// containing every term once scores (1.0). Repeated terms and short chunks can
     /// score a little above 1. A chunk matching only one common word of a longer
-    /// question scores low, however it ranks among the other hits.
+    /// question scores low, however it ranks among the other hits. With
+    /// [`KeywordScoring::Coordinated`] the share is also multiplied by the IDF share
+    /// of the question's terms the chunk contains.
     pub(crate) fn bm25_search(&self, query: &KeywordQuery<'_>) -> Result<Vec<Hit>, RagError> {
         let terms: Vec<String> = crate::stopwords::keyword_terms(query.text);
         self.read(|data| {
@@ -284,6 +286,8 @@ impl MemoryStore {
                         continue;
                     }
                     let mut score = 0.0f32;
+                    // Sum of the IDF of the query terms this chunk contains.
+                    let mut matched = 0.0f32;
                     #[allow(clippy::cast_precision_loss)]
                     let dl = entry.length as f32;
                     for (term, idf) in terms.iter().zip(&idfs) {
@@ -291,9 +295,15 @@ impl MemoryStore {
                         #[allow(clippy::cast_precision_loss)]
                         let tf = tf as f32;
                         score += idf * (tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avgdl));
+                        matched += idf;
                     }
                     if score > 0.0 {
-                        scored.push((score / whole_question, entry));
+                        let share = score / whole_question;
+                        let score = match query.scoring {
+                            KeywordScoring::Share => share,
+                            KeywordScoring::Coordinated => share * (matched / whole_question),
+                        };
+                        scored.push((score, entry));
                     }
                 }
             }
@@ -688,14 +698,57 @@ mod tests {
         ]))
         .unwrap();
         let ds = vec!["d".to_owned()];
-        let hits = block_on(store.keyword_search(KeywordQuery { datasets: &ds, text: "dog", top_k: 5, filter: None }))
-            .unwrap();
+        let hits = block_on(store.keyword_search(KeywordQuery {
+            datasets: &ds,
+            text: "dog",
+            top_k: 5,
+            filter: None,
+            scoring: KeywordScoring::Share,
+        }))
+        .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "2");
-        let hits =
-            block_on(store.keyword_search(KeywordQuery { datasets: &ds, text: "cat quantum", top_k: 5, filter: None }))
-                .unwrap();
+        let hits = block_on(store.keyword_search(KeywordQuery {
+            datasets: &ds,
+            text: "cat quantum",
+            top_k: 5,
+            filter: None,
+            scoring: KeywordScoring::Share,
+        }))
+        .unwrap();
         assert_eq!(hits[0].id, "3", "rare term outweighs common one");
+    }
+
+    #[test]
+    fn coordinated_scores_keep_the_share_of_full_matches_and_shrink_partial_ones() {
+        let store = MemoryStore::new();
+        block_on(store.upsert(vec![
+            chunk("all", "d", "refund cancel week", vec![1.0]),
+            chunk("one", "d", "event", vec![1.0]),
+            chunk("other", "d", "event refund menu", vec![1.0]),
+            chunk("none", "d", "menu prices", vec![1.0]),
+        ]))
+        .unwrap();
+        let ds = vec!["d".to_owned()];
+        let search = |scoring| {
+            let query =
+                KeywordQuery { datasets: &ds, text: "refund cancel event week", top_k: 5, filter: None, scoring };
+            let hits = block_on(store.keyword_search(query)).unwrap();
+            hits.into_iter().map(|h| (h.id, h.score)).collect::<HashMap<_, _>>()
+        };
+        let share = search(KeywordScoring::Share);
+        let coordinated = search(KeywordScoring::Coordinated);
+        assert_eq!(share.len(), 3);
+        assert_eq!(coordinated.len(), 3);
+        // IDF over 4 chunks: "refund" and "event" are in 2, "cancel" and "week" in 1.
+        let idf = |df: f32| ((4.0 - df + 0.5) / (df + 0.5) + 1.0f32).ln();
+        let whole = 2.0 * idf(2.0) + 2.0 * idf(1.0);
+        let full = idf(2.0) + 2.0 * idf(1.0);
+        assert!((coordinated["all"] - share["all"] * full / whole).abs() < 1e-6);
+        assert!((coordinated["one"] - share["one"] * idf(2.0) / whole).abs() < 1e-6);
+        assert!((coordinated["other"] - share["other"] * 2.0 * idf(2.0) / whole).abs() < 1e-6);
+        // The one-word chunk is short, so its plain share beats its coordinated one by far.
+        assert!(coordinated["one"] < share["one"] / 4.0);
     }
 
     #[test]
@@ -706,9 +759,14 @@ mod tests {
         block_on(store.upsert(vec![chunk("x", "d", "cherry", vec![1.0])])).unwrap();
         assert_eq!(store.len(), 2);
         let ds = vec!["d".to_owned()];
-        let hits =
-            block_on(store.keyword_search(KeywordQuery { datasets: &ds, text: "banana", top_k: 5, filter: None }))
-                .unwrap();
+        let hits = block_on(store.keyword_search(KeywordQuery {
+            datasets: &ds,
+            text: "banana",
+            top_k: 5,
+            filter: None,
+            scoring: KeywordScoring::Share,
+        }))
+        .unwrap();
         assert!(hits.is_empty());
         assert_eq!(block_on(store.delete_document("d", "doc-y")).unwrap(), 1);
         assert_eq!(store.len(), 1);
@@ -744,9 +802,14 @@ mod tests {
         let reopened = MemoryStore::open(&path).unwrap();
         assert_eq!(reopened.len(), 1);
         let ds = vec!["d".to_owned()];
-        let hits =
-            block_on(reopened.keyword_search(KeywordQuery { datasets: &ds, text: "persist", top_k: 1, filter: None }))
-                .unwrap();
+        let hits = block_on(reopened.keyword_search(KeywordQuery {
+            datasets: &ds,
+            text: "persist",
+            top_k: 1,
+            filter: None,
+            scoring: KeywordScoring::Share,
+        }))
+        .unwrap();
         assert_eq!(hits[0].content, "persist me");
         block_on(reopened.delete_dataset("d")).unwrap();
         assert!(MemoryStore::open(&path).unwrap().is_empty());
