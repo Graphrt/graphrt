@@ -179,6 +179,10 @@
         "region": {
           "type": "string",
           "description": "AWS region of the function."
+        },
+        "image": {
+          "description": "The graphrt image the version was made from (`--image`, or ghcr.io/graphrt/graphrt:<this version>), before it was copied into ECR.",
+          "type": "string"
         }
       }
     },

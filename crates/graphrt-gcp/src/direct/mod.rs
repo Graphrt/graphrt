@@ -272,6 +272,9 @@ pub struct DeploymentStatus {
     pub mode: Option<String>,
     /// When the current version was deployed (RFC 3339, UTC).
     pub last_deployed_at: Option<String>,
+    /// The image the serving revision runs (for graphrt's own image, its Artifact Registry
+    /// mirror: `<region>-docker.pkg.dev/<project>/graphrt-ghcr/graphrt/graphrt:0.7.0`).
+    pub image: Option<String>,
     pub traffic: Vec<TrafficSummary>,
     pub store: Option<StoreSummary>,
     pub project: String,

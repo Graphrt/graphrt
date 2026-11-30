@@ -58,6 +58,9 @@ pub struct DeploymentStatus {
     pub mode: Option<String>,
     /// When the current version was deployed (RFC 3339, UTC).
     pub last_deployed_at: Option<String>,
+    /// The image the current version runs (`ghcr.io/graphrt/graphrt:0.7.0`), so a caller can
+    /// tell which graphrt serves it.
+    pub image: Option<String>,
     pub machines: Vec<MachineSummary>,
     /// The deployment's store volume, if it has one (billed by Fly while it exists).
     pub store: Option<super::serve_options::StoreSummary>,
@@ -120,9 +123,15 @@ pub(super) fn deployment_status(app: &str, url: String, machines: &[Machine], no
         workflow: newest_current.and_then(|machine| metadata(machine, META_WORKFLOW)).map(str::to_owned),
         mode: newest_current.and_then(|machine| metadata(machine, META_MODE)).map(str::to_owned),
         last_deployed_at: newest_current.map(|machine| format_rfc3339_ms(deployed_at_ms(machine))),
+        image: newest_current.and_then(image_of),
         machines: machines.iter().map(summarize).collect(),
         store: None,
     }
+}
+
+/// The image a Machine's config runs.
+fn image_of(machine: &Machine) -> Option<String> {
+    machine.config.as_ref()?.get("image")?.as_str().filter(|image| !image.is_empty()).map(str::to_owned)
 }
 
 fn derive_state(machines: &[Machine], current: &[&Machine], now_ms: u64) -> DeploymentState {
@@ -242,6 +251,24 @@ mod tests {
         let history = version_history(&machines);
         assert_eq!(history.iter().map(|entry| entry.label.as_str()).collect::<Vec<_>>(), ["v2", "v1"]);
         assert!(history[0].current && !history[1].current);
+    }
+
+    #[test]
+    fn status_names_the_image_of_the_current_version() {
+        let with_image = |mut machine: Machine, image: &str| {
+            if let Some(config) = machine.config.as_mut().and_then(serde_json::Value::as_object_mut) {
+                config.insert("image".into(), serde_json::Value::from(image));
+            }
+            machine
+        };
+        let machines = [
+            with_image(machine("standby", "v1", "stopped", 1_000, ""), "ghcr.io/graphrt/graphrt:0.6.4"),
+            with_image(machine("current", "v2", "started", 2_000, ""), "ghcr.io/graphrt/graphrt:0.7.0"),
+        ];
+        let status = deployment_status("app", "https://app.fly.dev".into(), &machines, 3_000);
+        assert_eq!(status.image.as_deref(), Some("ghcr.io/graphrt/graphrt:0.7.0"));
+        let without = [machine("current", "v1", "started", 1_000, "")];
+        assert_eq!(deployment_status("app", "https://app.fly.dev".into(), &without, 3_000).image, None);
     }
 
     #[test]

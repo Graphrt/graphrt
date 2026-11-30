@@ -52,7 +52,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
         .map_err(|failure| Failure { api_key: failure.api_key, ..Failure::from(failure.error) })?;
     let fields = json!({
         "action": "deploy", "url": outcome.url, "version": outcome.version, "app": outcome.app,
-        "workflow": outcome.workflow, "serve": outcome.serve, "store": outcome.store,
+        "workflow": outcome.workflow, "serve": outcome.serve, "store": outcome.store, "image": request.image,
     });
     let mut human = format!(
         "deployed {} to {} (POST {}/v1/workflows/{}/runs)",

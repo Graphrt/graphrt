@@ -140,7 +140,7 @@ before the first step (only the `error` line is printed). `rollback` and
 
 | Command | Final line |
 | --- | --- |
-| deploy | `{"type":"result","action":"deploy","url":"https://support-bot.fly.dev","version":"v1","app":"support-bot","workflow":"support","serve":{…},"store":null,"api_key":"grk_…"}` |
+| deploy | `{"type":"result","action":"deploy","url":"https://support-bot.fly.dev","version":"v1","app":"support-bot","workflow":"support","serve":{…},"store":null,"image":"ghcr.io/graphrt/graphrt:0.7.0","api_key":"grk_…"}` |
 | status | see [status](#status-and-list-versions) |
 | list-versions | see [list-versions](#status-and-list-versions) |
 | rollback | `{"type":"result","action":"rollback","app":…,"url":…,"version":"v1","workflow":"support"}` |
@@ -155,6 +155,8 @@ before the first step (only the `error` line is printed). `rollback` and
 - `workflow` is the name to call: `POST {url}/v1/workflows/{workflow}/runs`.
   It is the agent file's stem (`support.grt` → `support`), characters other
   than letters, digits and `_` turned into `-`.
+- `image` is the image the deployed version runs: `--image`, or
+  `ghcr.io/graphrt/graphrt:<version of this CLI>`.
 - `serve` says what the version serves besides the API, and `store` is the
   deployment's volume or `null`: see
   [Chat page, monitoring and the store](#chat-page-monitoring-and-the-store).
@@ -238,6 +240,7 @@ On success there is no `api_key` line: the key is in the result's
 | `current_version` | string \| null | label of the version serving (null when `offline`) |
 | `last_deployed_at` | RFC 3339 UTC string \| null | when the current version was deployed; a rollback keeps that version's original time |
 | `mode` | `always-on` \| `scale-to-zero` \| null | mode of the current version |
+| `image` | string \| null | the image the current version runs (from its Machine config), so you can tell which graphrt serves it; null when nothing is current |
 | `store` | `{volume, size_gb, region, in_use}` \| null | the [store volume](#the-store-volume), when the deployment has one |
 | `machines[]` | `{id, state, region, …}` | every Machine of the app (current and standby); `state` is Fly's (`started`, `stopped`, `suspended`, `starting`, `failed`…), plus `name`, `version`, `role` (`current`/`candidate`/`standby`) and `checks[{name, status}]` |
 
@@ -505,6 +508,19 @@ The Machine config of a version:
 | `stop_config` | `SIGTERM`, 30 s (`graphrt serve` drains in 25 s, see [deploy.md](deploy.md#graceful-shutdown)) |
 | `restart` | `on-failure`, 3 retries |
 | `env` | `GRAPHRT_DEPLOYMENT`, `GRAPHRT_DEPLOYMENT_VERSION` (no secrets: those are Fly secrets) |
+
+### Moving a deployment to a newer graphrt
+
+A version runs the image it was deployed with. To move a deployment to a
+newer graphrt, deploy the same agent file again under a **new** `--version`
+label with the newer CLI (or with `--image` naming the newer image). The new
+label gets a new Machine on the new image, health checked before it takes
+over, and the previous version stays as a standby for `rollback`: when the
+new version does not get healthy the previous one keeps serving. This holds
+when the agent file did not change at all. A deployment with a store volume
+updates the Machine that has the volume in place instead and puts its old
+config back when the new image does not get healthy. `status` (`image`) tells
+which image serves.
 
 Pause stops the current Machine and removes its services (the app answers
 nothing and nothing autostarts it); resume restores them for the mode it was

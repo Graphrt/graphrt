@@ -135,6 +135,7 @@ async fn deploy_prints_schema_valid_json_lines_and_the_key_once() {
     assert_eq!(result["app"], "support-bot");
     assert_eq!(result["version"], "v1");
     assert_eq!(result["workflow"], "hello");
+    assert_eq!(result["image"], format!("ghcr.io/graphrt/graphrt:{}", env!("CARGO_PKG_VERSION")));
     let api_key = result["api_key"].as_str().expect("first deploy shows the key").to_owned();
     assert!(api_key.starts_with("grk_") && api_key.len() == 52);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -174,6 +175,7 @@ async fn management_subcommands_print_schema_valid_results() {
     let machine = &status["machines"][0];
     assert!(machine["id"].is_string() && machine["state"].is_string() && machine["region"].is_string());
     assert_eq!(status["mode"], "always-on");
+    assert_eq!(status["image"], format!("ghcr.io/graphrt/graphrt:{}", env!("CARGO_PKG_VERSION")));
     let versions = final_line(&graphrt(&fake, &with(&["list-versions"])).await);
     assert_eq!(versions["current_version"], "v2");
     assert_eq!(versions["versions"][0]["label"], "v2");

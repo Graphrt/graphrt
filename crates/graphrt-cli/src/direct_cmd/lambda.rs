@@ -141,6 +141,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     let fields = json!({
         "action": "deploy", "url": outcome.url, "version": outcome.version, "app": outcome.app,
         "region": outcome.region, "workflow": outcome.workflow, "serve": outcome.serve, "store": outcome.store,
+        "image": request.image,
     });
     let mut human = format!(
         "deployed {} to {} (POST {}/v1/workflows/{}/runs)",
