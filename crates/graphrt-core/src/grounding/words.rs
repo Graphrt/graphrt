@@ -324,6 +324,9 @@ pub(super) const FUNCTION_WORDS: &[&str] = &[
     "mbak",
     "sekitar",
     "sebesar",
+    "harus",
+    "wajib",
+    "must",
     "lanjut",
     "further",
     "soal",
@@ -563,6 +566,9 @@ pub(super) const CHAT_WORDS: &[&str] = &[
     "yet",
     "still",
     "orang",
+    "wib",
+    "wita",
+    "wit",
     "people",
     "persons",
     "kilogram",
@@ -756,6 +762,12 @@ pub(super) const DAY_GROUPS: &[(&str, &[usize])] = &[
     ("weekdays", &[0, 1, 2, 3, 4]),
     ("daily", &[0, 1, 2, 3, 4, 5, 6]),
     ("everyday", &[0, 1, 2, 3, 4, 5, 6]),
+];
+
+/// Number words: "dua minggu" is two weeks, not two Sundays.
+pub(super) const NUMBER_WORDS: &[&str] = &[
+    "one", "two", "three", "four", "five", "six", "few", "several", "satu", "dua", "tiga", "empat", "lima", "enam",
+    "tujuh", "delapan", "sembilan", "sepuluh", "beberapa",
 ];
 
 /// Words that join two days into a range ("Monday to Saturday", "Senin sampai Sabtu", "Mon-Sat").

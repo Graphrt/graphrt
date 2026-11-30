@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use super::words::{CHAT_WORDS, CLOSED_WORDS, DAY_GROUPS, DAYS, FUNCTION_WORDS, RANGE_WORDS};
+use super::words::{CHAT_WORDS, CLOSED_WORDS, DAY_GROUPS, DAYS, FUNCTION_WORDS, NUMBER_WORDS, RANGE_WORDS};
 
 /// Words that answer a yes-or-no question.
 const ANSWER_WORDS: &[&str] = &[
@@ -309,8 +309,10 @@ fn day_mentions(text: &str) -> Vec<(DayMention, String)> {
     let mut index = 0;
     while let Some(word) = words.get(index) {
         let start = index;
-        let previous_is_number =
-            index.checked_sub(1).and_then(|before| words.get(before)).is_some_and(|before| is_number_like(before));
+        let previous_is_number = index
+            .checked_sub(1)
+            .and_then(|before| words.get(before))
+            .is_some_and(|before| is_number_like(before) || NUMBER_WORDS.contains(&before.as_str()));
         let days: Vec<usize> = match (day_of(word), DAY_GROUPS.iter().find(|(group, _)| group == word)) {
             // "2 minggu" is two weeks, not two Sundays.
             (Some(_), _) if previous_is_number => Vec::new(),
@@ -476,6 +478,7 @@ mod tests {
         let nothing = KnownDays::of("prices are 8k per kg");
         assert!(nothing.check("We are open every weekday.").0.is_some());
         assert_eq!(nothing.check("Delivery takes 2 minggu."), (None, false));
+        assert_eq!(nothing.check("Pembayaran dalam dua minggu."), (None, false));
     }
 
     #[test]
