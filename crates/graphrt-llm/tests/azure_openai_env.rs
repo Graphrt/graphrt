@@ -1,0 +1,188 @@
+//! Azure OpenAI from the environment against a fake Azure server: the v1 path, the key in
+//! the `api-key` header (never `Authorization`), the deployment as the model, no `api-version`
+//! unless `AZURE_OPENAI_API_VERSION` asks for one, and Azure's errors mapped to typed errors.
+
+#![cfg(feature = "openai")]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::sync::{Arc, Mutex};
+
+use graphrt_llm::{ChatRequest, LlmError, Message, ModelRegistry, collect};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+const KEY: &str = "azure-test-key-0123456789";
+
+/// A request seen by the test server.
+#[derive(Clone, Debug)]
+struct Seen {
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Seen {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+type Handler = Arc<dyn Fn(&Seen) -> (u16, &'static str, String) + Send + Sync>;
+
+/// Serve requests with `handler` until the test ends. Returns the base URL and the log.
+async fn serve(handler: Handler) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let log2 = log.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { break };
+            let handler = handler.clone();
+            let log = log2.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = socket.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let mut lines = head.split("\r\n");
+                let request_line = lines.next().unwrap_or_default();
+                let path = request_line.split(' ').nth(1).unwrap_or_default().to_owned();
+                let headers: Vec<(String, String)> = lines
+                    .filter_map(|l| l.split_once(':'))
+                    .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+                    .collect();
+                let len: usize =
+                    headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+                while buf.len() < header_end + len {
+                    let n = socket.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+                let seen = Seen { path, headers, body };
+                let (status, content_type, response) = handler(&seen);
+                log.lock().unwrap().push(seen);
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                    response.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), log)
+}
+
+fn azure_ok() -> (u16, &'static str, String) {
+    let body = concat!(
+        "data: {\"choices\":[],\"prompt_filter_results\":[]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    (200, "text/event-stream", body.to_owned())
+}
+
+fn vars(endpoint: &str, version: Option<&str>) -> Vec<(String, String)> {
+    let mut vars = vec![
+        ("AZURE_OPENAI_ENDPOINT".to_owned(), format!("{endpoint}/")),
+        ("AZURE_OPENAI_API_KEY".to_owned(), format!("{KEY}\n")),
+    ];
+    if let Some(version) = version {
+        vars.push(("AZURE_OPENAI_API_VERSION".to_owned(), version.to_owned()));
+    }
+    vars
+}
+
+#[tokio::test]
+async fn azure_from_env_calls_the_v1_api_with_the_api_key_header() {
+    let (endpoint, log) = serve(Arc::new(|_| azure_ok())).await;
+    let registry = ModelRegistry::from_vars(&vars(&endpoint, None)).unwrap();
+    let model = registry.get("azure-openai").unwrap();
+    for deployment in ["gpt-4o-prod", "o4-mini-eu"] {
+        let request = ChatRequest::new(deployment, vec![Message::user("hi")]).with_max_tokens(7);
+        let response = collect(model.chat(request).await.unwrap(), |_| {}).await.unwrap();
+        assert_eq!(response.text, "hello");
+    }
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    for (request, deployment) in seen.iter().zip(["gpt-4o-prod", "o4-mini-eu"]) {
+        assert_eq!(request.path, "/openai/v1/chat/completions", "the v1 API takes no api-version");
+        assert_eq!(request.header("api-key"), Some(KEY));
+        assert_eq!(request.header("authorization"), None);
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["model"], deployment);
+        assert_eq!(body["max_completion_tokens"], 7);
+    }
+}
+
+#[tokio::test]
+async fn azure_api_version_goes_in_the_query() {
+    let (endpoint, log) = serve(Arc::new(|_| azure_ok())).await;
+    let registry = ModelRegistry::from_vars(&vars(&endpoint, Some("preview"))).unwrap();
+    let request = ChatRequest::new("gpt-4o-prod", vec![Message::user("hi")]);
+    collect(registry.get("azure-openai").unwrap().chat(request).await.unwrap(), |_| {}).await.unwrap();
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen[0].path, "/openai/v1/chat/completions?api-version=preview");
+    assert_eq!(seen[0].header("api-key"), Some(KEY));
+}
+
+#[tokio::test]
+async fn azure_errors_are_typed_and_never_carry_the_key() {
+    let (endpoint, _log) = serve(Arc::new(|seen: &Seen| {
+        let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap_or_default();
+        match body["model"].as_str() {
+            Some("missing") => (
+                404,
+                "application/json",
+                r#"{"error":{"code":"DeploymentNotFound","message":"The API deployment for this resource does not exist."}}"#
+                    .to_owned(),
+            ),
+            _ => (
+                401,
+                "application/json",
+                r#"{"error":{"code":"401","message":"Access denied due to invalid subscription key or wrong API endpoint."}}"#
+                    .to_owned(),
+            ),
+        }
+    }))
+    .await;
+    let registry = ModelRegistry::from_vars(&vars(&endpoint, None)).unwrap();
+    let model = registry.get("azure-openai").unwrap();
+    let error = model.chat(ChatRequest::new("gpt-4o-prod", vec![Message::user("hi")])).await.err().unwrap();
+    assert!(matches!(error, LlmError::Auth(_)), "{error:?}");
+    assert!(!error.to_string().contains(KEY));
+    let error = model.chat(ChatRequest::new("missing", vec![Message::user("hi")])).await.err().unwrap();
+    assert!(
+        error.to_string().contains("DeploymentNotFound") || error.to_string().contains("does not exist"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains(KEY));
+}
+
+#[test]
+fn azure_needs_both_variables() {
+    let only_key = vec![("AZURE_OPENAI_API_KEY".to_owned(), KEY.to_owned())];
+    let registry = ModelRegistry::from_vars(&only_key).unwrap();
+    let error = registry.get("azure-openai").err().unwrap().to_string();
+    assert!(error.contains("AZURE_OPENAI_ENDPOINT"), "{error}");
+    assert!(!error.contains(KEY));
+    let bad = vec![
+        ("AZURE_OPENAI_ENDPOINT".to_owned(), "http://acme.openai.azure.com".to_owned()),
+        ("AZURE_OPENAI_API_KEY".to_owned(), KEY.to_owned()),
+    ];
+    assert!(matches!(ModelRegistry::from_vars(&bad), Err(LlmError::Config(_))), "plain http to Azure is refused");
+}

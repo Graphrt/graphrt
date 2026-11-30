@@ -34,6 +34,30 @@ LM Studio and Ollama.
 | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` | `openai` |
 | `OLLAMA_HOST` (default `http://localhost:11434`; always registered) | `ollama` |
 | `GRAPHRT_OPENAI_COMPAT_<NAME>_BASE_URL`, optional `GRAPHRT_OPENAI_COMPAT_<NAME>_API_KEY` | `<name>` (lower-case) |
+| `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, optional `AZURE_OPENAI_API_VERSION` | `azure-openai` |
+
+### Azure OpenAI
+
+`azure-openai` uses the resource's v1 API, `<endpoint>/openai/v1`: the model
+name of a node is the **deployment name**, so one provider serves every
+deployment of the resource (`model: { provider: azure-openai, name: gpt-4o-prod }`).
+
+- `AZURE_OPENAI_ENDPOINT` is the endpoint the Azure portal shows
+  (`https://<resource>.openai.azure.com/`; `cognitiveservices.azure.com` and
+  `services.ai.azure.com` hosts work too). Only its scheme and host are used.
+  It must be `https` (plain `http` only for `localhost`).
+- The key goes in the `api-key` header, never in `Authorization` or the URL.
+- Requests send `max_completion_tokens`, which reasoning deployments require
+  and the others accept.
+- The v1 API takes no `api-version`. Set `AZURE_OPENAI_API_VERSION` (sent as
+  the `api-version` query parameter) only for preview features (`preview`).
+- Only one of the two variables set registers nothing; a node naming
+  `azure-openai` then fails with a hint naming the missing one.
+- In code: `OpenAiConfig::azure(endpoint, key)`.
+
+The older per-deployment URLs
+(`/openai/deployments/<name>/chat/completions?api-version=...`) still work
+through a providers file entry (below), one entry per deployment.
 
 ## Anthropic
 

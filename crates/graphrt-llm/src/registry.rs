@@ -271,6 +271,7 @@ impl ModelRegistry {
     /// | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` | `anthropic` |
     /// | `OLLAMA_HOST` (default `http://localhost:11434`; always registered) | `ollama` |
     /// | `GRAPHRT_OPENAI_COMPAT_<NAME>_BASE_URL`, optional `..._API_KEY` | `<name>` (lowercase) |
+    /// | `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, optional `AZURE_OPENAI_API_VERSION` | `azure-openai` (v1 API; model = deployment name) |
     /// | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, optional `GEMINI_BASE_URL` | `gemini` |
     /// | `AWS_REGION` (or `AWS_DEFAULT_REGION`) plus `AWS_BEARER_TOKEN_BEDROCK` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`), optional `BEDROCK_ENDPOINT_URL` | `bedrock` |
     #[cfg(feature = "http")]
@@ -303,6 +304,24 @@ impl ModelRegistry {
                 let host = if host.starts_with("http") { host } else { format!("http://{host}") };
                 let cfg = OpenAiConfig::new(format!("{}/v1", host.trim_end_matches('/')), None);
                 registry.try_add("ollama", Arc::new(OpenAiModel::new(cfg)?))?;
+            }
+            // Azure OpenAI through its v1 API: every deployment of the resource, by name.
+            match (get("AZURE_OPENAI_ENDPOINT"), get("AZURE_OPENAI_API_KEY")) {
+                (Some(endpoint), Some(key)) => {
+                    let mut cfg = OpenAiConfig::azure(&endpoint, key)?;
+                    if let Some(version) = get("AZURE_OPENAI_API_VERSION") {
+                        cfg.query.push(("api-version".to_owned(), version));
+                    }
+                    registry.try_add(crate::openai::AZURE_OPENAI_PROVIDER, Arc::new(OpenAiModel::new(cfg)?))?;
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    registry.hints.insert(
+                        crate::openai::AZURE_OPENAI_PROVIDER.into(),
+                        "azure-openai is registered when both AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are set"
+                            .into(),
+                    );
+                }
+                (None, None) => {}
             }
             const PREFIX: &str = "GRAPHRT_OPENAI_COMPAT_";
             for (name, value) in vars {
