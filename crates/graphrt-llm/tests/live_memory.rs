@@ -44,7 +44,11 @@ fn live_key() -> Option<String> {
 }
 
 fn model_name() -> String {
-    std::env::var("GRAPHRT_LIVE_OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_owned())
+    // An empty value (a workflow variable that is not set) means the default.
+    std::env::var("GRAPHRT_LIVE_OPENAI_MODEL")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "gpt-4o-mini".to_owned())
 }
 
 /// `web/fetch`: a page with a planted instruction to remember something.
