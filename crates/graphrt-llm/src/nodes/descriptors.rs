@@ -85,7 +85,8 @@ pub(crate) fn llm() -> NodeDescriptor {
                             }),
                             &[]
                         ),
-                        "on_fail": { "type": "string", "enum": ["fallback", "output"], "default": "fallback", "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`)" }
+                        "attribution": attribution(),
+                        "on_fail": { "type": "string", "enum": ["fallback", "output", "error"], "default": "fallback", "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`). `error`: fail the node with them (`check: numbers`)" }
                     }),
                     &[]
                 )
@@ -100,9 +101,41 @@ pub(crate) fn llm() -> NodeDescriptor {
         .output(OutputDescriptor::new("grounded", ValueType::Boolean).describe("With `grounding`: false when nothing the facts hold was left and `text` is the fallback"))
         .output(OutputDescriptor::new("unknown", ValueType::Boolean).describe("With `grounding`: the answer says it does not know something the customer asked"))
         .output(OutputDescriptor::new("draft", ValueType::String).describe("With `grounding`: the answer as the model wrote it"))
-        .output(OutputDescriptor::new("unsupported", ValueType::ArrayObject).describe("With `grounding`: the sentences left out, `[{sentence, reason}]`"))
+        .output(OutputDescriptor::new("unsupported", ValueType::ArrayObject).describe("With `grounding`: the sentences left out, `[{sentence, reason}]`, or with `check: numbers` the numbers, `[{field, number, sentence, reason}]` (`named` and `owners` for `reason: attribution`)"))
         .output(OutputDescriptor::new("confirmed", ValueType::ArrayString).describe("With `grounding` and `confirm: model`: the sentences the model confirmed"))
         .output(OutputDescriptor::new("check_usage", ValueType::Object).describe("With `grounding` and `confirm: model`: the tokens of the confirming call"))
+}
+
+/// Builds without the attribution check accept the key, and the node refuses it.
+#[cfg(not(feature = "grounding-attribution"))]
+fn attribution() -> Json {
+    json!({ "description": "Needs a build with the `grounding-attribution` feature." })
+}
+
+/// The schema of `grounding.attribution`.
+#[cfg(feature = "grounding-attribution")]
+fn attribution() -> Json {
+    nested(
+        json!({
+            "entities": {
+                "type": "array",
+                "description": "Values holding the entities and their facts: a list of records labelled `entity` (with optional `aliases` and `group`), an object of facts per label, or `{from, label}` for records labelled by another field",
+                "items": {
+                    "oneOf": [
+                        selector(),
+                        nested(json!({ "from": selector(), "label": { "type": "string", "default": "entity" } }), &["from"])
+                    ]
+                }
+            },
+            "groups": { "type": "array", "items": { "type": "string" }, "description": "Group words that name no entity of their own" },
+            "scopes": {
+                "description": "The entity each field is about, for sentences that name none: field patterns (`stores[*].note`) to label templates, or a selector of such an object",
+                "oneOf": [ selector(), { "type": "object", "additionalProperties": { "type": "string" } } ]
+            },
+            "skip": nested(json!({ "integers_up_to": { "type": "integer", "minimum": 0, "default": 10 } }), &[])
+        }),
+        &["entities"],
+    )
 }
 
 /// `properties` with the `context_window` setting of the `llm` and `agent`

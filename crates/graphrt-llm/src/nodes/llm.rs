@@ -266,7 +266,10 @@ impl LlmNode {
             // With structured output, the fields are checked once they are parsed (below).
             Some(grounding) if grounding.checks_numbers() && self.schema.is_some() => (text, usage, None),
             Some(grounding) if grounding.checks_numbers() => {
-                let report = grounding.check_numbers_text(&ctx.pool, context.as_deref(), &text);
+                let report = grounding.check_numbers_text(&ctx.pool, context.as_deref(), &text)?;
+                if !report.grounded && grounding.fails_the_node() {
+                    return Err(super::grounding::GroundingConfig::failure(&report));
+                }
                 let mut outputs = vec![("grounded", Value::from(report.grounded)), ("unsupported", report.unsupported)];
                 let text = if report.grounded || grounding.keeps_the_answer() {
                     text
@@ -329,7 +332,10 @@ impl LlmNode {
                 NodeError::new("structured_output", format!("model output does not match the schema: {problem}"))
             })?;
             if let Some(grounding) = cfg.grounding.as_ref().filter(|grounding| grounding.checks_numbers()) {
-                let report = grounding.check_numbers_fields(&ctx.pool, context.as_deref(), &parsed);
+                let report = grounding.check_numbers_fields(&ctx.pool, context.as_deref(), &parsed)?;
+                if !report.grounded && grounding.fails_the_node() {
+                    return Err(super::grounding::GroundingConfig::failure(&report));
+                }
                 output = output.with("grounded", report.grounded).with("unsupported", report.unsupported);
             }
             output = output.with("structured_output", Value::from_json(parsed));
@@ -760,7 +766,9 @@ mod tests {
         assert_eq!(out.outputs["grounded"], Value::from(false));
         assert_eq!(
             out.outputs["unsupported"].to_json(),
-            serde_json::json!([{"field": "stores[1].note", "number": "17%", "sentence": "South grew 17%."}])
+            serde_json::json!([
+                {"field": "stores[1].note", "number": "17%", "sentence": "South grew 17%.", "reason": "value"}
+            ])
         );
         // The draft is kept as written, and streamed: the check changes nothing.
         assert_eq!(
@@ -785,6 +793,154 @@ mod tests {
         assert_eq!(out.outputs["text"], Value::from("The report is not ready."));
         assert_eq!(out.outputs["draft"], Value::from("Growth was 15%."));
         assert_eq!(out.outputs["unsupported"].to_json()[0]["field"], "text");
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    /// A report about a shop's product categories, checked for attribution.
+    fn attributed_node(on_fail: &str, scopes: serde_json::Value) -> Result<LlmNode, ConfigError> {
+        LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Write the report."}],
+            "structured_output": {"schema": {"type": "object", "properties": {
+                "summary": {"type": "string"},
+                "highlights": {"type": "array", "items": {"type": "string"}}
+            }}},
+            "grounding": {
+                "facts": [["shop", "facts"]],
+                "check": "numbers",
+                "numbers": {"ratios_as_percent": true},
+                "attribution": {
+                    "entities": [["shop", "categories"], {"from": ["shop", "facts", "stores"], "label": "name"}],
+                    "groups": ["all categories"],
+                    "scopes": scopes
+                },
+                "on_fail": on_fail
+            }
+        })))
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    fn shop_pool() -> VariablePool {
+        let mut pool = VariablePool::new();
+        pool.insert(
+            "shop",
+            "facts",
+            Value::from_json(serde_json::json!({
+                "total_revenue": 85_450,
+                "stores": [{"name": "Harbor Street", "visits": 3_120}, {"name": "Old Mill", "visits": 2_045}]
+            })),
+        );
+        pool.insert(
+            "shop",
+            "categories",
+            Value::from_json(serde_json::json!([
+                {"entity": "Electronics", "aliases": ["gadgets"], "revenue": 48_200, "share": 0.564},
+                {"entity": "Garden Tools", "revenue": 21_900, "share": 0.256},
+                {"entity": "Toys", "revenue": 15_350, "share": 0.18}
+            ])),
+        );
+        pool.insert("prep", "top", Value::from("Electronics"));
+        pool
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    async fn attributed(on_fail: &str, scopes: serde_json::Value, report: &str) -> NodeResult {
+        let model = Arc::new(MockModel::new(vec![answer(report)]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), shop_pool());
+        attributed_node(on_fail, scopes).unwrap().run(ctx).await
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    #[tokio::test]
+    async fn a_figure_of_another_entity_is_reported_with_its_owner() {
+        let report = r#"{"summary": "Gadgets took 56.4% of revenue, Garden Tools 25.6% and Toys 15,350.",
+            "highlights": ["Harbor Street had 3,120 visits.", "Toys reached 48,200 in revenue.", "Revenue grew to 21,900."]}"#;
+        let scopes = serde_json::json!({"highlights[*]": "{{#prep.top#}}"});
+        let out = completed(attributed("output", scopes, report).await);
+        assert_eq!(out.outputs["grounded"], Value::from(false));
+        assert_eq!(
+            out.outputs["unsupported"].to_json(),
+            serde_json::json!([
+                {"field": "highlights[1]", "number": "48,200", "sentence": "Toys reached 48,200 in revenue.",
+                 "reason": "attribution", "named": "Toys", "owners": ["Electronics"]},
+                {"field": "highlights[2]", "number": "21,900", "sentence": "Revenue grew to 21,900.",
+                 "reason": "attribution", "named": "Electronics", "owners": ["Garden Tools"]}
+            ])
+        );
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    #[tokio::test]
+    async fn a_true_report_passes_and_scopes_come_from_a_value() {
+        let report = r#"{"summary": "Across all categories, Electronics led with 48.2k (56%), ahead of Garden Tools at 21,900.",
+            "highlights": ["Revenue reached 15,350.", "Old Mill had 2,045 visits."]}"#;
+        let model = Arc::new(MockModel::new(vec![answer(report)]));
+        let mut pool = shop_pool();
+        pool.insert("prep", "scopes", Value::from_json(serde_json::json!({"highlights[0]": "Toys", "summary": null})));
+        let (ctx, _) = ctx_with(Arc::clone(&model), pool);
+        let out = completed(attributed_node("output", serde_json::json!(["prep", "scopes"])).unwrap().run(ctx).await);
+        assert_eq!(out.outputs["unsupported"].to_json(), serde_json::json!([]));
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    #[tokio::test]
+    async fn on_fail_error_fails_the_node_with_what_was_found() {
+        let error = attributed("error", serde_json::json!({}), r#"{"summary": "Toys took 56.4% of revenue."}"#)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, "ungrounded");
+        let message = error.to_string();
+        assert!(message.contains(r#""named":"Toys""#) && message.contains(r#""owners":["Electronics"]"#), "{message}");
+        let passed = attributed("error", serde_json::json!({}), r#"{"summary": "Toys took 18% of revenue."}"#).await;
+        assert_eq!(completed(passed).outputs["grounded"], Value::from(true));
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    #[tokio::test]
+    async fn malformed_entities_fail_the_node() {
+        let model = Arc::new(MockModel::new(vec![answer(r#"{"summary": "ok"}"#)]));
+        let mut pool = shop_pool();
+        pool.insert("shop", "categories", Value::from("not entities"));
+        let (ctx, _) = ctx_with(Arc::clone(&model), pool);
+        let error = attributed_node("output", serde_json::json!({})).unwrap().run(ctx).await.unwrap_err();
+        assert!(error.to_string().contains("attribution.entities"), "{error}");
+    }
+
+    #[cfg(not(feature = "grounding-attribution"))]
+    #[test]
+    fn attribution_needs_its_feature() {
+        let error = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"check": "numbers", "on_fail": "output", "attribution": {"entities": [["a", "b"]]}}
+        })))
+        .unwrap_err();
+        assert!(error.to_string().contains("`grounding-attribution` feature"), "{error}");
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    #[test]
+    fn attribution_is_checked_for_what_it_can_do() {
+        let sentences = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"fallback": "?", "attribution": {"entities": [["a", "b"]]}}
+        })));
+        assert!(sentences.err().unwrap().to_string().contains("`attribution` goes with `check: numbers`"));
+        let no_entities = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"check": "numbers", "on_fail": "output", "attribution": {"entities": []}}
+        })));
+        assert!(no_entities.err().unwrap().to_string().contains("needs `entities`"));
+        let error_with_sentences = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"on_fail": "error"}
+        })));
+        assert!(error_with_sentences.err().unwrap().to_string().contains("`on_fail: error`"));
+        assert!(report_node(true, "error").is_ok());
     }
 
     #[test]

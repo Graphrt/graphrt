@@ -84,12 +84,26 @@ const CURRENCY_PREFIXES: &[&str] = &[
 
 /// One number in a text: the readings it may have.
 #[derive(Clone, Debug)]
-struct Written {
-    text: String,
+pub(super) struct Written {
+    pub(super) text: String,
     readings: Vec<Reading>,
     percent: bool,
+    /// Written with digits alone: no separator, multiplier or percent sign (`7`, `2024`).
+    pub(super) plain: bool,
     /// Byte offset in the text, for its sentence.
-    at: usize,
+    pub(super) at: usize,
+    /// Byte offset right after the number as written (its multiplier and `%` included).
+    pub(super) end: usize,
+}
+
+impl Written {
+    /// The value of a plain number (`Self::plain`), `None` for any other.
+    pub(super) fn plain_value(&self) -> Option<f64> {
+        match self.readings.as_slice() {
+            [reading] if self.plain => Some(reading.value),
+            _ => None,
+        }
+    }
 }
 
 /// One reading of a number: its value and the half unit of its last written digit.
@@ -142,7 +156,7 @@ impl Figures {
             .collect()
     }
 
-    fn holds(&self, number: &Written, rules: NumberRules) -> bool {
+    pub(super) fn holds(&self, number: &Written, rules: NumberRules) -> bool {
         number.readings.iter().any(|reading| {
             self.values.iter().any(|(fact, fact_percent)| {
                 let mut candidates = vec![(*fact, 1.0)];
@@ -172,7 +186,7 @@ fn close(fact: f64, reading: Reading, tolerance: Tolerance) -> bool {
 }
 
 /// The numbers of `text`.
-fn scan(text: &str) -> Vec<Written> {
+pub(super) fn scan(text: &str) -> Vec<Written> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut found = Vec::new();
     let mut index = 0;
@@ -224,12 +238,16 @@ fn scan(text: &str) -> Vec<Written> {
                 None => reading,
             })
             .collect();
-        let a_word = !percent
-            && multiplier.is_none()
-            && !token.contains(['.', ','])
-            && readings.iter().all(|reading| reading.value <= 2.0);
+        let plain = !percent && multiplier.is_none() && !token.contains(['.', ',']);
+        let a_word = plain && readings.iter().all(|reading| reading.value <= 2.0);
         if !readings.is_empty() && !a_word {
-            found.push(Written { text: written, readings, percent, at });
+            let end_at = match word.as_deref() {
+                _ if !percent => end,
+                Some("percent" | "persen" | "pct") => word_end,
+                _ => percent_end(&chars, end),
+            };
+            let end_byte = chars.get(end_at).map_or(text.len(), |(byte, _)| *byte);
+            found.push(Written { text: written, readings, percent, plain, at, end: end_byte });
         }
         index = end.max(index);
     }
@@ -265,6 +283,16 @@ fn word_after(chars: &[(usize, char)], from: usize) -> (Option<String>, usize) {
     }
     let word: String = chars.get(start..index).unwrap_or_default().iter().flat_map(|(_, c)| c.to_lowercase()).collect();
     (Some(word), index)
+}
+
+/// Where the `%` after the number ends (the index after it), or `from` when the percent is a
+/// word that `from` already passed.
+fn percent_end(chars: &[(usize, char)], from: usize) -> usize {
+    let mut index = from;
+    while chars.get(index).is_some_and(|(_, c)| *c == ' ' || *c == '\u{a0}') {
+        index += 1;
+    }
+    if chars.get(index).is_some_and(|(_, c)| *c == '%') { index + 1 } else { from }
 }
 
 /// Whether a `%` or the word percent follows the number.
@@ -321,9 +349,15 @@ fn readings_of(token: &str) -> Vec<Reading> {
     readings
 }
 
-/// The sentence of `text` around byte offset `at`: from the end of the sentence before it to
-/// the end of its own. A `.` between digits ends nothing.
-fn sentence_at(text: &str, at: usize) -> String {
+/// The sentence of `text` around byte offset `at`, trimmed.
+pub(super) fn sentence_at(text: &str, at: usize) -> String {
+    let (start, end) = sentence_span(text, at);
+    text.get(start..end).unwrap_or_default().trim().to_owned()
+}
+
+/// The byte span of the sentence of `text` around byte offset `at`: from the end of the
+/// sentence before it to the end of its own. A `.` between digits ends nothing.
+pub(super) fn sentence_span(text: &str, at: usize) -> (usize, usize) {
     let ends_a_sentence = |index: usize, c: char| {
         matches!(c, '.' | '!' | '?' | '\n')
             && text
@@ -338,7 +372,7 @@ fn sentence_at(text: &str, at: usize) -> String {
         .char_indices()
         .find(|(index, c)| *index >= at && ends_a_sentence(*index, *c))
         .map_or(text.len(), |(index, c)| index + c.len_utf8());
-    text.get(start..end).unwrap_or_default().trim().to_owned()
+    (start, end)
 }
 
 #[cfg(test)]

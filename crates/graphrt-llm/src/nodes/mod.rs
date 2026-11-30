@@ -6,6 +6,10 @@ pub mod common;
 pub(crate) mod descriptors;
 pub mod extractor;
 pub mod grounding;
+#[cfg(feature = "grounding-attribution")]
+mod grounding_attribution;
+#[cfg(not(feature = "grounding-attribution"))]
+mod grounding_attribution_off;
 pub mod llm;
 pub mod schema;
 #[cfg(feature = "typesafe")]
