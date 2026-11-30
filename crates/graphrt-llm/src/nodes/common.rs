@@ -773,6 +773,52 @@ pub(crate) const MAX_BUDGET_OUTPUT_CAP: u64 = 4096;
 /// without tools instead (it never reaches the run).
 pub(crate) const BUDGET_ANSWER_ONLY: &str = "budget_answer_only";
 
+/// Said to the model on an agent's forced final turn (its last iteration, or a budget that
+/// affords only an answer): the tools stay declared, because the history holds tool calls
+/// that most providers only accept next to their definitions, and `tool_choice` forbids
+/// calling them, but some models read a forbidden tool as "no access to the data" and
+/// answer that they cannot look anything up, ignoring the tool results already in the
+/// history (seen with gpt-5.4 on Azure OpenAI). Bedrock cannot forbid a call at all.
+pub const FINAL_TURN_INSTRUCTION: &str = "You cannot call any more tools. Answer the user now, using the tool \
+results and information already in this conversation. Do not say that you cannot look things up: what the tools \
+returned above is what you have.";
+
+/// The messages of a forced final turn: `messages` and, last, [`FINAL_TURN_INSTRUCTION`] as
+/// a system message. Providers with a single system prompt (Anthropic, Gemini, Bedrock) put
+/// it there; OpenAI-compatible endpoints keep it in place, after the tool results. It is sent
+/// with that turn only, never kept in the agent's history.
+pub fn final_turn_messages(mut messages: Vec<Message>) -> Vec<Message> {
+    messages.push(Message::system(FINAL_TURN_INSTRUCTION));
+    messages
+}
+
+/// A forced final turn as an agent sends it after one tool call, for the providers' tests:
+/// the question, the call, its result, then [`FINAL_TURN_INSTRUCTION`]; the tool declared and
+/// `tool_choice: none`.
+#[cfg(test)]
+pub(crate) fn final_turn_request_for_tests() -> ChatRequest {
+    let mut call = Message::assistant("");
+    call.tool_calls = vec![crate::types::ToolCall {
+        id: "call_1".into(),
+        name: "get_weather".into(),
+        arguments: r#"{"city":"Oslo"}"#.into(),
+    }];
+    let history = vec![
+        Message::system("You are a helpful assistant."),
+        Message::user("What is the weather in Oslo?"),
+        call,
+        Message::tool("call_1", "Oslo: 4 degrees Celsius, clear sky."),
+    ];
+    ChatRequest::new("m", final_turn_messages(history))
+        .with_tools(vec![graphrt_core::tool::ToolSpec {
+            name: "get_weather".into(),
+            description: "Current weather for a city.".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+            effects: Vec::new(),
+        }])
+        .with_tool_choice(crate::types::ToolChoice::None)
+}
+
 /// Fit `request` to what the run's budget leaves, before the call: its input
 /// is estimated (about four characters a token), and its output is limited
 /// (`budget_max_tokens`: providers send the lower of it and the node's or the
