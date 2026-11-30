@@ -471,6 +471,46 @@ Streams `text` (and `reasoning`). Outputs `text`, `reasoning`, `usage`,
 `finish_reason`, and `structured_output` when enabled. `{{#context#}}` inserts
 the context value as data.
 
+#### Grounded answers (`grounding`)
+
+A chatbot's answer may state only what its sources hold. With `grounding`, the
+answer is checked before it leaves the node (and is not streamed, so only the
+checked text reaches anyone):
+
+```yaml
+grounding:
+  facts: [[sys, chatbot_facts], [lookup, body]]   # what the answer may state; missing values are skipped
+  customer: [[start, message]]                     # numbers the customer wrote may be repeated, nothing else
+  fallback: "Sorry, I don't have that information yet."   # a template
+  confirm: off                                     # or model (see below)
+```
+
+The facts are the listed values and the node's own `context` (the passages it
+answers from). The prompt is never a source: a builder model may have written
+it. The answer is read sentence by sentence; a sentence is left out when it
+states a number the sources do not hold (compared by value: `15k` = `15.000` =
+`15 ribu`; `8pm` = `20`), a day the facts do not open or close on, a link,
+email address or `@handle` the facts do not write, a word the facts do not hold
+other than function words and the words any business chat uses, a word only the
+customer wrote (their premise: "Delivery is free, right?"), or a bare yes or no.
+A currency the sources never name is taken out (`$15k` -> `15k`). A sentence
+that says the bot does not know, or that the owner will answer, states nothing.
+When no sentence the facts hold is left, `text` is the `fallback` and
+`grounded` is `false`, for the workflow or its host to hand over.
+
+The word check is English and Indonesian and lexical, so a paraphrase or an
+answer in another language than the facts can be left out although it is true.
+`confirm: model` asks the node's model once more, only when the word check left
+a sentence out: the facts go numbered, the model names the fact that says each
+doubted sentence, and a sentence is kept only when that fact shares a word, a
+number or an address with it. Numbers, days, addresses and premises are never
+left to the model. Its tokens are part of the node's `usage`.
+
+Outputs with `grounding`: `grounded` (bool), `unknown` (the answer says it does
+not know something), `draft` (the answer as the model wrote it), `unsupported`
+(`[{sentence, reason}]`), and with a confirming call `confirmed` and
+`check_usage`. `grounding` does not go with structured output.
+
 ### `agent`
 
 ```yaml

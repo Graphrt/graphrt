@@ -28,6 +28,7 @@ pub mod engine;
 pub mod event;
 pub mod file;
 pub mod graph;
+pub mod grounding;
 pub mod learning;
 #[cfg(feature = "memory")]
 pub mod memory;

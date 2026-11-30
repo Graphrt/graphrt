@@ -213,7 +213,7 @@ impl ContextConfig {
 }
 
 /// Retrieved-document lists render as their `content` fields; other values as text.
-fn context_text(value: &Value) -> String {
+pub(crate) fn context_text(value: &Value) -> String {
     match value {
         Value::Array(items) => items
             .iter()
