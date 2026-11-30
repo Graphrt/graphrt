@@ -1,7 +1,8 @@
 //! Numbers stay with what they belong to: "express 15k, regular 8k" holds 8k, but not
 //! "express is 8k".
 //!
-//! Sources and replies are cut into clauses (at commas, full stops, brackets, line breaks and
+//! Sources and replies are cut into clauses (at commas, full stops, colons (not one before its
+//! value: "Express price: 15k" is one clause), brackets, line breaks and
 //! words such as "and", "dan", "while", "sedangkan", "but", but not "45 and 30"). A number of
 //! the sources belongs to the words of its clause. A reply's number is **misattributed** when
 //! its clause names a word the sources give to another number **of the same kind** (a price, a
@@ -31,7 +32,17 @@ fn clauses(text: &str) -> Vec<String> {
         let between_digits = index > 0
             && characters.get(index - 1).is_some_and(char::is_ascii_digit)
             && characters.get(index + 1).is_some_and(char::is_ascii_digit);
-        let ends = matches!(character, ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '\n') && !between_digits;
+        // A colon keeps a label with the value right after it ("Express price: 15.000/kg"),
+        // but ends an introduction ("my laundry shop: prices are 8k").
+        let labels_a_value = character == ':' && {
+            let after: String =
+                characters.iter().skip(index + 1).skip_while(|c| c.is_whitespace() || **c == '*').take(3).collect();
+            let after = after.to_lowercase();
+            after.starts_with(|c: char| c.is_ascii_digit() || "$€£¥₹₫฿₱₩₦₺₽".contains(c)) || after.starts_with("rp")
+        };
+        let ends = matches!(character, ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '\n')
+            && !between_digits
+            && !labels_a_value;
         if ends {
             clauses.push(std::mem::take(&mut clause));
         } else {
@@ -149,6 +160,7 @@ mod tests {
             Some(("8k".into(), "express".into()))
         );
         assert_eq!(known.first_misattributed("Express laundry is 15k per kg."), None);
+        assert_eq!(known.first_misattributed("**Express Price:** 8.000/kg"), Some(("8.000".into(), "express".into())));
         assert_eq!(known.first_misattributed("Laundry is 8k per kg, express 15k."), None);
         assert_eq!(known.first_misattributed("Regular is 8k and express is 15k."), None);
         // Several numbers in one clause, and the customer's numbers, are not judged.
