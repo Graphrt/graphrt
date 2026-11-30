@@ -235,21 +235,29 @@ pub fn enabled_features() -> Vec<&'static str> {
 /// Execute a parsed command and return the process exit code.
 pub fn execute(cli: Cli) -> Result<u8, CliError> {
     match cli.command {
-        Command::Validate(mut arg) => {
+        Command::Validate(arg) => {
             #[cfg(feature = "project")]
-            if let Some(project) = project::find(&arg.workflow, &arg.project.lookup())? {
-                project.apply_plugins(&mut arg.plugins);
-            }
+            let arg = {
+                let mut arg = arg;
+                if let Some(project) = project::find(&arg.workflow, &arg.project.lookup())? {
+                    project.apply_plugins(&mut arg.plugins);
+                }
+                arg
+            };
             inspect::validate(&arg.workflow, arg.format, &arg.plugins.options())
         }
         Command::Schema(args) => catalog::schema(&args),
-        Command::Inspect(mut arg) => {
+        Command::Inspect(arg) => {
             #[cfg(feature = "project")]
             let project = project::find(&arg.workflow, &arg.project.lookup())?;
             #[cfg(feature = "project")]
-            if let Some(project) = &project {
-                project.apply_plugins(&mut arg.plugins);
-            }
+            let arg = {
+                let mut arg = arg;
+                if let Some(project) = &project {
+                    project.apply_plugins(&mut arg.plugins);
+                }
+                arg
+            };
             #[cfg(not(feature = "project"))]
             let project: Option<inspect::NoProject> = None;
             inspect::inspect(&arg.workflow, &arg.plugins.options(), project.as_ref())

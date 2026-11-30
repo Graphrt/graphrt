@@ -52,6 +52,7 @@ pub type ProjectConfig = NoProject;
 pub fn inspect(path: &Path, plugins: &PluginOptions, project: Option<&ProjectConfig>) -> Result<u8, CliError> {
     let workflow = setup::read_workflow(path)?;
     let extensions = Extensions::load(plugins)?;
+    #[cfg_attr(not(feature = "project"), allow(unused_mut))]
     let mut report = describe(&workflow, &extensions.registry);
     #[cfg(feature = "project")]
     {
