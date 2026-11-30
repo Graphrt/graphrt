@@ -13,7 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer"]
+default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution"]
 # The `files` output of the `agent` node: files that native tools return in their
 # structured result (for example what the `files` tools of graphrt-files wrote).
 # Plugins and MCP servers cannot return file values, so builds that have no native
@@ -24,6 +24,10 @@ tool-files = []
 # resized). Hosts without a preparer leave this out: the nodes then send the
 # files' own URLs, with the code they always had.
 vision-preparer = []
+# `grounding.attribution` of the `llm` node: every figure of a report must stand next to
+# the entity whose facts hold it. Builds without it refuse a document that sets it, and the
+# small builds leave it out.
+grounding-attribution = []
 # `mock::MockModel`, a scripted model for tests and offline examples (no dependencies).
 mock = []
 # `kind: replay` providers: record responses to cassette files and replay them

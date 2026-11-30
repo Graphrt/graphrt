@@ -724,6 +724,10 @@ labels of the entities that hold it (`owners`):
   "reason": "attribution", "named": "Toys", "owners": ["Electronics"] }
 ```
 
+`attribution` is in the default CLI and in builds of `graphrt-llm` with the
+`grounding-attribution` feature (on by default). The small agent builds leave
+it out and refuse a workflow that sets it.
+
 The check is lexical: it does not judge metrics (Toys' order count written as
 its revenue passes), and a sentence that names two entities around one figure
 may give it to the wrong one. It is made to keep true reports out of

@@ -73,10 +73,7 @@
 //! A misattributed figure is reported in `unsupported` with `reason: attribution`, the entity
 //! the text gives it to (`named`) and the entities whose facts hold it (`owners`).
 
-use std::collections::BTreeMap;
-
 use graphrt_core::event::Usage;
-use graphrt_core::grounding::entities::{AttributionRules, Entities};
 use graphrt_core::grounding::figures::{Figures, NumberRules, Tolerance};
 use graphrt_core::grounding::{Checked, Review, Sources, fact_sentences, shares_a_fact};
 use graphrt_core::template::Template;
@@ -85,6 +82,10 @@ use graphrt_core::{NodeContext, NodeError, Selector, VariablePool};
 use serde::Deserialize;
 
 use super::common::{ModelConfig, StreamMode, context_text, invoke};
+#[cfg(feature = "grounding-attribution")]
+use super::grounding_attribution::{Attribution, AttributionConfig};
+#[cfg(not(feature = "grounding-attribution"))]
+use super::grounding_attribution_off::{Attribution, AttributionConfig};
 use crate::types::{ChatModel, Message};
 
 /// Whether a model may confirm sentences the words check left out.
@@ -153,149 +154,6 @@ impl NumbersConfig {
     }
 }
 
-/// `attribution` of a `grounding` block: every figure must stand next to an entity that holds it.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttributionConfig {
-    /// Values holding the entities and their facts.
-    entities: Vec<EntitySource>,
-    /// Group words that name no entity of their own ("all stores").
-    #[serde(default)]
-    groups: Vec<String>,
-    /// The entity each field is about, for sentences that name none.
-    #[serde(default)]
-    scopes: Option<Scopes>,
-    #[serde(default)]
-    skip: SkipConfig,
-}
-
-/// Where entities come from: a value of records labelled `entity` (or an object of facts per
-/// label), or `{from, label}` for records labelled by another field.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-enum EntitySource {
-    Value(Selector),
-    Labelled(LabelledSource),
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LabelledSource {
-    from: Selector,
-    #[serde(default = "default_label_key")]
-    label: String,
-}
-
-fn default_label_key() -> String {
-    "entity".to_owned()
-}
-
-/// The entity of each field: a value computed by the workflow, or field patterns to label
-/// templates.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-enum Scopes {
-    Value(Selector),
-    Fields(BTreeMap<String, String>),
-}
-
-/// Figures the attribution check does not judge.
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SkipConfig {
-    /// Numbers written with digits alone up to this value (counts such as "3 stores").
-    #[serde(default = "default_integers_up_to")]
-    integers_up_to: u32,
-}
-
-impl Default for SkipConfig {
-    fn default() -> Self {
-        Self { integers_up_to: default_integers_up_to() }
-    }
-}
-
-fn default_integers_up_to() -> u32 {
-    10
-}
-
-impl EntitySource {
-    fn selector(&self) -> &Selector {
-        match self {
-            Self::Value(selector) | Self::Labelled(LabelledSource { from: selector, .. }) => selector,
-        }
-    }
-
-    fn label_key(&self) -> &str {
-        match self {
-            Self::Value(_) => "entity",
-            Self::Labelled(LabelledSource { label, .. }) => label,
-        }
-    }
-}
-
-/// What the attribution check reads at run time.
-struct Attribution {
-    entities: Entities,
-    /// Field patterns (`stores[*].note`) and the label of the entity each is about.
-    scopes: Vec<(String, String)>,
-    rules: AttributionRules,
-}
-
-impl Attribution {
-    /// The label of the entity `field` is about: the scope written for the field itself, else
-    /// for the list or object it is in (`notes` for `notes[2]`). `[*]` stands for any index.
-    fn scope_of(&self, field: &str) -> Option<&str> {
-        let pattern = any_index(field);
-        let mut best: Option<(usize, &str)> = None;
-        for (key, label) in &self.scopes {
-            let covers = |path: &str| {
-                path == key
-                    || path
-                        .strip_prefix(key.as_str())
-                        .is_some_and(|rest| rest.starts_with('[') || rest.starts_with('.'))
-            };
-            if (covers(field) || covers(&pattern)) && best.is_none_or(|(length, _)| key.len() > length) {
-                best = Some((key.len(), label));
-            }
-        }
-        best.map(|(_, label)| label)
-    }
-}
-
-/// `field` with every index written `[*]`: `stores[2].note` is `stores[*].note`.
-fn any_index(field: &str) -> String {
-    let mut pattern = String::with_capacity(field.len());
-    let mut rest = field;
-    while let Some(open) = rest.find('[') {
-        let (before, after) = rest.split_at(open);
-        pattern.push_str(before);
-        match after.find(']') {
-            Some(close) if after.get(1..close).is_some_and(|index| index.chars().all(|c| c.is_ascii_digit())) => {
-                pattern.push_str("[*]");
-                rest = after.get(close + 1..).unwrap_or_default();
-            }
-            _ => {
-                pattern.push('[');
-                rest = after.get(1..).unwrap_or_default();
-            }
-        }
-    }
-    pattern.push_str(rest);
-    pattern
-}
-
-/// The JSON of a value, reading a string as JSON when it is (a code node may return text).
-fn json_of(value: &Value) -> serde_json::Value {
-    match value {
-        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| value.to_json()),
-        other => other.to_json(),
-    }
-}
-
-fn grounding_error(message: String) -> NodeError {
-    NodeError::fatal("grounding", message)
-}
-
 /// The `grounding` block of an `llm` node.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -360,8 +218,8 @@ impl GroundingConfig {
             _ if self.attribution.is_some() && self.check != Check::Numbers => {
                 Some("`attribution` goes with `check: numbers`")
             }
-            _ if self.attribution.as_ref().is_some_and(|attribution| attribution.entities.is_empty()) => {
-                Some("`attribution` needs `entities`: the values that hold the entities and their facts")
+            _ if self.attribution.as_ref().and_then(AttributionConfig::problem).is_some() => {
+                self.attribution.as_ref().and_then(AttributionConfig::problem)
             }
             (_, OnFail::Fallback) if self.fallback.is_none() => Some(
                 "`grounding` needs a `fallback` (the text sent instead), or `check: numbers` with `on_fail: output`",
@@ -391,16 +249,7 @@ impl GroundingConfig {
             selectors.extend(Template::parse(fallback).selectors().cloned());
         }
         if let Some(attribution) = &self.attribution {
-            selectors.extend(attribution.entities.iter().map(|source| source.selector().clone()));
-            match &attribution.scopes {
-                Some(Scopes::Value(selector)) => selectors.push(selector.clone()),
-                Some(Scopes::Fields(fields)) => {
-                    for label in fields.values() {
-                        selectors.extend(Template::parse(label).selectors().cloned());
-                    }
-                }
-                None => {}
-            }
+            selectors.extend(attribution.selectors());
         }
         selectors
     }
@@ -408,54 +257,14 @@ impl GroundingConfig {
     /// The entities and scopes of `attribution`, read from the pool.
     fn attribution(&self, pool: &VariablePool) -> Result<Option<Attribution>, NodeError> {
         let Some(config) = &self.attribution else { return Ok(None) };
-        let mut entities = Entities::new();
-        for source in &config.entities {
-            // A missing value is skipped, as missing facts are.
-            let Some(value) = pool.get(source.selector()) else { continue };
-            entities.add_json(&json_of(&value), source.label_key()).map_err(|problem| {
-                grounding_error(format!("`attribution.entities` {}: {problem}", source.selector()))
-            })?;
-        }
-        for group in &config.groups {
-            entities.add_group(group);
-        }
-        let scopes = match &config.scopes {
-            None => Vec::new(),
-            Some(Scopes::Fields(fields)) => {
-                fields.iter().map(|(field, label)| (field.clone(), Template::parse(label).render(pool))).collect()
-            }
-            Some(Scopes::Value(selector)) => match pool.get(selector).map(|value| json_of(&value)) {
-                None | Some(serde_json::Value::Null) => Vec::new(),
-                Some(serde_json::Value::Object(fields)) => fields
-                    .into_iter()
-                    .map(|(field, label)| match label {
-                        serde_json::Value::String(label) => Ok((field, label)),
-                        serde_json::Value::Null => Ok((field, String::new())),
-                        _ => Err(grounding_error(format!(
-                            "`attribution.scopes` {selector}: the scope of `{field}` must be an entity label (a string)"
-                        ))),
-                    })
-                    .collect::<Result<_, _>>()?,
-                Some(_) => {
-                    return Err(grounding_error(format!(
-                        "`attribution.scopes` {selector}: expected an object of field to entity label"
-                    )));
-                }
-            },
-        };
-        let rules = AttributionRules {
-            numbers: self.numbers.unwrap_or_default().rules(),
-            integers_up_to: f64::from(config.skip.integers_up_to),
-        };
-        Ok(Some(Attribution { entities, scopes, rules }))
+        config.read(pool, self.numbers.unwrap_or_default().rules()).map(Some)
     }
 
     /// The numbers the facts (the listed values, the entities of `attribution`, the node's
     /// `context`) and the customer hold.
     fn figures(&self, pool: &VariablePool, context: Option<&str>) -> Figures {
         let mut figures = Figures::new();
-        let entities =
-            self.attribution.iter().flat_map(|attribution| &attribution.entities).map(EntitySource::selector);
+        let entities = self.attribution.iter().flat_map(AttributionConfig::entity_selectors);
         for selector in self.facts.iter().chain(&self.customer).chain(entities) {
             match pool.get(selector) {
                 Some(Value::String(text)) => figures.add_text(&text),
@@ -540,16 +349,8 @@ impl GroundingConfig {
                 ("reason", Value::from("value")),
             ]));
         }
-        let Some(attribution) = attribution else { return };
-        for wrong in attribution.entities.misattributed(text, attribution.scope_of(field), attribution.rules) {
-            found.push(Value::object([
-                ("field", Value::from(field)),
-                ("number", Value::from(wrong.number)),
-                ("sentence", Value::from(wrong.sentence)),
-                ("reason", Value::from("attribution")),
-                ("named", Value::from(wrong.named)),
-                ("owners", Value::array(wrong.owners.into_iter().map(Value::from))),
-            ]));
+        if let Some(attribution) = attribution {
+            attribution.findings(field, text, found);
         }
     }
 

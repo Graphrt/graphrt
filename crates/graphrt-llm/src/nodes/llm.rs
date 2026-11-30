@@ -795,6 +795,7 @@ mod tests {
         assert_eq!(out.outputs["unsupported"].to_json()[0]["field"], "text");
     }
 
+    #[cfg(feature = "grounding-attribution")]
     /// A report about a shop's product categories, checked for attribution.
     fn attributed_node(on_fail: &str, scopes: serde_json::Value) -> Result<LlmNode, ConfigError> {
         LlmNode::from_doc(&doc(serde_json::json!({
@@ -818,6 +819,7 @@ mod tests {
         })))
     }
 
+    #[cfg(feature = "grounding-attribution")]
     fn shop_pool() -> VariablePool {
         let mut pool = VariablePool::new();
         pool.insert(
@@ -841,12 +843,14 @@ mod tests {
         pool
     }
 
+    #[cfg(feature = "grounding-attribution")]
     async fn attributed(on_fail: &str, scopes: serde_json::Value, report: &str) -> NodeResult {
         let model = Arc::new(MockModel::new(vec![answer(report)]));
         let (ctx, _) = ctx_with(Arc::clone(&model), shop_pool());
         attributed_node(on_fail, scopes).unwrap().run(ctx).await
     }
 
+    #[cfg(feature = "grounding-attribution")]
     #[tokio::test]
     async fn a_figure_of_another_entity_is_reported_with_its_owner() {
         let report = r#"{"summary": "Gadgets took 56.4% of revenue, Garden Tools 25.6% and Toys 15,350.",
@@ -865,6 +869,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "grounding-attribution")]
     #[tokio::test]
     async fn a_true_report_passes_and_scopes_come_from_a_value() {
         let report = r#"{"summary": "Across all categories, Electronics led with 48.2k (56%), ahead of Garden Tools at 21,900.",
@@ -878,6 +883,7 @@ mod tests {
         assert_eq!(out.outputs["grounded"], Value::from(true));
     }
 
+    #[cfg(feature = "grounding-attribution")]
     #[tokio::test]
     async fn on_fail_error_fails_the_node_with_what_was_found() {
         let error = attributed("error", serde_json::json!({}), r#"{"summary": "Toys took 56.4% of revenue."}"#)
@@ -889,6 +895,7 @@ mod tests {
         assert_eq!(completed(passed).outputs["grounded"], Value::from(true));
     }
 
+    #[cfg(feature = "grounding-attribution")]
     #[tokio::test]
     async fn malformed_entities_fail_the_node() {
         let model = Arc::new(MockModel::new(vec![answer(r#"{"summary": "ok"}"#)]));
@@ -899,6 +906,19 @@ mod tests {
         assert!(error.to_string().contains("attribution.entities"), "{error}");
     }
 
+    #[cfg(not(feature = "grounding-attribution"))]
+    #[test]
+    fn attribution_needs_its_feature() {
+        let error = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "hi"}],
+            "grounding": {"check": "numbers", "on_fail": "output", "attribution": {"entities": [["a", "b"]]}}
+        })))
+        .unwrap_err();
+        assert!(error.to_string().contains("`grounding-attribution` feature"), "{error}");
+    }
+
+    #[cfg(feature = "grounding-attribution")]
     #[test]
     fn attribution_is_checked_for_what_it_can_do() {
         let sentences = LlmNode::from_doc(&doc(serde_json::json!({
