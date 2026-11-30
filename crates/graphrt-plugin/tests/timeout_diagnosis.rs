@@ -91,11 +91,15 @@ async fn a_node_run_timeout_reports_the_write_the_last_output_and_stderr() {
     assert!(error.contains("answering slowly"), "the stderr tail is quoted: {error}");
 }
 
-/// Leaves a grandchild holding stdout open, then exits: the host never reads
-/// end of file, and the handshake gets no answer.
+/// Leaves a grandchild holding stdout open (in its own session, so the
+/// plugin's process group kill does not reach it), then exits: the host never
+/// reads end of file, and the handshake gets no answer.
 const EXIT_BEHIND_A_GRANDCHILD: &str = r#"
 import subprocess, sys
-subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"], start_new_session=True)
+subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(5)"],
+    stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, start_new_session=True,
+)
 sys.stderr.write("leaving my child behind\n")
 sys.exit(3)
 "#;
