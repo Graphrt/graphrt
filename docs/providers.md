@@ -273,6 +273,16 @@ GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
 | `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
 | `bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`; `AWS_REGION` (default `us-east-1`) | `us.amazon.nova-micro-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
 | `typesafe` | `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
+| `azure-openai` | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` | every deployment in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`); the tool result is answered with `tool_choice: auto` |
+
+Azure OpenAI embeddings the way a host fills a bundle's `azure-openai` embedder:
+`cargo test -p graphrt-rag --test live_azure_embeddings` with the same switch and
+variables (deployment `GRAPHRT_LIVE_AZURE_OPENAI_EMBEDDING_DEPLOYMENT`, default
+`text-embedding-3-small`). Neither runs in the nightly workflow (no Azure secret there).
+
+Observed on gpt-5.4 deployments (2026-11-30): asked to answer a tool result with
+`tool_choice: none`, they often reply that they cannot fetch the data instead of using
+it. An agent node sends `none` only on its forced final turn.
 
 The [`Live providers` workflow](../.github/workflows/live-providers.yml) runs
 this matrix nightly and on manual dispatch (never on pull requests), one job per

@@ -14,6 +14,7 @@
 //! | Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
 //! | Bedrock | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`); `AWS_REGION` (default `us-east-1`) | `us.amazon.nova-micro-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
 //! | TypeSafe | `TYPESAFE_API_KEY` (+ optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
+//! | Azure OpenAI | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` (+ optional `AZURE_OPENAI_API_VERSION`) | the deployments in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`), each through the v1 API |
 //!
 //! Chat providers run two tests each: `<provider>::chat_streams_text_live` (a
 //! streamed answer whose deltas add up to the final text, with usage) and
@@ -167,8 +168,15 @@ mod chat {
         }
     }
 
-    /// A forced tool call with JSON arguments, then the tool result sent back and answered.
+    /// A forced tool call with JSON arguments, then the tool result sent back and answered
+    /// with tools no longer callable (`tool_choice: none`).
     pub async fn tool_call_round_trip(live: &LiveModel) {
+        tool_call_round_trip_answering_with(live, ToolChoice::None).await;
+    }
+
+    /// [`tool_call_round_trip`], answering with `answer_choice`. `Auto` is what an agent node
+    /// sends on every turn but a forced final one.
+    pub async fn tool_call_round_trip_answering_with(live: &LiveModel, answer_choice: ToolChoice) {
         let question = Message::user("What is the weather in Oslo right now?");
         let request = live
             .request(vec![question.clone()])
@@ -189,7 +197,7 @@ mod chat {
             call_turn.to_message(),
             Message::tool(call.id.clone(), "Oslo: 4 degrees Celsius, clear sky."),
         ];
-        let request = live.request(messages).with_tools(vec![weather_tool()]).with_tool_choice(ToolChoice::None);
+        let request = live.request(messages).with_tools(vec![weather_tool()]).with_tool_choice(answer_choice);
         let answer = live.send(request, |_| {}).await;
         println!(
             "[{}] tool call {}({}); answer: {} (usage {:?}, {:?})",
@@ -254,6 +262,53 @@ live_chat_tests!(
     optional: &["AWS_SESSION_TOKEN", "AWS_REGION", "BEDROCK_ENDPOINT_URL"],
     defaults: [("AWS_REGION", "us-east-1")]
 );
+
+/// Azure OpenAI through the v1 API (`azure-openai` of the environment): both chat tests on
+/// every deployment listed, so several deployments of one resource are checked at once. The
+/// tool result is answered with `tool_choice: auto`, as an agent node does: gpt-5.4 deployments
+/// asked with `none` often say they cannot fetch the data instead of using the result.
+#[cfg(feature = "openai")]
+mod azure_openai {
+    use graphrt_llm::ToolChoice;
+
+    use super::chat::{LiveModel, chat_streams_text, tool_call_round_trip_answering_with};
+
+    fn live_models() -> Vec<LiveModel> {
+        let Some(vars) = super::provider_vars(
+            "azure_openai",
+            &[&["AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY"]],
+            &["AZURE_OPENAI_API_VERSION"],
+        ) else {
+            return Vec::new();
+        };
+        let deployments = std::env::var("GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS")
+            .ok()
+            .filter(|names| !names.trim().is_empty())
+            .unwrap_or_else(|| "gpt-4.1-mini".to_owned());
+        deployments
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| LiveModel::new("azure-openai", name.to_owned(), vars.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn chat_streams_text_live() {
+        for live in live_models() {
+            println!("azure-openai deployment {}", live.model_name);
+            chat_streams_text(&live).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_call_round_trip_live() {
+        for live in live_models() {
+            println!("azure-openai deployment {}", live.model_name);
+            tool_call_round_trip_answering_with(&live, ToolChoice::Auto).await;
+        }
+    }
+}
 
 #[cfg(feature = "typesafe")]
 mod typesafe {
