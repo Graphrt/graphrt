@@ -404,62 +404,25 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: scripts/publish.sh --execute --delay 30
 
+  # Opt-in: repository variable PUBLISH_NPM=true. npm-publish.yml builds the
+  # package from the tag and publishes it, with trusted publishing (this
+  # workflow, environment npm, is the trusted publisher of @graphrt-dev/graphrt
+  # on npmjs.com) and the secret NPM_TOKEN when npm refuses the OIDC exchange
+  # (npm/cli#9969). A failure fails the release run, so it is seen. The GitHub
+  # Release and the other registries are out by then. Rerun the job or run
+  # `gh workflow run npm-publish.yml -f tag=vX.Y.Z`. See web/README.md.
   npm:
-    name: Publish @graphrt-dev/graphrt to npm
+    name: npm
     needs: [tag, release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Opt-in: set repository variable PUBLISH_NPM=true once the package
-    # @graphrt-dev/graphrt on npmjs.com names this workflow (release.yml,
-    # environment npm) as its trusted publisher. There is no token: npm takes
-    # the job's OIDC identity, and attaches a provenance statement to every
-    # version. See web/README.md.
     if: ${{ vars.PUBLISH_NPM == 'true' }}
-    # A failed npm publish does not fail the release: the GitHub Release, the
-    # images and the other registries are out by then, and npm refuses the OIDC
-    # exchange of this repository (immutable OIDC subject, npm/cli#9969), which
-    # a rerun does not change. The job still shows as failed, with a warning on
-    # the run that says how to publish the version by hand.
-    continue-on-error: true
-    environment: npm
     permissions:
       contents: read
       id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.tag.outputs.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          # Trusted publishing needs Node.js 22.14+ and npm 11.5.1+.
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - name: Require an npm that can publish with OIDC
-        run: |
-          version="$(npm --version)"
-          echo "npm $version"
-          node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$version" \
-            || { echo "::error::npm $version is older than 11.5.1"; exit 1; }
-      - run: npm ci
-        working-directory: web
-      # Builds the package, checks what would be uploaded, and publishes it with
-      # the version of the tag, which must be the version of Cargo.toml. A
-      # version that is on npm already is left alone, so a rerun is harmless.
-      - name: Publish @graphrt-dev/graphrt
-        env:
-          TAG: ${{ needs.tag.outputs.tag }}
-        run: node scripts/publish.mjs --execute --version "${TAG#v}"
-        working-directory: web
-      - name: Say how to publish by hand
-        if: failure()
-        env:
-          TAG: ${{ needs.tag.outputs.tag }}
-        run: |
-          v="${TAG#v}"
-          msg="@graphrt-dev/graphrt $v is not on npm. The release itself is complete. An owner of the npm organization graphrt-dev publishes it by hand from a checkout of $TAG: in web/, npm ci, then node scripts/publish.mjs --pack --version $v, then npm publish .pack/graphrt-dev-graphrt-$v.tgz --access public --auth-type=web (web/README.md, Publishing). Known cause: npm/cli#9969."
-          echo "::warning title=npm publish failed::$msg"
-          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/npm-publish.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Opt-in, and off until the owner has set it up (see docs/mobile.md#publishing):
   # repository variable PUBLISH_MAVEN=true, secrets MAVEN_CENTRAL_USERNAME and
