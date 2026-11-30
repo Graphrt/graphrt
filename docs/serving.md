@@ -163,7 +163,7 @@ Drained runs end `paused`, never `failed`, with a pause reason of kind
   "data": { "cause": "SIGTERM", "resume": "auto" } }
 ```
 
-- Streaming callers receive `run_paused` (with the snapshot) and blocking
+- Streaming callers receive `run_paused` (with the snapshot and its signature) and blocking
   callers `"status": "paused"`; `data.resume` is `client`: resume them with
   `POST /v1/runs/{id}/resume` like any paused run, on this server after a
   restart or on another replica sharing the store.
@@ -627,8 +627,28 @@ The server loads the snapshot it stored when the run paused. Exactly one resume
 of a pause succeeds: a concurrent or repeated resume gets `409 Conflict`.
 `stream` and `async` work as for new runs. The `202` answer of an async start
 or resume has `first_event`, the index of the execution's first event: follow
-a resumed run with `/events?from=<first_event>`. Clients that keep snapshots
-themselves may still send `snapshot` in the body.
+a resumed run with `/events?from=<first_event>`.
+
+Clients that keep snapshots themselves (a server without a shared store, a
+restart of an in memory one) send `snapshot` in the body together with the
+`snapshot_signature` that came with it (in the paused response and in the
+`run_paused` event):
+
+```json
+{ "snapshot": { "...": "as received" }, "snapshot_signature": "v1.3f9a...",
+  "inputs": { "review": { "action": "approve" } } }
+```
+
+The signature is an HMAC-SHA256 of the snapshot with a key derived from the API
+key, so every replica sharing the key, and the same server after a restart,
+accepts it. A changed snapshot, a missing or wrong signature is `400`: a
+caller could otherwise forge node state (skip an approval) or lower what the
+run has spent against `--max-tokens-per-run` and `--max-cost-per-run`.
+Changing the API key ends the signatures given out before. A server without an
+API key signs with a secret of its own process. Parsing and writing the JSON
+again is fine (key order and `1.0` written as `1` do not matter), but integers
+above 2^53 must arrive unchanged. `--allow-unsigned-snapshots` accepts any
+snapshot, as before 1.0.
 
 `GET /v1/approvals` (with `--approvals`) lists every paused run that waits for
 a person, across workflows, and `POST /v1/approvals/{run_id}` answers one. See

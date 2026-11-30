@@ -243,9 +243,13 @@ They honour standard proxy environment variables, except the OTel exporter and
   `/healthz` is public.
 - **No key on loopback.** Without a key on a loopback address, only loopback
   `Host` names are accepted, which blocks DNS-rebinding pages.
-- **No key on another address.** Without a key on a non-loopback address, the
-  API is open to anyone who can reach it. graphrt prints a warning. The Docker
-  image binds `0.0.0.0`, so always set a key there.
+- **No key on another address.** Without a key on a non-loopback address the
+  server refuses to start: the API would be open to anyone who can reach it.
+  `--insecure-open` starts it anyway, with a warning, for a server behind
+  something that authenticates callers itself. The Docker image binds
+  `0.0.0.0`, so it needs a key (or the flag). An agent behind a gateway
+  (`--trust-gateway`) without a key on such an address serves only the signed
+  `/internal/v1` routes and the health checks (`403` for the rest).
 - **End-user JWTs.** With `--verify-jwt`, a request whose mapped header holds a
   valid JWT (JWKS or HS256 signature, `exp`, optional `iss` / `aud`, a `sub`)
   replaces the API key for run starts of workflows that declare the verified
@@ -342,12 +346,16 @@ They honour standard proxy environment variables, except the OTel exporter and
   clients and a name that exists already (first instance only); the default
   pipe DACL lets only the owner, SYSTEM and administrators write. The gateway
   names its agents' pipes with 128 random bits.
-- **Resume with a client snapshot.** `POST /v1/runs/{id}/resume` accepts a
-  client-supplied snapshot. Snapshots are not signed, so a caller holding the
-  API key can forge node state, for example to skip a human-approval step, and
-  can lower what the run has charged against `--max-tokens-per-run` and
-  `--max-cost-per-run` (the budget does not hold against a key holder). Every
-  key holder is equally trusted. End users never send snapshots.
+- **Resume with a client snapshot.** Every snapshot the server gives out
+  carries a `snapshot_signature`: HMAC-SHA256 over a canonical form of the
+  snapshot, with a key derived from the API key (a secret of the process
+  without one). `POST /v1/runs/{id}/resume` refuses a client snapshot whose
+  signature is missing or does not match, so a caller cannot forge node state
+  (for example to skip a human approval) or lower what the run has charged
+  against `--max-tokens-per-run` and `--max-cost-per-run`. The comparison is
+  constant time. `--allow-unsigned-snapshots` turns the check off and makes
+  every key holder able to do both, as before 1.0. End users never send
+  snapshots.
 
 ## Plugins, WebAssembly and bundles
 
@@ -492,7 +500,9 @@ See [learning.md](learning.md).
 
 | Knob | Where | Default |
 | --- | --- | --- |
-| API key | `GRAPHRT_API_KEY` / `--api-key-env` | none (warns) |
+| API key | `GRAPHRT_API_KEY` / `--api-key-env` | none: required beyond loopback, else refuses to start |
+| Open server without a key | `--insecure-open` | off |
+| Unsigned client snapshots on resume | `--allow-unsigned-snapshots` | refused |
 | Bind address | `--addr` | `127.0.0.1:8080` (Docker: `0.0.0.0:8080`) |
 | Private-network egress | `--allow-private-network`, `EgressPolicy::allow_private` | blocked |
 | Host allow/deny lists, schemes, redirects, response size, timeouts, proxy | `EgressPolicy` (embedders) | open allow-list, http/https, 5 redirects |
@@ -523,5 +533,6 @@ Also:
   workflow files.
 - Declare every key `type: secret`.
 - Run the process as an unprivileged user with no access to secrets it does
-  not need. Workflows can read any process environment variable they declare
-  under `env`.
+  not need. Your own workflows can read any process environment variable
+  they declare under `env`. A bundle reads only the variables the host names
+  (`--bundle-env`, and `--bundle-env-allow-credential` for a credential).

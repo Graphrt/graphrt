@@ -136,9 +136,15 @@ pub(super) fn scoped_sse_event(event: &Event, index: u64, scope: EventScope) -> 
 }
 
 /// A live event with its index as `id:`; unlike stored ones, `run_paused` keeps
-/// its snapshot here.
+/// its snapshot here, with the `snapshot_signature` a resume sends back.
 pub(super) fn sse_event(event: &Event, index: u64) -> SseEvent {
-    let text = serde_json::to_string(event).unwrap_or_else(|_| "null".to_owned());
+    let text = match event {
+        Event::RunPaused { snapshot, .. } => serde_json::to_string(event)
+            .and_then(|text| serde_json::from_str(&text))
+            .map(|json| super::snapshot_signature::attach(json, snapshot).to_string())
+            .unwrap_or_else(|_| "null".to_owned()),
+        _ => serde_json::to_string(event).unwrap_or_else(|_| "null".to_owned()),
+    };
     match serde_json::value::RawValue::from_string(text) {
         Ok(json) => stored_sse(&json, index),
         Err(_) => SseEvent::default().event("event").id(event_id(index)).data("null"),

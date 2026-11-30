@@ -151,11 +151,24 @@ graphrt serve <workflow-file|directory> [--addr 127.0.0.1:8080] [--api-key-env G
               [--evaluators FILE] [--otel | --otel-preset NAME]
               [--webhooks FILE] [--deployment NAME]
               [--trust-gateway [--reclaim-grace-secs N]]
+              [--insecure-open] [--allow-unsigned-snapshots]
 ```
 
 Each workflow file is served under its file stem and compiled once at startup.
 If the variable named by `--api-key-env` is set, every `/v1` request needs
 `Authorization: Bearer <key>`.
+
+Without that key the server starts only on loopback, a Unix socket or a named
+pipe. On any other address it refuses to start, because anyone who reaches the
+port could start runs with its credentials. `--insecure-open` starts it anyway
+(with a warning), for a server behind something that authenticates callers
+itself. An agent behind a gateway (`--trust-gateway`) without a key starts
+there, and serves only the signed `/internal/v1` routes and the health checks.
+
+A paused run's `snapshot` comes with a `snapshot_signature`. A resume that
+sends the snapshot back must send that signature with it, unchanged.
+`--allow-unsigned-snapshots` accepts unsigned snapshots as before 1.0. See
+[serving.md](serving.md#resuming).
 
 `--input-header user_jwt=X-User-Authorization` passes a per-user credential from
 a request header (leading `Bearer ` stripped) to the start input `user_jwt` of

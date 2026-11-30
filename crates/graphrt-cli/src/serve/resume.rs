@@ -25,6 +25,10 @@ pub struct ResumeRequest {
     /// snapshot it stored when the run paused.
     #[serde(default)]
     pub snapshot: Option<Snapshot>,
+    /// The `snapshot_signature` the server sent with `snapshot`. Required with
+    /// a `snapshot`, unless the server runs with `--allow-unsigned-snapshots`.
+    #[serde(default)]
+    pub snapshot_signature: Option<String>,
     /// Input for paused nodes keyed by node id (or `<frame>/<node_id>`).
     #[serde(default)]
     pub inputs: serde_json::Map<String, serde_json::Value>,
@@ -69,7 +73,7 @@ async fn resume_with(
     headers: &axum::http::HeaderMap,
     scope: super::delivery::EventScope,
 ) -> Response {
-    if let Some(refused) = refuse_resume(state, run_id, body.snapshot.as_ref()) {
+    if let Some(refused) = refuse_resume(state, run_id, body.snapshot.as_ref(), body.snapshot_signature.as_deref()) {
         return refused;
     }
     let record = match claim_run(state, run_id, body.snapshot.as_ref()).await {
@@ -96,7 +100,14 @@ pub(crate) async fn resume_detached(
     run_id: &str,
     inputs: serde_json::Map<String, serde_json::Value>,
 ) -> Response {
-    let body = ResumeRequest { snapshot: None, inputs, secrets: IndexMap::new(), stream: false, run_async: true };
+    let body = ResumeRequest {
+        snapshot: None,
+        snapshot_signature: None,
+        inputs,
+        secrets: IndexMap::new(),
+        stream: false,
+        run_async: true,
+    };
     resume_with(state, run_id, body, &axum::http::HeaderMap::new(), super::delivery::EventScope::Full).await
 }
 
@@ -120,8 +131,24 @@ pub(crate) async fn stop_paused(state: &AppState, run_id: &str, reason: &str) ->
 }
 
 /// Refusals that need no store access: the run executes already, the server
-/// is at `--max-active-runs`, or a client snapshot belongs to another run.
-fn refuse_resume(state: &AppState, run_id: &str, client_snapshot: Option<&Snapshot>) -> Option<Response> {
+/// is at `--max-active-runs`, or a client snapshot is not signed by this
+/// server or belongs to another run.
+fn refuse_resume(
+    state: &AppState,
+    run_id: &str,
+    client_snapshot: Option<&Snapshot>,
+    signature: Option<&str>,
+) -> Option<Response> {
+    if let Some(snapshot) = client_snapshot
+        && !state.allow_unsigned_snapshots
+        && !signature.is_some_and(|signature| super::snapshot_signature::verify(snapshot, signature))
+    {
+        return Some(error_response(
+            StatusCode::BAD_REQUEST,
+            "`snapshot` needs the `snapshot_signature` this server sent with it, unchanged \
+             (or omit `snapshot` to resume from the stored one)",
+        ));
+    }
     if state.active(run_id).is_some() {
         return Some(error_response(StatusCode::CONFLICT, "run is already executing"));
     }

@@ -77,6 +77,7 @@ mod page_context;
 mod resume;
 mod router;
 mod runs;
+mod snapshot_signature;
 mod sse;
 mod start;
 mod startup;

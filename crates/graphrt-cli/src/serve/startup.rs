@@ -32,6 +32,8 @@ struct StartupReport<'a> {
     args: &'a ServeArgs,
     has_api_key: bool,
     loopback: bool,
+    /// An agent behind a gateway without a key on a network address: `/v1` is refused.
+    closed: bool,
     /// [`crate::user_auth::UserAuth::describe`], with `--verify-jwt`.
     user_auth: Option<String>,
 }
@@ -160,6 +162,11 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     refuse_open_workspace_api(&state, api_key.is_some(), loopback, &args.api_key_env)?;
     #[cfg(feature = "memory")]
     refuse_open_memory(&state, api_key.is_some(), loopback, &args.api_key_env)?;
+    refuse_keyless_network(api_key.is_some(), loopback, behind_gateway, &args)?;
+    let closed = behind_gateway && api_key.is_none() && !loopback;
+    if closed {
+        state.close_public_api();
+    }
     // Granting tools to skills and approving lessons outlive a run: not for anyone who reaches the port.
     #[cfg(any(feature = "skills", feature = "learning", feature = "memory"))]
     if api_key.is_none() && !loopback {
@@ -176,7 +183,8 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
         }
         None => app,
     };
-    let report = StartupReport { args: &args, has_api_key: api_key.is_some(), loopback, user_auth: user_auth_line };
+    let report =
+        StartupReport { args: &args, has_api_key: api_key.is_some(), loopback, closed, user_auth: user_auth_line };
     print_startup(&state, &report);
     if let Stopped::ServerEnded = serve_until_drained(listener, app, &state, &args, signals).await? {
         return Ok(EXIT_OK);
@@ -190,6 +198,29 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
         return super::console::restart();
     }
     Ok(EXIT_OK)
+}
+
+/// Refuse to start without an API key on an address other hosts can reach,
+/// unless `--insecure-open`: anyone who reaches the port could start runs with
+/// this server's credentials. An agent behind a gateway (`--trust-gateway`)
+/// without a key starts, and refuses every route but the signed `/internal/v1`
+/// ones and the health checks ([`AppState::close_public_api`]).
+///
+/// @throws CliError (usage) - No key, not loopback, not behind a gateway, no `--insecure-open`.
+fn refuse_keyless_network(
+    has_api_key: bool,
+    loopback: bool,
+    behind_gateway: bool,
+    args: &ServeArgs,
+) -> Result<(), CliError> {
+    if has_api_key || loopback || behind_gateway || args.insecure_open {
+        return Ok(());
+    }
+    Err(CliError::usage(format!(
+        "no API key on {}, an address other hosts can reach: set ${} (or listen on 127.0.0.1, or pass \
+         --insecure-open to serve the API to anyone who reaches it)",
+        args.addr, args.api_key_env
+    )))
 }
 
 /// Refuse to serve the workspace routes to a network without an API key:
@@ -519,6 +550,7 @@ async fn configured_state(
         .with_stores(stores)
         .with_telemetry(telemetry)
         .with_store_inputs(args.store_inputs)
+        .with_unsigned_snapshots(args.allow_unsigned_snapshots)
         .with_max_active_runs(args.max_active_runs)
         .with_webhooks(webhooks)?
         .with_header_inputs(&args.input_header)?;
@@ -642,7 +674,9 @@ fn print_startup(state: &AppState, report: &StartupReport<'_>) {
         #[cfg(feature = "memory")]
         eprintln!("  /v1/memory is refused too, for the same reason");
     }
-    if !report.has_api_key {
+    if report.closed {
+        eprintln!("  /v1 is refused: no API key behind a gateway on a network address");
+    } else if !report.has_api_key {
         print_keyless_warnings(report);
     }
 }
@@ -679,8 +713,8 @@ fn print_keyless_warnings(report: &StartupReport<'_>) {
     eprintln!("warning: no API key set (${}); the API is unauthenticated", args.api_key_env);
     if !report.loopback {
         eprintln!(
-            "warning: listening on a non-loopback address without an API key: anyone who can reach {} \
-             can start runs with this server's credentials. Set ${} or bind 127.0.0.1",
+            "warning: --insecure-open: anyone who can reach {} can start runs with this server's \
+             credentials. Set ${} or bind 127.0.0.1",
             args.addr, args.api_key_env
         );
     }

@@ -75,9 +75,13 @@ async fn state_with_plugins(
 ) -> Arc<AppState> {
     let files = discover(&workflows_dir(tag)).expect("discover");
     let options = ServiceOptions { plugins, ..ServiceOptions::default() };
-    let state = build_state(&files, &options, Limits::default(), None).await.expect("state");
+    // With an API key: the tests read runs over `/v1`, which a keyless agent does not serve.
+    let state = build_state(&files, &options, Limits::default(), Some(API_KEY.to_owned())).await.expect("state");
     Arc::new(state.with_gateway_agent(agent.map(|config| Arc::new(GatewayAgent::new(config)))))
 }
+
+/// The API key of the test agents, sent with every request by [`send`].
+const API_KEY: &str = "agent-api-key";
 
 async fn app(tag: &str) -> axum::Router {
     router(state(tag, Some(config(Duration::from_secs(60)))).await, 1 << 20)
@@ -106,7 +110,11 @@ fn signed(method: &str, uri: &str, run: Option<(&str, u64)>, body: &Json) -> Req
     signed_for(DEPLOYMENT, method, uri, run, &bytes)
 }
 
-async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, String) {
+async fn send(app: &axum::Router, mut req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, String) {
+    if !req.headers().contains_key("authorization") {
+        let bearer = format!("Bearer {API_KEY}").parse().expect("header");
+        req.headers_mut().insert("authorization", bearer);
+    }
     let res = app.clone().oneshot(req).await.expect("response");
     let (status, headers) = (res.status(), res.headers().clone());
     let body = res.into_body().collect().await.expect("body").to_bytes();
@@ -188,6 +196,27 @@ async fn internal_requests_need_a_valid_signature_for_this_deployment() {
     // A server that trusts no gateway has no internal API.
     let public = router(state("auth-public", None).await, 1 << 20);
     assert_eq!(send(&public, signed("GET", "/internal/v1/hello", None, &Json::Null)).await.0, StatusCode::NOT_FOUND);
+
+    // An agent without an API key on a network address serves the signed
+    // routes alone: its `/v1` API would be open to anyone who reaches the port.
+    let files = discover(&workflows_dir("auth-keyless")).expect("discover");
+    let plugins = graphrt_cli::extensions::PluginOptions { no_default: true, ..Default::default() };
+    let options = ServiceOptions { plugins, ..ServiceOptions::default() };
+    let keyless = build_state(&files, &options, Limits::default(), None).await.expect("state");
+    let agent = Arc::new(GatewayAgent::new(config(Duration::from_secs(60))));
+    let keyless = Arc::new(keyless.with_gateway_agent(Some(agent)));
+    // What `graphrt serve` does once it bound such an address.
+    keyless.close_public_api();
+    let keyless = router(keyless, 1 << 20);
+    assert_eq!(send(&keyless, signed("GET", "/internal/v1/hello", None, &Json::Null)).await.0, StatusCode::OK);
+    for (method, path) in [("GET", "/v1/workflows"), ("GET", "/v1/runs"), ("POST", "/v1/workflows/approval/runs")] {
+        let request = Request::builder().method(method).uri(path).header("authorization", "Bearer guess");
+        let request = request.header("content-type", "application/json").body(Body::from("{}")).unwrap();
+        let (status, _, body) = send(&keyless, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+    }
+    let (status, _, _) = send(&keyless, Request::get("/healthz").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

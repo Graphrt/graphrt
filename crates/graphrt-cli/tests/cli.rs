@@ -304,6 +304,36 @@ fn verify_jwt_needs_an_api_key_on_every_address() {
     }
 }
 
+/// Without an API key, anyone who reaches a network address could start runs
+/// with the server's credentials: such a server does not start unless the
+/// operator says so with `--insecure-open`. Loopback needs neither.
+#[test]
+fn serve_refuses_a_network_address_without_an_api_key() {
+    let path = example("hello.yaml");
+    let out = bin()
+        .args(["serve", path.to_str().expect("utf8"), "--addr", "0.0.0.0:0", "--no-default-plugins"])
+        .env_remove("GRAPHRT_API_KEY")
+        .output()
+        .expect("spawn graphrt");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let report = stderr(&out);
+    assert!(report.contains("no API key on 0.0.0.0:0") && report.contains("--insecure-open"), "{report}");
+    // The operator's choice: it starts, and says what it means.
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        .args(["serve", path.to_str().expect("utf8"), "--addr", "0.0.0.0:0", "--no-default-plugins"])
+        .arg("--insecure-open")
+        .env_remove("GRAPHRT_API_KEY")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn graphrt");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stderr.take().expect("stderr")));
+    let warned = lines.by_ref().take(20).map_while(Result::ok).any(|line| line.contains("warning: --insecure-open"));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(warned, "an open server warns at startup");
+}
+
 #[test]
 fn serve_refuses_an_invalid_deployment_name() {
     let path = example("hello.yaml");

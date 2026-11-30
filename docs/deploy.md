@@ -19,7 +19,11 @@ docker run --rm -p 8080:8080 \
   graphrt
 ```
 
-The default command is `serve /workflows --addr 0.0.0.0:8080`. Every `*.yaml` /
+The default command is `serve /workflows --addr 0.0.0.0:8080`. On that address
+the server does not start without `GRAPHRT_API_KEY` (a mounted secret file
+works too, see below). To run it open on purpose, for a private network or
+behind a proxy that authenticates callers, add `--insecure-open` to the
+command. Every `*.yaml` /
 `*.json` workflow in `/workflows` is compiled once at startup and exposed at
 `POST /v1/workflows/<name>/runs`.
 
@@ -131,7 +135,7 @@ network on the build host has no DNS. Build with `docker build --network host .`
 | --- | --- |
 | Model providers | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `OLLAMA_HOST`, `GRAPHRT_OPENAI_COMPAT_<NAME>_BASE_URL` / `_API_KEY` |
 | Workflow `env.*` variables | Environment variables with the same names (only names a workflow declares are exposed) |
-| API authentication | `GRAPHRT_API_KEY` (bearer token); without it the API is unauthenticated |
+| API authentication | `GRAPHRT_API_KEY` (bearer token), required on any address but loopback unless `--insecure-open` |
 | End-user JWTs | `--verify-jwt` with `GRAPHRT_JWT_JWKS_URL`, `GRAPHRT_JWT_ISSUER`, `GRAPHRT_JWT_AUDIENCE` ([serving.md](serving.md#verifying-end-user-jwts)) |
 | MCP servers | `graphrt serve ... --mcp /config/mcp.json` |
 | Private network egress | `--allow-private-network` (off by default; SSRF protection) |
@@ -157,7 +161,7 @@ Cloud Run and VPS notes, is in
 
 ```sh
 cargo build -p graphrt-cli --profile min-size
-./target/min-size/graphrt serve ./workflows --addr 0.0.0.0:8080
+GRAPHRT_API_KEY=change-me ./target/min-size/graphrt serve ./workflows --addr 0.0.0.0:8080
 ```
 
 For a static Linux binary outside Docker, build for
