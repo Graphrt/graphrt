@@ -210,7 +210,8 @@
     "store",
     "project",
     "region",
-    "message"
+    "message",
+    "image"
    ],
    "properties": {
     "type": {

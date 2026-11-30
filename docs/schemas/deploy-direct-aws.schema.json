@@ -133,7 +133,8 @@
         "api_key",
         "serve",
         "store",
-        "region"
+        "region",
+        "image"
       ],
       "properties": {
         "type": {

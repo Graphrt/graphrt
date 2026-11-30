@@ -224,6 +224,7 @@ On success there is no `api_key` line: the key is in the result's
   "workflow": "support",
   "mode": "scale-to-zero",
   "last_deployed_at": "2026-11-24T16:00:00.123Z",
+  "image": "ghcr.io/graphrt/graphrt:0.7.0",
   "store": null,
   "machines": [
     {"id": "148e…", "name": "graphrt-v2-1a2b3c4d", "state": "stopped", "region": "ams",
