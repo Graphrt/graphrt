@@ -91,8 +91,10 @@ pub enum CassetteDelta {
 }
 
 impl CassetteDelta {
-    fn from_delta(delta: &ChatDelta) -> Self {
-        match delta {
+    /// `None` for a [`ChatDelta::Failover`] report: it tells how this process
+    /// reached a provider, not what the provider answered.
+    fn from_delta(delta: &ChatDelta) -> Option<Self> {
+        Some(match delta {
             ChatDelta::Text(t) => Self::Text(t.clone()),
             ChatDelta::Reasoning(t) => Self::Reasoning(t.clone()),
             ChatDelta::ToolCall { index, id, name, arguments } => {
@@ -102,7 +104,8 @@ impl CassetteDelta {
             ChatDelta::Finish(f) => Self::Finish(f.clone()),
             ChatDelta::ProviderState(s) => Self::ProviderState(s.clone()),
             ChatDelta::Warning(w) => Self::Warning(w.clone()),
-        }
+            ChatDelta::Failover(_) => return None,
+        })
     }
 
     fn into_delta(self) -> ChatDelta {
@@ -293,7 +296,7 @@ fn record_stream(inner: ChatStream, recording: Recording) -> ChatStream {
     Box::pin(futures::stream::unfold(state, |mut state| async move {
         match state.inner.next().await {
             Some(Ok(delta)) => {
-                state.deltas.push(CassetteDelta::from_delta(&delta));
+                state.deltas.extend(CassetteDelta::from_delta(&delta));
                 Some((Ok(delta), state))
             }
             Some(Err(error)) => {

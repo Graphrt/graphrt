@@ -346,7 +346,19 @@ pub mod schema {
                 "provider": { "type": "string", "minLength": 1 },
                 "name": { "type": "string", "minLength": 1 },
                 "mode": { "type": "string", "enum": ["chat", "completion"] },
-                "completion_params": { "type": "object" }
+                "completion_params": { "type": "object" },
+                "fallbacks": {
+                    "type": "array",
+                    "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate \
+                                    limit after the node's retries)",
+                    "items": nested(
+                        json!({
+                            "provider": { "type": "string", "minLength": 1 },
+                            "name": { "type": "string", "minLength": 1 }
+                        }),
+                        &["provider", "name"]
+                    )
+                }
             }),
             &["provider", "name"],
         )

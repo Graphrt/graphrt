@@ -1014,8 +1014,8 @@ impl AgentNode {
 
     /// The cost of `usage` in micro units at the price the providers file
     /// gives this agent's model, 0 without one.
-    fn cost_of(&self, ctx: &NodeContext, state: &mut AgentState, usage: &Usage) -> u64 {
-        let model = &self.config.model;
+    /// `model`: the model that answered the turn (a fallback after a failover).
+    fn cost_at(&self, ctx: &NodeContext, state: &mut AgentState, model: &ModelConfig, usage: &Usage) -> u64 {
         crate::nodes::common::price_of(ctx, model, usage).unwrap_or_else(|| {
             if !state.price_reported {
                 state.price_reported = crate::nodes::common::report_missing_price(ctx, model);
@@ -1408,7 +1408,7 @@ impl AgentNode {
                 let spent = usage_since(&state.usage, &usage_before);
                 if !spent.is_zero() {
                     // Past a limit the budget stops the run itself: the turn's own error is the answer.
-                    let cost = self.cost_of(ctx, state, &spent);
+                    let cost = self.cost_at(ctx, state, &self.config.model, &spent);
                     let _limit_reached = ctx.charge(&spent, cost).is_err();
                 }
                 return Err(error);
@@ -1416,7 +1416,7 @@ impl AgentNode {
         };
         state.usage.add(&response.usage);
         let spent = usage_since(&state.usage, &usage_before);
-        let cost = self.cost_of(ctx, state, &spent);
+        let cost = self.cost_at(ctx, state, &crate::nodes::common::answered_by(&cfg.model, &response), &spent);
         state.last_turn_tokens = spent.billable_tokens();
         state.last_turn_cost = cost;
         if offer.answer_for_budget {
@@ -2162,6 +2162,7 @@ async fn stream_turn(
             ctx.chunk_shared(StreamField::Text.shared(), text);
         }
         ChatDelta::Reasoning(text) if !text.is_empty() => ctx.chunk_shared(StreamField::Reasoning.shared(), text),
+        ChatDelta::Failover(report) => crate::nodes::common::report_failover(ctx, &report),
         _ => {}
     })
     .await?;

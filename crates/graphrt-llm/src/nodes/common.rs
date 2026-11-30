@@ -22,13 +22,26 @@ use crate::types::{
 /// Literal placeholder replaced by the configured context value.
 pub const CONTEXT_PLACEHOLDER: &str = "{{#context#}}";
 
-/// `model: {provider, name, completion_params}`.
+/// `model: {provider, name, completion_params, fallbacks}`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ModelConfig {
     pub provider: String,
     pub name: String,
     #[serde(default)]
     pub completion_params: serde_json::Map<String, Json>,
+    /// Models tried in order when the call fails for an outage of the
+    /// provider (see [`crate::failover`]). They get the same request.
+    #[serde(default)]
+    pub fallbacks: Vec<FallbackModel>,
+}
+
+/// One entry of `model.fallbacks`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackModel {
+    pub provider: String,
+    /// The model name (for Azure OpenAI: the deployment name).
+    pub name: String,
 }
 
 /// Parameters never forwarded to providers (UI-only settings).
@@ -559,7 +572,10 @@ fn is_sys_query(selector: &Selector) -> bool {
     selector.namespace() == "sys" && selector.name() == "query"
 }
 
-/// Look up the configured provider.
+/// Look up the configured provider. With `fallbacks`, the model fails over
+/// to them in order (see [`crate::failover`]); a fallback whose provider is
+/// not configured, or that has no price while the run has a cost budget, is
+/// left out and reported as `model_failover` progress (`skipped`).
 ///
 /// @throws NodeError - `price_missing` (fatal) when the run has a cost budget
 ///   and the providers file gives `config`'s model no price: its calls could
@@ -578,7 +594,63 @@ pub fn model_for(ctx: &NodeContext, config: &ModelConfig) -> Result<Arc<dyn Chat
             ),
         ));
     }
-    Ok(model)
+    if config.fallbacks.is_empty() {
+        return Ok(model);
+    }
+    let candidate = |provider: &str, name: &str, chat: Arc<dyn ChatModel>| crate::failover::Candidate {
+        provider: provider.to_owned(),
+        model: name.to_owned(),
+        breaker_key: registry.resolve(provider).unwrap_or(provider).to_owned(),
+        chat,
+    };
+    let mut candidates = vec![candidate(&config.provider, &config.name, model)];
+    let mut skipped = Vec::new();
+    for fallback in &config.fallbacks {
+        let reason = match registry.get(&fallback.provider) {
+            Err(error) => error.to_string(),
+            Ok(_) if cost_limited && registry.price(&fallback.provider, &fallback.name).is_none() => {
+                "the run has a cost budget and this model has no price".to_owned()
+            }
+            Ok(chat) => {
+                candidates.push(candidate(&fallback.provider, &fallback.name, chat));
+                continue;
+            }
+        };
+        skipped.push(serde_json::json!({ "provider": fallback.provider, "model": fallback.name, "reason": reason }));
+    }
+    if !skipped.is_empty() {
+        ctx.progress(MODEL_FAILOVER_PROGRESS, Value::from_json(serde_json::json!({ "skipped": skipped })));
+    }
+    if candidates.len() == 1 {
+        return Ok(candidates.swap_remove(0).chat);
+    }
+    let failover =
+        crate::failover::FailoverModel::new(candidates, registry.breakers(), ctx.clock.clone(), ctx.is_last_attempt());
+    Ok(Arc::new(failover))
+}
+
+/// Progress telling which fallback model answered a call and why the models
+/// before it were left (`{provider, model, failed: [{provider, model, reason}]}`),
+/// or which fallbacks could not be used (`{skipped: [...]}`).
+pub const MODEL_FAILOVER_PROGRESS: &str = "model_failover";
+
+/// Report a [`ChatDelta::Failover`] as [`MODEL_FAILOVER_PROGRESS`].
+pub(crate) fn report_failover(ctx: &NodeContext, report: &crate::failover::FailoverReport) {
+    ctx.progress(MODEL_FAILOVER_PROGRESS, Value::from_json(serde_json::to_value(report).unwrap_or(Json::Null)));
+}
+
+/// The model that answered `response`: the fallback a call failed over to,
+/// else `model`. Its price is the one the response is charged at.
+pub(crate) fn answered_by<'a>(model: &'a ModelConfig, response: &ChatResponse) -> std::borrow::Cow<'a, ModelConfig> {
+    match &response.failover {
+        Some(report) => std::borrow::Cow::Owned(ModelConfig {
+            provider: report.provider.clone(),
+            name: report.model.clone(),
+            completion_params: serde_json::Map::new(),
+            fallbacks: Vec::new(),
+        }),
+        None => std::borrow::Cow::Borrowed(model),
+    }
 }
 
 /// The model of `config` for work the run's budget does not price by it: a
@@ -644,6 +716,7 @@ pub async fn invoke(
             }
         }
         (_, ChatDelta::Reasoning(t)) if !t.is_empty() => ctx.chunk_shared(StreamField::Reasoning.shared(), t),
+        (_, ChatDelta::Failover(report)) => report_failover(ctx, &report),
         _ => {}
     })
     .await?;
@@ -728,8 +801,13 @@ pub(crate) fn fit_budget(
     }
     let input = estimate_input_tokens(request);
     let mut output: Option<u64> = tokens_left.map(|left| left.saturating_sub(input));
-    let price = ctx.service::<ModelRegistry>().and_then(|registry| registry.price(&model.provider, &model.name));
-    if let (Some(left), Some(price)) = (cost_left, price) {
+    // A call that may fail over is fitted to the dearest of its models.
+    let registry = ctx.service::<ModelRegistry>();
+    let models = std::iter::once((model.provider.as_str(), model.name.as_str()))
+        .chain(model.fallbacks.iter().map(|f| (f.provider.as_str(), f.name.as_str())));
+    let prices = models.filter_map(|(provider, name)| registry.and_then(|registry| registry.price(provider, name)));
+    for price in prices {
+        let Some(left) = cost_left else { break };
         #[allow(clippy::cast_precision_loss)]
         let rest = left as f64 - input as f64 * price.input_per_million;
         let affordable = if price.output_per_million > 0.0 {

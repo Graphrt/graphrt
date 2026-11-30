@@ -371,6 +371,9 @@ pub enum ChatDelta {
     /// Something the provider adapter changed or dropped while translating the
     /// request (e.g. unsupported JSON Schema keywords). Surfaced in node metadata.
     Warning(String),
+    /// The call failed over: the model that answers and the ones left before
+    /// it (first delta of a [`crate::failover::FailoverModel`] stream).
+    Failover(crate::failover::FailoverReport),
 }
 
 /// Stream of deltas returned by [`ChatModel::chat`].
@@ -400,6 +403,8 @@ pub struct ChatResponse {
     pub provider_state: Option<serde_json::Value>,
     /// Adapter warnings (see [`ChatDelta::Warning`]).
     pub warnings: Vec<String>,
+    /// Set when a fallback model answered (see [`ChatDelta::Failover`]).
+    pub failover: Option<crate::failover::FailoverReport>,
 }
 
 impl ChatResponse {
@@ -478,6 +483,7 @@ pub async fn collect(mut stream: ChatStream, mut on_delta: impl FnMut(ChatDelta)
             ChatDelta::Finish(r) => response.finish_reason = Some(r.clone()),
             ChatDelta::ProviderState(s) => response.provider_state = Some(s.clone()),
             ChatDelta::Warning(w) => response.warnings.push(w.clone()),
+            ChatDelta::Failover(report) => response.failover = Some(report.clone()),
         }
         on_delta(delta);
     }

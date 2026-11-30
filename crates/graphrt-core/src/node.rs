@@ -528,6 +528,9 @@ pub struct NodeContext {
     pub frame: FrameId,
     /// 1-based attempt number (increments on retries).
     pub attempt: u32,
+    /// How many times the engine retries this node after a retryable error
+    /// (its `retry.max_retries`). See [`NodeContext::is_last_attempt`].
+    pub max_retries: u32,
     /// Snapshot of the frame's variables at the time the node started.
     pub pool: VariablePool,
     pub services: Arc<Services>,
@@ -600,6 +603,7 @@ impl NodeContext {
             exec_id: exec_id.into(),
             frame,
             attempt,
+            max_retries: 0,
             pool,
             services,
             clock,
@@ -729,6 +733,19 @@ impl NodeContext {
     pub fn with_children(mut self, children: Option<Arc<dyn ChildRuns>>) -> Self {
         self.children = children;
         self
+    }
+
+    /// Set how many times the engine retries this node (`retry.max_retries`).
+    pub fn with_max_retries(mut self, max_retries: u32) -> Self {
+        self.max_retries = max_retries;
+        self
+    }
+
+    /// Whether the engine will not retry this node after this attempt fails
+    /// (a model node then fails over to a fallback model on a rate limit
+    /// instead of leaving the wait to the retry).
+    pub fn is_last_attempt(&self) -> bool {
+        self.attempt > self.max_retries
     }
 
     pub fn with_deadline(mut self, deadline_ms: Option<u64>) -> Self {

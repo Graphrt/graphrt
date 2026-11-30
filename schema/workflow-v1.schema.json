@@ -370,6 +370,27 @@
             },
             "completion_params": {
               "type": "object"
+            },
+            "fallbacks": {
+              "type": "array",
+              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "provider",
+                  "name"
+                ]
+              }
             }
           },
           "required": [
@@ -665,6 +686,27 @@
                             },
                             "completion_params": {
                               "type": "object"
+                            },
+                            "fallbacks": {
+                              "type": "array",
+                              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "provider": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "provider",
+                                  "name"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -787,6 +829,27 @@
                             },
                             "completion_params": {
                               "type": "object"
+                            },
+                            "fallbacks": {
+                              "type": "array",
+                              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "provider": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "provider",
+                                  "name"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -3314,6 +3377,27 @@
             },
             "completion_params": {
               "type": "object"
+            },
+            "fallbacks": {
+              "type": "array",
+              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "provider",
+                  "name"
+                ]
+              }
             }
           },
           "required": [
@@ -3706,6 +3790,27 @@
                             },
                             "completion_params": {
                               "type": "object"
+                            },
+                            "fallbacks": {
+                              "type": "array",
+                              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "provider": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "required": [
+                                  "provider",
+                                  "name"
+                                ]
+                              }
                             }
                           },
                           "required": [
@@ -4373,6 +4478,27 @@
             },
             "completion_params": {
               "type": "object"
+            },
+            "fallbacks": {
+              "type": "array",
+              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "provider",
+                  "name"
+                ]
+              }
             }
           },
           "required": [
@@ -4672,6 +4798,27 @@
             },
             "completion_params": {
               "type": "object"
+            },
+            "fallbacks": {
+              "type": "array",
+              "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "provider",
+                  "name"
+                ]
+              }
             }
           },
           "required": [
@@ -5152,6 +5299,27 @@
                 },
                 "completion_params": {
                   "type": "object"
+                },
+                "fallbacks": {
+                  "type": "array",
+                  "description": "Models tried in order when the provider fails (5xx, timeout, connection; a rate limit after the node's retries)",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "name"
+                    ]
+                  }
                 }
               },
               "required": [

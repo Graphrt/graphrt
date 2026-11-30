@@ -40,6 +40,8 @@ pub struct ModelRegistry {
     aliases: IndexMap<String, String>,
     /// Why a well-known provider was not registered (shown in "unknown provider" errors).
     hints: IndexMap<String, String>,
+    /// Circuit breakers of the providers, for models with fallbacks. Shared by clones.
+    breakers: Arc<crate::failover::Breakers>,
     /// Context windows that providers stated when they refused a request, by
     /// provider and model. Shared by clones of the registry.
     #[cfg(feature = "context")]
@@ -177,6 +179,11 @@ impl ModelRegistry {
             windows.clear();
         }
         windows.insert(key, (tokens, at));
+    }
+
+    /// The providers' circuit breakers (see [`crate::failover`]), shared by clones.
+    pub fn breakers(&self) -> Arc<crate::failover::Breakers> {
+        Arc::clone(&self.breakers)
     }
 
     /// Register a provider, replacing any provider already registered under

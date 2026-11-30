@@ -56,6 +56,10 @@
         }
       }
     },
+    "model_fallbacks": {
+      "type": "boolean",
+      "description": "True when a deployed server asks a model step's backup models (model.fallbacks) when its provider is down; every backup provider needs its own keys. Absent in tools older than the field."
+    },
     "agent_file": {
       "type": "object",
       "description": "What the agent file carries to every target, in builds with a direct target: a workflow file alone brings no subagents, a bundle brings them (manifest `workflows`) with the budgets of its runs (manifest `limits`, the lower of the host's and the bundle's applies). `build`, `file` and `from` are words for people. Absent in tools older than the field.",
