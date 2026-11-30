@@ -33,6 +33,7 @@ pub mod context;
 pub mod credential_config;
 pub mod credentials;
 pub mod error;
+pub mod failover;
 /// `long_term_memory` of the `agent` node (feature `memory`).
 #[cfg(feature = "memory")]
 pub(crate) mod memory;

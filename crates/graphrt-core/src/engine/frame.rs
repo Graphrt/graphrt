@@ -919,6 +919,7 @@ impl Frame {
                 .with_resume(resume.as_deref().cloned())
                 .with_subgraph(subgraph.clone())
                 .with_deadline(deadline_ms)
+                .with_max_retries(retry.max_retries)
                 .with_secret_values(Arc::clone(&run.secret_values));
                 #[cfg(feature = "budgets")]
                 let ctx = ctx.with_budget(Arc::clone(&run.budget), progress.clone());

@@ -209,7 +209,7 @@ async fn confirm(
     request.response_format = None;
     super::common::fit_budget(ctx, model_config, &mut request, false)?;
     let response = invoke(ctx, model, request, StreamMode::Off).await?;
-    super::common::charge_model(ctx, model_config, &response.usage)?;
+    super::common::charge_model(ctx, &super::common::answered_by(model_config, &response), &response.usage)?;
     let confirmed = named_facts(&response.text, sentences.len())
         .into_iter()
         .filter(|(number, named)| {

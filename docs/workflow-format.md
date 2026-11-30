@@ -815,6 +815,44 @@ environment (`ModelRegistry::from_env`) and/or a providers file
 format). Provider aliases and model-name aliases let a workflow written for one
 provider run on another without editing it.
 
+### Fallback models (`model.fallbacks`)
+
+Any model node (`llm`, `agent`, `question-classifier`,
+`parameter-extractor`) may list models tried in order when its provider is
+down:
+
+```yaml
+model:
+  provider: openai
+  name: gpt-4o-mini
+  fallbacks:
+    - { provider: azure-openai, name: gpt-4o-mini-prod }   # deployment name
+    - { provider: anthropic, name: claude-haiku-4-5 }
+```
+
+- A call moves on to the next model on a server error (5xx), a network error
+  (connection refused, TLS, a stream cut before its first token), or when the
+  provider sends no response within 30 s. A rate limit (429) moves on only on
+  the node's last attempt, after its `retry` attempts. Authentication errors,
+  invalid requests, context length and content filtering never move on: the
+  node fails with that error, naming the model (`openai/gpt-4o-mini: ...`).
+- Once a model streamed its first token the call stays with it: an error after
+  that is the node's error, so nothing is answered twice.
+- Circuit breaker: after 3 such failures in a row a provider is skipped for
+  30 s (per process), then tried again. The last model is always tried.
+- Fallbacks get the same request (messages, tools, structured output,
+  `completion_params`). The call is charged at the price of the model that
+  answered; under a cost budget the output limit is fitted to the dearest of
+  the models, and a fallback without a price is left out.
+- `model_failover` progress names the model that answered and why each one
+  before it was left (`{provider, model, failed: [{provider, model, reason}]}`),
+  or the fallbacks that could not be used (`{skipped: [...]}`, e.g. a
+  provider without its key). Reasons are the providers' error texts, without
+  credentials.
+- Deployed (`graphrt serve`), every fallback provider needs its own key in the
+  environment (`graphrt deploy capabilities` lists the variables under
+  `model_providers`, and `model_fallbacks: true`).
+
 ## Node catalog
 
 Every node kind publishes a descriptor (title, category, outputs, branch

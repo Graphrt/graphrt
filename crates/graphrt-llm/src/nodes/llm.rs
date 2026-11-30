@@ -241,7 +241,11 @@ impl LlmNode {
             (response, state.report())
         };
         // Paid for whatever comes next, a broken answer too.
-        crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
+        crate::nodes::common::charge_model(
+            &ctx,
+            &crate::nodes::common::answered_by(&cfg.model, &response),
+            &response.usage,
+        )?;
         let finish = check_finish(&response)?;
         let cut_short = response.finish_reason == Some(crate::types::FinishReason::Length);
         let finish_reason = finish_reason_value(response.finish_reason.as_ref());

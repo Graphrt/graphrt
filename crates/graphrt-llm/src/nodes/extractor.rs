@@ -189,7 +189,11 @@ impl ExtractorNode {
         let model = model_for(&ctx, &cfg.model)?;
         let capped = crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
-        crate::nodes::common::charge_model(&ctx, &cfg.model, &response.usage)?;
+        crate::nodes::common::charge_model(
+            &ctx,
+            &crate::nodes::common::answered_by(&cfg.model, &response),
+            &response.usage,
+        )?;
         // Parameters the budget cut short are not parameters.
         if capped && response.finish_reason == Some(crate::types::FinishReason::Length) {
             return Err(crate::nodes::common::cut_by_budget(&ctx, &cfg.model));

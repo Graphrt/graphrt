@@ -174,6 +174,9 @@ pub fn capabilities() -> Value {
     #[cfg(feature = "llm")]
     if let Some(fields) = value.as_object_mut() {
         fields.insert("model_providers".to_owned(), model_providers());
+        // `model.fallbacks` of model nodes (graphrt_llm::failover): an app sends them, and the
+        // keys of their providers, only when this is listed.
+        fields.insert("model_fallbacks".to_owned(), Value::Bool(true));
     }
     value
 }
@@ -324,5 +327,6 @@ mod tests {
         ];
         let registry = graphrt_llm::ModelRegistry::from_vars(&vars).unwrap_or_default();
         assert!(registry.get("azure-openai").is_ok() && registry.get("deepseek").is_ok());
+        assert_eq!(value["model_fallbacks"], json!(true));
     }
 }
