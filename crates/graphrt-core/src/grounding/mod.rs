@@ -24,12 +24,14 @@
 //! with a model at hand may ask it about those sentences ([`Review::to_verify`]) and keep the
 //! ones it confirms ([`Review::confirm`]); numbers, days and addresses are never left to a model.
 
+mod attribution;
 mod claims;
 mod numbers;
 mod words;
 
 use std::fmt;
 
+use attribution::Attributions;
 use claims::{KnownAddresses, KnownDays, KnownWords};
 use numbers::KnownNumbers;
 
@@ -94,6 +96,9 @@ impl Sources {
 pub enum Reason {
     /// A number the sources do not hold, as written (`20k`).
     Number(String),
+    /// A number the sources hold, next to a word they give only to other numbers (`8k`,
+    /// `express`: "express is 8k" for "regular 8k, express 15k").
+    Attribution { number: String, word: String },
     /// A day the facts do not open or close on, as written.
     Day(String),
     /// A link, email address or `@handle` the facts do not write.
@@ -119,6 +124,9 @@ impl fmt::Display for Reason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Number(number) => write!(formatter, "the number {number} is not in the sources"),
+            Self::Attribution { number, word } => {
+                write!(formatter, "the sources give {number} to something else than {word}")
+            }
             Self::Day(day) => write!(formatter, "the day {day} is not in the facts"),
             Self::Address(address) => write!(formatter, "{address} is not in the facts"),
             Self::Words(words) => write!(formatter, "not in the facts: {}", words.join(", ")),
@@ -193,6 +201,7 @@ impl Review {
         let numbers = KnownNumbers::of(&format!("{facts}\n{}", sources.customer_text()));
         let known = Known {
             numbers: &numbers,
+            attributions: Attributions::of(&facts, &sources.customer_text()),
             words: KnownWords::of(&facts),
             customer_words: KnownWords::of(&sources.customer_text()),
             days: KnownDays::of(&facts),
@@ -299,6 +308,7 @@ pub fn check(reply: &str, sources: &Sources) -> Checked {
 
 struct Known<'a> {
     numbers: &'a KnownNumbers,
+    attributions: Attributions,
     words: KnownWords,
     /// The customer's words: a "not sure about X" may name only what they asked about.
     customer_words: KnownWords,
@@ -313,6 +323,9 @@ impl Known<'_> {
         }
         if let Some(number) = self.numbers.first_unknown(sentence) {
             return Verdict::Unsupported(Reason::Number(number));
+        }
+        if let Some((number, word)) = self.attributions.first_misattributed(sentence) {
+            return Verdict::Unsupported(Reason::Attribution { number, word });
         }
         let (unknown_day, repeats_a_day) = self.days.check(sentence);
         if let Some(day) = unknown_day {

@@ -99,22 +99,58 @@ pub(crate) fn grounded(text: &str, sources: &[String]) -> String {
     known.without_unknown_currencies(text)
 }
 
-fn same(left: f64, right: f64) -> bool {
+pub(super) fn same(left: f64, right: f64) -> bool {
     (left - right).abs() < 1e-6
+}
+
+/// What a number measures: two numbers of one kind can be confused ("8k" and "15k"), a
+/// price and a duration cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Money,
+    Duration,
+    Clock,
+    Count,
+    Share,
+    Plain,
+}
+
+/// Words after a number that make it a length of time.
+const TIME_UNITS: &[&str] = &[
+    "hour", "hours", "hr", "hrs", "jam", "minute", "minutes", "min", "mins", "menit", "day", "days", "hari", "week",
+    "weeks", "minggu", "pekan", "month", "months", "bulan", "year", "years", "tahun",
+];
+
+fn kind_of(value: f64, before: Option<&str>, next: Option<&str>, money: bool, clock: bool) -> Kind {
+    if money || value >= 1000.0 {
+        Kind::Money
+    } else if clock || matches!(before, Some("jam" | "pukul" | "at")) {
+        Kind::Clock
+    } else if next.is_some_and(|next| TIME_UNITS.contains(&next)) {
+        Kind::Duration
+    } else if matches!(next, Some("percent" | "persen")) {
+        Kind::Share
+    } else if next.is_some_and(|next| COUNTED.contains(&next)) {
+        Kind::Count
+    } else {
+        Kind::Plain
+    }
 }
 
 /// One number written in a text: the values it may mean, and whether it was written with a
 /// currency, a multiplier or a fraction.
 #[derive(Debug)]
-struct Written {
+pub(super) struct Written {
+    /// What the number measures, as far as the words around it tell.
+    pub(super) kind: Kind,
     /// The number as the text writes it, with its multiplier (`15k`, `8 pm`).
-    written: String,
-    values: Vec<f64>,
+    pub(super) written: String,
+    pub(super) values: Vec<f64>,
     plain_small: bool,
 }
 
 impl Written {
-    fn is_a_word(&self) -> bool {
+    pub(super) fn is_a_word(&self) -> bool {
         self.plain_small
     }
 }
@@ -160,39 +196,191 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
     tokens
 }
 
-fn numbers(text: &str) -> Vec<Written> {
+/// Words after a number that make even a small one a fact: a duration, a share, a time of day
+/// ("2 hours", "1 hari", "dua minggu", "0%").
+const DURATIONS: &[&str] = &[
+    "hour", "hours", "hr", "hrs", "jam", "minute", "minutes", "min", "mins", "menit", "day", "days", "hari", "week",
+    "weeks", "minggu", "pekan", "month", "months", "bulan", "year", "years", "tahun", "percent", "persen", "times",
+    "kali", "am", "pm",
+];
+
+/// Words that count things: a number of 3 or more written as a word is a fact before one
+/// ("tiga kotak", "fifty guests").
+const COUNTED: &[&str] = &[
+    "box",
+    "boxes",
+    "kotak",
+    "porsi",
+    "portion",
+    "portions",
+    "pcs",
+    "piece",
+    "pieces",
+    "kg",
+    "kilo",
+    "kilogram",
+    "kilograms",
+    "gram",
+    "grams",
+    "liter",
+    "liters",
+    "orang",
+    "people",
+    "persons",
+    "tamu",
+    "guest",
+    "guests",
+    "km",
+    "meter",
+    "meters",
+    "tumpeng",
+    "buah",
+];
+
+/// Number words, English and Indonesian, with their value.
+const NUMBER_WORDS: &[(&str, f64)] = &[
+    ("zero", 0.0),
+    ("nol", 0.0),
+    ("one", 1.0),
+    ("satu", 1.0),
+    ("two", 2.0),
+    ("dua", 2.0),
+    ("three", 3.0),
+    ("tiga", 3.0),
+    ("four", 4.0),
+    ("empat", 4.0),
+    ("five", 5.0),
+    ("lima", 5.0),
+    ("six", 6.0),
+    ("enam", 6.0),
+    ("seven", 7.0),
+    ("tujuh", 7.0),
+    ("eight", 8.0),
+    ("delapan", 8.0),
+    ("nine", 9.0),
+    ("sembilan", 9.0),
+    ("ten", 10.0),
+    ("sepuluh", 10.0),
+    ("eleven", 11.0),
+    ("sebelas", 11.0),
+    ("twelve", 12.0),
+    ("thirteen", 13.0),
+    ("fourteen", 14.0),
+    ("fifteen", 15.0),
+    ("sixteen", 16.0),
+    ("seventeen", 17.0),
+    ("eighteen", 18.0),
+    ("nineteen", 19.0),
+    ("twenty", 20.0),
+    ("thirty", 30.0),
+    ("forty", 40.0),
+    ("fifty", 50.0),
+    ("sixty", 60.0),
+    ("seventy", 70.0),
+    ("eighty", 80.0),
+    ("ninety", 90.0),
+    ("seratus", 100.0),
+    ("seribu", 1000.0),
+];
+
+/// Whether `word` is (part of) a number written as a word ("dua", "fourteen", "belas").
+pub(super) fn is_number_word(word: &str) -> bool {
+    NUMBER_WORDS.iter().any(|(name, _)| *name == word) || matches!(word, "belas" | "puluh" | "ratus" | "hundred")
+}
+
+/// The value of the number words `tokens` start with ("empat belas", "lima puluh dua",
+/// "one hundred twenty") and how many words it takes, or `None`.
+fn word_number(tokens: &[String]) -> Option<(f64, usize)> {
+    let mut value = 0.0;
+    let mut last = 0.0;
+    let mut used = 0;
+    for token in tokens {
+        let word = token.as_str();
+        if let Some((_, number)) = NUMBER_WORDS.iter().find(|(name, _)| *name == word) {
+            value += number;
+            last = *number;
+        } else if used > 0 && word == "belas" && last < 10.0 {
+            value += 10.0;
+            last = 0.0;
+        } else if used > 0 && word == "puluh" && last < 10.0 {
+            value += last * 9.0;
+            last = 0.0;
+        } else if used > 0 && word == "ratus" && last < 10.0 {
+            value += last * 99.0;
+            last = 0.0;
+        } else if used > 0 && word == "hundred" {
+            value = if value == 0.0 { 100.0 } else { value * 100.0 };
+            last = 0.0;
+        } else {
+            break;
+        }
+        used += 1;
+    }
+    (used > 0).then_some((value, used))
+}
+
+pub(super) fn numbers(text: &str) -> Vec<Written> {
     let tokens = tokens(text);
     let mut found = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if !token.starts_with(|c: char| c.is_ascii_digit()) {
+    let mut index = 0;
+    while let Some(token) = tokens.get(index) {
+        let starts_with_digit = token.starts_with(|c: char| c.is_ascii_digit());
+        let spelled = if starts_with_digit { None } else { word_number(tokens.get(index..).unwrap_or_default()) };
+        if !starts_with_digit && spelled.is_none() {
+            index += 1;
             continue;
         }
-        let next = tokens.get(index + 1).map(String::as_str);
+        let width = spelled.map_or(1, |(_, used)| used);
+        let next = tokens.get(index + width).map(String::as_str);
         let before = index.checked_sub(1).and_then(|before| tokens.get(before)).map(String::as_str);
-        let with_currency = [before, next, tokens.get(index + 2).map(String::as_str)]
+        let with_currency = [before, next, tokens.get(index + width + 1).map(String::as_str)]
             .into_iter()
             .flatten()
             .any(|word| currency_of(word).is_some());
+        let multiplier = next.and_then(|next| MULTIPLIERS.iter().find(|(word, _)| *word == next)).map(|(_, by)| *by);
+        let of_a_duration = next.is_some_and(|next| DURATIONS.contains(&next));
+        if let Some((value, used)) = spelled {
+            let value = value * multiplier.unwrap_or(1.0);
+            let counts = value >= 3.0 && next.is_some_and(|next| COUNTED.contains(&next));
+            // A number word is a fact only with a duration, a currency, a multiplier or what it
+            // counts: "one of our cakes" and "two options" are words.
+            let a_word = multiplier.is_none() && !with_currency && !of_a_duration && !counts;
+            let written = tokens.get(index..index + used).map(|words| words.join(" ")).unwrap_or_default();
+            let kind = kind_of(value, before, next, multiplier.is_some() || with_currency, false);
+            found.push(Written { written, kind, values: vec![value], plain_small: a_word });
+            index += used;
+            continue;
+        }
         let mut values = Vec::new();
         if let Some((hour, minutes)) = token.split_once(':') {
             values.extend(hour.parse::<f64>().ok());
             if let Ok(minutes) = minutes.parse::<f64>()
                 && minutes > 0.0
             {
-                found.push(Written { written: token.clone(), values: vec![minutes], plain_small: false });
+                found.push(Written {
+                    written: token.clone(),
+                    kind: Kind::Clock,
+                    values: vec![minutes],
+                    plain_small: false,
+                });
             }
         } else if let Some(value) = parse_number(token) {
-            let multiplier =
-                next.and_then(|next| MULTIPLIERS.iter().find(|(word, _)| *word == next)).map(|(_, by)| *by);
             values.push(value * multiplier.unwrap_or(1.0));
-            let plain_small = multiplier.is_none() && !with_currency && !token.contains(['.', ',']) && value <= 2.0;
+            // 0, 1 and 2 count as words ("1 kg", "2 options"), unless a duration or a share
+            // follows ("2 hours", "1 hari").
+            let plain_small =
+                multiplier.is_none() && !with_currency && !of_a_duration && !token.contains(['.', ',']) && value <= 2.0;
             if plain_small {
-                found.push(Written { written: token.clone(), values, plain_small });
+                found.push(Written { written: token.clone(), kind: Kind::Plain, values, plain_small });
+                index += 1;
                 continue;
             }
         }
         // A clock time: its hour on the other half of the day too.
-        if matches!(next, Some("am" | "pm" | "pagi" | "sore" | "malam")) || token.contains(':') {
+        let clock = matches!(next, Some("am" | "pm" | "pagi" | "sore" | "malam")) || token.contains(':');
+        let first_value = values.first().copied().unwrap_or_default();
+        let kind = kind_of(first_value, before, next, multiplier.is_some() || with_currency, clock);
+        if clock {
             let hours: Vec<f64> = values.iter().filter(|hour| **hour < 24.0).map(|hour| (hour + 12.0) % 24.0).collect();
             values.extend(hours);
         }
@@ -202,8 +390,9 @@ fn numbers(text: &str) -> Vec<Written> {
                 Some(word @ ("am" | "pm")) => format!("{token} {word}"),
                 _ => token.clone(),
             };
-            found.push(Written { written, values, plain_small: false });
+            found.push(Written { written, kind, values, plain_small: false });
         }
+        index += 1;
     }
     found
 }

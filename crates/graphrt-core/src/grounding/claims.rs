@@ -74,7 +74,7 @@ pub(super) fn words(text: &str) -> Vec<String> {
 /// The parts of `word` two forms of it share: Indonesian prefixes and suffixes and English
 /// endings taken off, then the first five letters. An Indonesian prefix may have eaten the
 /// root's first letter (`mengirim` is `kirim`, `menulis` is `tulis`), so a word may have two.
-fn stems(word: &str) -> Vec<String> {
+pub(super) fn stems(word: &str) -> Vec<String> {
     let mut roots = vec![word.to_owned()];
     const PREFIXES: &[(&str, &str)] = &[
         ("meng", "k"),
@@ -131,7 +131,7 @@ static CHAT_STEMS: LazyLock<HashSet<String>> =
 
 /// Whether `word` states nothing by itself: a function or chat word (in any form), a day, a
 /// number, a currency, a multiplier or a single letter.
-fn says_nothing(word: &str) -> bool {
+pub(super) fn says_nothing(word: &str) -> bool {
     word == "-"
         || word.chars().count() < 3
         || is_number_like(word)
@@ -141,6 +141,7 @@ fn says_nothing(word: &str) -> bool {
         || day_of(word).is_some()
         || DAY_GROUPS.iter().any(|(group, _)| *group == word)
         || super::numbers::is_currency_or_multiplier(word)
+        || super::numbers::is_number_word(word)
 }
 
 /// The words of some texts, by stem.

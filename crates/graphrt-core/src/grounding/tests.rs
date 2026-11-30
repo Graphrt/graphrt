@@ -157,3 +157,30 @@ fn not_having_a_product_is_a_claim_not_having_the_information_is_not() {
     let checked = check("Sorry, I don't have information about red velvet cake.", &bakery);
     assert!(checked.text.is_none() && checked.admits_unknown, "{checked:?}");
 }
+
+#[test]
+fn a_number_belongs_to_what_the_facts_give_it_to() {
+    let checked = check("Our current prices are 8k/kg for express laundry.", &laundry("How much is express laundry?"));
+    assert_eq!(checked.text, None);
+    assert!(
+        matches!(&checked.unsupported[0].reason, Reason::Attribution { number, word } if number == "8k" && word == "express")
+    );
+    assert!(check("Express is 15k per kg, regular laundry 8k.", &laundry("Prices?")).is_whole());
+}
+
+#[test]
+fn small_numbers_and_number_words_are_facts_where_they_say_one() {
+    let sources = laundry("How long does regular laundry take?");
+    assert_eq!(check("Regular laundry takes around 2 hours.", &sources).text, None);
+    assert_eq!(check("Regular laundry takes two days.", &sources).text, None);
+    // Counting words stay words.
+    assert!(check("We have 2 options: 8k or 15k per kg.", &laundry("Prices?")).is_whole());
+    assert!(check("Yes, 1 kg of laundry is ok.", &laundry("Is 1 kg ok?")).is_whole());
+    // Written as words in the facts, as digits in the reply, and the other way round.
+    let policy = Sources::new()
+        .fact("Payment: corporate invoices with fourteen-day terms. Pembatalan tiga sampai enam hari sebelum acara dikenai potongan lima puluh persen.")
+        .customer("Payment terms?");
+    assert!(check("Corporate invoices have 14-day terms.", &policy).is_whole());
+    assert!(check("Pembatalan 3 sampai 6 hari sebelum acara dikenai potongan 50 persen.", &policy).is_whole());
+    assert_eq!(check("Pembatalan dua hari sebelum acara dikenai potongan lima puluh persen.", &policy).text, None);
+}
