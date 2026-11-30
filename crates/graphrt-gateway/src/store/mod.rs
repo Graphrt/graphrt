@@ -5,4 +5,4 @@ pub mod backup;
 pub mod import;
 mod sqlite;
 
-pub use sqlite::{DEFAULT_MAX_EVENTS, MAX_PAGE, OutboxEntry, SqliteStore};
+pub use sqlite::{DEFAULT_MAX_EVENTS, MAX_PAGE, OutboxEntry, SCHEMA_VERSION, SqliteStore};

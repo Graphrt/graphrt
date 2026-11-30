@@ -14,7 +14,7 @@ pub mod timed;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use file::FileStore;
+pub use file::{FileStore, STORE_FORMAT};
 use graphrt_core::store::RunStore;
 pub use location::StoreLocation;
 pub use memory::{DEFAULT_MAX_EVENTS, DEFAULT_MAX_RUNS, MAX_PAGE, MemoryStore, status_name};

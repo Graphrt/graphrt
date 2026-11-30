@@ -1,0 +1,23 @@
+{
+  "run_id": "run-18ecb193e8710ba9-1",
+  "workflow": "hello",
+  "fingerprint": "81ffe5a0fc0ae0b5",
+  "status": "succeeded",
+  "created_ms": 1796005600232,
+  "updated_ms": 1796005600232,
+  "pause_reasons": [],
+  "outputs": {
+    "greeting": "Hello, Ada."
+  },
+  "answer": "",
+  "error": null,
+  "error_type": null,
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  },
+  "event_count": 8,
+  "events_truncated": false,
+  "epoch": 0
+}

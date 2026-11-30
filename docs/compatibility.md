@@ -44,6 +44,9 @@ Decided for the 1.0 release:
 | Desktop | Pins the graphrt crates to the tag `v1.0.0` instead of a commit of `main`, and downloads the 1.0.0 CLI |
 | Plugins | The catalog names the minimum graphrt each plugin needs, next to `min_app_version`, and a plugin is checked against 1.0 before it is listed for it |
 
+What to change when you move from 0.6, and how the stores of 0.6 open in 1.0,
+is in [upgrading.md](upgrading.md).
+
 Within 1.x, minor and patch releases of the runtime and the SDK are
 independent: both speak plugin manifest v1, so any 1.x runtime loads what any
 1.x SDK writes, and every plugin whose minimum is at or below it.
