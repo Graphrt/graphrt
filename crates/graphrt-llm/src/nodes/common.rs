@@ -151,6 +151,11 @@ pub struct PromptMessage {
     pub role: Role,
     #[serde(default)]
     pub text: Template,
+    /// A prompt file the host did not read into `text` (it reads them when it
+    /// loads the workflow from a file, `graphrt_core::prompt_files`): the node
+    /// refuses to build instead of sending an empty message.
+    #[serde(default)]
+    pub file: Option<serde_json::Value>,
 }
 
 fn user_role() -> Role {
@@ -172,6 +177,14 @@ impl Default for PromptTemplate {
 }
 
 impl PromptTemplate {
+    /// The `file` of a message whose prompt file was not read, if any.
+    pub fn unread_file(&self) -> Option<String> {
+        self.messages().iter().find_map(|message| message.file.as_ref()).map(|file| match file {
+            serde_json::Value::String(file) => file.clone(),
+            other => other.to_string(),
+        })
+    }
+
     pub fn messages(&self) -> &[PromptMessage] {
         match self {
             PromptTemplate::Chat(m) => m,

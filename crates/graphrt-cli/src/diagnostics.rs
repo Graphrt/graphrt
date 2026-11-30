@@ -110,7 +110,9 @@ pub fn to_json(file: &str, validation: &Validation) -> serde_json::Value {
 pub fn validate_file(path: &Path, registry: &graphrt_core::Registry) -> Result<(String, Validation), CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CliError::usage(format!("cannot read workflow `{}`: {e}", path.display())))?;
-    let mut validation = graphrt_core::validate::validate_text(&text, registry);
+    let folder = workflow_folder(path);
+    let read = |file: &str| read_prompt_file(&folder, file);
+    let mut validation = graphrt_core::validate::validate_text_with(&text, registry, Some(&read));
     for d in &mut validation.diagnostics {
         if d.code == "unknown-node-type" {
             d.help = Some(
@@ -121,6 +123,38 @@ pub fn validate_file(path: &Path, registry: &graphrt_core::Registry) -> Result<(
         }
     }
     Ok((text, validation))
+}
+
+/// The folder a workflow's relative paths are read against.
+pub fn workflow_folder(path: &Path) -> std::path::PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    }
+}
+
+/// A prompt file of a workflow in `folder` (`prompt_template[].file`).
+pub fn read_prompt_file(folder: &Path, file: &str) -> Result<String, String> {
+    std::fs::read_to_string(folder.join(file)).map_err(|e| e.to_string())
+}
+
+/// The text of the workflow at `path` with its prompt files read into it, for
+/// a bundle: the original text when it names none, else the document as JSON
+/// (`.json`). The extension to store it under comes with it.
+pub fn with_prompt_files(path: &Path, text: String) -> Result<(String, Option<&'static str>), CliError> {
+    let mut raw = crate::setup::parse_structured(&text, &format!("workflow `{}`", path.display()))?;
+    let before = raw.clone();
+    let folder = workflow_folder(path);
+    let read = |file: &str| read_prompt_file(&folder, file);
+    let found = graphrt_core::prompt_files::inline(&mut raw, Some(&read));
+    if let Some(problem) = found.first() {
+        return Err(CliError::invalid(format!("{}: {}: {}", path.display(), problem.path, problem.message)));
+    }
+    if raw == before {
+        return Ok((text, None));
+    }
+    let json = serde_json::to_string_pretty(&raw).map_err(|e| CliError::failed(e.to_string()))?;
+    Ok((json, Some("json")))
 }
 
 #[cfg(test)]

@@ -91,7 +91,7 @@
 //! - [`RunHandle::abort`] drops every in-flight node future immediately.
 
 mod control;
-mod frame;
+pub(crate) mod frame;
 mod ids;
 mod root;
 

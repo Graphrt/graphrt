@@ -198,8 +198,16 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     let carried: Vec<(String, Arc<graphrt_core::Graph>)> = Vec::new();
     #[cfg(feature = "subagents")]
     let from_bundle = !carried.is_empty();
+    // Without `--workflows`, the workflows it starts are the files next to it,
+    // by name: only those it reaches are read.
     #[cfg(feature = "subagents")]
-    if args.workflows.is_some() || from_bundle {
+    let next_to_it = (args.workflows.is_none()
+        && !from_bundle
+        && !crate::bundle_cmd::is_bundle(&args.workflow)
+        && !setup::listed(&graph).is_empty())
+    .then(|| crate::diagnostics::workflow_folder(&args.workflow));
+    #[cfg(feature = "subagents")]
+    if args.workflows.is_some() || from_bundle || next_to_it.is_some() {
         let mut linked = indexmap::IndexMap::new();
         // The bundle's own workflows, then the files of `--workflows`.
         #[cfg(feature = "bundle")]
@@ -212,6 +220,9 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
                     setup::load_graph_with(&path, options.model_override.as_deref(), &extensions.registry)?,
                 ));
             }
+        }
+        if let Some(folder) = &next_to_it {
+            found.extend(setup::reachable_in(&graph, folder, options.model_override.as_deref(), &extensions.registry)?);
         }
         for (index, (name, graph)) in found.into_iter().enumerate() {
             // The bundle's own helpers come first and get only the env the host names.
@@ -245,16 +256,12 @@ pub async fn run(args: RunArgs) -> Result<u8, CliError> {
     #[cfg(feature = "subagents")]
     if args.workflows.is_none()
         && !from_bundle
+        && crate::bundle_cmd::is_bundle(&args.workflow)
         && let Some(name) = setup::listed(&graph).first()
     {
-        if crate::bundle_cmd::is_bundle(&args.workflow) {
-            return Err(CliError::invalid(format!(
-                "an agent lists subagent `{name}`, which the bundle does not carry: build it again with \
-                 `graphrt bundle build --workflows DIR`"
-            )));
-        }
-        return Err(CliError::usage(format!(
-            "an agent lists subagent `{name}`: pass the folder of its workflow with `--workflows DIR`"
+        return Err(CliError::invalid(format!(
+            "the workflow starts workflow `{name}`, which the bundle does not carry: build it again with \
+             `graphrt bundle build --workflows DIR`"
         )));
     }
     #[cfg(not(feature = "bundle"))]
@@ -560,6 +567,7 @@ fn check_listed(
     from_bundle: bool,
 ) -> Result<Vec<String>, CliError> {
     let mut seen: Vec<String> = Vec::new();
+    setup::check_calls(graph, |called| linked.get(called).map(|l| l.graph().as_ref()), "the workflow")?;
     let mut queue: Vec<(String, String)> =
         setup::listed(graph).into_iter().map(|name| ("the workflow".to_owned(), name)).collect();
     while let Some((by, name)) = queue.pop() {
@@ -579,6 +587,11 @@ fn check_listed(
         };
         link.check()
             .map_err(|why| CliError::usage(format!("--workflows: subagent `{name}` cannot run as one: {why}")))?;
+        setup::check_calls(
+            link.graph(),
+            |called| linked.get(called).map(|l| l.graph().as_ref()),
+            &format!("`{name}`"),
+        )?;
         let lister = format!("`{name}`");
         queue.extend(setup::listed(link.graph()).into_iter().map(|next| (lister.clone(), next)));
         seen.push(name);

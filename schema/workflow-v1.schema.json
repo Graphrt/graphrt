@@ -3340,6 +3340,20 @@
                   "text": {
                     "type": "string",
                     "description": "Message template; `{{#context#}}` inserts the retrieved context"
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "Read the message template from this text file instead of `text`, relative to the workflow file, when the workflow is loaded"
+                  },
+                  "required": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "With `file`: a missing or empty file is an error"
+                  },
+                  "strip_comments": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "With `file`: take out `<!-- ... -->` comments"
                   }
                 },
                 "required": []
@@ -3360,6 +3374,20 @@
                 "text": {
                   "type": "string",
                   "description": "Message template; `{{#context#}}` inserts the retrieved context"
+                },
+                "file": {
+                  "type": "string",
+                  "description": "Read the message template from this text file instead of `text`, relative to the workflow file, when the workflow is loaded"
+                },
+                "required": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "With `file`: a missing or empty file is an error"
+                },
+                "strip_comments": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "With `file`: take out `<!-- ... -->` comments"
                 }
               },
               "required": []
@@ -5932,6 +5960,105 @@
       },
       "additionalProperties": false
     },
+    "node:workflow": {
+      "title": "Workflow",
+      "description": "Runs another workflow as one step: a child run of the same run with the given start inputs. Its outputs are the child's run outputs. A paused child pauses the run.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "workflow"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "workflow": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "description": "The workflow to run, by name (its file name without the extension, next to this workflow)"
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Start inputs of the workflow: values, or templates with {{#node.var#}} placeholders (exactly one placeholder keeps the value's type)"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "workflow"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node": {
       "description": "A node; `type` selects the node kind and its config fields",
       "type": "object",
@@ -5966,7 +6093,8 @@
             "template-transform",
             "tool",
             "variable-aggregator",
-            "variable-assigner"
+            "variable-assigner",
+            "workflow"
           ]
         }
       },
@@ -6045,6 +6173,9 @@
         },
         {
           "$ref": "#/$defs/node:variable-assigner"
+        },
+        {
+          "$ref": "#/$defs/node:workflow"
         }
       ]
     }

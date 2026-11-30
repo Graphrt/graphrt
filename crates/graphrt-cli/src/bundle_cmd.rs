@@ -297,11 +297,13 @@ pub fn bundle(args: crate::args::BundleArgs) -> Result<u8, CliError> {
 fn build_cmd(args: crate::args::BundleBuildArgs) -> Result<u8, CliError> {
     let text = std::fs::read_to_string(&args.workflow)
         .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", args.workflow.display())))?;
+    // Prompt files travel in the document: the host has no folder to read them from.
+    let (text, as_json) = crate::diagnostics::with_prompt_files(&args.workflow, text)?;
     let workflow = graphrt_core::Workflow::parse(&text)
         .map_err(|e| CliError::invalid(format!("{}: {e}", args.workflow.display())))?;
     let stem = args.workflow.file_stem().and_then(|s| s.to_str()).unwrap_or("workflow").to_owned();
     let name = args.name.clone().or_else(|| workflow.name.clone()).unwrap_or_else(|| stem.clone());
-    let ext = args.workflow.extension().and_then(|e| e.to_str()).unwrap_or("yaml");
+    let ext = as_json.or_else(|| args.workflow.extension().and_then(|e| e.to_str())).unwrap_or("yaml");
     let entry = format!("workflow.{ext}");
 
     let invalid = |e: graphrt_bundle::BundleError| CliError::invalid(e.to_string());
@@ -510,9 +512,13 @@ fn helper_workflows(entry: &graphrt_core::Workflow, entry_name: &str, folder: &P
         };
         let text = std::fs::read_to_string(&path)
             .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", path.display())))?;
+        let (text, as_json) = crate::diagnostics::with_prompt_files(&path, text)?;
         let workflow =
             graphrt_core::Workflow::parse(&text).map_err(|e| CliError::invalid(format!("{}: {e}", path.display())))?;
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+        let file_name = match as_json {
+            Some(ext) => format!("{name}.{ext}"),
+            None => path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned(),
+        };
         let lister = format!("`{name}`");
         let mut next: Vec<(String, String)> =
             setup::listed_in(&workflow).into_iter().map(|listed| (lister.clone(), listed)).collect();

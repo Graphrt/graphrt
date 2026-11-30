@@ -42,9 +42,10 @@ graphrt bundle build triage.yaml \
 
 ## Subagents and budgets
 
-An agent that lists `subagents` starts other workflows as tools. A bundle
-carries them: `graphrt bundle build` reads the workflows the entry's agents
-list, and what those list in turn, from the entry's folder (or `--workflows
+An agent that lists `subagents` starts other workflows as tools, and a
+`workflow` node runs one as a step. A bundle carries them: `graphrt bundle
+build` reads the workflows the entry's agents list and its `workflow` nodes
+run, and what those start in turn, from the entry's folder (or `--workflows
 DIR`) by file name (`research` is `research.yaml`, `.yml` or `.json`), and
 keeps each under `workflows/<file name>` with its skills and WebAssembly
 plugins. A listed workflow that is not there stops the build, and so does a
@@ -53,6 +54,10 @@ run` link them to the entry. They are not served on their own: a bundle adds
 no endpoint besides its entry, its agents start only the workflows it
 carries, and no other served workflow starts those. Each runs on the bundle's
 services, with its own memory scope (its name).
+
+Prompt messages that read their text from a file (`prompt_template[].file`)
+are read when the bundle is built: the bundle stores the document with the
+text in it (as JSON), since the host has no folder to read the files from.
 
 The budgets of every run of the bundle, child runs included, go in the
 manifest's `limits`:

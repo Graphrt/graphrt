@@ -304,3 +304,20 @@ pub(crate) fn human_input() -> NodeDescriptor {
         .dynamic_outputs()
         .handles(Handles::Dynamic { config_path: Some("actions[].id (default: submit)".into()) })
 }
+
+#[cfg(feature = "subagents")]
+pub(crate) fn workflow() -> NodeDescriptor {
+    base("workflow", "Workflow", NodeCategory::Logic, "workflow")
+        .describe(
+            "Runs another workflow as one step: a child run of the same run with the given start inputs. \
+             Its outputs are the child's run outputs. A paused child pauses the run.",
+        )
+        .schema(object(
+            json!({
+                "workflow": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "The workflow to run, by name (its file name without the extension, next to this workflow)" },
+                "inputs": { "type": "object", "description": "Start inputs of the workflow: values, or templates with {{#node.var#}} placeholders (exactly one placeholder keeps the value's type)" }
+            }),
+            &["workflow"],
+        ))
+        .dynamic_outputs()
+}

@@ -45,6 +45,10 @@ subagents = []
 # turns it on). Without it limits of tokens and cost are not enforced, and a
 # snapshot's budget passes through unchanged.
 budgets = []
+# Prompt messages that read their text from a file (`graphrt_core::prompt_files`),
+# read by `validate::validate_text_with`: builds with model nodes (graphrt-llm
+# turns it on). Without it a `file` is left for the node to refuse.
+prompt-files = []
 
 [dependencies]
 futures.workspace = true

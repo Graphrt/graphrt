@@ -119,6 +119,12 @@ impl LlmNode {
         if config.prompt_template.messages().is_empty() && config.memory.is_none() {
             return Err(ConfigError::new(doc, "prompt_template must contain at least one message"));
         }
+        if let Some(file) = config.prompt_template.unread_file() {
+            return Err(ConfigError::new(
+                doc,
+                format!("prompt file `{file}`: prompt files are read when the workflow is loaded from a file"),
+            ));
+        }
         let schema = config.output_schema();
         if schema.is_some() && config.grounding.is_some() {
             return Err(ConfigError::new(
