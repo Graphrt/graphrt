@@ -81,6 +81,24 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// The tool and error events of the tests of `report` (run with
+/// `--include-events`) that did not pass: what a tool call returned (a plugin
+/// timeout says what the host saw of the plugin process), for a failure that
+/// shows only its last error.
+fn not_passed_events(report: &serde_json::Value) -> String {
+    let mut lines = Vec::new();
+    for test in report["tests"].as_array().into_iter().flatten().filter(|test| test["status"] != "passed") {
+        lines.push(format!("events of `{}` ({}):", test["id"], test["status"]));
+        for event in test["run"]["events"].as_array().into_iter().flatten() {
+            let text = event.to_string();
+            if ["tool", "error", "timeout", "plugin"].iter().any(|word| text.contains(word)) {
+                lines.push(format!("  {}", text.chars().take(4000).collect::<String>()));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 fn has(program: &str) -> bool {
     Command::new(program).arg("--version").output().is_ok_and(|o| o.status.success())
 }
@@ -128,9 +146,10 @@ fn agent_trajectories_replay_from_cassettes() {
     }
     let dir = scratch("agent");
     let json = dir.join("agent.json");
-    let out = graphrt_eval(&["examples/evals/agent/agent.eval.yaml", "-o", json.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let args = ["examples/evals/agent/agent.eval.yaml", "-o", json.to_str().unwrap(), "--include-events"];
+    let out = graphrt_eval(&args);
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}\n{}", stderr(&out), not_passed_events(&report));
     let refund = report["tests"].as_array().unwrap().iter().find(|t| t["id"] == "refund-on-request").unwrap();
     let calls: Vec<&str> =
         refund["run"]["tool_calls"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();

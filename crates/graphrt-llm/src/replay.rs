@@ -215,14 +215,31 @@ impl ReplayModel {
         let Some(upstream) = self.upstream.as_ref().filter(|_| self.mode.needs_upstream()) else {
             return Err(LlmError::Config(format!(
                 "replay: no cassette for this request (model `{}`, key {key}) in `{}`; record it with \
-                 {REPLAY_MODE_ENV}=record or `mode: auto` and an `upstream` provider",
+                 {REPLAY_MODE_ENV}=record or `mode: auto` and an `upstream` provider. Its last message: {}",
                 request.model,
-                self.dir.display()
+                self.dir.display(),
+                last_message(&request)
             )));
         };
         let inner = upstream.chat(request).await?;
         Ok(record_stream(inner, Recording { path, key, request: normalized }))
     }
+}
+
+/// The longest part of a request's last message a miss quotes.
+const MISS_QUOTE_CHARS: usize = 2000;
+
+/// The role and the start of `request`'s last message: what differs from the
+/// recorded request when a run went another way (a tool that failed, for
+/// example, sends its error to the model).
+fn last_message(request: &ChatRequest) -> String {
+    let Some(message) = request.messages.last() else { return "none".to_owned() };
+    let text = message.text();
+    let mut quoted: String = text.chars().take(MISS_QUOTE_CHARS).collect();
+    if quoted.len() < text.len() {
+        quoted.push_str("...");
+    }
+    format!("{:?} {quoted:?}", message.role)
 }
 
 fn mode_name(mode: ReplayMode) -> &'static str {
@@ -362,6 +379,7 @@ mod tests {
 
         let miss = block_on(ask(&player, "something else")).unwrap_err().to_string();
         assert!(miss.contains("no cassette") && miss.contains("GRAPHRT_REPLAY_MODE"), "{miss}");
+        assert!(miss.contains(r#"Its last message: User "something else""#), "the miss says what was asked: {miss}");
         let _cleanup = std::fs::remove_dir_all(&dir);
     }
 
