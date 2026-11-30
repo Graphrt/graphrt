@@ -1,5 +1,6 @@
 # Direct deploys to Fly.io (`graphrt deploy --direct`)
 
+> Status: preview (see [compatibility.md](compatibility.md#stable-and-preview-surfaces)).
 > Tested on real Fly.io: see [Tested on real Fly](#tested-on-real-fly).
 
 A direct deploy puts one agent online at `https://<app>.fly.dev` with no
@@ -626,6 +627,9 @@ and an OpenAI key as a `--secret`:
   serving one, served after its readiness check, and the older agent was
   deleted from the volume (its SHA-256 on the volume matched the local file).
   `deploy remove` deleted the app with its volume.
+- The desktop app's releases: **Put it online** runs this deploy with a pinned
+  CLI release on real Fly.io, from Desktop 0.1.8 (CLI 0.6.0) to Desktop 0.2.1
+  (CLI 0.6.4).
 
 What the real API does that the first fake did not, and graphrt now handles:
 updating a stopped Machine leaves it stopped (graphrt starts it), a Machine

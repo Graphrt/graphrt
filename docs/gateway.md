@@ -430,12 +430,19 @@ crash, `stale_after_ms` after a freeze). See [gateway-ha.md](gateway-ha.md).
 ## Measured so far
 
 Local measurements, `--profile min-size`, unless the row says otherwise.
-Local processes, a local Kubernetes cluster, Cloud Run and ECS Fargate have
-run for real (Cloud Run and ECS on 2026-11-27, see the
-[Cloud Run](gateway-cloud-run.md#verified-on-real-gcp-2026-11-27) and
-[AWS](gateway-aws.md#verified-on-real-aws-2026-11-27) guides). Container Apps,
-Lambda and Fly are in preview: they have not been verified on real cloud
-accounts yet.
+Local processes, a local Kubernetes cluster, Cloud Run, ECS Fargate and Fly
+have run for real behind the gateway (Cloud Run and ECS on 2026-11-27, Fly on
+2026-11-28, see the
+[Cloud Run](gateway-cloud-run.md#verified-on-real-gcp-2026-11-27),
+[AWS](gateway-aws.md#verified-on-real-aws-2026-11-27) and
+[Fly](gateway-fly.md#verified-on-real-fly-2026-11-28) guides). The gateway's
+Lambda and Container Apps providers have not run on a real cloud account yet.
+Every cloud provider stays in preview.
+
+Direct deploys (one agent online without a gateway) were tested on real Fly.io,
+Google Cloud Run and AWS Lambda: see [deploy-direct.md](deploy-direct.md#tested-on-real-fly),
+[deploy-cloud-run.md](deploy-cloud-run.md#tested-on-real-cloud-run) and
+[deploy-direct-aws.md](deploy-direct-aws.md#tested-on-real-aws).
 
 | What | Measured | Where |
 | --- | --- | --- |
@@ -457,9 +464,13 @@ in the same region, 2026-11-27):
 | Cloud Run: run after 20 idle minutes (a new instance starts) vs warm | 1.66 s vs 0.56 s, so about 1.1 s of wake | `asia-southeast1`, gateway on an `e2-small` VM |
 | ECS Fargate: run that starts a task from zero vs warm | 14.7 s and 17.6 s vs 0.8 s | `ap-southeast-1`, 0.5 vCPU / 1 GiB, gateway on a `t3.micro` |
 
+Fly (one run each, 2026-11-28, see [gateway-fly.md](gateway-fly.md#verified-on-real-fly-2026-11-28)):
+a run that woke a stopped pool Machine took 4.0 to 7.0 s end to end, model call
+included, and the next run 0.7 s.
+
 Not measured yet: Linux gateway RSS, cold start percentiles on real clouds
-(n ≥ 50), Lambda, Fly and Container Apps, and managed Kubernetes (GKE, EKS,
-AKS).
+(n ≥ 50), the gateway on Lambda and Container Apps, and managed Kubernetes
+(GKE, EKS, AKS).
 
 ## Security notes
 

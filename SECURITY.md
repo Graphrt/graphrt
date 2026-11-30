@@ -5,13 +5,22 @@ plugins, often with access to secrets. We take security reports seriously.
 
 ## Supported versions
 
-Until 1.0, the two most recent minor releases receive security fixes.
+From 1.0, the latest 1.x minor release receives fixes, and the minor release
+before it receives security fixes. When 1.1.0 is released, 1.0.x moves to
+security fixes only and 0.6.x is no longer supported. Fixes ship as patch
+releases of each supported line.
 
 | Version | Supported |
 | --- | --- |
-| 0.4.x | yes |
-| 0.3.x | yes (security fixes only) |
-| < 0.3 | no |
+| 1.0.x | yes |
+| 0.6.x | security fixes only, until 1.1.0 is released |
+| < 0.6 | no |
+
+Until 1.0.0 is released, 0.6.x is the supported line. Surfaces marked
+preview (the gateway and its HA mode, the cloud providers, direct deploys,
+skills and learning, see [docs/compatibility.md](docs/compatibility.md)) get
+security fixes like the rest, but a fix may change their behaviour in a minor
+release.
 
 ## Reporting a vulnerability
 

@@ -2,8 +2,9 @@
 
 > Status: preview. `graphrt gateway` uses this provider with
 > `--features gateway-fly` (`kind: fly` under `providers:`) and
-> `graphrt deploy --target fly` deploys versions. It has not been verified
-> on real Fly.io yet: see [Not yet verified on real Fly](#not-yet-verified-on-real-fly).
+> `graphrt deploy --target fly` deploys versions. A gateway and a pool on
+> real Fly.io ran on 2026-11-28: see [Verified on real Fly](#verified-on-real-fly-2026-11-28)
+> and [Still to verify on real Fly](#still-to-verify-on-real-fly).
 > See [docs/gateway.md](gateway.md#providers).
 > This page describes how the Fly target behaves and how to set it up.
 
@@ -142,6 +143,7 @@ GRAPHRT_GATEWAY_KEYS=env:…`, `--secret OPENAI_API_KEY=env:…`):
   answered `no replica accepted the run: Connection refused`). The program
   now goes to `init.entrypoint`. A command written as `serve …` also works.
 
+## Still to verify on real Fly
 
 The Fly target is in preview. These need a real Fly org (nightly, with an org
 token) before it is marked stable. How the provider tests run is described in

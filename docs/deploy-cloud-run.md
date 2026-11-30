@@ -1,5 +1,6 @@
 # Direct deploys to Google Cloud Run (`graphrt deploy --target cloud-run --direct`)
 
+> Status: preview (see [compatibility.md](compatibility.md#stable-and-preview-surfaces)).
 > Tested on real Google Cloud: see [Tested on real Cloud Run](#tested-on-real-cloud-run).
 
 A direct deploy puts one agent online on Cloud Run with one command and no
