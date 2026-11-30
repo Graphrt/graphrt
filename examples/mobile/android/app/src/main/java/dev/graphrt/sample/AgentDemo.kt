@@ -6,6 +6,7 @@ import com.graphrt.registerTools
 import com.graphrt.resumeEvents
 import com.graphrt.toolResult
 import org.json.JSONObject
+import uniffi.graphrt_ffi.HostToolEffect
 import uniffi.graphrt_ffi.PausedRun
 import uniffi.graphrt_ffi.RequestKind
 import uniffi.graphrt_ffi.RunEvent
@@ -41,6 +42,8 @@ class AgentDemo(
                 description = "Send a text message.",
                 parametersJson = """{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}},"required":["to","text"]}""",
                 timeoutMs = 10_000u,
+                // It sends: the agent asks the person before each call.
+                effects = listOf(HostToolEffect.SEND),
             ) { argumentsJson ->
                 val to = JSONObject(argumentsJson).optString("to")
                 if (to.isEmpty()) throw ToolCallException.Failed("no recipient")

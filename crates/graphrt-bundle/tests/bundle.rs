@@ -353,3 +353,49 @@ fn limits_and_helper_workflows_travel_in_the_manifest() {
         .unwrap();
     assert_eq!(Bundle::open(&empty, &OpenOptions::default()).unwrap().manifest().limits, None);
 }
+
+/// A process plugin directory whose manifest has `min_graphrt_version` (or none).
+fn plugin_needing(tag: &str, name: &str, minimum: Option<&str>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("graphrt-bundle-min-{tag}-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut manifest = serde_json::json!({ "name": name, "version": "1.0.0", "runtime": "process", "command": "node" });
+    if let Some(minimum) = minimum {
+        manifest["min_graphrt_version"] = minimum.into();
+    }
+    std::fs::write(dir.join("graphrt-plugin.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("index.js"), "// plugin").unwrap();
+    dir
+}
+
+fn requirement_with(tag: &str, minimums: &[Option<&str>]) -> Result<String, BundleError> {
+    let mut builder = BundleBuilder::new("needs", "1").workflow("w.yaml", read("examples/hello.yaml")).unwrap();
+    for (index, minimum) in minimums.iter().enumerate() {
+        builder = builder.plugin_dir(&plugin_needing(tag, &format!("p{index}"), *minimum))?;
+    }
+    let bundle = Bundle::open(&builder.build()?, &OpenOptions::default()).unwrap();
+    Ok(bundle.manifest().requires.graphrt.clone())
+}
+
+#[test]
+fn the_runtime_requirement_follows_the_newest_plugin_minimum() {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.');
+    let own = format!(">={}.{}", parts.next().unwrap(), parts.next().unwrap());
+
+    assert_eq!(requirement_with("none", &[None]).unwrap(), own, "a plugin without a minimum changes nothing");
+    assert_eq!(requirement_with("old", &[Some("0.1.0")]).unwrap(), own, "an older minimum changes nothing");
+    assert_eq!(requirement_with("newest", &[Some("998.0.0"), Some("999.1.2"), None]).unwrap(), ">=999.1.2");
+
+    // A host older than the plugin refuses the bundle before it loads the plugin.
+    let builder = BundleBuilder::new("needs", "1")
+        .workflow("w.yaml", read("examples/hello.yaml"))
+        .unwrap()
+        .plugin_dir(&plugin_needing("check", "p0", Some("999.1.2")))
+        .unwrap();
+    let bundle = Bundle::open(&builder.build().unwrap(), &OpenOptions::default()).unwrap();
+    let mismatch = bundle.check(&Registry::with_builtins()).version_mismatch.unwrap();
+    assert!(mismatch.contains("999.1.2"), "{mismatch}");
+
+    let error = requirement_with("bad", &[Some("1.0")]).unwrap_err().to_string();
+    assert!(error.contains("min_graphrt_version") && error.contains("not a version"), "{error}");
+}
