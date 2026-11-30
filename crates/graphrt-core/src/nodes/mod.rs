@@ -14,6 +14,7 @@
 //! | `loop` | container |
 //! | `iteration-start`, `loop-start`, `loop-end` | scope markers |
 //! | `human-input` | branch |
+//! | `workflow` | executable (feature `subagents`) |
 //!
 //! Node implementations are internal; they are built from workflow documents
 //! through [`register_builtins`] / [`crate::node::Registry::with_builtins`].
@@ -42,6 +43,8 @@ mod markers;
 pub(crate) mod start;
 #[cfg(feature = "jinja")]
 mod template_transform;
+#[cfg(feature = "subagents")]
+pub mod workflow;
 
 /// Register every built-in core node kind.
 pub fn register_builtins(registry: &mut Registry) {
@@ -87,6 +90,10 @@ pub fn register_builtins(registry: &mut Registry) {
         Ok(Arc::new(human_input::HumanInputNode::new(doc, parse_config(doc)?)?))
     });
     crate::tool_node::register(registry);
+    #[cfg(feature = "subagents")]
+    registry.register_lazily_described(workflow::KIND, descriptors::workflow, |doc| {
+        Ok(Arc::new(workflow::WorkflowNode::new(doc)?))
+    });
     #[cfg(feature = "jinja")]
     registry.register_lazily_described("template-transform", descriptors::template_transform, |doc| {
         Ok(Arc::new(template_transform::TemplateTransformNode::new(doc, parse_config(doc)?)?))

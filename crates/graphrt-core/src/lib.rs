@@ -36,6 +36,7 @@ pub mod node;
 pub mod nodes;
 pub mod pool;
 pub mod private_fs;
+pub mod prompt_files;
 pub mod redact;
 pub mod response;
 pub mod skill;

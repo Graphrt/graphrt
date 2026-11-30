@@ -378,6 +378,54 @@ Outputs `result`, `first_record`, `last_record`.
 
 Output `output`: one result per item, in input order.
 
+### `workflow`
+
+Runs another workflow as one step. Nothing is left to a model: the node always
+starts the named workflow with the given inputs and waits for it.
+
+```yaml
+- id: each_store
+  type: iteration
+  iterator_selector: [start, stores]
+  output_selector: [store_report, summary]
+  is_parallel: true
+  parallel_nums: 5
+- { id: each_store_start, type: iteration-start, parent: each_store }
+- id: store_report
+  parent: each_store
+  type: workflow
+  workflow: store-report          # store-report.yaml next to this workflow
+  inputs:
+    store: "{{#each_store.item#}}"
+    month: "{{#start.month#}}"
+```
+
+`workflow` is a workflow name: the file name without its extension
+(`store-report.yaml`, `.yml` or `.json`). `graphrt run` reads it from the
+folder of the workflow file (or from `--workflows DIR`), `graphrt serve` runs
+the one it serves under that name, and `graphrt bundle build` carries it.
+`inputs` are the child's start inputs: values, or templates whose placeholders
+are rendered (a string that is exactly one placeholder keeps the value's type,
+so a whole object or list passes through). `graphrt validate` and `graphrt run`
+check them against the child's `start` variables before anything runs: an
+input the child does not declare, or a required one left out, is an error.
+
+The outputs are the child's run outputs (what its `end` and `answer` nodes
+give) under their own names, here `{{#store_report.summary#}}`.
+
+The child is a child run of the same run, as the `subagents` of an `agent` are:
+it gets its inputs, the parent's `sys` values (`sys.workflow_dir` included) and
+its own `env`, nothing else of the parent. It shares the run's step and token
+budgets, deadline and depth limit (`max_depth`, default 8: a workflow that
+runs itself, directly or through another, fails with `limit_exceeded` there
+instead of running for ever). A child that pauses (a `human-input`, a tool
+that needs approval) pauses the run, with frame qualified keys such as
+`each_store[2]/store_report.store-report[0]/review`, and resuming the run
+resumes the child where it stopped. A failed child fails the node with the
+child's error type, and the node's `on_error` applies. Inside an `iteration`
+every item starts its own child. Cargo feature `subagents`, in the default
+build.
+
 ### `loop` (container)
 
 ```yaml
@@ -470,6 +518,30 @@ context_window: auto            # optional (default auto): see "Context window"
 Streams `text` (and `reasoning`). Outputs `text`, `reasoning`, `usage`,
 `finish_reason`, and `structured_output` when enabled. `{{#context#}}` inserts
 the context value as data.
+
+#### Prompt text from a file
+
+A message may take its text from a file instead of `text`, so the people who
+write the instructions edit Markdown and never touch the workflow:
+
+```yaml
+prompt_template:
+  - role: system
+    file: ../prompts/store-report.md   # relative to the workflow file
+    required: true                     # default: a missing or empty file is an error
+    strip_comments: true               # default: <!-- ... --> notes are taken out
+  - { role: user, text: "Write the report for {{#start.month#}}." }
+```
+
+The file is read when the workflow is loaded (`graphrt run`, `validate`,
+`serve`, `eval`), and its text is the message's template, placeholders
+included. A missing or empty file is reported like any other error of the
+document, at the message's `file`. With `required: false` such a file gives
+an empty message. The text becomes part of the loaded document: the
+fingerprint of a paused run covers it, so a run is not resumed against a
+changed file, and `graphrt bundle build` puts the text in the bundle. A
+document handed over as text (an HTTP API, an embedder) has no folder to read
+from, so a `file` there is an error.
 
 #### Grounded answers (`grounding`)
 
@@ -698,9 +770,10 @@ agent's answer (`stopped_reason: handoff`) and the loop ends. When two
 handoff calls answer in one turn, the first call in the model's order wins.
 Only workflows the host links can be listed: `graphrt serve` links the
 workflows it serves and refuses to start when an agent lists one it does not
-serve, `graphrt run --workflows DIR` links the workflow files of a directory
-(not the snapshots next to them). Cargo feature `subagents`, in the default
-build.
+serve, `graphrt run` reads the files of the listed names from the workflow's
+folder, and `graphrt run --workflows DIR` links the workflow files of a
+directory (not the snapshots next to them). Cargo feature `subagents`, in the
+default build.
 
 ### `question-classifier` (branch)
 

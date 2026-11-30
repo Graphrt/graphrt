@@ -15,7 +15,10 @@ fn prompt_message() -> Json {
     nested(
         json!({
             "role": { "type": "string", "enum": ["system", "user", "assistant"], "default": "user" },
-            "text": template("Message template; `{{#context#}}` inserts the retrieved context")
+            "text": template("Message template; `{{#context#}}` inserts the retrieved context"),
+            "file": { "type": "string", "description": "Read the message template from this text file instead of `text`, relative to the workflow file, when the workflow is loaded" },
+            "required": { "type": "boolean", "default": true, "description": "With `file`: a missing or empty file is an error" },
+            "strip_comments": { "type": "boolean", "default": true, "description": "With `file`: take out `<!-- ... -->` comments" }
         }),
         &[],
     )

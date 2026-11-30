@@ -209,12 +209,34 @@ pub(crate) fn did_you_mean(suggestion: &Option<String>) -> String {
 }
 
 /// Parse, check and compile a JSON or YAML document, collecting every finding.
+/// A prompt message that names a `file` is an error: see [`validate_text_with`].
 pub fn validate_text(text: &str, registry: &Registry) -> Validation {
-    let raw = match parse_raw(text) {
+    validate_text_with(text, registry, None)
+}
+
+/// [`validate_text`] for a document loaded from a file: `read` reads the
+/// prompt files its messages name, relative to the document
+/// ([`crate::prompt_files`]).
+pub fn validate_text_with(
+    text: &str,
+    registry: &Registry,
+    read: Option<crate::prompt_files::ReadFile<'_>>,
+) -> Validation {
+    #[cfg_attr(not(feature = "prompt-files"), allow(unused_mut))]
+    let mut raw = match parse_raw(text) {
         Ok(raw) => raw,
         Err(diagnostic) => return Validation { diagnostics: vec![*diagnostic], graph: None },
     };
-    let mut validation = validate_value(raw, registry);
+    // Only builds with model nodes have prompts to read.
+    #[cfg(feature = "prompt-files")]
+    let files = crate::prompt_files::inline(&mut raw, read);
+    #[cfg(not(feature = "prompt-files"))]
+    let files: Vec<Diagnostic> = {
+        let _ = read;
+        Vec::new()
+    };
+    let mut validation =
+        if files.is_empty() { validate_value(raw, registry) } else { Validation { diagnostics: files, graph: None } };
     // Positions are only needed to report findings; a clean document skips the
     // second, span-tracking parse.
     if validation.diagnostics.iter().any(|d| d.span.is_none()) {

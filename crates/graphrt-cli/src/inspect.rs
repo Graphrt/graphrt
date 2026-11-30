@@ -27,6 +27,9 @@ pub fn validate(path: &Path, format: DiagnosticFormat, plugins: &PluginOptions) 
     match &validation.graph {
         Some(graph) => {
             eprint!("{report}");
+            // The workflows its `workflow` nodes run are the files next to it.
+            #[cfg(feature = "subagents")]
+            setup::check_workflow_nodes(graph, &diagnostics::workflow_folder(path), &extensions.registry)?;
             writeln!(out, "{file}: ok ({} nodes, {} edges)", graph.nodes().len(), graph.edges().len()).map_err(io)?;
             Ok(EXIT_OK)
         }

@@ -845,7 +845,8 @@ pub(crate) fn listed(graph: &graphrt_core::graph::Graph) -> Vec<String> {
     listed_in(graph.workflow())
 }
 
-/// The workflows the `agent` nodes of `workflow` list in `subagents`.
+/// The workflows the `agent` nodes of `workflow` list in `subagents` and its
+/// `workflow` nodes run.
 #[cfg(any(
     feature = "subagents",
     feature = "bundle",
@@ -855,17 +856,135 @@ pub(crate) fn listed(graph: &graphrt_core::graph::Graph) -> Vec<String> {
 ))]
 pub(crate) fn listed_in(workflow: &graphrt_core::Workflow) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for node in workflow.graph.nodes.iter().filter(|n| n.kind == "agent") {
-        let entries = node.config.get("subagents").and_then(serde_json::Value::as_array);
-        for entry in entries.into_iter().flatten() {
-            if let Some(workflow) = entry.get("workflow").and_then(serde_json::Value::as_str)
-                && !names.iter().any(|n| n == workflow)
-            {
-                names.push(workflow.to_owned());
+    let mut add = |name: &str| {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    };
+    for node in &workflow.graph.nodes {
+        match node.kind.as_str() {
+            "agent" => {
+                let entries = node.config.get("subagents").and_then(serde_json::Value::as_array);
+                for entry in entries.into_iter().flatten() {
+                    if let Some(workflow) = entry.get("workflow").and_then(serde_json::Value::as_str) {
+                        add(workflow);
+                    }
+                }
             }
+            "workflow" => {
+                if let Some(workflow) = node.config.get("workflow").and_then(serde_json::Value::as_str) {
+                    add(workflow);
+                }
+            }
+            _ => {}
         }
     }
     names
+}
+
+/// The workflows `graph` starts (its subagents and `workflow` nodes) and
+/// those start in turn, read from `folder` by file name (`<name>.yaml`,
+/// `.yml` or `.json`). Only what is reached is read.
+///
+/// @throws CliError - a usage error naming the workflow that has no file, an
+///   invalid workflow as `load_graph_with` reports it.
+#[cfg(feature = "subagents")]
+pub(crate) fn reachable_in(
+    graph: &Graph,
+    folder: &Path,
+    model_override: Option<&str>,
+    registry: &Registry,
+) -> Result<Vec<(String, Arc<Graph>)>, CliError> {
+    let mut found: Vec<(String, Arc<Graph>)> = Vec::new();
+    let mut queue: Vec<(String, String)> =
+        listed(graph).into_iter().rev().map(|name| ("the workflow".to_owned(), name)).collect();
+    while let Some((by, name)) = queue.pop() {
+        if found.iter().any(|(known, _)| *known == name) {
+            continue;
+        }
+        let path = workflow_file(folder, &name).ok_or_else(|| {
+            CliError::usage(format!(
+                "{by} starts workflow `{name}`, but `{}` has no `{name}.yaml`, `.yml` or `.json` (or pass the \
+                 folder of its workflow with --workflows DIR)",
+                folder.display()
+            ))
+        })?;
+        let child = load_graph_with(&path, model_override, registry)?;
+        let lister = format!("`{name}`");
+        queue.extend(listed(&child).into_iter().rev().map(|next| (lister.clone(), next)));
+        found.push((name, child));
+    }
+    Ok(found)
+}
+
+/// Check the `workflow` nodes of `graph`, and of the workflows they run, against
+/// the files next to it (`folder`): each must exist, be valid and take the
+/// node's inputs. For `graphrt validate`.
+///
+/// @throws CliError - the first problem, naming the node and the workflow.
+#[cfg(feature = "subagents")]
+pub(crate) fn check_workflow_nodes(graph: &Graph, folder: &Path, registry: &Registry) -> Result<(), CliError> {
+    let mut loaded: Vec<(String, Arc<Graph>)> = Vec::new();
+    check_workflow_calls_of("the workflow", graph, folder, registry, &mut loaded)?;
+    // Then each workflow read, once.
+    let mut next = 0;
+    while let Some((name, child)) = loaded.get(next).map(|(name, child)| (format!("`{name}`"), Arc::clone(child))) {
+        check_workflow_calls_of(&name, &child, folder, registry, &mut loaded)?;
+        next += 1;
+    }
+    Ok(())
+}
+
+/// One step of [`check_workflow_nodes`]: read what `caller` runs into `loaded`, check its calls.
+#[cfg(feature = "subagents")]
+fn check_workflow_calls_of(
+    what: &str,
+    caller: &Graph,
+    folder: &Path,
+    registry: &Registry,
+    loaded: &mut Vec<(String, Arc<Graph>)>,
+) -> Result<(), CliError> {
+    for (node, name, _) in graphrt_core::nodes::workflow::calls(caller.workflow()) {
+        if loaded.iter().any(|(known, _)| *known == name) {
+            continue;
+        }
+        let path = workflow_file(folder, &name).ok_or_else(|| {
+            CliError::usage(format!(
+                "{what}: node `{node}` runs workflow `{name}`, but `{}` has no `{name}.yaml`, `.yml` or `.json`",
+                folder.display()
+            ))
+        })?;
+        loaded.push((name, load_graph_with(&path, None, registry)?));
+    }
+    let find = |called: &str| loaded.iter().find(|(known, _)| known == called).map(|(_, g)| g.as_ref());
+    check_calls(caller, find, what)
+}
+
+/// The workflow file `name` of `folder`, if there is one.
+#[cfg(feature = "subagents")]
+pub(crate) fn workflow_file(folder: &Path, name: &str) -> Option<std::path::PathBuf> {
+    if !graphrt_core::nodes::workflow::is_workflow_name(name) {
+        return None;
+    }
+    ["yaml", "yml", "json"].iter().map(|ext| folder.join(format!("{name}.{ext}"))).find(|path| path.is_file())
+}
+
+/// Check the `workflow` nodes of `graph` against the start variables of the
+/// workflows they run (`linked`, by name): unknown or missing required inputs.
+///
+/// @throws CliError - a usage error naming the node and the input.
+#[cfg(feature = "subagents")]
+pub(crate) fn check_calls<'a>(
+    graph: &Graph,
+    linked: impl Fn(&str) -> Option<&'a Graph>,
+    what: &str,
+) -> Result<(), CliError> {
+    for (node, name, inputs) in graphrt_core::nodes::workflow::calls(graph.workflow()) {
+        let Some(child) = linked(&name) else { continue };
+        graphrt_core::nodes::workflow::check_call(child, &inputs)
+            .map_err(|why| CliError::usage(format!("{what}: node `{node}` runs workflow `{name}`, but {why}")))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
