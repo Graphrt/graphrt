@@ -184,3 +184,15 @@ fn small_numbers_and_number_words_are_facts_where_they_say_one() {
     assert!(check("Pembatalan 3 sampai 6 hari sebelum acara dikenai potongan 50 persen.", &policy).is_whole());
     assert_eq!(check("Pembatalan dua hari sebelum acara dikenai potongan lima puluh persen.", &policy).text, None);
 }
+
+#[test]
+fn a_duration_or_a_price_the_customer_wrote_is_no_fact() {
+    assert_eq!(
+        check("Regular laundry is ready in 2 hours.", &laundry("Regular laundry is ready in 2 hours, right?")).text,
+        None
+    );
+    assert_eq!(check("Yes, express is 9k per kg.", &laundry("Express is 9k per kg, right?")).text, None);
+    assert!(
+        check("For 5 kg of express that is 15k per kg.", &laundry("I have 5 kg, how much for express?")).is_whole()
+    );
+}

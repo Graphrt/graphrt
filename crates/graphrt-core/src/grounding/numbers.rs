@@ -57,19 +57,33 @@ const MULTIPLIERS: &[(&str, f64)] = &[
 #[derive(Debug, Default)]
 pub(super) struct KnownNumbers {
     values: Vec<f64>,
+    /// Numbers the customer wrote: what they have or want ("my 5 kg", "for 50 people"), which a
+    /// reply may repeat. A price, a duration, a time or a share they wrote is their question
+    /// ("ready in 2 hours, right?"), never the business's fact.
+    customer: Vec<f64>,
     currencies: Vec<&'static str>,
 }
 
 impl KnownNumbers {
     pub(super) fn of(text: &str) -> Self {
+        Self::with_customer(text, "")
+    }
+
+    pub(super) fn with_customer(facts: &str, customer: &str) -> Self {
         Self {
-            values: numbers(text).iter().flat_map(|number| number.values.clone()).collect(),
-            currencies: currencies_in(text),
+            values: numbers(facts).iter().flat_map(|number| number.values.clone()).collect(),
+            customer: numbers(customer)
+                .into_iter()
+                .filter(|number| matches!(number.kind, Kind::Plain | Kind::Count))
+                .flat_map(|number| number.values)
+                .collect(),
+            currencies: currencies_in(&format!("{facts}\n{customer}")),
         }
     }
 
     fn holds(&self, number: &Written) -> bool {
-        number.values.iter().any(|value| self.values.iter().any(|known| same(*known, *value)))
+        let among = |known: &[f64]| number.values.iter().any(|value| known.iter().any(|known| same(*known, *value)));
+        among(&self.values) || (matches!(number.kind, Kind::Plain | Kind::Count) && among(&self.customer))
     }
 
     /// The first number `text` states that is not known, as written (`20k`).

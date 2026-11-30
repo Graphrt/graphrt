@@ -198,7 +198,7 @@ impl Review {
     /// Reads `reply` against `sources`.
     pub fn of(reply: &str, sources: &Sources) -> Self {
         let facts = sources.facts_text();
-        let numbers = KnownNumbers::of(&format!("{facts}\n{}", sources.customer_text()));
+        let numbers = KnownNumbers::with_customer(&facts, &sources.customer_text());
         let known = Known {
             numbers: &numbers,
             attributions: Attributions::of(&facts, &sources.customer_text()),
