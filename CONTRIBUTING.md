@@ -128,3 +128,8 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
    repository variable `PUBLISH_CRATES=true` and secret `CARGO_REGISTRY_TOKEN` are set.
    It publishes the npm package `@graphrt-dev/graphrt` with the same version when the
    repository variable `PUBLISH_NPM=true` is set (no token, see `web/README.md`).
+5. When the macOS jobs of the release never get an arm64 runner ("not acquired
+   by Runner", the pool is short of capacity), nothing is published, since the
+   rest waits for the tests. Run the release again for the same tag on Intel:
+   `gh workflow run release.yml -f tag=vX.Y.Z -f macos_runner=macos-15-intel`.
+   The aarch64 macOS binary is then cross compiled and not smoke tested.
