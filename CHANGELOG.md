@@ -9,6 +9,137 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
+0.8.0 is 0.7.0 plus the changes below. It is a minor version and not a patch
+because it contains the breaking changes listed below, each with what to do.
+Workflows grow into projects: a `workflow` node runs another workflow as one
+step, prompt text can come from files, and a `graphrt.yaml` holds the flags
+a project passes to every run. Model calls fail over to backup providers
+when one is down, Azure OpenAI and DeepSeek come from the environment, and
+the grounding check of an `llm` node can check only the numbers of an
+answer, also in structured output.
+
+Breaking changes and what to do (details in `docs/upgrading.md`):
+
+- `--env-file` and the project config's `env_file` refuse, on Linux and
+  macOS, a file other users may read or change. Run `chmod 600` on it, or
+  pass `--allow-shared-env-file` (or `GRAPHRT_ALLOW_SHARED_ENV_FILE=1`) where
+  the mode cannot change, such as a mounted container secret.
+- Rust, `graphrt-llm`: `ModelConfig` has a new public field `fallbacks`,
+  `PromptMessage` a field `file`, `GroundingConfig` the fields `check`,
+  `numbers` and `on_fail`, and `ChatResponse` a field `failover`. Add them to
+  struct literals (`Vec::new()`, `None`, `Default::default()`), or
+  deserialize the config from the workflow.
+- Rust, `graphrt-plugin-sdk`: `RunRequest` has the new public fields
+  `workflow_dir` and `run_dir`. Add `workflow_dir: None, run_dir: None` to
+  struct literals, for example in plugin tests.
+
+### Added
+
+- DeepSeek from the environment: `DEEPSEEK_API_KEY` (optional
+  `DEEPSEEK_BASE_URL`, default `https://api.deepseek.com/v1`) registers the
+  `deepseek` provider, so a deploy with `--secret DEEPSEEK_API_KEY` runs
+  DeepSeek steps. `graphrt deploy capabilities` lists it in `model_providers`.
+- A bundle's knowledge may name an `azure-openai` embedder (its model is an
+  embedding deployment): the host fills it from `AZURE_OPENAI_ENDPOINT` and
+  `AZURE_OPENAI_API_KEY` (v1 API, `api-key` header), and
+  `agent_file.knowledge.host_embedders` lists `azure-openai`.
+- Azure OpenAI from the environment: `AZURE_OPENAI_ENDPOINT` and
+  `AZURE_OPENAI_API_KEY` register the `azure-openai` provider on the
+  resource's v1 API (`<endpoint>/openai/v1`, the key in the `api-key`
+  header, `max_completion_tokens`), so one provider serves every deployment
+  by name and a deploy only needs two `--secret`s. Optional
+  `AZURE_OPENAI_API_VERSION` adds `api-version` (only for preview features).
+  `OpenAiConfig::azure` builds the same client in code, and
+  `graphrt deploy capabilities` lists the providers a deployed server reads
+  from its environment (`model_providers`).
+- `grounding.check: numbers` on the `llm` node: every number of the answer
+  must be one of the facts, the words are left to the writer. Numbers match
+  with rounding at the precision they are written with (`numbers.tolerance:
+  rounding`, default, or `exact`), a percentage matches its ratio with
+  `numbers.ratios_as_percent` (`13.19%` and `0.1319`), notations and
+  multipliers are read (`1.234.567`, `13,19`, `2 jt`, `1.5 million`), and JSON
+  facts are taken as numbers. It works with structured output: every string
+  field is checked. `unsupported` lists `{field, number, sentence}` and
+  `on_fail: output` keeps the answer as written (and streamed) instead of the
+  `fallback`, so a revision step can fix only what was found. Library:
+  `graphrt_core::grounding::figures`.
+- Model fallbacks: `model.fallbacks` of the `llm`, `agent`, classifier and
+  extractor nodes lists models (provider + model or Azure deployment) tried in
+  order when the provider fails with a 5xx, a network error or no response in
+  30 s, or with a 429 after the node's retries. Auth and request errors never
+  fail over; a stream fails over only before its first token. A per-provider
+  circuit breaker skips a provider after 3 failures in a row for 30 s. The
+  call is charged at the price of the model that answered, and
+  `model_failover` progress tells which one and why. `graphrt deploy
+  capabilities` lists `model_fallbacks: true`.
+- Project config `graphrt.yaml`: the flags a project passes to every run
+  (`plugins`, `default_plugins`, `trust_plugins`, `env_file`, `providers`,
+  `mcp`, `knowledge`, `workflows`, `model` and the `run` budgets
+  `timeout_ms`, `max_steps`, `max_tokens_per_run`, `max_cost_per_run`),
+  read by `graphrt run`, `validate` and `inspect` from the workflow's folder
+  or a folder above it, else from the current directory or above. Relative
+  paths are read against the file's folder, a flag wins over the file, the
+  file over the environment. `--config FILE` names one, `--no-config` reads
+  none, and `graphrt inspect` shows which one was read. Cargo feature
+  `project` (default, not in the slim builds).
+- `sys.workflow_dir` (the absolute folder of the workflow file) and
+  `sys.run_dir` (where `graphrt run` was started) in every `graphrt run`, and
+  `workflow_dir` / `run_dir` in the plugin protocol's `node.run` params, so a
+  workflow or a plugin reads paths relative to the project wherever it runs.
+  The Rust, Python and TypeScript plugin SDKs expose them on `RunRequest`.
+- `workflow` node: runs another workflow as one step, with no model in the
+  loop: `workflow: <name>` and `inputs` (values or templates, a lone
+  placeholder keeps its type). The child is a child run of the same run, as
+  `subagents` are (the parent's `sys`, its own `env`, shared step and token
+  budgets, deadline and depth limit, so a workflow that runs itself stops at
+  `max_depth`), works inside `iteration`, and a child that pauses pauses the
+  run and resumes where it stopped. Its outputs are the child's run outputs.
+  `graphrt run` reads the child from the workflow's folder (or
+  `--workflows DIR`), `graphrt serve` links the workflow it serves under that
+  name, `graphrt bundle build` carries it, and `graphrt validate` and `run`
+  check `inputs` against the child's start variables. Cargo feature
+  `subagents`.
+- Prompt text from a file: a `prompt_template` message may name a `file`
+  (relative to the workflow file, `required` and `strip_comments` default to
+  true) instead of `text`. It is read when the workflow is loaded, a missing
+  or empty file is a located validation error, the fingerprint of a paused
+  run covers the text, and a bundle stores it. Library:
+  `graphrt_core::prompt_files`, `validate::validate_text_with`.
+
+### Changed
+
+- `grounding.fallback` of the `llm` node is optional with `check: numbers` and
+  `on_fail: output`. The sentence check still needs it, and still reads a
+  text answer only.
+- `graphrt run` without `--workflows` reads the workflows a run starts
+  (`subagents` of an agent, `workflow` nodes) from the folder of the workflow
+  file, by name, instead of refusing to start. Only the workflows it reaches
+  are read. `--workflows DIR` still links every workflow file of `DIR`.
+
+### Fixed
+
+- `agent`: the forced final turn (last iteration, or a budget that affords only
+  an answer) now also tells the model in a system message to answer from the
+  tool results it already has. With only `tool_choice: none`, gpt-5.4 models
+  often answered that they could not look anything up and ignored the results
+  (gpt-5.4-nano on Azure OpenAI: 3 of 3 runs before, 0 of 6 after), and
+  Bedrock cannot forbid a call at all. The tool definitions and history are
+  sent as before; the message is not kept in the agent's history.
+- `graphrt inspect` reads the prompt files of a workflow (`prompt_template[].file`)
+  as `run` and `validate` do, instead of reporting the workflow invalid.
+
+### Security
+
+- `--env-file` (`run`, `serve`, `eval`, `kb`) and the project config's
+  `env_file` refuse, on Linux and macOS, a file that users other than its
+  owner may read or change (any group or other permission bit), with an
+  error that names the file and `chmod 600`, never a value. **Breaking** for
+  env files of mode 644: run `chmod 600` on them, or pass
+  `--allow-shared-env-file` (or `GRAPHRT_ALLOW_SHARED_ENV_FILE=1`) where the
+  mode cannot change, such as a mounted container secret.
+
 ## [0.7.0] - 2026-11-30
 
 0.7.0 is 0.6.5 plus the changes below. It is a minor version and not a
@@ -3111,7 +3242,8 @@ laptop, a server, a container, the edge or a phone.
   credentials, plugins, WebAssembly runtime, document extraction and retrieval,
   with regression tests for every finding.
 
-[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Graphrt/graphrt/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Graphrt/graphrt/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/Graphrt/graphrt/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/Graphrt/graphrt/compare/v0.6.3...v0.6.4
