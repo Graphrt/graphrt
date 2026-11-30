@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use graphrt_ffi::{
-    GraphrtError, HostToolCall, HostToolResult, HostToolSpec, PausedRun, RequestKind, RunEvent, RunListener, RunStatus,
-    Runtime, ToolCallError, ToolProvider, WorkflowHandle,
+    GraphrtError, HostToolCall, HostToolEffect, HostToolResult, HostToolSpec, PausedRun, RequestKind, RunEvent,
+    RunListener, RunStatus, Runtime, ToolCallError, ToolProvider, WorkflowHandle,
 };
 
 const AGENT: &str = include_str!("../../../examples/mobile/agent.yaml");
@@ -55,12 +55,14 @@ fn device_tools() -> Vec<HostToolSpec> {
             description: "The battery level of the phone.".into(),
             parameters_json: r#"{"type":"object","properties":{}}"#.into(),
             timeout_ms: None,
+            effects: vec![HostToolEffect::Read],
         },
         HostToolSpec {
             name: "send_message".into(),
             description: "Send a text message.".into(),
             parameters_json: r#"{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}},"required":["to","text"]}"#.into(),
             timeout_ms: Some(5_000),
+            effects: Vec::new(),
         },
     ]
 }
@@ -197,6 +199,87 @@ fn the_raw_result_of_a_paused_run_reads_as_a_paused_run() {
     assert_eq!(paused.requests()[0].kind, RequestKind::ToolApproval);
 }
 
+/// The sample agent without `require_approval`, so only the tools' effects
+/// decide, with `extra` in its place.
+fn agent_without_require_approval(extra: &str) -> String {
+    let yaml = AGENT.replace("      require_approval: [device/send_message]\n", extra);
+    assert_ne!(yaml, AGENT, "the sample agent lists send_message in require_approval");
+    yaml
+}
+
+/// The device tools, with `send_message` declaring that it sends.
+fn sending_device_tools() -> Vec<HostToolSpec> {
+    let mut tools = device_tools();
+    tools[1].effects = vec![HostToolEffect::Send];
+    tools
+}
+
+fn workflow_with(yaml: &str, tools: Vec<HostToolSpec>, provider: Arc<dyn ToolProvider>) -> Arc<WorkflowHandle> {
+    let runtime = Runtime::new(CONFIG.into()).unwrap();
+    runtime.register_tool_provider("device".into(), tools, provider).unwrap();
+    runtime.load_workflow(yaml.to_owned()).unwrap()
+}
+
+fn finished_run(workflow: &WorkflowHandle) -> graphrt_ffi::RunResult {
+    let (listener, rx) = recorder();
+    workflow.start(r#"{"query": "Tell Ada my battery is fine"}"#.into(), "{}".into(), listener).unwrap();
+    match terminal(&rx) {
+        RunEvent::Finished { result } => result,
+        RunEvent::Paused { run } => panic!("the run should not pause, it waits for {:?}", run.requests()),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn a_host_tool_that_sends_waits_for_approval_without_require_approval() {
+    let device = Arc::new(Device::default());
+    let workflow = workflow_with(&agent_without_require_approval(""), sending_device_tools(), device.clone());
+
+    let (paused, events) = paused_run(&workflow);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, RunEvent::ToolFinished { name, is_error: false, .. } if name == "battery_level")),
+        "a `read` tool runs without approval"
+    );
+    assert!(device.sent.lock().unwrap().is_empty(), "nothing is sent before approval");
+    let requests = paused.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].kind, RequestKind::ToolApproval);
+    let call = &requests[0].tool_calls[0];
+    assert_eq!(call.name, "send_message");
+    assert_eq!(call.effects, [HostToolEffect::Send], "the app can show what the call would do");
+    let restored = PausedRun::from_json(paused.to_json()).unwrap();
+    assert_eq!(restored.requests(), requests, "a stored paused run keeps the effects");
+
+    restored.approve("assistant".into(), None).unwrap();
+    let (listener, rx) = recorder();
+    workflow.resume_paused(restored, String::new(), listener).unwrap();
+    let RunEvent::Finished { result } = terminal(&rx) else { panic!("the resumed run should finish") };
+    assert_eq!(result.answer, "Done: sent to Ada");
+    assert_eq!(*device.sent.lock().unwrap(), ["Ada"]);
+}
+
+#[test]
+fn auto_approve_runs_a_host_tool_that_sends_without_a_person() {
+    let device = Arc::new(Device::default());
+    let yaml = agent_without_require_approval("      auto_approve: [device/send_message]\n");
+    let workflow = workflow_with(&yaml, sending_device_tools(), device.clone());
+    let result = finished_run(&workflow);
+    assert_eq!(result.status, RunStatus::Succeeded, "{result:?}");
+    assert_eq!(result.answer, "Done: sent to Ada");
+    assert_eq!(*device.sent.lock().unwrap(), ["Ada"]);
+}
+
+#[test]
+fn a_host_tool_without_effects_runs_without_approval_as_before() {
+    let device = Arc::new(Device::default());
+    let workflow = workflow_with(&agent_without_require_approval(""), device_tools(), device.clone());
+    let result = finished_run(&workflow);
+    assert_eq!(result.answer, "Done: sent to Ada");
+    assert_eq!(*device.sent.lock().unwrap(), ["Ada"]);
+}
+
 /// A tool that never answers and notices when it is cancelled.
 struct Stuck {
     cancelled: Arc<AtomicBool>,
@@ -248,6 +331,7 @@ fn one_tool_runtime(arguments: &str, timeout_ms: u64, provider: Arc<dyn ToolProv
         description: "Does the work.".into(),
         parameters_json: r#"{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}"#.into(),
         timeout_ms: Some(timeout_ms),
+        effects: Vec::new(),
     };
     runtime.register_tool_provider("app".into(), vec![spec], provider).unwrap();
     runtime.load_workflow(ONE_TOOL.into()).unwrap()
@@ -327,8 +411,13 @@ fn provider_names_are_unique_and_declarations_checked() {
     runtime.register_tool_provider("device".into(), device_tools(), device.clone()).unwrap();
     let again = runtime.register_tool_provider("device".into(), device_tools(), device.clone());
     assert!(matches!(again, Err(GraphrtError::InvalidInput { .. })));
-    let bad =
-        HostToolSpec { name: "x".into(), description: String::new(), parameters_json: "[]".into(), timeout_ms: None };
+    let bad = HostToolSpec {
+        name: "x".into(),
+        description: String::new(),
+        parameters_json: "[]".into(),
+        timeout_ms: None,
+        effects: Vec::new(),
+    };
     assert!(runtime.register_tool_provider("other".into(), vec![bad], device).is_err());
     assert_eq!(runtime.tool_providers(), ["device"]);
 }

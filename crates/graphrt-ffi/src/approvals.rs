@@ -35,6 +35,23 @@ pub struct PendingToolCall {
     pub name: String,
     /// The arguments, as JSON (secret values masked).
     pub arguments_json: String,
+    /// What the call would do outside the run, as its tool declares it
+    /// (empty when the tool declares nothing). Show it to the person who approves.
+    #[uniffi(default)]
+    pub effects: Vec<crate::HostToolEffect>,
+}
+
+/// An effect as the agent writes it in its pause (`send`). Names this build
+/// does not know are left out.
+fn effect_named(name: &str) -> Option<crate::HostToolEffect> {
+    use crate::HostToolEffect;
+    match name {
+        "read" => Some(HostToolEffect::Read),
+        "write" => Some(HostToolEffect::Write),
+        "send" => Some(HostToolEffect::Send),
+        "pay" => Some(HostToolEffect::Pay),
+        _ => None,
+    }
 }
 
 /// A field of a `human-input` form.
@@ -112,6 +129,11 @@ impl ApprovalRequest {
                 id: json_str(call, "id"),
                 name: json_str(call, "name"),
                 arguments_json: call.get("arguments").map(|a| a.to_string()).unwrap_or_else(|| "{}".to_owned()),
+                effects: call
+                    .get("effects")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|names| names.iter().filter_map(serde_json::Value::as_str).filter_map(effect_named).collect())
+                    .unwrap_or_default(),
             })
             .collect();
         let fields = array_at(data, "fields")

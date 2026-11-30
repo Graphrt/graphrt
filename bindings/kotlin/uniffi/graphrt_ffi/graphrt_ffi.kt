@@ -5739,6 +5739,13 @@ data class HostToolSpec (
      * Time limit of one call in milliseconds (default 30 000, at most 600 000).
      */
     var `timeoutMs`: kotlin.ULong? = null 
+    , 
+    /**
+     * What a call does outside the run (default none). With `Send` or `Pay`,
+     * an agent asks a person before each call unless its `auto_approve` names
+     * the tool.
+     */
+    var `effects`: List<HostToolEffect> = listOf() 
     
 ){
     
@@ -5759,6 +5766,7 @@ public object FfiConverterTypeHostToolSpec: FfiConverterRustBuffer<HostToolSpec>
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalULong.read(buf),
+            FfiConverterSequenceTypeHostToolEffect.read(buf),
         )
     }
 
@@ -5766,7 +5774,8 @@ public object FfiConverterTypeHostToolSpec: FfiConverterRustBuffer<HostToolSpec>
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`description`) +
             FfiConverterString.allocationSize(value.`parametersJson`) +
-            FfiConverterOptionalULong.allocationSize(value.`timeoutMs`)
+            FfiConverterOptionalULong.allocationSize(value.`timeoutMs`) +
+            FfiConverterSequenceTypeHostToolEffect.allocationSize(value.`effects`)
     )
 
     override fun write(value: HostToolSpec, buf: ByteBuffer) {
@@ -5774,6 +5783,7 @@ public object FfiConverterTypeHostToolSpec: FfiConverterRustBuffer<HostToolSpec>
             FfiConverterString.write(value.`description`, buf)
             FfiConverterString.write(value.`parametersJson`, buf)
             FfiConverterOptionalULong.write(value.`timeoutMs`, buf)
+            FfiConverterSequenceTypeHostToolEffect.write(value.`effects`, buf)
     }
 }
 
@@ -5969,6 +5979,12 @@ data class PendingToolCall (
      * The arguments, as JSON (secret values masked).
      */
     var `argumentsJson`: kotlin.String
+    , 
+    /**
+     * What the call would do outside the run, as its tool declares it
+     * (empty when the tool declares nothing). Show it to the person who approves.
+     */
+    var `effects`: List<HostToolEffect> = listOf() 
     
 ){
     
@@ -5988,19 +6004,22 @@ public object FfiConverterTypePendingToolCall: FfiConverterRustBuffer<PendingToo
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterSequenceTypeHostToolEffect.read(buf),
         )
     }
 
     override fun allocationSize(value: PendingToolCall) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
-            FfiConverterString.allocationSize(value.`argumentsJson`)
+            FfiConverterString.allocationSize(value.`argumentsJson`) +
+            FfiConverterSequenceTypeHostToolEffect.allocationSize(value.`effects`)
     )
 
     override fun write(value: PendingToolCall, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`argumentsJson`, buf)
+            FfiConverterSequenceTypeHostToolEffect.write(value.`effects`, buf)
     }
 }
 
@@ -6509,6 +6528,58 @@ public object FfiConverterTypeGraphrtError : FfiConverterRustBuffer<GraphrtExcep
     }
 
 }
+
+
+
+/**
+ * What a call of a tool does outside the run, as `effects` of a plugin tool
+ * say it. `Send` and `Pay` make an agent ask a person before each call.
+ */
+
+enum class HostToolEffect {
+    
+    /**
+     * Reads data (a search, a lookup, the battery level).
+     */
+    READ,
+    /**
+     * Changes data the app keeps (a note, a contact, a setting).
+     */
+    WRITE,
+    /**
+     * Sends something to people: a message, an email, a post.
+     */
+    SEND,
+    /**
+     * Moves money: a payment, a purchase, a transfer.
+     */
+    PAY;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeHostToolEffect: FfiConverterRustBuffer<HostToolEffect> {
+    override fun read(buf: ByteBuffer) = try {
+        HostToolEffect.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: HostToolEffect) = 4UL
+
+    override fun write(value: HostToolEffect, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 
@@ -7725,6 +7796,34 @@ public object FfiConverterSequenceTypeSkillInfo: FfiConverterRustBuffer<List<Ski
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeSkillInfo.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeHostToolEffect: FfiConverterRustBuffer<List<HostToolEffect>> {
+    override fun read(buf: ByteBuffer): List<HostToolEffect> {
+        val len = buf.getInt()
+        return List<HostToolEffect>(len) {
+            FfiConverterTypeHostToolEffect.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<HostToolEffect>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeHostToolEffect.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<HostToolEffect>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeHostToolEffect.write(it, buf)
         }
     }
 }

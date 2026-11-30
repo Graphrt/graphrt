@@ -93,6 +93,7 @@ runtime.registerTools("device") {
              "required": ["to", "text"]}
         """,
         timeoutMs = 10_000u,
+        effects = listOf(HostToolEffect.SEND),
     ) { argumentsJson ->
         val args = Json.parseObject(argumentsJson)
         if (!phone.sendSms(args.getValue("to"), args.getValue("text"))) {
@@ -119,7 +120,8 @@ try runtime.registerTools(provider: "device") { tools in
              "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
              "required": ["to", "text"]}
             """,
-        timeoutMs: 10_000
+        timeoutMs: 10_000,
+        effects: [.send]
     ) { argumentsJson in
         let args = try JSONDecoder().decode([String: String].self, from: Data(argumentsJson.utf8))
         guard let to = args["to"], phone.sendSms(to: to, text: args["text"] ?? "") else {
@@ -144,6 +146,14 @@ The runtime takes care of everything around a call:
   exception becomes the same, with its text. Neither crashes the run.
 - `text` and `dataJson` are limited to 1 MiB each. UI blocks in `dataJson`
   (`{"$ui": "stats", ...}`) reach the app checked, as `RunEvent.Ui`.
+- `effects` say what a call does outside the run, as the `effects` of a
+  plugin tool do: `READ`, `WRITE`, `SEND` and `PAY` in Kotlin (`.read`,
+  `.write`, `.send`, `.pay` in Swift). An agent asks the person before each
+  call of a tool with `SEND` or `PAY`, even when the workflow does not list it
+  in `require_approval`, unless the agent's `auto_approve` names it
+  (`auto_approve: [device/send_message]`). Each waiting call lists its tool's
+  effects in `PendingToolCall.effects`, so the dialog can say "sends a
+  message". A tool without `effects` runs as before.
 
 Agents list the tools as `device/battery_level`, or `device/*` for all of
 them. A provider name is unique per runtime: it cannot reuse the name of an MCP
@@ -232,7 +242,7 @@ A `PausedRun` lists its `requests()`. Each has a `key` to answer under and a
 
 | Kind | What it holds | How to answer |
 | --- | --- | --- |
-| `ToolApproval` | `toolCalls`: id, name and arguments of each held call | `approve(key, reason)`, `reject(key, reason)`, or `decideToolCall(key, callId, approved)` per call |
+| `ToolApproval` | `toolCalls`: id, name, arguments and effects of each held call | `approve(key, reason)`, `reject(key, reason)`, or `decideToolCall(key, callId, approved)` per call |
 | `HumanInput` (a `human-input` node) | `prompt`, `fields`, `actions`, `timeoutMs`, `cardJson` | `answer(key, action, valuesJson)`, or `approve` / `reject` for forms with those actions |
 | `Other` | `dataJson` | `setInput(key, inputJson)` |
 

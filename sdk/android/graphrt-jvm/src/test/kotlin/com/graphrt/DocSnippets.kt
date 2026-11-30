@@ -3,6 +3,7 @@
 // fails when the two differ. DocSnippetsTest runs every function here.
 package com.graphrt
 
+import uniffi.graphrt_ffi.HostToolEffect
 import uniffi.graphrt_ffi.HostToolResult
 import uniffi.graphrt_ffi.LessonDecision
 import uniffi.graphrt_ffi.LessonKind
@@ -50,6 +51,7 @@ fun createRuntime(configJson: String, phone: Phone): Runtime {
                  "required": ["to", "text"]}
             """,
             timeoutMs = 10_000u,
+            effects = listOf(HostToolEffect.SEND),
         ) { argumentsJson ->
             val args = Json.parseObject(argumentsJson)
             if (!phone.sendSms(args.getValue("to"), args.getValue("text"))) {

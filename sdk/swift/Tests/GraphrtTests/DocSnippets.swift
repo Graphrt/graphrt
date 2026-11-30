@@ -34,7 +34,8 @@ func createRuntime(configJson: String, phone: Phone) throws -> Runtime {
                  "properties": {"to": {"type": "string"}, "text": {"type": "string"}},
                  "required": ["to", "text"]}
                 """,
-            timeoutMs: 10_000
+            timeoutMs: 10_000,
+            effects: [.send]
         ) { argumentsJson in
             let args = try JSONDecoder().decode([String: String].self, from: Data(argumentsJson.utf8))
             guard let to = args["to"], phone.sendSms(to: to, text: args["text"] ?? "") else {
