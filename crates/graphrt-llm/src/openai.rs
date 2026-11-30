@@ -107,6 +107,13 @@ impl OpenAiConfig {
     }
 }
 
+/// The provider name of DeepSeek in a registry built from the environment
+/// ([`crate::ModelRegistry::from_vars`], `DEEPSEEK_API_KEY`).
+pub const DEEPSEEK_PROVIDER: &str = "deepseek";
+
+/// DeepSeek's OpenAI-compatible endpoint, used when `DEEPSEEK_BASE_URL` is not set.
+pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/v1";
+
 /// The provider name of Azure OpenAI in a registry built from the environment
 /// ([`crate::ModelRegistry::from_vars`]).
 pub const AZURE_OPENAI_PROVIDER: &str = "azure-openai";

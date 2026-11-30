@@ -163,6 +163,11 @@ never chooses an endpoint or names a credential of the host:
     that names `base_url` and `api_key_env` is used when both are the host's
     own (a warning says they are deprecated), and refused otherwise.
     `graphrt bundle build` leaves them out, with a warning;
+  - an `azure-openai` embedder names the same fields, its `model` being an
+    embedding deployment: the host gives it its Azure OpenAI resource
+    (`AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, the v1 API, the key
+    in the `api-key` header), as for the `azure-openai` model provider. A host
+    without both refuses the bundle when it opens, naming them;
   - an `ollama` embedder uses the host's local server, `local` and `hash`
     embedders run in the process (a `local` model comes from the host's model
     cache: no `path`, `cache_dir` or `endpoint`);

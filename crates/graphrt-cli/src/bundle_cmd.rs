@@ -216,8 +216,8 @@ fn apply_bundle_configs(bundle: &graphrt_bundle::Bundle, options: &mut ServiceOp
     {
         // Checked as the bundle carries it, then its embedders get the host's provider.
         let mut config = crate::setup::parse_structured(text, rel)?;
-        let host = crate::bundle_knowledge::host_openai(options);
-        let warnings = crate::bundle_knowledge::check(&mut config, crate::bundle_knowledge::Mode::Open, host.as_ref())
+        let hosts = crate::bundle_knowledge::HostEmbedders::of(options);
+        let warnings = crate::bundle_knowledge::check(&mut config, crate::bundle_knowledge::Mode::Open, &hosts)
             .map_err(|why| CliError::invalid(format!("the bundle's {rel}: {why}")))?;
         for warning in warnings {
             eprintln!("warning: the bundle's {rel}: {warning}");
@@ -395,8 +395,9 @@ fn build_cmd(args: crate::args::BundleBuildArgs) -> Result<u8, CliError> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", path.display())))?;
         let mut value = crate::setup::parse_structured(&text, &path.display().to_string())?;
-        let warnings = crate::bundle_knowledge::check(&mut value, crate::bundle_knowledge::Mode::Build, None)
-            .map_err(|why| CliError::usage(format!("`{}`: {why}", path.display())))?;
+        let warnings =
+            crate::bundle_knowledge::check(&mut value, crate::bundle_knowledge::Mode::Build, &Default::default())
+                .map_err(|why| CliError::usage(format!("`{}`: {why}", path.display())))?;
         for warning in warnings {
             eprintln!("warning: `{}`: {warning}", path.display());
         }
