@@ -210,7 +210,8 @@
     "store",
     "project",
     "region",
-    "message"
+    "message",
+    "image"
    ],
    "properties": {
     "type": {
@@ -251,6 +252,10 @@
     },
     "last_deployed_at": {
      "$ref": "#/$defs/timestamp"
+    },
+    "image": {
+     "description": "The image the serving revision runs (ghcr.io images through the Artifact Registry remote repository graphrt-ghcr); null when nothing serves.",
+     "$ref": "#/$defs/nullable_string"
     },
     "traffic": {
      "type": "array",

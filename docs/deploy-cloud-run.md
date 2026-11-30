@@ -209,7 +209,7 @@ Results (all with `"type": "result"` and `"action"`):
 | Command | Fields |
 | --- | --- |
 | deploy | `url`, `version`, `app` (service), `workflow`, `api_key` (or `null`), `serve`, `store` (`{bucket, path, in_use}` or `null`), `project`, `region`, `image` |
-| status | `app`, `url`, `status` (`online`, `paused`, `deploying`, `failed`, `offline`), `current_version`, `workflow`, `mode`, `last_deployed_at`, `traffic` (`[{version, revision, percent}]`), `store`, `project`, `region`, `message` (what Cloud Run says about a failed change) |
+| status | `app`, `url`, `status` (`online`, `paused`, `deploying`, `failed`, `offline`), `current_version`, `workflow`, `mode`, `last_deployed_at`, `image` (what the serving revision runs, `null` when nothing serves), `traffic` (`[{version, revision, percent}]`), `store`, `project`, `region`, `message` (what Cloud Run says about a failed change) |
 | list-versions | `app`, `url`, `current_version`, `versions` (newest first: `label`, `deployed_at`, `current`, `revision`, `mode`, `workflow`, `state` `serving` or `standby`), `project`, `region` |
 | rollback | `app`, `url`, `version`, `workflow` |
 | pause | `app`, `url`, `status: "paused"`, `changed` |

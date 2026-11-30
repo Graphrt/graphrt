@@ -179,6 +179,9 @@ Differences from Fly:
   Function URL,
 - `status` has `machines: []`, `mode` is `scale-to-zero`,
 - `store` (deploy and status) is `{bucket, region, in_use}` or `null`,
+- the deploy result's `image` is the graphrt image the version was made
+  from (`--image` or `ghcr.io/graphrt/graphrt:<version of this CLI>`), before
+  it was copied into ECR; `status` does not name it,
 - `list-versions` entries add `lambda_version`.
 
 | `code` | Meaning and what to do |

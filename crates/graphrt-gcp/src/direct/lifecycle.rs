@@ -491,6 +491,7 @@ impl CloudRunDirect {
             workflow: label(serving_revision, WORKFLOW_LABEL),
             mode: label(serving_revision, MODE_LABEL),
             last_deployed_at: serving_revision.and_then(create_time),
+            image: serving_revision.and_then(image_of),
             traffic: traffic_summary(&targets, |name| revisions.get(name).and_then(version_of)),
             store: self.store_summary(in_use).await?,
             project: self.project().to_owned(),
@@ -699,6 +700,11 @@ fn version_of(revision: &Value) -> Option<String> {
     revision.pointer(&annotation).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The image of a revision's (first and only) container.
+fn image_of(revision: &Value) -> Option<String> {
+    revision.pointer("/containers/0/image").and_then(Value::as_str).filter(|image| !image.is_empty()).map(str::to_owned)
+}
+
 /// `createTime` as RFC 3339 with milliseconds (`2026-11-28T10:00:00.123Z`).
 fn create_time(revision: &Value) -> Option<String> {
     let text = revision.get("createTime").and_then(Value::as_str)?;
@@ -785,6 +791,14 @@ mod tests {
         assert_eq!(agent_dir_of(b"abc"), "ba7816bf8f01cfea");
         assert_eq!(agent_object_name("Support Bot.GRT", "Support-Bot"), "Support-Bot.grt");
         assert_eq!(default_image(), format!("ghcr.io/graphrt/graphrt:{}", env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn a_revision_names_its_image() {
+        let revision =
+            json!({"containers": [{"image": "asia-southeast2-docker.pkg.dev/p/ghcr/graphrt/graphrt:0.7.0"}]});
+        assert_eq!(image_of(&revision).as_deref(), Some("asia-southeast2-docker.pkg.dev/p/ghcr/graphrt/graphrt:0.7.0"));
+        assert_eq!(image_of(&json!({"containers": []})), None);
     }
 
     #[test]

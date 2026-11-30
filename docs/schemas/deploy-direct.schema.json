@@ -130,7 +130,8 @@
         "workflow",
         "api_key",
         "serve",
-        "store"
+        "store",
+        "image"
       ],
       "properties": {
         "type": {
@@ -172,6 +173,10 @@
               "type": "null"
             }
           ]
+        },
+        "image": {
+          "description": "The image the deployed version runs (`--image`, or ghcr.io/graphrt/graphrt:<this version>).",
+          "type": "string"
         }
       }
     },
@@ -247,7 +252,8 @@
         "mode",
         "last_deployed_at",
         "machines",
-        "store"
+        "store",
+        "image"
       ],
       "properties": {
         "type": {
@@ -302,6 +308,10 @@
               "type": "null"
             }
           ]
+        },
+        "image": {
+          "description": "The image the current version runs; null when nothing serves.",
+          "$ref": "#/$defs/nullable_string"
         }
       }
     },
