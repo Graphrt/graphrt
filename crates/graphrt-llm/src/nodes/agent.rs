@@ -1014,11 +1014,7 @@ impl AgentNode {
 
     /// The cost of `usage` in micro units at the price the providers file
     /// gives this agent's model, 0 without one.
-    fn cost_of(&self, ctx: &NodeContext, state: &mut AgentState, usage: &Usage) -> u64 {
-        self.cost_at(ctx, state, &self.config.model, usage)
-    }
-
-    /// The cost of `usage` at `model`'s price (the model that answered a turn).
+    /// `model`: the model that answered the turn (a fallback after a failover).
     fn cost_at(&self, ctx: &NodeContext, state: &mut AgentState, model: &ModelConfig, usage: &Usage) -> u64 {
         crate::nodes::common::price_of(ctx, model, usage).unwrap_or_else(|| {
             if !state.price_reported {
@@ -1412,7 +1408,7 @@ impl AgentNode {
                 let spent = usage_since(&state.usage, &usage_before);
                 if !spent.is_zero() {
                     // Past a limit the budget stops the run itself: the turn's own error is the answer.
-                    let cost = self.cost_of(ctx, state, &spent);
+                    let cost = self.cost_at(ctx, state, &self.config.model, &spent);
                     let _limit_reached = ctx.charge(&spent, cost).is_err();
                 }
                 return Err(error);
