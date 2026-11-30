@@ -71,9 +71,15 @@ fn the_project_config_is_read_from_the_workflow_folder_upwards() {
     let out = run_in(&elsewhere, &["run", workflow.to_str().unwrap(), "-o", "json"]);
     let found = outputs(&out);
     assert_eq!(found["greeting"], "from the project");
-    let workflow_dir = std::fs::canonicalize(root.join("workflows")).unwrap();
-    assert_eq!(found["workflow_dir"], workflow_dir.to_str().unwrap());
-    assert_eq!(found["run_dir"], std::fs::canonicalize(&elsewhere).unwrap().to_str().unwrap());
+    // The same folders, however the platform spells them (`\\?\` on Windows, `/private` on macOS).
+    let same = |given: &serde_json::Value, expected: &Path| {
+        let given = std::fs::canonicalize(given.as_str().unwrap()).unwrap();
+        assert_eq!(given, std::fs::canonicalize(expected).unwrap());
+    };
+    same(&found["workflow_dir"], &root.join("workflows"));
+    same(&found["run_dir"], &elsewhere);
+    // Never the verbatim form, which templates and plugins should not see.
+    assert!(!found["workflow_dir"].as_str().unwrap().starts_with(r"\\?\"), "{}", found["workflow_dir"]);
 
     // `--no-config` reads none: the declared default is left.
     let out = run_in(&elsewhere, &["run", workflow.to_str().unwrap(), "-o", "json", "--no-config"]);
