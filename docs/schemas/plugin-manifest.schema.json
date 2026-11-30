@@ -21,6 +21,11 @@
     "author": { "type": ["string", "null"], "default": null },
     "license": { "description": "SPDX license expression, e.g. `MIT`.", "type": ["string", "null"], "default": null },
     "homepage": { "type": ["string", "null"], "default": null },
+    "min_graphrt_version": {
+      "description": "Oldest graphrt release that loads the plugin, as `MAJOR.MINOR.PATCH` (e.g. `1.0.0`). An older graphrt refuses the plugin with the version it needs. Leave it out when every graphrt that speaks protocol 1 works.",
+      "type": "string",
+      "pattern": "^\\s*[0-9]+\\.[0-9]+\\.[0-9]+\\s*$"
+    },
     "protocol_version": {
       "description": "Protocol (and manifest format) version the plugin speaks. This host speaks exactly 1.",
       "const": 1,

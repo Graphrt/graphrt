@@ -25,7 +25,11 @@ How the pieces depend on each other:
 - **Plugins** declare `protocol_version: 1` in `graphrt-plugin.json`. Every
   runtime release since the format was frozen loads them (see
   [plugin-manifest.md](plugin-manifest.md#compatibility-policy)). The catalog
-  says which Desktop a plugin needs with `min_app_version` on its entry.
+  says which Desktop a plugin needs with `min_app_version` on its entry. From
+  1.0 a manifest names the oldest graphrt it needs with `min_graphrt_version`
+  (`MAJOR.MINOR.PATCH`), and an older runtime refuses it with both versions in
+  the error (see
+  [plugin-manifest.md](plugin-manifest.md#minimum-graphrt-version)).
 - **Bundles** (`.grt`) carry their format version (`format_version: 1`) and
   the runtime version they need (see
   [bundles.md](bundles.md#requirements-and-compatibility)).
@@ -42,7 +46,7 @@ Decided for the 1.0 release:
 | Runtime, images, browser package, mobile SDK | 1.0.0, from the tag `v1.0.0` |
 | Plugin SDK (`graphrt-plugin`, TypeScript and Python) | 1.0.0, released together with the runtime |
 | Desktop | Pins the graphrt crates to the tag `v1.0.0` instead of a commit of `main`, and downloads the 1.0.0 CLI |
-| Plugins | The catalog names the minimum graphrt each plugin needs, next to `min_app_version`, and a plugin is checked against 1.0 before it is listed for it |
+| Plugins | The manifest names the minimum graphrt each plugin needs (`min_graphrt_version`), the catalog copies it next to `min_app_version`, and a plugin is checked against 1.0 before it is listed for it |
 
 Within 1.x, minor and patch releases of the runtime and the SDK are
 independent: both speak plugin manifest v1, so any 1.x runtime loads what any

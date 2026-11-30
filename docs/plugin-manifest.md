@@ -46,6 +46,7 @@ data model first, with YAML 1.2 boolean spellings only (`true` / `false`;
 | `license` | string \| null | `null` | SPDX expression recommended. |
 | `homepage` | string \| null | `null` | |
 | `protocol_version` | integer | `1` | Must equal the host's version, currently `1`. See [Compatibility](#compatibility-policy). |
+| `min_graphrt_version` | string \| null | `null` | Oldest graphrt that loads the plugin, `MAJOR.MINOR.PATCH` (e.g. `1.0.0`). See [Minimum graphrt version](#minimum-graphrt-version). |
 | `runtime` | string | required | `process`, `http`, `wasm` or `mcp`. Selects which [runtime fields](#runtime-fields) apply. |
 | `permissions` | object | all off | See [`permissions`](#permissions). |
 | `limits` | object | defaults below | See [`limits`](#limits). |
@@ -56,6 +57,39 @@ data model first, with YAML 1.2 boolean spellings only (`true` / `false`;
 | `templates` | array | `[]` | [Templates](#templates): starter prompts a host may offer. Any runtime. |
 | `triggers` | array | `[]` | [Triggers](#triggers): events a host can start workflows on. |
 | `services` | array | `[]` | [Services](#services): server side services a collaboration server runs for workspaces. |
+
+## Minimum graphrt version
+
+`min_graphrt_version` names the oldest graphrt release the plugin works with,
+for a plugin that uses something a release added: a manifest field, a value,
+a protocol feature, or a behaviour it relies on (for example `effects`, which
+1.0.0 understands). Leave it out when every graphrt that speaks
+`protocol_version` 1 works.
+
+```json
+{ "name": "acme", "version": "2.1.0", "min_graphrt_version": "1.0.0", "runtime": "process", "command": "node" }
+```
+
+- The value is three numbers, `MAJOR.MINOR.PATCH`, compared number by number:
+  `1.10.0` is newer than `1.2.0`. Ranges (`>=1.0`), a leading `v`, missing
+  parts and pre-release suffixes are refused as invalid.
+- A graphrt older than the value refuses the plugin when it loads or installs
+  it, with both versions in the error:
+  `plugin acme: needs graphrt 1.2.0 or newer, this is graphrt 1.0.0: upgrade
+  graphrt to use it`. `graphrt plugin install` installs nothing, and
+  `graphrt plugin list` shows the error next to the plugin while other plugins
+  keep working.
+- A pre-release of graphrt is older than its release: `1.2.0-rc.1` loads
+  plugins that need `1.1.0`, not `1.2.0`.
+- graphrt 0.6 and older do not know the field. Because unknown top level keys
+  are errors, they refuse such a plugin too: 0.6.5 says the plugin uses
+  `min_graphrt_version`, which it does not know, and was probably made for a
+  newer graphrt.
+
+The plugin catalog copies the field into the plugin's entry, next to
+`min_app_version` (the oldest Graphrt Desktop), so apps can tell before a
+download. A plugin in a bundle (`.grt`) is also covered by the bundle's own
+`requires.graphrt` (see [bundles.md](bundles.md#requirements-and-compatibility)).
 
 ## Runtime fields
 
@@ -370,7 +404,8 @@ plugin directory: not blank, not absolute, and without a `..` segment (`/` and
 After parsing, a manifest is rejected when:
 
 1. `name` is not `[a-z0-9_-]{1,64}`;
-2. `protocol_version` is not the host's version (`1`);
+2. `protocol_version` is not the host's version (`1`), or `min_graphrt_version`
+   is not `MAJOR.MINOR.PATCH` or is newer than the host;
 3. `limits.max_concurrency` is 0, `limits.timeout_ms` is 0, or
    `limits.max_message_bytes` is below 1024;
 4. a node `kind` is empty or contains whitespace or control characters, breaks the
@@ -461,4 +496,5 @@ new one, with a deprecation warning).
 | 1 | 0.6.3 | `runtime: mcp` (MCP server presets) and `templates` (new optional field and value, not breaking). |
 | 1 | 0.6.3 | Optional `triggers` (not breaking: a new optional field). |
 | 1 | 0.6.3 | Optional `services` (not breaking: a new optional field). |
+| 1 | 1.0.0 | Optional `min_graphrt_version` (not breaking: a new optional field). Hosts from 1.0.0 refuse a plugin that needs a newer graphrt, older hosts refuse the unknown field. |
 | 1 | 1.0.0 | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |

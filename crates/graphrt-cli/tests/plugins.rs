@@ -189,6 +189,31 @@ fn install_list_info_remove() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+#[test]
+fn a_plugin_for_a_newer_graphrt_is_refused_with_the_version_it_needs() {
+    let home = scratch("min-version");
+    let source = home.join("needs-newer");
+    copy_plugin(&plugin_examples().join("python-sentiment"), &source);
+    let manifest_path = source.join("graphrt-plugin.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest")).expect("json");
+    manifest["min_graphrt_version"] = "999.0.0".into();
+    std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
+
+    let out = graphrt(&home, &["plugin", "install", source.to_str().unwrap()]);
+    assert!(!out.status.success(), "installed: {}", stdout(&out));
+    let error = stderr(&out);
+    assert!(error.contains("needs graphrt 999.0.0 or newer"), "{error}");
+    assert!(error.contains(&format!("this is graphrt {}", env!("CARGO_PKG_VERSION"))), "{error}");
+    assert!(!home.join(".graphrt/plugins/sentiment").exists(), "nothing is installed");
+
+    // The current version itself is accepted.
+    manifest["min_graphrt_version"] = env!("CARGO_PKG_VERSION").into();
+    std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
+    let out = graphrt(&home, &["plugin", "install", source.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
 /// Copy a plugin example into `dst` (files only; the examples are flat).
 fn copy_plugin(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).expect("plugin dir");
