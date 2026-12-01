@@ -470,7 +470,10 @@ graphrt plugin install open-meteo --index ./dist/index.json --allow-unsigned-ind
 The plugin's status and ToS risk are printed before anything is downloaded.
 Downloads are https-only with a timeout and a size cap, the tarball must match
 the sha256 in the verified index, and extraction refuses absolute paths, `..`, links and
-device files. See [Installing from the plugin catalog](plugins.md#installing-from-the-plugin-catalog).
+device files. A plugin with native dependencies has one build per platform
+(`platforms` in the index): the build of the running platform is installed, and
+a platform without a build is an error that lists the platforms that have one.
+See [Installing from the plugin catalog](plugins.md#installing-from-the-plugin-catalog).
 Unknown names and versions are usage errors (exit code 2); download, signature,
 rollback, checksum and extraction failures exit with 1.
 

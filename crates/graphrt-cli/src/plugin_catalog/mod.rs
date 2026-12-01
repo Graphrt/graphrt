@@ -14,7 +14,8 @@
 //!    the plugin is experimental or its ToS risk is high;
 //! 4. downloads the tarball over https (or from a local file when the index is
 //!    local), capped in size and time, and checks its sha256 against the
-//!    verified index;
+//!    verified index (the build of the running platform when the entry lists
+//!    `platforms`, an error when that platform has none);
 //! 5. extracts it into a scratch directory, refusing unsafe entries;
 //! 6. installs the extracted `<name>/` directory exactly like a local directory
 //!    install (manifest validation, checksums, staged copy, remove-then-rename).
@@ -68,7 +69,10 @@ mod installer {
     use super::archive::{ExtractLimits, extract_tar_gz};
     use super::fetch::{FetchLimits, Location, fetch_bytes, parse_index_location, parse_tarball_location};
     use super::freshness::SignedIndex;
-    use super::index::{CatalogEntry, CatalogIndex, PluginSpec, parse_index, printable, search_entries, select_entry};
+    use super::index::{
+        Artifact, CatalogEntry, CatalogIndex, PluginSpec, host_platform_key, parse_index, printable, search_entries,
+        select_entry,
+    };
     use super::trust::{IndexTrust, TrustOptions};
     use crate::error::CliError;
 
@@ -207,38 +211,37 @@ mod installer {
         )))
     }
 
+    /// Download the entry's tarball for this platform and check its sha256.
     fn download_verified_tarball(entry: &CatalogEntry, index_location: &Location) -> Result<Vec<u8>, CliError> {
         let label = format!("{} {}", entry.name, entry.version);
-        let location = parse_tarball_location(&entry.tarball_url, index_location)
+        let artifact = entry.artifact_for(host_platform_key().as_deref()).map_err(CliError::failed)?;
+        let location = parse_tarball_location(artifact.tarball_url, index_location)
             .map_err(|error| CliError::failed(format!("{label}: {error}")))?;
-        let max_bytes = tarball_size_limit(entry)?;
+        let max_bytes = tarball_size_limit(&label, artifact)?;
         let tarball = fetch_bytes(&location, FetchLimits { max_bytes, timeout: TARBALL_TIMEOUT })
             .map_err(|error| CliError::failed(format!("{label}: {error}")))?;
-        verify_sha256(&tarball, entry)?;
+        verify_sha256(&tarball, &label, artifact)?;
         Ok(tarball)
     }
 
     /// The catalog's `size_bytes` when declared (a larger download is refused),
     /// never more than [`MAX_TARBALL_BYTES`].
-    fn tarball_size_limit(entry: &CatalogEntry) -> Result<u64, CliError> {
-        match entry.size_bytes {
+    fn tarball_size_limit(label: &str, artifact: Artifact<'_>) -> Result<u64, CliError> {
+        match artifact.size_bytes {
             Some(declared) if declared > MAX_TARBALL_BYTES => Err(CliError::failed(format!(
-                "{} {}: the catalog declares a {declared}-byte tarball, more than the {MAX_TARBALL_BYTES}-byte limit",
-                entry.name, entry.version
+                "{label}: the catalog declares a {declared}-byte tarball, more than the {MAX_TARBALL_BYTES}-byte limit"
             ))),
             Some(declared) => Ok(declared),
             None => Ok(MAX_TARBALL_BYTES),
         }
     }
 
-    fn verify_sha256(tarball: &[u8], entry: &CatalogEntry) -> Result<(), CliError> {
-        let expected = entry.sha256.trim();
+    fn verify_sha256(tarball: &[u8], label: &str, artifact: Artifact<'_>) -> Result<(), CliError> {
+        let expected = artifact.sha256.trim();
         let actual: String = Sha256::digest(tarball).iter().map(|byte| format!("{byte:02x}")).collect();
         if expected.len() != 64 || !actual.eq_ignore_ascii_case(expected) {
             return Err(CliError::failed(format!(
-                "{} {}: sha256 mismatch: the catalog lists `{}`, the download is `{actual}`; refusing to install",
-                entry.name,
-                entry.version,
+                "{label}: sha256 mismatch: the catalog lists `{}`, the download is `{actual}`; refusing to install",
                 printable(expected)
             )));
         }

@@ -12,6 +12,12 @@
 //!                 "warning": null, "permissions": {...}, "nodes": [...], ... }] }
 //! ```
 //!
+//! A plugin with native dependencies has one build per platform: its entry
+//! carries `platforms`, keyed by Node style `<os>-<arch>` (`linux-x64`,
+//! `darwin-arm64`, `win32-x64`), each with its own `tarball_url`, `sha256` and
+//! `size_bytes`. The top-level tarball of such an entry is the `linux-x64`
+//! build for older readers, so it is never installed on another platform.
+//!
 //! Only the fields the installer needs are read. Fields added later within
 //! schema 1 are ignored (the generator documents them as additive), and the
 //! status labels are optional because catalogs published before they existed
@@ -63,6 +69,43 @@ pub struct CatalogEntry {
     /// The first warning of the plugin README, as one line of markdown.
     #[serde(default)]
     pub warning: Option<String>,
+    /// One build per platform for plugins with native dependencies: an
+    /// object from a platform key (`linux-x64`, `darwin-arm64`, ...) to
+    /// `{"tarball_url", "sha256", "size_bytes"}`. When present, only these are
+    /// installed. Kept as JSON and read by [`CatalogEntry::artifact_for`],
+    /// which costs the small builds less than a typed map.
+    #[serde(default)]
+    pub platforms: Option<serde_json::Value>,
+}
+
+/// The tarball to install for a release: the entry's own, or one platform's build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Artifact<'a> {
+    pub tarball_url: &'a str,
+    pub sha256: &'a str,
+    pub size_bytes: Option<u64>,
+}
+
+/// The Node style platform key (`<os>-<arch>`) of a Rust `std::env::consts`
+/// OS and architecture, `None` when the catalog has no name for it.
+pub fn platform_key(os: &str, arch: &str) -> Option<String> {
+    let os = match os {
+        "linux" => "linux",
+        "macos" => "darwin",
+        "windows" => "win32",
+        _ => return None,
+    };
+    let arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    Some(format!("{os}-{arch}"))
+}
+
+/// The platform key of the running graphrt, see [`platform_key`].
+pub fn host_platform_key() -> Option<String> {
+    platform_key(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 impl CatalogEntry {
@@ -113,6 +156,39 @@ impl CatalogEntry {
             Some(other) => reasons.push(format!("unrecognised ToS risk `{}`", printable(other))),
         }
         reasons
+    }
+
+    /// The tarball to install on `platform` (a key from [`platform_key`],
+    /// `None` when the host has none). An entry without `platforms` has one
+    /// tarball for every platform. An entry with `platforms` never falls back
+    /// to its top-level tarball, which is another platform's build.
+    ///
+    /// # Errors
+    /// A message naming the platform and the platforms that have a build.
+    pub fn artifact_for(&self, platform: Option<&str>) -> Result<Artifact<'_>, String> {
+        let Some(platforms) = &self.platforms else {
+            return Ok(Artifact { tarball_url: &self.tarball_url, sha256: &self.sha256, size_bytes: self.size_bytes });
+        };
+        let label = format!("{} {}", self.name, self.version);
+        let Some(builds) = platforms.as_object() else {
+            return Err(format!("{label}: the catalog's `platforms` is not an object"));
+        };
+        if let Some((key, build)) = platform.and_then(|key| builds.get(key).map(|build| (key, build))) {
+            let field = |name: &str| build.get(name).and_then(serde_json::Value::as_str);
+            let (Some(tarball_url), Some(sha256)) = (field("tarball_url"), field("sha256")) else {
+                return Err(format!("{label}: the catalog's {key} build has no `tarball_url` or `sha256`"));
+            };
+            let size_bytes = build.get("size_bytes").and_then(serde_json::Value::as_u64);
+            return Ok(Artifact { tarball_url, sha256, size_bytes });
+        }
+        let platform = match platform {
+            Some(key) => key.to_owned(),
+            None => format!("this platform ({}-{})", std::env::consts::OS, std::env::consts::ARCH),
+        };
+        let mut available: Vec<&str> = builds.keys().map(String::as_str).collect();
+        available.sort_unstable();
+        let available = if available.is_empty() { "none".to_owned() } else { available.join(", ") };
+        Err(printable(&format!("{label} has no build for {platform} (builds: {available})")))
     }
 
     /// The first line of the description, shortened to `max_chars` characters.
@@ -384,6 +460,78 @@ mod tests {
         assert_eq!(index.plugins[0].tos_risk_label(), "unknown");
         // Fails closed: an entry without labels needs `--yes`.
         assert_eq!(index.plugins[0].confirmation_reasons(), ["this catalog entry has no status/ToS label"]);
+    }
+
+    const PLATFORM_ENTRY: &str = r#"{"schema": 1, "plugins": [{"name": "duckdb", "version": "0.1.1",
+        "tarball_url": "https://x/duckdb-0.1.1-linux-x64.tar.gz", "sha256": "aa", "size_bytes": 25,
+        "platforms": {
+            "linux-x64": {"tarball_url": "https://x/duckdb-0.1.1-linux-x64.tar.gz", "sha256": "aa", "size_bytes": 25},
+            "darwin-arm64": {"tarball_url": "https://x/duckdb-0.1.1-darwin-arm64.tar.gz", "sha256": "bb"},
+            "win32-x64": {"tarball_url": "https://x/duckdb-0.1.1-win32-x64.tar.gz", "sha256": "cc", "size_bytes": 27}
+        }}]}"#;
+
+    #[test]
+    fn parses_entries_with_and_without_platforms() {
+        let index = parse_index(PLATFORM_ENTRY.as_bytes()).unwrap();
+        let builds = index.plugins[0].platforms.as_ref().and_then(serde_json::Value::as_object).unwrap();
+        assert_eq!(builds.len(), 3);
+        assert_eq!(builds["win32-x64"]["sha256"], "cc");
+        let plain = parse_index(
+            br#"{"schema": 1, "plugins": [{"name": "a", "version": "1.0.0",
+            "tarball_url": "https://x/a.tar.gz", "sha256": "00"}]}"#,
+        )
+        .unwrap();
+        assert!(plain.plugins[0].platforms.is_none());
+    }
+
+    #[test]
+    fn maps_rust_platforms_to_node_style_keys() {
+        assert_eq!(platform_key("linux", "x86_64").as_deref(), Some("linux-x64"));
+        assert_eq!(platform_key("linux", "aarch64").as_deref(), Some("linux-arm64"));
+        assert_eq!(platform_key("macos", "aarch64").as_deref(), Some("darwin-arm64"));
+        assert_eq!(platform_key("macos", "x86_64").as_deref(), Some("darwin-x64"));
+        assert_eq!(platform_key("windows", "x86_64").as_deref(), Some("win32-x64"));
+        assert_eq!(platform_key("freebsd", "x86_64"), None);
+        assert_eq!(platform_key("linux", "riscv64"), None);
+        assert_eq!(platform_key("android", "aarch64"), None);
+    }
+
+    #[test]
+    fn chooses_the_build_of_the_platform() {
+        let index = parse_index(PLATFORM_ENTRY.as_bytes()).unwrap();
+        let duckdb = &index.plugins[0];
+        let darwin = duckdb.artifact_for(Some("darwin-arm64")).unwrap();
+        assert_eq!(
+            darwin,
+            Artifact { tarball_url: "https://x/duckdb-0.1.1-darwin-arm64.tar.gz", sha256: "bb", size_bytes: None }
+        );
+        assert_eq!(duckdb.artifact_for(Some("win32-x64")).unwrap().size_bytes, Some(27));
+        let plain = CatalogEntry {
+            tarball_url: "https://x/a.tar.gz".into(),
+            sha256: "00".into(),
+            size_bytes: Some(3),
+            ..entry("a", "1.0.0")
+        };
+        let expected = Artifact { tarball_url: "https://x/a.tar.gz", sha256: "00", size_bytes: Some(3) };
+        assert_eq!(plain.artifact_for(Some("linux-arm64")), Ok(expected));
+        assert_eq!(plain.artifact_for(None), Ok(expected));
+    }
+
+    #[test]
+    fn a_missing_platform_build_names_the_platform_and_the_builds() {
+        let index = parse_index(PLATFORM_ENTRY.as_bytes()).unwrap();
+        let duckdb = &index.plugins[0];
+        assert_eq!(
+            duckdb.artifact_for(Some("linux-arm64")).unwrap_err(),
+            "duckdb 0.1.1 has no build for linux-arm64 (builds: darwin-arm64, linux-x64, win32-x64)"
+        );
+        let unnamed = duckdb.artifact_for(None).unwrap_err();
+        assert!(unnamed.starts_with("duckdb 0.1.1 has no build for this platform ("), "{unnamed}");
+        let empty = CatalogEntry { platforms: Some(serde_json::json!({})), ..entry("a", "1.0.0") };
+        assert_eq!(
+            empty.artifact_for(Some("linux-x64")).unwrap_err(),
+            "a 1.0.0 has no build for linux-x64 (builds: none)"
+        );
     }
 
     #[test]
