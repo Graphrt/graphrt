@@ -6,9 +6,9 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-HTTP request node with SSRF protection for the graphrt workflow runtime.
+HTTP request node with SSRF protection for the Graphrt workflow runtime.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 ```toml

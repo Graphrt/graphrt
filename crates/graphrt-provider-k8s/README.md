@@ -5,13 +5,13 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Kubernetes provider of the graphrt gateway: scales the agent Deployments of a
+Kubernetes provider of the Graphrt gateway: scales the agent Deployments of a
 deployment between zero and N replicas over a minimal REST client (no kube-rs),
 picks which replica goes away on scale-in and reports ready replicas. Works with
 any conformant cluster (self-hosted, kind, k3d/k3s, GKE, EKS, AKS). Its API
 follows `graphrt-provider-api` and may change between minor releases.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 | Feature | Adds |

@@ -6,7 +6,7 @@
 
 SDK for writing graphrt plugins in Rust: expose node kinds and tools over the graphrt plugin protocol.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 ```toml

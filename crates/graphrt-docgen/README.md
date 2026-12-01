@@ -6,9 +6,9 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Document creation for graphrt agents: PDF, Word (DOCX) and Excel (XLSX) files written from Markdown and rows, and the `documents` tools over a file workspace.
+Document creation for Graphrt agents: PDF, Word (DOCX) and Excel (XLSX) files written from Markdown and rows, and the `documents` tools over a file workspace.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 ```toml

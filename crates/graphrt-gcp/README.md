@@ -6,12 +6,12 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Google Cloud for graphrt, without a Google SDK: hand-rolled GCP auth
+Google Cloud for Graphrt, without a Google SDK: hand-rolled GCP auth
 (metadata server, service account JWT signed with `ring`, a person's Google
 sign in), the Cloud Run provider and deploy driver of the gateway (Admin API
 v2, Secret Manager references), and direct deploys of one agent to Cloud Run.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 | Feature | Adds |

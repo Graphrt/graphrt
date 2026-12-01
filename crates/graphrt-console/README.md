@@ -6,7 +6,7 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Admin console for self hosted graphrt servers: OIDC sign in, roles, an audit log, encrypted secrets and an agent registry with environments.
+Admin console for self hosted Graphrt servers: OIDC sign in, roles, an audit log, encrypted secrets and an agent registry with environments.
 
 Part of [Graphrt](https://github.com/Graphrt/graphrt): **run your agent everywhere**. One small runtime for
 agentic AI workflows on servers, containers, the edge and phones.

@@ -6,7 +6,7 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-The contract between the graphrt gateway and the platforms it wakes agents on.
+The contract between the Graphrt gateway and the platforms it wakes agents on.
 Its API is still young and may change between minor releases.
 
 ## What is in it

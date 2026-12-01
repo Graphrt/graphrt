@@ -6,7 +6,7 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-AWS targets of the graphrt gateway, without the AWS SDK. Its API follows
+AWS targets of the Graphrt gateway, without the AWS SDK. Its API follows
 `graphrt-provider-api` and may change between minor releases.
 
 | Feature | Adds |
