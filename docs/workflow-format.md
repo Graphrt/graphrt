@@ -322,6 +322,44 @@ variables:
 
 Jinja2 (sandboxed: no file access, fuel-limited, 1 MiB output cap). Output `output`.
 
+Filters for reports, on top of the Jinja2 built-ins:
+
+- `grounded(sources)`: the text with currencies the sources never name taken
+  out, or an empty text when it states a number the sources do not hold.
+- `compare_numbers(reference)`: the numbers of the text against those of a
+  reference text (or a list of texts), read and matched as
+  [`check: numbers`](#grounded-figures-check-numbers) reads them, with rounding
+  both ways (`13.2%` matches `13.19%` and `13.19%` matches `13.2%`). It gives
+  `{both, text_only, reference_only, both_count, text_only_count,
+  reference_only_count}`: the numbers as written and in order, `both` as the
+  text writes them, each number of the reference matched at most once. The
+  options of `grounding.numbers` are keyword arguments:
+  `compare_numbers(reference, tolerance='exact', ratios_as_percent=true)`.
+- `number(decimals=0)`: a number with thousands separated by `,` and a fixed
+  number of decimals, rounded half away from zero (`1234567.891 | number` is
+  `1,234,568`, `number(2)` is `1,234,567.89`).
+- `percent(decimals=2)`: a ratio as a percentage (`0.1234 | percent` is
+  `12.34%`, `percent(1)` is `12.3%`).
+
+`number` and `percent` leave a value that is not a number as it is, and a none
+renders as an empty text. An evaluation report per section, written section by
+section against a reference report:
+
+```yaml
+template: |
+  {% set c = section | compare_numbers(reference) %}
+  Numbers in both: {{ c.both_count }}
+  Only in the section: {{ c.text_only | join(', ') or 'none' }}
+  Missing from the section: {{ c.reference_only | join(', ') or 'none' }}
+variables:
+  - { variable: section, value_selector: [write, text] }
+  - { variable: reference, value_selector: [start, reference] }
+```
+
+`compare_numbers` is in the default CLI and in builds of `graphrt-core` with the
+`compare-numbers` feature, `number` and `percent` with the `number-format`
+feature (which `rule-check` turns on). The slim agent builds leave them out.
+
 ### `variable-aggregator`
 
 ```yaml
@@ -480,12 +518,27 @@ a message, so a threshold lives in the workflow instead of a code node:
 `when` and `for_each` are expressions and `message` and `section` templates, in
 the sandboxed Jinja2 of [`template-transform`](#template-transform): attributes
 (`facts.stores`), comparisons, `and`/`or`/`not`, tests (`is number`, `is none`)
-and filters (`| length`, `| abs`, `| round(2)`). A key the data does not have
+and filters (`| length`, `| abs`, `| round(2)`, and `| number` and `| percent`
+for messages, see below). A key the data does not have
 is undefined, and a value whose selector has nothing is none: both render as an
 empty text, a `for_each` over them checks nothing, and values of different kinds
 compare by kind (undefined and none below every number, a text above), so a
 threshold on a value that may be missing or not a number is guarded with
 `is number`.
+
+Messages write numbers with the `number` and `percent` filters of
+[`template-transform`](#template-transform): `{{ facts.revenue | number }}` is
+`1,234,568` for `1234567.891`, `{{ facts.revenue | number(2) }}` is
+`1,234,567.89` and `{{ facts.share | percent }}` is `12.34%` for the ratio
+`0.1234` (`percent(1)` for one decimal). Rounding is half away from zero, and a
+value that is not a number is left as it is:
+
+```yaml
+- id: small_store
+  for_each: facts.stores
+  when: item.share is number and item.share < 0.05
+  message: "{{ item.name }} made {{ item.revenue | number }}, only {{ item.share | percent(1) }} of revenue."
+```
 
 Outputs: `flags` (`[{rule, severity, section?, message}]`, in rule order, the
 first 200), `passed` (no flag of severity `error`), `errors`, `warnings`,

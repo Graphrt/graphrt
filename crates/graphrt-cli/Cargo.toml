@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "text-check", "rule-check"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "text-check", "rule-check", "compare-numbers"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
@@ -39,6 +39,9 @@ text-check = ["graphrt-core/text-check", "graphrt-llm?/revise"]
 # The `rule-check` node (declarative checks of values: expression, severity and
 # message per rule, such as the quality checks of a report).
 rule-check = ["graphrt-core/rule-check"]
+# The `compare_numbers` template filter (the numbers of a text against those of a
+# reference text, for evaluation reports) and the `number` and `percent` filters.
+compare-numbers = ["graphrt-core/compare-numbers", "graphrt-core/number-format"]
 # `context_window` of the `llm` and `agent` nodes: a conversation that outgrows the
 # model's context window is trimmed and sent again instead of failing the node. Not in
 # the slim builds (`serve,llm,plugins`), whose nodes send every message as before.
@@ -132,7 +135,7 @@ learning = ["llm", "graphrt-llm/learning", "graphrt-llm/text-model", "dep:graphr
 # `graphrt eval`: run a workflow against test cases with assertions and a CI
 # gate (JSON and JUnit reports). Pulls in `replay`. Opt-in (`--features eval`):
 # the release binaries and the GHCR image are built with it.
-eval = ["replay", "dep:graphrt-eval"]
+eval = ["replay", "dep:graphrt-eval", "compare-numbers"]
 # OpenTelemetry traces and metrics over OTLP/HTTP (`--otel`, `--otel-stdout`).
 otel = ["dep:graphrt-otel"]
 # mimalloc as the global allocator. Much faster than musl's allocator, which the

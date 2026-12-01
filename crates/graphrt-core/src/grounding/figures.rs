@@ -175,6 +175,40 @@ impl Figures {
     }
 }
 
+/// How far apart two written numbers are when they match, `None` when they do not: a number
+/// matches another when either rounds to the other at the precision it is written with (or,
+/// with [`Tolerance::Exact`], when they are the same value). With `ratios_as_percent` a
+/// percentage matches the ratio it is, both ways.
+#[cfg(feature = "compare-numbers")]
+pub(super) fn distance(left: &Written, right: &Written, rules: NumberRules) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for a in &left.readings {
+        for b in &right.readings {
+            let mut values = vec![b.value];
+            let mut units = vec![b.half_unit];
+            if rules.ratios_as_percent && left.percent != right.percent {
+                // The right number read as the left one is written: a ratio as a percentage,
+                // a percentage as a ratio.
+                let by = if left.percent { 100.0 } else { 0.01 };
+                values.push(b.value * by);
+                units.push(b.half_unit * by);
+            }
+            for (value, half_unit) in values.into_iter().zip(units) {
+                let room = match rules.tolerance {
+                    Tolerance::Rounding => a.half_unit.max(half_unit),
+                    Tolerance::Exact => 0.0,
+                };
+                let slack = 1e-9 * a.value.abs().max(value.abs()).max(1.0);
+                let gap = (a.value - value).abs();
+                if gap <= room + slack && best.is_none_or(|best| gap < best) {
+                    best = Some(gap);
+                }
+            }
+        }
+    }
+    best
+}
+
 fn close(fact: f64, reading: Reading, tolerance: Tolerance) -> bool {
     let room = match tolerance {
         Tolerance::Rounding => reading.half_unit,

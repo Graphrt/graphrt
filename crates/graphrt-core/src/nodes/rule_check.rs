@@ -400,6 +400,31 @@ mod tests {
     }
 
     #[test]
+    fn messages_format_numbers_and_percentages() {
+        let check = node(json!({
+            "values": { "facts": ["prep", "facts"] },
+            "rules": [
+                { "id": "small_store", "for_each": "facts.stores", "when": "item.share < 0.05",
+                  "section": "{{ item.name }}",
+                  "message": "{{ item.name }}: {{ item.revenue | number }} revenue is only {{ item.share | percent(1) }} of {{ facts.total | number(2) }}." }
+            ]
+        }))
+        .unwrap();
+        let out = output(
+            &check,
+            json!({ "total": 2450000.5, "stores": [
+                { "name": "North", "revenue": 2380000, "share": 0.9714 },
+                { "name": "South", "revenue": 70000.5, "share": 0.02857 }
+            ] }),
+        );
+        assert_eq!(
+            out["flags"],
+            json!([{ "rule": "small_store", "severity": "warning", "section": "South",
+                     "message": "South: 70,001 revenue is only 2.9% of 2,450,000.50." }])
+        );
+    }
+
+    #[test]
     fn a_clean_value_passes() {
         let check = node(sales_rules("output")).unwrap();
         let out = output(&check, json!({ "orders": 500, "stores": [{ "name": "North", "revenue": 10 }] }));

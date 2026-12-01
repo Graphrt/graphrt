@@ -10,6 +10,7 @@
 //! `not-trajectory:tool-used`): the pass flag flips and the score becomes
 //! `1 - score`.
 
+mod numbers;
 mod perf;
 mod retrieval;
 mod text;
@@ -231,6 +232,7 @@ impl AssertionRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self::empty();
         text::register(&mut registry);
+        numbers::register(&mut registry);
         perf::register(&mut registry);
         trajectory::register(&mut registry);
         retrieval::register(&mut registry);
