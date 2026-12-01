@@ -271,7 +271,7 @@ GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
 | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` (`GRAPHRT_LIVE_OPENAI_MODEL`) |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` (`GRAPHRT_LIVE_ANTHROPIC_MODEL`) |
 | `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
-| `bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`; `AWS_REGION` (default `us-east-1`) | `us.amazon.nova-micro-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
+| `bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`; `AWS_REGION` (default `us-east-1`) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
 | `typesafe` | `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
 | `azure-openai` | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` | every deployment in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`); the tool result is answered with `tool_choice: auto` |
 
@@ -286,7 +286,34 @@ instead of using it. An agent node's forced final turn therefore also sends a sy
 message telling the model to answer from the tool results it has
 (`graphrt_llm::nodes::common::FINAL_TURN_INSTRUCTION`); `tests/live_final_turn.rs`
 checks that on real models (`GRAPHRT_LIVE_OPENAI_MODELS`,
-`GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS`).
+`GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS`, `GRAPHRT_LIVE_BEDROCK_MODELS`).
+
+The live tests of the runtime itself run on AWS Bedrock: token budgets and a
+preempted agent loop (`live_budget.rs`), the context guard (`live_context.rs`),
+long term memory (`live_memory.rs`), subagents (`live_subagents.rs`) and the
+examples run by the `graphrt` binary (the `live_` tests of
+`crates/graphrt-cli/tests/use_cases.rs`). They need the Bedrock credentials of the
+table above and pick their models as follows.
+
+| Kind | Default model | Override |
+| --- | --- | --- |
+| fast and cheap (budgets, context guard, provider matrix) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `GRAPHRT_LIVE_BEDROCK_MODEL` |
+| quality (memory, subagents) | `us.anthropic.claude-sonnet-4-6` | `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` |
+| use cases | `global.anthropic.claude-haiku-4-5-20251001-v1:0`, the research agent `us.anthropic.claude-sonnet-4-6` | `GRAPHRT_LIVE_USE_CASES_MODEL`, `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL` |
+
+```sh
+GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+  cargo test -p graphrt-llm --features context,memory,memory-graph,subagents,bedrock \
+  --test live_budget --test live_context --test live_memory --test live_subagents -- --nocapture --test-threads=1
+GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+  cargo test -p graphrt-cli --test use_cases live_ -- --ignored --nocapture --test-threads=1
+```
+
+A Bedrock account starts with a low request quota (10 requests a minute per model
+on the test account), so the runtime tests wait and send again when a request is
+refused with a rate limit. The context guard test sends about 750 000 input tokens
+(under a dollar on Haiku). The failover tests (`live_failover.rs`,
+`live_failover_gemini.rs`) stay on OpenAI, since an OpenAI outage is what they simulate.
 
 The [`Live providers` workflow](../.github/workflows/live-providers.yml) runs
 this matrix nightly and on manual dispatch (never on pull requests), one job per

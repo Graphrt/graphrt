@@ -2,14 +2,16 @@
 //! workflows (one of them an agent whose tool needs approval), several calls
 //! at once, and the approval inside a child pausing and resuming the run.
 //!
-//! Opt-in twice: `GRAPHRT_LIVE_PROVIDERS=1` and `OPENAI_API_KEY`.
+//! Runs on AWS Bedrock, Claude Sonnet 4.6 by default (override with
+//! `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL`): opt-in twice with
+//! `GRAPHRT_LIVE_PROVIDERS=1` and AWS credentials, see `live_bedrock/mod.rs`.
 //!
 //! ```sh
-//! GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
-//!   cargo test -p graphrt-llm --features subagents,openai --test live_subagents -- --nocapture
+//! GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+//!   cargo test -p graphrt-llm --features subagents,bedrock --test live_subagents -- --nocapture
 //! ```
 
-#![cfg(all(feature = "subagents", feature = "openai"))]
+#![cfg(all(feature = "subagents", feature = "bedrock"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
 
 use std::sync::{Arc, Mutex};
@@ -24,26 +26,14 @@ use graphrt_core::snapshot::Snapshot;
 use graphrt_core::tool::{ToolOutput, ToolRegistry, ToolSpec};
 use graphrt_core::tool_node::NativeTools;
 use graphrt_core::value::Value;
-use graphrt_llm::openai::{OpenAiConfig, OpenAiModel};
-use graphrt_llm::{ChatModel, ModelRegistry};
 use indexmap::IndexMap;
+use live_bedrock::LiveBedrock;
 use serde_json::{Value as Json, json};
 
-fn live_key() -> Option<String> {
-    if std::env::var("GRAPHRT_LIVE_PROVIDERS").ok().as_deref() != Some("1") {
-        println!("skipping live subagents test (set GRAPHRT_LIVE_PROVIDERS=1 and OPENAI_API_KEY to run)");
-        return None;
-    }
-    std::env::var("OPENAI_API_KEY").ok().filter(|key| !key.is_empty())
-}
+mod live_bedrock;
 
 fn model() -> Json {
-    // An empty value (a workflow variable that is not set) means the default.
-    let name = std::env::var("GRAPHRT_LIVE_OPENAI_MODEL")
-        .ok()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "gpt-4o-mini".to_owned());
-    json!({"provider": "openai", "name": name, "completion_params": {"temperature": 0}})
+    json!({"provider": live_bedrock::PROVIDER, "name": live_bedrock::quality_model(), "completion_params": {"temperature": 0}})
 }
 
 fn graph(doc: Json) -> Arc<Graph> {
@@ -54,7 +44,7 @@ fn graph(doc: Json) -> Arc<Graph> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_model_delegates_to_listed_workflows_and_an_approval_in_a_child_pauses_the_run() {
-    let Some(key) = live_key() else { return };
+    let Some(live) = LiveBedrock::from_env("subagents") else { return };
     // `prices`: an agent with a price list tool.
     let prices = graph(json!({"graph": {"nodes": [
         {"id": "start", "type": "start", "variables": [{"variable": "product", "type": "text", "required": true}]},
@@ -115,10 +105,7 @@ async fn a_real_model_delegates_to_listed_workflows_and_an_approval_in_a_child_p
         });
     let mut registry = ToolRegistry::new();
     registry.add("shop", Arc::new(tools));
-    let openai = OpenAiModel::new(OpenAiConfig::new("https://api.openai.com/v1", Some(key))).unwrap();
-    let services = Services::new()
-        .with(ModelRegistry::new().with("openai", Arc::new(openai) as Arc<dyn ChatModel>))
-        .with(registry);
+    let services = Services::new().with(live.registry()).with(registry);
     let mut linked = IndexMap::new();
     linked.insert("prices".to_owned(), graphrt_core::engine::LinkedWorkflow::new(prices));
     linked.insert("mailer".to_owned(), graphrt_core::engine::LinkedWorkflow::new(mailer));

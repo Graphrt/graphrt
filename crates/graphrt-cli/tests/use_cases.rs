@@ -8,13 +8,16 @@
 //! server, Telegram and WhatsApp are fakes on loopback ports, embeddings
 //! come from the `hash` embedder.
 //!
-//! The `live_*` tests run the same examples against the real OpenAI API.
-//! They are `#[ignore]`d and also skip unless `GRAPHRT_LIVE_PROVIDERS=1` and
-//! `OPENAI_API_KEY` are set. `.github/workflows/live-providers.yml` runs them
-//! nightly when the secret is there:
+//! The `live_*` tests run the same examples against a real model on AWS
+//! Bedrock (`--model bedrock/...`): Claude Haiku 4.5 through the global
+//! inference profile, Claude Sonnet 4.6 for the research agent. They are
+//! `#[ignore]`d and also skip unless `GRAPHRT_LIVE_PROVIDERS=1` and
+//! `AWS_BEARER_TOKEN_BEDROCK` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`
+//! are set (`AWS_REGION` defaults to `us-east-1`).
+//! `.github/workflows/live-providers.yml` runs them nightly when the secrets are there:
 //!
 //! ```sh
-//! GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
+//! GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
 //!   cargo test -p graphrt-cli --test use_cases live_ -- --ignored --nocapture
 //! ```
 #![cfg(feature = "llm")]
@@ -99,22 +102,62 @@ fn succeeded(scratch: &Scratch, workflow: &str, args: &[&str], env: &[(String, S
     result["outputs"].clone()
 }
 
-/// True when the live tests may call the real OpenAI API, else says why not.
-fn live_openai() -> bool {
-    if std::env::var("GRAPHRT_LIVE_PROVIDERS").ok().as_deref() != Some("1") {
+/// Claude Haiku 4.5 through Bedrock's global inference profile, for the cheap live
+/// tests (its request quota is apart from the US profile the provider tests use).
+/// `GRAPHRT_LIVE_USE_CASES_MODEL` overrides it.
+const LIVE_FAST_MODEL: &str = "global.anthropic.claude-haiku-4-5-20251001-v1:0";
+/// Claude Sonnet 4.6, for the live tests of answer quality (the research agent).
+/// `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL` overrides it.
+const LIVE_QUALITY_MODEL: &str = "us.anthropic.claude-sonnet-4-6";
+
+/// A variable of the caller, `None` when unset or empty.
+fn caller_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// True when the live tests may call the real Bedrock API, else says why not.
+fn live_bedrock() -> bool {
+    if caller_var("GRAPHRT_LIVE_PROVIDERS").as_deref() != Some("1") {
         println!("skipping live use case: set GRAPHRT_LIVE_PROVIDERS=1");
         return false;
     }
-    if std::env::var("OPENAI_API_KEY").map_or(true, |key| key.is_empty()) {
-        println!("skipping live use case: OPENAI_API_KEY is not set");
+    let keys = caller_var("AWS_ACCESS_KEY_ID").is_some() && caller_var("AWS_SECRET_ACCESS_KEY").is_some();
+    if caller_var("AWS_BEARER_TOKEN_BEDROCK").is_none() && !keys {
+        println!(
+            "skipping live use case: AWS_BEARER_TOKEN_BEDROCK or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY is not set"
+        );
         return false;
     }
     true
 }
 
-/// The model variables of the caller, for the live tests.
-fn openai_env() -> Vec<(String, String)> {
-    vec![("OPENAI_API_KEY".to_owned(), std::env::var("OPENAI_API_KEY").unwrap_or_default())]
+/// The Bedrock variables of the caller, for the live tests (`AWS_REGION` defaults to `us-east-1`).
+fn bedrock_env() -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> =
+        ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION"]
+            .iter()
+            .filter_map(|name| caller_var(name).map(|value| ((*name).to_owned(), value)))
+            .collect();
+    if !env.iter().any(|(name, _)| name == "AWS_REGION") {
+        env.push(("AWS_REGION".to_owned(), "us-east-1".to_owned()));
+    }
+    env
+}
+
+/// The cheap live model id.
+fn live_fast_model() -> String {
+    caller_var("GRAPHRT_LIVE_USE_CASES_MODEL").unwrap_or_else(|| LIVE_FAST_MODEL.to_owned())
+}
+
+/// `--model bedrock/<id>` of the cheap live model.
+fn live_fast_model_flag() -> String {
+    format!("bedrock/{}", live_fast_model())
+}
+
+/// `--model bedrock/<id>` of the quality live model.
+fn live_quality_model_flag() -> String {
+    let id = caller_var("GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL").unwrap_or_else(|| LIVE_QUALITY_MODEL.to_owned());
+    format!("bedrock/{id}")
 }
 
 // ---------------------------------------------------------------- approval
@@ -380,27 +423,30 @@ fn rag_answers_from_the_retrieved_handbook_passage() {
     assert_eq!(user["content"], "How many days of paid annual leave do I get?");
 }
 
-/// `examples/rag/rag.yaml` with the real OpenAI model (still the `hash`
+/// `examples/rag/rag.yaml` with a real model on Bedrock (still the `hash`
 /// embedder): the answer carries the number from the handbook.
 #[cfg(feature = "rag")]
 #[test]
-#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+#[ignore = "calls the Bedrock API: GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... -- --ignored"]
 fn live_rag_answers_from_the_handbook() {
-    if !live_openai() {
+    if !live_bedrock() {
         return;
     }
     let scratch = Scratch::new("live-rag");
     let knowledge = handbook(&scratch);
+    let model = live_fast_model_flag();
     let outputs = succeeded(
         &scratch,
         "examples/rag/rag.yaml",
         &[
+            "--model",
+            &model,
             "--knowledge",
             knowledge.to_str().unwrap(),
             "--input",
             "question=How many days of paid annual leave do I get?",
         ],
-        &openai_env(),
+        &bedrock_env(),
     );
     let answer = outputs["answer"].as_str().unwrap();
     assert!(answer.contains("24"), "{answer}");
@@ -665,25 +711,28 @@ fn files_agent_reads_a_pdf_writes_a_summary_and_asks_before_deleting() {
     assert!(files.contains("summary.md"), "the written file is an output: {files}");
 }
 
-/// `examples/files-agent.yaml` with the real OpenAI model: it reads a note in
+/// `examples/files-agent.yaml` with a real model on Bedrock: it reads a note in
 /// its workspace and answers from it.
 #[cfg(feature = "files")]
 #[test]
-#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+#[ignore = "calls the Bedrock API: GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... -- --ignored"]
 fn live_files_agent_answers_from_a_file_in_its_workspace() {
-    if !live_openai() {
+    if !live_bedrock() {
         return;
     }
+    let model = live_fast_model_flag();
     let scratch = Scratch::new("live-files-agent");
     let workspace = workspace(&scratch);
     std::fs::write(workspace.join("stock.md"), "# Stock\n\npear: 7\napple: 12\n").unwrap();
     let args = [
+        "--model",
+        &model,
         "--workspace",
         workspace.to_str().unwrap(),
         "--input",
         "query=How many apples are in stock? Read the file and answer with the number.",
     ];
-    let outputs = succeeded(&scratch, "examples/files-agent.yaml", &args, &openai_env());
+    let outputs = succeeded(&scratch, "examples/files-agent.yaml", &args, &bedrock_env());
     let answer = outputs["answer"].as_str().unwrap();
     assert!(answer.contains("12"), "{answer}");
     println!("[use-cases] files-agent: {answer}");
@@ -937,16 +986,17 @@ fn research_agent_fetches_sources_and_asks_before_writing_its_notes() {
     assert!(answer.contains("https://rust-lang.github.io/rfcs/2094-nll.html"), "{answer}");
 }
 
-/// `examples/research-agent.yaml` with the real OpenAI model and the fake
+/// `examples/research-agent.yaml` with Claude Sonnet on Bedrock and the fake
 /// MCP servers: the model fetches and answers with a source. A write it asks
 /// for is approved.
 #[cfg(feature = "mcp")]
 #[test]
-#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+#[ignore = "calls the Bedrock API: GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... -- --ignored"]
 fn live_research_agent_fetches_and_cites_a_source() {
-    if !live_openai() {
+    if !live_bedrock() {
         return;
     }
+    let model = live_quality_model_flag();
     let scratch = Scratch::new("live-research-agent");
     let (fetch, fetched) = mcp_server(FETCH_TOOLS);
     let (filesystem, _written) = mcp_server(FILESYSTEM_TOOLS);
@@ -955,6 +1005,8 @@ fn live_research_agent_fetches_and_cites_a_source() {
     let snapshot = snapshot.to_str().unwrap();
     let mcp = mcp.to_str().unwrap();
     let start = [
+        "--model",
+        &model,
         "--mcp",
         mcp,
         "--allow-private-network",
@@ -963,15 +1015,25 @@ fn live_research_agent_fetches_and_cites_a_source() {
         "--input",
         "topic=non-lexical lifetimes in Rust, fetch https://rust-lang.github.io/rfcs/2094-nll.html",
     ];
-    let (mut code, mut result) = run(&scratch, "examples/research-agent.yaml", &start, &openai_env());
+    let (mut code, mut result) = run(&scratch, "examples/research-agent.yaml", &start, &bedrock_env());
     for _ in 0..4 {
         if code != Some(3) {
             break;
         }
-        let resume = ["--mcp", mcp, "--allow-private-network", "--snapshot-out", snapshot, "--resume", snapshot];
+        let resume = [
+            "--model",
+            &model,
+            "--mcp",
+            mcp,
+            "--allow-private-network",
+            "--snapshot-out",
+            snapshot,
+            "--resume",
+            snapshot,
+        ];
         let mut resume = resume.to_vec();
         resume.extend(["--resume-input", r#"agent={"approved":true}"#]);
-        (code, result) = run(&scratch, "examples/research-agent.yaml", &resume, &openai_env());
+        (code, result) = run(&scratch, "examples/research-agent.yaml", &resume, &bedrock_env());
     }
     assert_eq!(code, Some(0), "{result:#}");
     assert!(!fetched.lock().unwrap().is_empty(), "the model used the fetch tool");
@@ -990,7 +1052,7 @@ graph:
     - { id: start, type: start }
     - id: writer
       type: agent
-      model: { provider: openai, name: gpt-4o-mini, completion_params: { temperature: 0 } }
+      model: { provider: bedrock, name: live-model, completion_params: { temperature: 0 } }
       query: "{{#sys.query#}}"
     - id: end
       type: end
@@ -1002,7 +1064,7 @@ graph:
     - { source: writer, target: end }
 "#;
 
-/// `graphrt run` of [`ESSAY`] with the real OpenAI model and `budget` (the
+/// `graphrt run` of [`ESSAY`] with the cheap live model on Bedrock and `budget` (the
 /// flags and their files): the result of a run stopped at its budget. The
 /// agent asks for no more output than the budget leaves, so it either answers
 /// cut short with `stopped_reason: budget`, or (when the call cost a little
@@ -1010,10 +1072,10 @@ graph:
 /// the whole essay.
 fn stopped_at_budget(name: &str, budget: &[&str], scratch: &Scratch) -> Json {
     let file = scratch.path("essay.yaml");
-    std::fs::write(&file, ESSAY).unwrap();
+    std::fs::write(&file, ESSAY.replace("live-model", &live_fast_model())).unwrap();
     let mut args = vec!["--sys", "query=Write a 300 word essay about the history of Jakarta."];
     args.extend_from_slice(budget);
-    let (code, result) = run(scratch, file.to_str().unwrap(), &args, &openai_env());
+    let (code, result) = run(scratch, file.to_str().unwrap(), &args, &bedrock_env());
     let stopped = if result["status"] == "succeeded" {
         assert_eq!(code, Some(0), "{name}: {result:#}");
         assert_eq!(result["outputs"]["stopped"], "budget", "{name}: {result:#}");
@@ -1029,13 +1091,13 @@ fn stopped_at_budget(name: &str, budget: &[&str], scratch: &Scratch) -> Json {
     result
 }
 
-/// `graphrt run --max-tokens-per-run 50` with the real OpenAI model: the call
+/// `graphrt run --max-tokens-per-run 50` with the cheap live model: the call
 /// asks for no more output than the budget leaves, so the essay is cut and the
 /// run stops at its budget instead of paying for the whole essay.
 #[test]
-#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+#[ignore = "calls the Bedrock API: GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... -- --ignored"]
 fn live_token_budget_stops_a_real_agent_at_its_limit() {
-    if !live_openai() {
+    if !live_bedrock() {
         return;
     }
     let scratch = Scratch::new("live-token-budget");
@@ -1047,27 +1109,41 @@ fn live_token_budget_stops_a_real_agent_at_its_limit() {
     assert!(used <= 75, "a budget of 50 tokens spent {used}: {result:#}");
 }
 
-/// `graphrt run --max-cost-per-run` with OpenAI's price of `gpt-4o-mini` in a
-/// providers file: the run stops at a cost budget of 0.00003 (30 micro units)
-/// instead of paying for the whole essay.
+/// `graphrt run --max-cost-per-run` with the Bedrock price of Claude Haiku 4.5
+/// (1 and 5 dollars a million input and output tokens) in a providers file: the
+/// run stops at a cost budget of 0.0002 (200 micro units) instead of paying for
+/// the whole essay.
 #[test]
-#[ignore = "calls the OpenAI API: GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... -- --ignored"]
+#[ignore = "calls the Bedrock API: GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... -- --ignored"]
 fn live_cost_budget_stops_a_real_agent_at_its_limit() {
-    if !live_openai() {
+    if !live_bedrock() {
         return;
     }
     let scratch = Scratch::new("live-cost-budget");
     let providers = scratch.path("providers.yaml");
+    let credentials = match (caller_var("AWS_ACCESS_KEY_ID"), caller_var("AWS_SESSION_TOKEN")) {
+        (Some(_), None) => {
+            "    access_key_id_env: AWS_ACCESS_KEY_ID\n    secret_access_key_env: AWS_SECRET_ACCESS_KEY\n"
+        }
+        (Some(_), Some(_)) => {
+            "    access_key_id_env: AWS_ACCESS_KEY_ID\n    secret_access_key_env: AWS_SECRET_ACCESS_KEY\n    session_token_env: AWS_SESSION_TOKEN\n"
+        }
+        (None, _) => "    api_key_env: AWS_BEARER_TOKEN_BEDROCK\n",
+    };
+    let region = caller_var("AWS_REGION").unwrap_or_else(|| "us-east-1".to_owned());
     std::fs::write(
         &providers,
-        "providers:\n  - name: openai\n    kind: openai\n    base_url: https://api.openai.com/v1\n    api_key_env: OPENAI_API_KEY\n    prices:\n      gpt-4o-mini: { input_per_million: 0.15, output_per_million: 0.6 }\n",
+        format!(
+            "providers:\n  - name: bedrock\n    kind: bedrock\n    region: {region}\n{credentials}    prices:\n      \"{}\": {{ input_per_million: 1.0, output_per_million: 5.0 }}\n",
+            live_fast_model()
+        ),
     )
     .unwrap();
-    let budget = ["--providers", providers.to_str().unwrap(), "--max-cost-per-run", "0.00003"];
+    let budget = ["--providers", providers.to_str().unwrap(), "--max-cost-per-run", "0.0002"];
     let result = stopped_at_budget("cost budget", &budget, &scratch);
-    // 30 micro units buy about 40 output tokens after the input: far below an essay.
+    // 200 micro units buy about 35 output tokens after the input: far below an essay.
     let used = result["usage"]["total_tokens"].as_u64().unwrap();
-    assert!(used > 0 && used <= 150, "a cost budget of 30 micro units spent {used} tokens: {result:#}");
+    assert!(used > 0 && used <= 150, "a cost budget of 200 micro units spent {used} tokens: {result:#}");
 }
 
 // ---------------------------------------------------------------- channels

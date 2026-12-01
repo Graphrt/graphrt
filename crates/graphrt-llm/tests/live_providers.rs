@@ -12,7 +12,7 @@
 //! | OpenAI | `OPENAI_API_KEY` | `gpt-4o-mini` (`GRAPHRT_LIVE_OPENAI_MODEL`) |
 //! | Anthropic | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` (`GRAPHRT_LIVE_ANTHROPIC_MODEL`) |
 //! | Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
-//! | Bedrock | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`); `AWS_REGION` (default `us-east-1`) | `us.amazon.nova-micro-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
+//! | Bedrock | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`); `AWS_REGION` (default `us-east-1`) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
 //! | TypeSafe | `TYPESAFE_API_KEY` (+ optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
 //! | Azure OpenAI | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` (+ optional `AZURE_OPENAI_API_VERSION`) | the deployments in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`), each through the v1 API |
 //!
@@ -36,6 +36,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
 
 use std::fmt::Display;
+
+#[cfg(any(feature = "openai", feature = "anthropic", feature = "gemini", feature = "bedrock"))]
+mod live_bedrock;
 
 /// Environment variable that switches the live tests on.
 const LIVE_SWITCH: &str = "GRAPHRT_LIVE_PROVIDERS";
@@ -86,6 +89,7 @@ mod chat {
     };
     use serde_json::json;
 
+    use super::live_bedrock::Paced;
     use super::{MAX_TOKENS, fail};
 
     /// A provider under test: its registry name, model and the variables it was built from.
@@ -101,6 +105,8 @@ mod chat {
         pub fn new(provider: &'static str, model_name: String, vars: Vec<(String, String)>) -> Self {
             let registry = ModelRegistry::from_vars(&vars).unwrap_or_else(|e| fail(provider, e, &vars));
             let model = registry.get(provider).unwrap_or_else(|e| fail(provider, e, &vars));
+            // A rate limit of the test account waits and sends again instead of failing.
+            let model = Arc::new(Paced(model));
             Self { provider, model_name, model, vars }
         }
 
@@ -257,7 +263,7 @@ live_chat_tests!("gemini", gemini, "gemini-2.5-flash-lite", required: &[&["GEMIN
 live_chat_tests!(
     "bedrock",
     bedrock,
-    "us.amazon.nova-micro-v1:0",
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     required: &[&["AWS_BEARER_TOKEN_BEDROCK"], &["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]],
     optional: &["AWS_SESSION_TOKEN", "AWS_REGION", "BEDROCK_ENDPOINT_URL"],
     defaults: [("AWS_REGION", "us-east-1")]

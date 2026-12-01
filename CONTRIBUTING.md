@@ -45,11 +45,14 @@ specific to Apple systems.
 
 Live tests against real model APIs are opt-in and skipped by default. To run
 them, set `GRAPHRT_LIVE_PROVIDERS=1` and the provider's key (see
-[docs/providers.md](docs/providers.md#live-provider-tests)):
+[docs/providers.md](docs/providers.md#live-provider-tests)). The runtime's own
+live tests (budgets, context, memory, subagents, the examples) run on AWS Bedrock:
 
 ```sh
 GRAPHRT_LIVE_PROVIDERS=1 ANTHROPIC_API_KEY=... \
   cargo test -p graphrt-llm --features gemini,bedrock --test live_providers -- --nocapture anthropic::
+GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+  cargo test -p graphrt-llm --features gemini,bedrock --test live_budget -- --nocapture
 ```
 
 ## Provider conformance tests
