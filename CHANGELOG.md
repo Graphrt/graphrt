@@ -9,6 +9,116 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+0.8.1 is 0.8.0 plus the changes below, with no breaking change. A new
+`text-check` node checks written text against rules, and `revise` asks an
+`llm` node again with the issues its answer still has. The numbers check can
+also check that every figure stands next to the right entity, process plugins
+in Python bring their own pinned Python environment (with a `-python` image for
+direct deploys), and direct deploys name the graphrt image each online version
+runs. Gemini now takes tool calls of another model after a failover and tool
+names it refused before.
+
+### Added
+
+- `graphrt deploy --direct`: the deploy result names the image the version
+  runs (`image`, on Fly.io and AWS Lambda as already on Cloud Run), and
+  `deploy status` names the image of the serving version on Fly.io and Cloud
+  Run. A caller (Graphrt Desktop) can tell which graphrt serves an online
+  agent and when it is older than the CLI. `docs/deploy-direct.md` says how a
+  deployment moves to a newer graphrt: the same agent file under a new
+  `--version` label.
+- `llm` node: `grounding.attribution` checks that every figure of a report
+  stands next to the entity whose facts hold it (`check: numbers`, text or
+  structured output). Entities come from run values (records with `entity`,
+  `aliases` and `group`, or facts per label), with group words, a scope per
+  field and small counts skipped. A misattributed figure is reported in
+  `unsupported` with `reason: attribution`, `named` and `owners`. It is in the
+  default CLI (feature `grounding-attribution`), not in the small agent builds.
+- `grounding.on_fail: error` fails the node (kind `ungrounded`) when the
+  numbers check finds something, for a `retry` or an `on_error` branch.
+- `revise` of the `llm` node: while the answer has issues (numbers a
+  `check: numbers` grounding does not find, a structured output that is not JSON
+  of the schema, the `checks` of the `text-check` rules), the model is asked
+  again in the same conversation with the issues listed, up to `max_rounds`
+  times. `message` (a text or a prompt file) says what comes before the issues.
+  Outputs `revisions` and `issues` (what the last answer still has), and `usage`
+  counts every call. Cargo feature `revise` of `graphrt-llm`, in the default CLI.
+- Python plugins without Python on the host: a process plugin manifest can
+  declare `environment: { python: "3.12.8", lockfile: requirements.txt }` (or a
+  `uv.lock`). `graphrt run`, `serve` and `eval` provision it with a pinned,
+  checksummed `uv`: the CPython build, then the locked wheels with
+  `--require-hashes --only-binary :all:`, cached in `$GRAPHRT_RUNTIME_DIR`
+  (default `~/.graphrt/runtimes`, a volume in containers).
+  `GRAPHRT_RUNTIME_OFFLINE=1` forbids downloads, `graphrt plugin prepare` bakes
+  environments ahead of time (an image build step, `--prune` drops uv and its
+  cache after), and `docker build --build-arg RUNTIME=python` builds the image
+  on distroless/cc plus zlib and libcrypt, the glibc libraries these Python
+  builds and their wheels need. Bundles record the environment, `bundle inspect` shows
+  such a plugin as provisioned instead of not portable, and `run` / `serve`
+  load it from a bundle with `--bundle-process-plugins`. See
+  `docs/plugins.md` ("Python environments") and `docs/deploy.md` ("Python
+  plugins").
+- Python plugins in more places: `environment.lockfile` may point at the
+  project's own `uv.lock` above the plugin (`../../uv.lock`) and the new
+  `environment.python_path` puts directories such as `../../src` on
+  `PYTHONPATH`, so a plugin inside a uv project needs no exported
+  requirements file. `graphrt bundle build` copies both into the bundle.
+- `graphrt.yaml`: `env_file: { path: ..., optional: true }` skips a missing env
+  file, so one project config serves a laptop with the file and a container
+  whose secrets are environment variables.
+- `graphrt deploy --direct` (Fly.io, Cloud Run, Lambda) runs a bundle with
+  Python plugins on `ghcr.io/graphrt/graphrt:<version>-python` with
+  `--bundle-process-plugins`, and the release workflow publishes that
+  `-python` image (distroless/cc with zlib and libcrypt) next to the others.
+- `text-check` node: checks the written text of a value against rules from the
+  workflow or from a value an earlier node computed. `forbid` takes phrases,
+  regular expressions and the `email` and `phone` detectors (with `replace` for
+  the `fixed` output), `require` the texts a field must state, `paragraphs` the
+  number of paragraphs per field, and `issues` the findings of other checks such
+  as the `unsupported` items of an `llm` node's `grounding`. Outputs `passed`,
+  `issues`, `issues_total`, `notes` (one line per issue, for a revision prompt)
+  and `fixed`. `on_fail: error` stops the run, for a guard before a payload is
+  sent. Cargo feature `text-check` of `graphrt-core`, in the default CLI.
+
+### Changed
+
+- `llm` node: each `unsupported` item of `grounding.check: numbers` now has a
+  `reason` (`value`, or `attribution` with `grounding.attribution`).
+
+### Fixed
+
+- `graphrt deploy status --target cloud-run --direct`: `image` names the image
+  with its tag (`…/graphrt:0.7.0`) instead of the digest Cloud Run reports for a
+  revision, so a caller can tell which graphrt serves. New revisions carry the
+  image in the `graphrt.dev/image` annotation; for older ones the tag comes from
+  the service template when it is the serving version.
+- `CachedCredentials`: the docs say the fetch timeout needs the `http` feature
+  (it brings the Tokio timer) as well as a Tokio runtime. Without `http` a
+  source that never answers is not cut short, and the timeout test of
+  `graphrt-llm` no longer hangs in builds without default features.
+- Gemini 3 no longer refuses an agent turn after a failover from another
+  provider: tool calls that Gemini did not make (another model's, or a
+  history the host wrote) are sent with Google's documented placeholder
+  thought signature on each step's first call. Before, the turn failed with
+  "Function call is missing a thought_signature".
+- Gemini no longer refuses an agent whose tool names it does not accept
+  (a helper workflow named by an id that starts with a digit, for example):
+  such tools are declared with a `_` in front and `_` for other characters,
+  and Gemini's calls are mapped back to the tool's own name. Before, the call
+  failed with "Invalid function name".
+- `llm` node: `grounding.attribution` no longer gives a figure to an entity
+  named after a joining word ("rose 31%, while Toys fell") and accepts figures
+  that follow a list of entities ("A and B followed at 31% and 10%").
+- `graphrt deploy status --target lambda --direct` names `image`, the graphrt
+  image the serving version was made from, tag included (`…/graphrt:0.8.0`), so
+  a caller such as Graphrt Desktop can tell which graphrt serves. Lambda reports
+  the ECR copy by digest only, so the deploy writes the image as the
+  `graphrt.dev/image` label of the copy; copies made by an older graphrt are
+  named from their `org.opencontainers.image.version` label (graphrt's published
+  image of that release), else by the digest.
+
 ## [0.8.0] - 2026-12-01
 
 0.8.0 is 0.7.0 plus the changes below. It is a minor version and not a patch
