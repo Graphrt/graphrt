@@ -93,6 +93,65 @@ pub(crate) fn template_transform() -> NodeDescriptor {
         .output(OutputDescriptor::new("output", ValueType::String))
 }
 
+#[cfg(feature = "text-check")]
+pub(crate) fn text_check() -> NodeDescriptor {
+    let field = json!({ "type": "string", "minLength": 1, "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it" });
+    let forbid_rule = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "Name of the rule in the issues" },
+            "text": { "type": "string", "minLength": 1, "description": "A phrase: any case, any spacing, whole words" },
+            "pattern": { "type": "string", "minLength": 1, "description": "A regular expression (no look-around; `(?i)` for any case)" },
+            "detect": { "type": "string", "enum": ["email", "phone"], "description": "A built-in detector" },
+            "message": { "type": "string", "description": "The message of its issues" },
+            "fields": { "type": "array", "items": field.clone(), "description": "Fields the rule applies to (default: all)" },
+            "replace": { "type": "string", "description": "What `fixed` writes instead of a match (`$1` for a group)" },
+            "redact": { "type": "boolean", "description": "Leave the matched text out of the issues (default: on for detectors)" }
+        },
+        "additionalProperties": false
+    });
+    let require_rule = json!({
+        "type": "object",
+        "properties": {
+            "field": field.clone(),
+            "text": { "type": "string", "minLength": 1, "description": "The text the field must contain, as written" },
+            "message": { "type": "string" }
+        },
+        "required": ["field", "text"],
+        "additionalProperties": false
+    });
+    let or_selector = |inline: serde_json::Value, description: &str| json!({ "description": description, "anyOf": [inline, selector()] });
+    base("text-check", "Text Check", NodeCategory::Transform, "spell-check")
+        .describe(
+            "Checks the text of values against rules: phrases, patterns, email addresses and phone numbers that must \
+             not appear, texts that must, and the number of paragraphs of a field. Counts in the issues of other \
+             checks (an llm node's `unsupported`).",
+        )
+        .schema(object(
+            json!({
+                "text": {
+                    "description": "The value to check (every string and number in it), or a list of values",
+                    "anyOf": [selector(), { "type": "array", "items": selector(), "minItems": 1 }]
+                },
+                "forbid": or_selector(json!({ "type": "array", "items": forbid_rule }), "Texts that must not appear, or a selector of such rules"),
+                "require": or_selector(json!({ "type": "array", "items": require_rule }), "Texts a field must state, or a selector of such rules"),
+                "paragraphs": or_selector(
+                    json!({ "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }),
+                    "Paragraphs per field (`{field: count}`), or a selector of such an object"
+                ),
+                "ignore": { "type": "array", "items": { "type": "string" }, "description": "Whole texts (`N/A`) that `require` and `paragraphs` skip" },
+                "issues": { "type": "array", "items": selector(), "description": "Issues found by other checks, counted in" },
+                "on_fail": { "type": "string", "enum": ["output", "error"], "default": "output" }
+            }),
+            &["text"],
+        ))
+        .output(OutputDescriptor::new("passed", ValueType::Boolean).describe("No issue was found"))
+        .output(OutputDescriptor::new("issues", ValueType::ArrayObject).describe("[{field, rule, message, found?}]"))
+        .output(OutputDescriptor::new("issues_total", ValueType::Integer))
+        .output(OutputDescriptor::new("notes", ValueType::String).describe("The issues, one per line, for a revision prompt"))
+        .output(OutputDescriptor::new("fixed", ValueType::Any).describe("The value with the `replace` of the forbid rules applied"))
+}
+
 pub(crate) fn aggregator() -> NodeDescriptor {
     let group = nested(
         json!({ "group_name": { "type": "string", "minLength": 1 }, "variables": { "type": "array", "items": selector() } }),

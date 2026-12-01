@@ -207,6 +207,7 @@ Values are referenced as `{{#node.output.path#}}`. The full format is in
 | `variable-aggregator` | First non-null of several branches | core |
 | `assigner` | Write conversation / loop variables (set, append, `+=`…) | core |
 | `list-operator` | Filter, sort, slice and pick list items | core |
+| `text-check` | Rules for written text: phrases, patterns, emails and phone numbers that must not appear, texts that must, paragraphs per field | core |
 | `iteration` | Map a sub-graph over a list, optionally in parallel | core |
 | `loop` | Repeat a sub-graph with loop variables and break conditions | core |
 | `human-input` | Pause for a form / decision, resume with the answer | core |
