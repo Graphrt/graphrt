@@ -8,6 +8,7 @@
 //! agent) and pushes the result. Layers ECR already has are skipped, so a
 //! redeploy uploads only the new layer.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use base64::Engine;
@@ -379,6 +380,37 @@ pub(crate) fn config_with_layer(base: &Value, extra: &Layer, created_by: &str) -
     config
 }
 
+/// `config` with label `key` set to `value` (in `config.Labels`, where `docker inspect` shows it).
+pub(crate) fn config_with_label(mut config: Value, key: &str, value: &str) -> Value {
+    if let Some(object) = config.as_object_mut() {
+        let inner = object.entry("config").or_insert_with(|| json!({}));
+        if !inner.is_object() {
+            *inner = json!({});
+        }
+        if let Some(inner) = inner.as_object_mut() {
+            let labels = inner.entry("Labels").or_insert_with(|| json!({}));
+            if !labels.is_object() {
+                *labels = json!({});
+            }
+            if let Some(labels) = labels.as_object_mut() {
+                labels.insert(key.to_owned(), Value::from(value));
+            }
+        }
+    }
+    config
+}
+
+/// The labels of an image config (`config.Labels`); empty when it has none.
+pub(crate) fn config_labels(config: &Value) -> BTreeMap<String, String> {
+    config
+        .pointer("/config/Labels")
+        .and_then(Value::as_object)
+        .map(|labels| {
+            labels.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned()))).collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The manifest of the composed image: `base` layers, then `extra`.
 pub(crate) fn manifest_with_layer(base: &PulledImage, config_bytes: &[u8], extra: &Layer) -> Value {
     let oci = base.manifest_media_type.contains("oci");
@@ -562,6 +594,23 @@ mod tests {
             ImageRef::parse("123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/graphrt:1").unwrap().is_private_ecr()
         );
         assert!(ImageRef::parse("has space").is_err());
+    }
+
+    #[test]
+    fn a_label_is_added_and_read_back() {
+        let base =
+            json!({"architecture": "arm64", "config": {"Labels": {"org.opencontainers.image.version": "0.6.4"}}});
+        let labelled = config_with_label(base, "graphrt.dev/image", "ghcr.io/graphrt/graphrt:0.6.4");
+        let labels = config_labels(&labelled);
+        assert_eq!(labels.get("graphrt.dev/image").map(String::as_str), Some("ghcr.io/graphrt/graphrt:0.6.4"));
+        assert_eq!(labels.get("org.opencontainers.image.version").map(String::as_str), Some("0.6.4"));
+        assert_eq!(labelled["architecture"], "arm64");
+        // A config without labels (or without `config`) gets them.
+        for bare in [json!({}), json!({"config": {}}), json!({"config": {"Labels": null}})] {
+            let labels = config_labels(&config_with_label(bare, "k", "v"));
+            assert_eq!(labels.get("k").map(String::as_str), Some("v"));
+        }
+        assert!(config_labels(&json!({})).is_empty());
     }
 
     #[test]
