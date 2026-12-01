@@ -25,7 +25,7 @@ graph:
 `version` may be omitted (it means `"1"`); any other value is rejected, so a
 document written for a newer format fails clearly instead of half-working.
 
-### Strictness
+## Strictness
 
 v1 documents are strict: an unknown key anywhere (document, `graph`, node,
 edge, `retry`, `on_error`, variable declarations, node config) is an error,
@@ -42,7 +42,7 @@ are not kept when graphrt re-serializes a document. The builder keys `desc`,
 `sourcePosition`, `targetPosition`, `zIndex`, `isInIteration` and `isInLoop`
 are ignored on nodes too; new tools should use `x-` keys.
 
-### Import layout
+## Import layout
 
 The loader also accepts nodes in the `{id, parentId, data: {type, title, ...}}`
 layout, camelCase `sourceHandle` on edges, and documents nested under a
@@ -52,7 +52,7 @@ and nodes wrapped in `data`, are read leniently: unknown keys are ignored, so
 documents exported by other tools load unchanged. The JSON Schema describes
 the strict layout only.
 
-### Deprecated spellings
+## Deprecated spellings
 
 Accepted, with a warning from `graphrt validate`:
 
@@ -66,7 +66,7 @@ Accepted, with a warning from `graphrt validate`:
 | edge `sourceHandle`, `source_handle` | `handle` |
 | loop variable `label`, `var_type`, `value_type` | `name`, `type`, `input_type` |
 
-### Reserved names
+## Reserved names
 
 These keys are reserved for future versions and rejected today: top-level
 `imports`, `inputs`, `outputs`, `triggers`, `metadata`, `requires`,

@@ -1,8 +1,10 @@
 # Bundles (`.grt`)
 
-A bundle is one portable file holding everything a workflow needs: build it
-once (by hand or from a builder platform), then run it on a laptop, in a
-container, behind `graphrt serve`, or inside a phone app.
+A bundle is one file holding everything a workflow needs. Build it once, then
+run it on a laptop, in a container, behind `graphrt serve`, or inside a phone
+app.
+
+You can build one by hand or from a builder platform.
 
 ```sh
 graphrt bundle build support.yaml -o support.grt     # package

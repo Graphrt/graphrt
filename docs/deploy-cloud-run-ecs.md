@@ -1,10 +1,10 @@
 # One agent on Cloud Run or ECS Fargate
 
 How to put one served agent (`graphrt serve`) online on Google Cloud Run or
-Amazon ECS Fargate without the [gateway](gateway.md): an HTTPS (Cloud Run) or
-load balancer (ECS) address, the API key and the model key in the cloud's
-secret store, conversations and runs kept on a volume, and redeploys without
-downtime.
+Amazon ECS Fargate, without the [gateway](gateway.md) and without downtime on
+redeploys. The agent gets an HTTPS (Cloud Run) or load balancer (ECS) address,
+the API key and the model key in the cloud's secret store, and conversations
+and runs kept on a volume.
 
 Verified on real accounts on 2026-11-27 with graphrt 0.6.2 and
 `examples/chatbot.yaml` (OpenAI): API calls, SSE streaming, the chat page,

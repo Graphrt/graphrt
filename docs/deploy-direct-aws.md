@@ -1,21 +1,21 @@
-# Direct deploys to AWS Lambda (`graphrt deploy --target lambda --direct`)
+# Direct deploys to AWS Lambda
 
 > Status: preview, may change in a minor release ([stability.md](stability.md)): the
 > flags and the JSON Lines contract of direct deploys.
 
 > Tested on real AWS: see [Tested on real AWS](#tested-on-real-aws).
 
-A direct deploy to AWS puts one agent online at a Lambda Function URL
-(`https://<id>.lambda-url.<region>.on.aws`) with no graphrt gateway and
-nothing running while nobody calls it. Each request starts (or reuses) a
-Lambda instance that runs `graphrt serve` behind the
-[Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter).
-Blocking runs, streamed runs (SSE), the chat page, conversations kept by the
-server, the monitoring page with paired phones and approvals, push
-notifications and messaging channels work as on [Fly](deploy-direct.md) and
-[Cloud Run](deploy-cloud-run.md): their state is kept in an S3 bucket of the
-deployment ([The store](#the-store-an-s3-bucket)). Idle costs nothing but a few
-cents of storage a year.
+A direct deploy to AWS puts one agent online at a Lambda Function URL, with no
+graphrt gateway and nothing running while nobody calls it. The address looks
+like `https://<id>.lambda-url.<region>.on.aws`. Each request starts (or reuses)
+a Lambda instance that runs `graphrt serve` behind the [Lambda Web
+Adapter](https://github.com/awslabs/aws-lambda-web-adapter). Blocking runs,
+streamed runs (SSE), the chat page, conversations kept by the server, the
+monitoring page with paired phones and approvals, push notifications and
+messaging channels work as on [Fly](deploy-direct.md) and [Cloud
+Run](deploy-cloud-run.md): their state is kept in an S3 bucket of the deployment
+([The store](#the-store-an-s3-bucket)). Idle costs nothing but a few cents of
+storage a year.
 
 No Docker is needed. Lambda only runs images from ECR in its own account, so
 the deploy copies the graphrt image into an ECR repository of the deployment

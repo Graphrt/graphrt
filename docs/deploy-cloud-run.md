@@ -1,16 +1,16 @@
-# Direct deploys to Google Cloud Run (`graphrt deploy --target cloud-run --direct`)
+# Direct deploys to Google Cloud Run
 
 > Status: preview, may change in a minor release ([stability.md](stability.md)): the
 > flags and the JSON Lines contract of direct deploys.
 
 > Tested on real Google Cloud: see [Tested on real Cloud Run](#tested-on-real-cloud-run).
 
-A direct deploy puts one agent online on Cloud Run with one command and no
-graphrt gateway: Cloud Run serves `graphrt serve` at the service's own HTTPS
-address, scales it to zero when idle and bills only while a request runs. No
-image is built or pushed. The agent file (a `.grt` bundle or a workflow
-`.yaml`/`.json`) goes into a Cloud Storage bucket that the revision mounts,
-and the published graphrt image is pulled through an Artifact Registry remote
+A direct deploy puts one agent online on Google Cloud Run with one command and
+no graphrt gateway, scaled to zero when idle. Cloud Run serves `graphrt serve`
+at the service's own HTTPS address and bills only while a request runs. No image
+is built or pushed. The agent file (a `.grt` bundle or a workflow
+`.yaml`/`.json`) goes into a Cloud Storage bucket that the revision mounts, and
+the published graphrt image is pulled through an Artifact Registry remote
 repository. It is the Google Cloud option of the desktop app's **Put it
 online**, next to [Fly.io](deploy-direct.md), with the same flags and the same
 JSON Lines.

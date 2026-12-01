@@ -1,10 +1,11 @@
 # Long term memory
 
 An agent with `long_term_memory` remembers what a user told it, in later
-conversations and later runs: that invoices go out as PDF, which plan the
-customer is on, that the order of last week arrived broken. It saves short
-notes with a tool, finds them again by keyword (and by meaning when the host
-has an embedder), and the owner can see, approve, export and erase all of it.
+conversations and later runs, and the owner can see, approve, export and erase
+all of it. For example: that invoices go out as PDF, which plan the customer is
+on, that the order of last week arrived broken. It saves short notes with a
+tool and finds them again by keyword (and by meaning when the host has an
+embedder).
 
 Memory is in the default build of `graphrt` (cargo feature `memory`). The slim
 agent builds leave it out, and refuse a workflow that asks for it. The design,

@@ -1,9 +1,9 @@
 # Security guide
 
 This page describes what graphrt guarantees when it runs a workflow: the limits of
-the code sandbox, the network egress policy, how secrets are masked, and the knobs
-you have when you deploy it. For reporting vulnerabilities and the formal scope, see
-[SECURITY.md](../SECURITY.md).
+the code sandbox, the network egress policy and how secrets are masked. It also
+lists the knobs you have when you deploy it. For reporting vulnerabilities and the
+formal scope, see [SECURITY.md](../SECURITY.md).
 
 ## Trust model in one paragraph
 

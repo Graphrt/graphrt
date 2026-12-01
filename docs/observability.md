@@ -1,9 +1,9 @@
 # Observability
 
-graphrt exports **OpenTelemetry** traces and metrics over OTLP/HTTP (JSON), so
-every run of an agent can be inspected in Jaeger, Grafana Tempo, Honeycomb,
-Langfuse or any OTLP-compatible backend. No OpenTelemetry SDK is linked: the
-`graphrt-otel` crate encodes OTLP JSON itself and adds a few hundred KB.
+graphrt exports **OpenTelemetry** traces and metrics for every run over
+OTLP/HTTP (JSON), to Jaeger, Grafana Tempo, Honeycomb, Langfuse or any other
+OTLP backend. No OpenTelemetry SDK is linked: the `graphrt-otel` crate encodes
+OTLP JSON itself and adds a few hundred KB.
 
 ## Quick start
 

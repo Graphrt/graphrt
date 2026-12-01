@@ -1,9 +1,9 @@
 # Gateway protocol (`Graphrt-Protocol: 1`)
 
 graphrt 0.5 prepares `graphrt serve` to run as an **agent** behind a graphrt
-**gateway**: one always-on process that holds the run store, authenticates
-clients, wakes and scales agents (0 to N replicas on Kubernetes, Cloud Run, Fly
-and others), and holds the stream of every run. The agents keep only an
+**gateway**, one always-on process that holds the run store and the stream of
+every run. The gateway authenticates clients and wakes and scales agents (0 to
+N replicas on Kubernetes, Cloud Run, Fly and others). The agents keep only an
 in-memory store and execute what the gateway sends them.
 
 This page is the contract between the two: the run store model, the signed

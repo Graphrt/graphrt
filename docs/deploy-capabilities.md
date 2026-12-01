@@ -1,4 +1,8 @@
-# What each direct deploy target supports (`graphrt deploy capabilities`)
+# What each direct deploy target supports
+
+`graphrt deploy capabilities` lists what each direct deploy target (Fly.io,
+Cloud Run, Lambda) supports: credentials, flags, modes, serve features and
+channels.
 
 Apps that drive `graphrt deploy --direct` (the desktop app) read what a target
 supports from one JSON object instead of `--help`:

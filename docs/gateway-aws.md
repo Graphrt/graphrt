@@ -1,4 +1,4 @@
-# AWS targets for the graphrt gateway: ECS Fargate and Lambda
+# Gateway on AWS: ECS Fargate and Lambda
 
 > Status: preview, may change in a minor release ([stability.md](stability.md)). `graphrt gateway` uses these providers with
 > `--features gateway-ecs` / `gateway-lambda` (`kind: ecs` / `kind: lambda`

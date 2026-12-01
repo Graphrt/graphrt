@@ -1,4 +1,4 @@
-# Knowledge connectors: keep a knowledge base in sync
+# Knowledge connectors: sync a knowledge base
 
 A knowledge base does not have to be filled by uploading files. The `sources:`
 list of a knowledge config names the places a team already keeps its
