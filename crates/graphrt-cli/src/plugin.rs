@@ -34,7 +34,9 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
         PluginCommand::Info { name, json, plugins } => info(&name, &plugins.options(), json),
         PluginCommand::New { name, lang, dir } => scaffold(&name, lang, dir),
         #[cfg(feature = "plugin-env")]
-        PluginCommand::Prepare { workflow, plugins, project } => prepare(workflow.as_deref(), plugins, &project),
+        PluginCommand::Prepare { workflow, prune, plugins, project } => {
+            prepare(workflow.as_deref(), prune, plugins, &project)
+        }
     }
 }
 
@@ -43,6 +45,7 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
 #[cfg(feature = "plugin-env")]
 fn prepare(
     workflow: Option<&Path>,
+    prune: bool,
     #[allow(unused_mut)] mut plugins: crate::args::PluginArgs,
     project: &crate::args::ProjectArgs,
 ) -> Result<u8, CliError> {
@@ -72,6 +75,12 @@ fn prepare(
     }
     if prepared == 0 {
         writeln!(out, "no plugin declares an environment (search paths: {})", describe_paths(&options.search_paths()))
+            .map_err(io_err)?;
+    }
+    if prune {
+        let environments = crate::plugin_env::UvEnvironments::from_env().map_err(CliError::failed)?;
+        let removed = environments.prune().map_err(CliError::failed)?;
+        writeln!(out, "pruned uv and its cache from {} ({} MB)", environments.root().display(), removed / 1_000_000)
             .map_err(io_err)?;
     }
     Ok(EXIT_OK)

@@ -146,14 +146,15 @@ docker build --build-arg RUNTIME_BASE=gcr.io/distroless/cc-debian12:nonroot -t g
 
 Then pick when the environment is prepared.
 
-**Baked into the image** (no network at start, the image holds about 120 MB more
-per Python version): run `graphrt plugin prepare` in a build stage on the same
-base. `RUN` in exec form needs no shell.
+**Baked into the image** (no network at start, the image holds the Python build,
+about 100 MB, and the plugin's packages): run `graphrt plugin prepare` on the
+same base. `RUN` in exec form needs no shell. `--prune` then removes uv and its
+download cache, which the prepared environments do not need (about 150 MB).
 
 ```dockerfile
 FROM graphrt:cc
 COPY --chown=nonroot:nonroot . /workflows
-RUN ["graphrt", "plugin", "prepare", "--plugins", "/workflows/plugins"]
+RUN ["graphrt", "plugin", "prepare", "--prune", "--plugins", "/workflows/plugins"]
 # Starts never download: a missing environment is an error, not a fetch.
 ENV GRAPHRT_RUNTIME_OFFLINE=1
 ```

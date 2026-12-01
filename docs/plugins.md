@@ -499,6 +499,9 @@ graphrt plugin prepare --plugins ./plugins     # or: graphrt plugin prepare path
 
 It reads the plugin folders of the project config (`graphrt.yaml`) like `run`
 does, prints one line per prepared plugin and exits non zero when one fails.
+`--prune` then removes uv and its download cache from the runtime directory:
+the prepared environments run without them, which saves about 150 MB in an
+image (an environment that is not ready can then no longer be built offline).
 Commands that only read manifests (`validate`, `inspect`, `nodes`, `plugin
 list`) never download anything. A host that loads such a plugin without
 preparing it (an embedder without an `EnvironmentProvider`) refuses to start

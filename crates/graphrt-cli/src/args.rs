@@ -880,6 +880,11 @@ pub enum PluginCommand {
         /// A workflow whose project config (`graphrt.yaml`) names plugin folders
         /// [default: the current directory's project config].
         workflow: Option<PathBuf>,
+        /// Then remove uv and its download cache from the runtime directory: the
+        /// prepared environments need neither to run (about 150 MB less in an
+        /// image). A later environment that is not ready cannot be built offline.
+        #[arg(long)]
+        prune: bool,
         #[command(flatten)]
         plugins: PluginArgs,
         #[command(flatten)]

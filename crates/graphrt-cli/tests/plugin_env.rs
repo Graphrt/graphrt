@@ -153,6 +153,48 @@ fn run_prepares_the_environment_once_and_runs_the_plugin_in_it() {
 }
 
 #[test]
+fn prepare_with_prune_keeps_the_environment_and_drops_uv_and_its_cache() {
+    if !has_python() {
+        eprintln!("skipping: python3 is required");
+        return;
+    }
+    let fx = fixture("prune", &format!("six==1.16.0 {HASH}\n"));
+    for leftover in ["uv/0.0.0/uv", "cache/wheels/six.whl"] {
+        let path = fx.runtimes.join(leftover);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+    let plugins = fx.plugin.to_str().unwrap();
+    let out = fx.graphrt(&["plugin", "prepare", "--prune", "--plugins", plugins, "--no-default-plugins"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("greeter: python 3.12.8 ready"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("pruned uv and its cache"), "{}", stdout(&out));
+    assert!(!fx.runtimes.join("uv").exists() && !fx.runtimes.join("cache").exists());
+    // The pruned environment still runs, offline.
+    let workflow = fx.plugin.join("example.yaml");
+    let ran = Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        .args([
+            "run",
+            workflow.to_str().unwrap(),
+            "--plugins",
+            plugins,
+            "--no-default-plugins",
+            "--input",
+            "who=Pruned",
+        ])
+        .env("HOME", &fx.home)
+        .env("GRAPHRT_RUNTIME_DIR", &fx.runtimes)
+        .env("GRAPHRT_RUNTIME_OFFLINE", "1")
+        .env_remove("GRAPHRT_UV")
+        .env_remove("GRAPHRT_PLUGIN_PATH")
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    assert!(stdout(&ran).contains("Hello, Pruned!"), "{}", stdout(&ran));
+    std::fs::remove_dir_all(&fx.home).unwrap();
+}
+
+#[test]
 fn a_requirement_without_a_hash_fails_the_plugin_before_anything_is_installed() {
     let fx = fixture("nohash", "six==1.16.0\n");
     let out = fx.graphrt(&["plugin", "prepare", "--plugins", fx.plugin.to_str().unwrap(), "--no-default-plugins"]);

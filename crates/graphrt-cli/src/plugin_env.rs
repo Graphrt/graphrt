@@ -127,6 +127,21 @@ impl UvEnvironments {
         &self.root
     }
 
+    /// Remove uv and its download cache (`uv/`, `cache/`), keeping the Python
+    /// builds and the environments, which run without them. Returns the bytes freed.
+    ///
+    /// # Errors
+    /// When a directory cannot be removed.
+    pub fn prune(&self) -> Result<u64, String> {
+        let mut freed = 0;
+        for name in ["uv", "cache"] {
+            let dir = self.root.join(name);
+            freed += dir_size(&dir);
+            remove_dir_if_present(&dir)?;
+        }
+        Ok(freed)
+    }
+
     /// Prepare `plugin`'s environment and return its interpreter.
     fn prepare_env(&self, plugin: &LoadedManifest, environment: &Environment) -> Result<PathBuf, String> {
         let _one_at_a_time = self.busy.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -508,6 +523,19 @@ fn reject_symlink(path: &Path) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/// Total size of the files under `dir` (0 when it is missing). Symlinks are not followed.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => dir_size(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
 }
 
 fn remove_dir_if_present(dir: &Path) -> Result<(), String> {
