@@ -1,10 +1,15 @@
 # Live provider matrix: tiny chat, streaming and tool-calling requests against the
 # real OpenAI, Anthropic, Gemini, AWS Bedrock and TypeSafe APIs
 # (crates/graphrt-llm/tests/live_providers.rs), a token budget and a preempted
-# agent loop against OpenAI (crates/graphrt-llm/tests/live_budget.rs), and the use cases under examples/
-# run by the graphrt binary against the real OpenAI API and public APIs
+# agent loop on Bedrock (crates/graphrt-llm/tests/live_budget.rs), and the use cases under examples/
+# run by the graphrt binary against Bedrock and public APIs
 # (the `live_` tests of crates/graphrt-cli/tests/use_cases.rs, token and cost
 # budgets of `graphrt run` among them).
+#
+# Bedrock models: Claude Haiku 4.5 (the `us.` profile for the matrix and the budget
+# test, the `global.` profile for the use cases, so the two jobs draw on separate
+# request quotas) and Claude Sonnet 4.6 for the research agent. The test account allows
+# 10 requests a minute per model: the runtime tests wait out a rate limit instead of failing.
 #
 # Runs nightly and on manual dispatch, never on pull requests: it needs repository
 # secrets and costs a few hundred tokens per provider. A provider whose secret is
@@ -15,7 +20,8 @@
 #   OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, TYPESAFE_API_KEY,
 #   Bedrock: AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY.
 # Optional repository variables: AWS_REGION (default us-east-1), TYPESAFE_BASE_URL,
-#   GRAPHRT_LIVE_<PROVIDER>_MODEL to override a default model (e.g. GRAPHRT_LIVE_OPENAI_MODEL).
+#   GRAPHRT_LIVE_<PROVIDER>_MODEL to override a default model (e.g. GRAPHRT_LIVE_BEDROCK_MODEL),
+#   GRAPHRT_LIVE_USE_CASES_MODEL and GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL for the use cases.
 name: Live providers
 
 on:
@@ -135,8 +141,8 @@ jobs:
           set -o pipefail
           cargo test -p graphrt-llm --features gemini,bedrock --test live_providers -- \
             --nocapture --test-threads=1 "${PROVIDER}::" 2>&1 | tee live.log
-          # Token budgets and checkpoints of a real agent loop (OpenAI only, a few thousand tokens).
-          if [ "$PROVIDER" = "openai" ]; then
+          # Token budgets and checkpoints of a real agent loop (Bedrock, about 10 000 tokens of Claude Haiku).
+          if [ "$PROVIDER" = "bedrock" ]; then
             cargo test -p graphrt-llm --features gemini,bedrock --test live_budget -- \
               --nocapture --test-threads=1 2>&1 | tee -a live.log
           fi
@@ -149,10 +155,10 @@ jobs:
           grep -oE "\[$PROVIDER\] .*" live.log >> "$GITHUB_STEP_SUMMARY" || true
           grep -E "^(stopped|before the preempt): " live.log >> "$GITHUB_STEP_SUMMARY" || true
 
-  # The examples end to end with a real model: `graphrt run examples/...` as their
-  # header tells a user to. Pull requests run the same examples against a fake model
-  # (ci.yml). Without OPENAI_API_KEY the model tests are skipped (green, noted in the
-  # summary) and only the ones that need no secret run.
+  # The examples end to end with a real model on Bedrock: `graphrt run examples/... --model bedrock/...`.
+  # Pull requests run the same examples against a fake model (ci.yml). Without the
+  # Bedrock secrets the model tests are skipped (green, noted in the summary) and only
+  # the ones that need no secret run.
   use-cases:
     name: live use cases
     runs-on: ubuntu-latest
@@ -161,26 +167,26 @@ jobs:
       - name: Check credentials
         id: credentials
         env:
-          SELECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.providers || 'openai' }}
+          SELECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.providers || 'bedrock' }}
           REQUIRE_SECRETS: ${{ github.event_name == 'workflow_dispatch' && inputs.require_secrets || false }}
-          HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' }}
+          HAS_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK != '' || (secrets.AWS_ACCESS_KEY_ID != '' && secrets.AWS_SECRET_ACCESS_KEY != '') }}
         run: |
           case ",${SELECTED// /}," in
-            *",openai,"*) ;;
+            *",bedrock,"*) ;;
             *)
               echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "### use cases: not selected (they run with openai)" >> "$GITHUB_STEP_SUMMARY"
+              echo "### use cases: not selected (they run with bedrock)" >> "$GITHUB_STEP_SUMMARY"
               exit 0 ;;
           esac
           echo "run=true" >> "$GITHUB_OUTPUT"
-          echo "openai=$HAS_OPENAI" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_OPENAI" != "true" ]; then
-            echo "### use cases: model tests skipped (secret OPENAI_API_KEY not set)" >> "$GITHUB_STEP_SUMMARY"
+          echo "bedrock=$HAS_BEDROCK" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_BEDROCK" != "true" ]; then
+            echo "### use cases: model tests skipped (Bedrock secrets not set)" >> "$GITHUB_STEP_SUMMARY"
             if [ "$REQUIRE_SECRETS" = "true" ]; then
-              echo "::error::use cases selected but secret OPENAI_API_KEY is not set"
+              echo "::error::use cases selected but AWS_BEARER_TOKEN_BEDROCK or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY is not set"
               exit 1
             fi
-            echo "::notice::use case model tests skipped: secret OPENAI_API_KEY is not set"
+            echo "::notice::use case model tests skipped: Bedrock secrets are not set"
           fi
 
       - if: steps.credentials.outputs.run == 'true'
@@ -203,14 +209,19 @@ jobs:
         name: Live use cases
         env:
           GRAPHRT_LIVE_PROVIDERS: "1"
-          HAS_OPENAI: ${{ steps.credentials.outputs.openai }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          HAS_BEDROCK: ${{ steps.credentials.outputs.bedrock }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          GRAPHRT_LIVE_USE_CASES_MODEL: ${{ vars.GRAPHRT_LIVE_USE_CASES_MODEL }}
+          GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL: ${{ vars.GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL }}
         run: |
           set -o pipefail
           cargo test -p graphrt-cli --test use_cases -- --ignored --nocapture --test-threads=1 live_ 2>&1 | tee live.log
-          # With the secret set, a skipped model test (e.g. a renamed variable) must not pass silently.
-          if [ "$HAS_OPENAI" = "true" ] && grep -q "skipping live" live.log; then
-            echo "::error::use case tests were skipped although OPENAI_API_KEY is set"
+          # With the secrets set, a skipped model test (e.g. a renamed variable) must not pass silently.
+          if [ "$HAS_BEDROCK" = "true" ] && grep -q "skipping live" live.log; then
+            echo "::error::use case tests were skipped although the Bedrock secrets are set"
             exit 1
           fi
           echo "### use cases: passed" >> "$GITHUB_STEP_SUMMARY"

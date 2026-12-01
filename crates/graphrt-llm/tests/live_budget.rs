@@ -2,14 +2,15 @@
 //! agent with an answer, and a run preempted while a tool runs that resumes at
 //! its last turn without asking or calling again what already happened.
 //!
-//! Opt-in twice: `GRAPHRT_LIVE_PROVIDERS=1` and `OPENAI_API_KEY`.
+//! Runs on AWS Bedrock, Claude Haiku 4.5 by default: opt-in twice with
+//! `GRAPHRT_LIVE_PROVIDERS=1` and AWS credentials, see `live_bedrock/mod.rs`.
 //!
 //! ```sh
-//! GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
-//!   cargo test -p graphrt-llm --features openai --test live_budget -- --nocapture
+//! GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+//!   cargo test -p graphrt-llm --features bedrock --test live_budget -- --nocapture
 //! ```
 
-#![cfg(feature = "openai")]
+#![cfg(feature = "bedrock")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,28 +27,16 @@ use graphrt_core::snapshot::Snapshot;
 use graphrt_core::tool::{ToolOutput, ToolRegistry, ToolSpec};
 use graphrt_core::tool_node::NativeTools;
 use graphrt_core::value::Value;
-use graphrt_llm::openai::{OpenAiConfig, OpenAiModel};
-use graphrt_llm::{ChatModel, ModelRegistry};
 use indexmap::IndexMap;
+use live_bedrock::LiveBedrock;
 use serde_json::{Value as Json, json};
 
-fn live_key() -> Option<String> {
-    if std::env::var("GRAPHRT_LIVE_PROVIDERS").ok().as_deref() != Some("1") {
-        println!("skipping live budget test (set GRAPHRT_LIVE_PROVIDERS=1 and OPENAI_API_KEY to run)");
-        return None;
-    }
-    std::env::var("OPENAI_API_KEY").ok().filter(|key| !key.is_empty())
-}
+mod live_bedrock;
 
 fn graph() -> Arc<Graph> {
-    // An empty value (a workflow variable that is not set) means the default.
-    let name = std::env::var("GRAPHRT_LIVE_OPENAI_MODEL")
-        .ok()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "gpt-4o-mini".to_owned());
     let doc = json!({"graph": {"nodes": [
         {"id": "start", "type": "start"},
-        {"id": "clerk", "type": "agent", "model": {"provider": "openai", "name": name, "completion_params": {"temperature": 0}},
+        {"id": "clerk", "type": "agent", "model": {"provider": live_bedrock::PROVIDER, "name": live_bedrock::fast_model(), "completion_params": {"temperature": 0}},
          "instruction": "You are a warehouse clerk. Look up the stock of each item with the stock tool, one call per turn, never several calls in one turn. Then answer with a one line summary.",
          "query": "{{#sys.query#}}", "tools": ["shop/stock"], "max_iterations": 12, "parallel_tool_calls": false},
         {"id": "end", "type": "end", "outputs": [
@@ -65,7 +54,7 @@ struct Stock {
     started: Arc<AtomicUsize>,
 }
 
-fn services(key: &str, stock: &Stock, hold_first: bool) -> Services {
+fn services(live: &LiveBedrock, stock: &Stock, hold_first: bool) -> Services {
     let spec = ToolSpec {
         name: "stock".into(),
         description: "Units in stock of one item".into(),
@@ -88,8 +77,7 @@ fn services(key: &str, stock: &Stock, hold_first: bool) -> Services {
     });
     let mut registry = ToolRegistry::new();
     registry.add("shop", Arc::new(tools));
-    let openai = OpenAiModel::new(OpenAiConfig::new("https://api.openai.com/v1", Some(key.to_owned()))).unwrap();
-    Services::new().with(ModelRegistry::new().with("openai", Arc::new(openai) as Arc<dyn ChatModel>)).with(registry)
+    Services::new().with(live.registry()).with(registry)
 }
 
 fn query() -> RunInput {
@@ -99,6 +87,9 @@ fn query() -> RunInput {
         .insert("query".into(), Value::from("How many chairs, tables, lamps, sofas, desks and shelves are in stock?"));
     input
 }
+
+/// Token budget of the budget test.
+const BUDGET: u64 = 2_500;
 
 fn charged(events: &[Event]) -> u64 {
     events
@@ -112,11 +103,12 @@ fn charged(events: &[Event]) -> u64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_agent_ends_with_an_answer_when_its_token_budget_runs_low() {
-    let Some(key) = live_key() else { return };
+    let Some(live) = LiveBedrock::from_env("budget") else { return };
     let stock = Stock { calls: Arc::default(), started: Arc::default() };
-    // About 150 to 250 tokens a turn: room for a few turns, not for six lookups.
-    let limits = Limits { max_total_tokens: Some(700), ..Limits::default() };
-    let engine = Engine::new(graph()).with_services(services(&key, &stock, false)).with_limits(limits);
+    // Claude on Bedrock charges about 650 to 800 tokens a turn (its tool use prompt
+    // counts as input): room for a few turns, not for six lookups.
+    let limits = Limits { max_total_tokens: Some(BUDGET), ..Limits::default() };
+    let engine = Engine::new(graph()).with_services(services(&live, &stock, false)).with_limits(limits);
     let events: Vec<Event> = engine.run(query()).collect().await;
     let outputs = match events.last() {
         Some(Event::RunSucceeded { outputs, .. }) => outputs.clone(),
@@ -126,15 +118,15 @@ async fn a_real_agent_ends_with_an_answer_when_its_token_budget_runs_low() {
     println!("stopped: {:?}, tokens: {}", outputs["stopped"], charged(&events));
     println!("answer: {}", outputs["text"].to_text_exposed());
     assert_eq!(outputs["stopped"], Value::from("budget"));
-    assert!(charged(&events) <= 700, "the budget held");
+    assert!(charged(&events) <= BUDGET, "the budget held");
     assert!(stock.calls.lock().unwrap().len() < 6, "it answered before looking up everything");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_agent_preempted_inside_a_tool_resumes_at_its_last_turn() {
-    let Some(key) = live_key() else { return };
+    let Some(live) = LiveBedrock::from_env("budget") else { return };
     let stock = Stock { calls: Arc::default(), started: Arc::default() };
-    let engine = Engine::new(graph()).with_services(services(&key, &stock, true));
+    let engine = Engine::new(graph()).with_services(services(&live, &stock, true));
     let mut stream = engine.run(query());
     let handle = stream.handle();
     let started = Arc::clone(&stock.started);

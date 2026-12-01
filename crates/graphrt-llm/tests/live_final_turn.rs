@@ -11,6 +11,7 @@
 //! |---|---|---|
 //! | OpenAI | `OPENAI_API_KEY` | `GRAPHRT_LIVE_OPENAI_MODELS` (comma-separated, default `gpt-4o-mini`) |
 //! | Azure OpenAI | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` | `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (default `gpt-4.1-mini`) |
+//! | AWS Bedrock (feature `bedrock`) | see `live_bedrock/mod.rs` | `GRAPHRT_LIVE_BEDROCK_MODELS` (default Claude Haiku 4.5 and Claude Sonnet 4.6) |
 //!
 //! ```sh
 //! GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... cargo test -p graphrt-llm --test live_final_turn -- --nocapture
@@ -32,6 +33,8 @@ use graphrt_core::tool::{ToolOutput, ToolRegistry, ToolSpec};
 use graphrt_core::tool_node::NativeTools;
 use graphrt_llm::ModelRegistry;
 use serde_json::{Value as Json, json};
+
+mod live_bedrock;
 
 const LIVE_SWITCH: &str = "GRAPHRT_LIVE_PROVIDERS";
 
@@ -94,8 +97,12 @@ async fn run(registry: &ModelRegistry, provider: &str, model: &str, secrets: &[S
 async fn check_all(provider: &str, models: Vec<String>, vars: Vec<(String, String)>) {
     let registry = ModelRegistry::from_vars(&vars).unwrap();
     let secrets: Vec<String> = vars.iter().map(|(_, value)| value.clone()).collect();
+    check_models(&registry, provider, models, &secrets).await;
+}
+
+async fn check_models(registry: &ModelRegistry, provider: &str, models: Vec<String>, secrets: &[String]) {
     for model in models {
-        let (text, stopped, calls) = run(&registry, provider, &model, &secrets).await;
+        let (text, stopped, calls) = run(registry, provider, &model, secrets).await;
         println!("[{provider}/{model}] stopped: {stopped}, tool calls: {calls}, answer: {text}");
         assert_eq!(calls, 1, "[{provider}/{model}] the first turn calls the tool once");
         assert_eq!(stopped, "max_iterations", "[{provider}/{model}] the second turn is the forced final one");
@@ -123,4 +130,13 @@ async fn azure_openai_final_turn_answers_from_the_tool_result_live() {
         return;
     }
     check_all("azure-openai", names("GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS", "gpt-4.1-mini"), vars).await;
+}
+
+#[cfg(feature = "bedrock")]
+#[tokio::test(flavor = "multi_thread")]
+async fn bedrock_final_turn_answers_from_the_tool_result_live() {
+    let Some(live) = live_bedrock::LiveBedrock::from_env("final turn") else { return };
+    let defaults = format!("{},{}", live_bedrock::FAST_MODEL, live_bedrock::QUALITY_MODEL);
+    // Credentials are signed into a header, never part of an error: nothing to scrub.
+    check_models(&live.registry(), live_bedrock::PROVIDER, names("GRAPHRT_LIVE_BEDROCK_MODELS", &defaults), &[]).await;
 }
