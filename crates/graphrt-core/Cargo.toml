@@ -55,7 +55,15 @@ prompt-files = []
 text-check = ["dep:regex"]
 # The `rule-check` node: declarative checks of values (an expression, a severity
 # and a message per rule), on the template engine. Left out of the slim builds.
-rule-check = ["jinja"]
+rule-check = ["jinja", "number-format"]
+# `graphrt_core::grounding::compare_numbers`: the numbers of a text compared with
+# those of a reference text (in both, only in the text, only in the reference),
+# and the `compare_numbers` template filter. Left out of the slim builds.
+compare-numbers = []
+# The `number` and `percent` template filters (thousands separators, a fixed
+# number of decimals), for the messages of `rule-check` and for reports. Left out
+# of the slim builds.
+number-format = ["jinja"]
 
 [dependencies]
 futures.workspace = true

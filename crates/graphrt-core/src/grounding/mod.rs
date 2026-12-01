@@ -26,6 +26,8 @@
 
 mod attribution;
 mod claims;
+#[cfg(feature = "compare-numbers")]
+mod compare;
 pub mod entities;
 pub mod figures;
 mod numbers;
@@ -36,6 +38,10 @@ use std::fmt;
 use attribution::Attributions;
 use claims::{KnownAddresses, KnownDays, KnownWords};
 use numbers::KnownNumbers;
+
+/// The numbers of a text compared with those of a reference text (`compare-numbers` feature).
+#[cfg(feature = "compare-numbers")]
+pub use compare::{NumberComparison, compare_numbers};
 
 /// The round-5 `grounded` template filter: numbers and currencies only, the whole reply or `""`.
 #[cfg(feature = "jinja")]

@@ -13,7 +13,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-graphrt-core = { workspace = true, features = ["yaml"] }
+# `compare-numbers` for the `numbers` assertion.
+graphrt-core = { workspace = true, features = ["yaml", "compare-numbers"] }
 # Only for its dependency-free JSON Schema validator (`nodes::schema`).
 graphrt-llm.workspace = true
 futures.workspace = true
@@ -24,7 +25,7 @@ indexmap.workspace = true
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
 
 [dev-dependencies]
-graphrt-core = { workspace = true, features = ["yaml", "jinja", "tokio"] }
+graphrt-core = { workspace = true, features = ["yaml", "jinja", "tokio", "compare-numbers"] }
 graphrt-llm = { workspace = true, features = ["mock"] }
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
 jsonschema = { version = "0.63", default-features = false }

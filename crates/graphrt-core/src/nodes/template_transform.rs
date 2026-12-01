@@ -105,7 +105,55 @@ pub(crate) fn sandboxed_env() -> Environment<'static> {
     env.add_filter("grounded", |text: String, sources: minijinja::Value| {
         crate::grounding::grounded_numbers(&text, &source_texts(&sources))
     });
+    #[cfg(feature = "compare-numbers")]
+    env.add_filter("compare_numbers", compare_numbers_filter);
+    #[cfg(feature = "number-format")]
+    super::number_format::register(&mut env);
     env
+}
+
+/// The `compare_numbers` filter: `{{ text | compare_numbers(reference) }}` is
+/// `{both, text_only, reference_only, both_count, text_only_count, reference_only_count}`.
+/// The reference is a text or a list of texts; `tolerance` (`rounding` or `exact`) and
+/// `ratios_as_percent` are the options of `grounding.numbers`.
+#[cfg(feature = "compare-numbers")]
+fn compare_numbers_filter(
+    text: minijinja::Value,
+    reference: minijinja::Value,
+    kwargs: minijinja::value::Kwargs,
+) -> Result<minijinja::Value, minijinja::Error> {
+    use crate::grounding::figures::{NumberRules, Tolerance};
+    let tolerance = match kwargs.get::<Option<String>>("tolerance")?.as_deref() {
+        None | Some("rounding") => Tolerance::Rounding,
+        Some("exact") => Tolerance::Exact,
+        Some(other) => {
+            return Err(minijinja::Error::new(
+                minijinja::ErrorKind::InvalidOperation,
+                format!("`tolerance` is `rounding` or `exact`, not `{other}`"),
+            ));
+        }
+    };
+    let ratios_as_percent = kwargs.get::<Option<bool>>("ratios_as_percent")?.unwrap_or(false);
+    kwargs.assert_all_used()?;
+    let text = match text.kind() {
+        minijinja::value::ValueKind::Undefined | minijinja::value::ValueKind::None => String::new(),
+        _ => text.to_string(),
+    };
+    let reference = source_texts(&reference).join("\n");
+    let found = crate::grounding::compare_numbers(&text, &reference, NumberRules { tolerance, ratios_as_percent });
+    let (both_count, text_only_count, reference_only_count) =
+        (found.both_count(), found.text_only_count(), found.reference_only_count());
+    let fields: std::collections::BTreeMap<&str, minijinja::Value> = [
+        ("both", minijinja::Value::from(found.both)),
+        ("text_only", minijinja::Value::from(found.text_only)),
+        ("reference_only", minijinja::Value::from(found.reference_only)),
+        ("both_count", minijinja::Value::from(both_count)),
+        ("text_only_count", minijinja::Value::from(text_only_count)),
+        ("reference_only_count", minijinja::Value::from(reference_only_count)),
+    ]
+    .into_iter()
+    .collect();
+    Ok(minijinja::Value::from(fields))
 }
 
 /// The texts of the `grounded` filter's sources: a text or a list of texts.
@@ -270,6 +318,53 @@ mod tests {
         let r = render(config("express 12k per kg"), pool).await.unwrap();
         let NodeOutcome::Completed(o) = r else { panic!() };
         assert_eq!(o.outputs.get("output"), Some(&Value::from("I do not know.")));
+    }
+
+    #[cfg(feature = "compare-numbers")]
+    #[tokio::test]
+    async fn compare_numbers_reports_the_numbers_of_a_section() {
+        let mut pool = VariablePool::new();
+        pool.insert("w", "text", Value::from("North sold 1.2 million (up 13.2%) on 1,520 orders, South 950k."));
+        pool.insert("ref", "text", Value::from("North: revenue 1,234,567, growth 13.19%, orders 1520. East: 410,000."));
+        let variables = json!([
+            {"variable": "section", "value_selector": ["w", "text"]},
+            {"variable": "reference", "value_selector": ["ref", "text"]}
+        ]);
+        let template = "{% set c = section | compare_numbers(reference) %}\
+            {{ c.both | join(', ') }} | {{ c.text_only | join(', ') }} | {{ c.reference_only | join(', ') }} | \
+            {{ c.both_count }}/{{ c.text_only_count }}/{{ c.reference_only_count }}";
+        let r = render(json!({"template": template, "variables": variables}), pool.clone()).await.unwrap();
+        let NodeOutcome::Completed(o) = r else { panic!() };
+        assert_eq!(o.outputs.get("output"), Some(&Value::from("1.2 million, 13.2%, 1,520 | 950k | 410,000 | 3/1/1")));
+        // A list of reference texts, the options of `grounding.numbers`, and no text at all.
+        let template = "{{ (section | compare_numbers([reference, 'South 950,000'], tolerance='exact')).both | join(', ') }} \
+            {{ (none | compare_numbers(reference)).reference_only_count }} \
+            {{ ('13%' | compare_numbers('0.13', ratios_as_percent=true)).both_count }}";
+        let r = render(json!({"template": template, "variables": variables}), pool).await.unwrap();
+        let NodeOutcome::Completed(o) = r else { panic!() };
+        assert_eq!(o.outputs.get("output"), Some(&Value::from("1,520, 950k 4 1")));
+        let bad =
+            render(json!({"template": "{{ 'a' | compare_numbers('b', tolerance='loose') }}"}), VariablePool::new())
+                .await;
+        assert!(bad.is_err());
+    }
+
+    #[cfg(feature = "number-format")]
+    #[tokio::test]
+    async fn numbers_are_formatted_for_a_report() {
+        let mut pool = VariablePool::new();
+        pool.insert("n", "facts", Value::from_json(json!({"revenue": 1234567.891, "share": 0.1234})));
+        let r = render(
+            json!({
+                "template": "{{ facts.revenue | number }} {{ facts.revenue | number(2) }} {{ facts.share | percent }} [{{ facts.missing | number }}]",
+                "variables": [{"variable": "facts", "value_selector": ["n", "facts"]}]
+            }),
+            pool,
+        )
+        .await
+        .unwrap();
+        let NodeOutcome::Completed(o) = r else { panic!() };
+        assert_eq!(o.outputs.get("output"), Some(&Value::from("1,234,568 1,234,567.89 12.34% []")));
     }
 
     #[tokio::test]

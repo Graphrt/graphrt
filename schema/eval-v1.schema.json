@@ -258,6 +258,8 @@
                 "not-is-json",
                 "json-schema",
                 "not-json-schema",
+                "numbers",
+                "not-numbers",
                 "latency",
                 "not-latency",
                 "tokens",
@@ -331,6 +333,19 @@
           ],
           "default": "fail",
           "description": "judge: an `unknown` verdict fails, or is reported without scoring or gating."
+        },
+        "tolerance": {
+          "enum": [
+            "rounding",
+            "exact"
+          ],
+          "default": "rounding",
+          "description": "numbers: a number matches one that rounds to it at its written precision, or only the same value."
+        },
+        "ratios_as_percent": {
+          "type": "boolean",
+          "default": false,
+          "description": "numbers: a percentage matches the ratio it is (`13.19%` and `0.1319`), both ways."
         }
       }
     }

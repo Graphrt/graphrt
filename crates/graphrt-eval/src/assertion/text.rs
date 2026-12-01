@@ -26,7 +26,7 @@ pub(super) fn register(registry: &mut AssertionRegistry) {
 }
 
 /// The subject as text: strings as is, other values as compact JSON.
-fn as_text(value: &Json) -> String {
+pub(super) fn as_text(value: &Json) -> String {
     match value {
         Json::String(s) => s.clone(),
         other => other.to_string(),
@@ -57,7 +57,7 @@ fn required_value(spec: &AssertionSpec) -> Result<Json, EvalError> {
     spec.value.clone().ok_or_else(|| EvalError::invalid("`value` is required"))
 }
 
-fn missing(path: Option<&crate::path::JsonPath>) -> Outcome {
+pub(super) fn missing(path: Option<&crate::path::JsonPath>) -> Outcome {
     let path = path.map(|p| p.as_str()).unwrap_or("output");
     Outcome::check(false, format!("`{path}` not found in the run result"))
 }

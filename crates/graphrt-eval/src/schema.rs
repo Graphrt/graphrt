@@ -21,6 +21,10 @@ pub const BUILTIN_ASSERTIONS: &[(&str, &str)] = &[
     ("regex", "The output matches the `value` regular expression (Rust syntax; `(?i)` for case-insensitive)."),
     ("is-json", "The output is JSON; when `value` is a JSON Schema, it must also match it."),
     ("json-schema", "The output is JSON matching the `value` JSON Schema."),
+    (
+        "numbers",
+        "The output states the numbers of the `value` reference text, matched with rounding both ways (score: share stated; passes at `threshold`, default 1).",
+    ),
     ("latency", "The run took at most `threshold` milliseconds."),
     ("tokens", "The run used at most `threshold` tokens (`value`: total, prompt or completion)."),
     ("trajectory:tool-used", "Agents called the `value` tool(s); `{name, min, max}` bounds the count."),
@@ -146,7 +150,9 @@ pub fn eval_file_schema() -> Json {
                     "node": { "type": "string", "description": "retrieval:*: only this knowledge-retrieval node." },
                     "workflow": { "type": "string", "description": "judge: the judge workflow file, relative to this eval file." },
                     "inputs": { "type": "object", "description": "judge: extra start inputs of the judge (values may reference test variables)." },
-                    "unknown": { "enum": ["fail", "exclude"], "default": "fail", "description": "judge: an `unknown` verdict fails, or is reported without scoring or gating." }
+                    "unknown": { "enum": ["fail", "exclude"], "default": "fail", "description": "judge: an `unknown` verdict fails, or is reported without scoring or gating." },
+                    "tolerance": { "enum": ["rounding", "exact"], "default": "rounding", "description": "numbers: a number matches one that rounds to it at its written precision, or only the same value." },
+                    "ratios_as_percent": { "type": "boolean", "default": false, "description": "numbers: a percentage matches the ratio it is (`13.19%` and `0.1319`), both ways." }
                 }
             }
         }

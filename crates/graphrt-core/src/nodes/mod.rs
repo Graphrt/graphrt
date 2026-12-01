@@ -41,6 +41,8 @@ mod iteration;
 mod list_operator;
 mod loop_node;
 mod markers;
+#[cfg(feature = "number-format")]
+mod number_format;
 #[cfg(feature = "rule-check")]
 pub mod rule_check;
 pub(crate) mod start;

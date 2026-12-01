@@ -158,6 +158,40 @@ parsed on the way, so `output.score` works when the output is JSON text.
 The JSON Schema subset is the one `llm` structured output uses (`type`,
 `properties`, `required`, `items`, `enum`, `const`, ...).
 
+### Numbers
+
+`numbers` checks that the output states the numbers of a reference text, such
+as a report section against the section it should match:
+
+```yaml
+- { type: numbers, value: "{{expected}}" }
+- { type: numbers, value: "North: revenue 1,234,567, growth 13.19%, orders 1520.", threshold: 0.75 }
+```
+
+Numbers are read and matched as the `llm` node's
+[`check: numbers`](workflow-format.md#grounded-figures-check-numbers) reads
+them, with rounding both ways: a number matches when either side rounds to the
+other at the precision it is written with, so `1.2 million` states
+`1,234,567` and `13.2%` states `13.19%` (and the other way round). Notations
+(`1.234.567` = `1,234,567`, `13,19` = `13.19`), multipliers (`15k`, `2 jt`,
+`1.5 million`) and percentages are read the same way, and `0`, `1` and `2`
+written alone are words.
+
+- **Score**: the share of the reference's numbers the output states, each
+  reference number counted once (two `120` in the reference need two in the
+  output). A reference without numbers scores 1.
+- **Pass**: the score reaches `threshold`, by default 1 (every number of the
+  reference).
+- **Reason**: how many numbers the output states, the reference numbers it
+  misses and the output numbers the reference does not hold: `states 2 of the
+  4 numbers of the reference; missing: 13.19%, 410,000; not in the reference: 95k`.
+
+`value` is a text or a list of texts, and may reference the test like any
+value (`{{expected}}`, `{{vars.source}}`). Keys: `tolerance` (`rounding`, the
+default, or `exact`) and `ratios_as_percent` (`true`: `13.19%` matches
+`0.1319`, both ways; default `false`), as in `grounding.numbers`. Numbers the
+output adds do not lower the score, the reason names them.
+
 ### Budgets
 
 | Type | Keys | Passes when |
