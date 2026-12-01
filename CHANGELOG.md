@@ -9,6 +9,94 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
+0.10.0 adds checks of values and numbers for reports. A new `rule-check` node
+checks values against declarative rules with a severity and a message, the
+`compare_numbers`, `number` and `percent` template filters compare and write
+numbers, and `graphrt eval` gains a `numbers` assertion. `plugin_env` in
+`graphrt.yaml` gives process plugins their settings, so such a project runs
+with `graphrt run` alone, and `graphrt plugin install` picks the build of the
+running platform for plugins with native dependencies. Direct deploys can
+carry Bedrock keys for a Claude backup model. Four structs of the
+`graphrt-cli` library gained a field, which breaks struct literals (see
+**Changed** and `docs/upgrading.md`).
+Workflow files, bundles and the CLI need no change.
+
+### Added
+
+- Templates: the `compare_numbers(reference)` filter compares the numbers of a
+  text with those of a reference text, read and matched as `check: numbers`
+  reads them with rounding both ways, and gives the numbers in both, only in
+  the text and only in the reference with their counts, for an evaluation
+  report per section (`graphrt_core::grounding::compare_numbers`, feature
+  `compare-numbers`).
+- Templates: the `number(decimals=0)` and `percent(decimals=2)` filters write
+  numbers with thousands separators and a fixed number of decimals, for
+  `rule-check` messages such as `{{ facts.share | percent }}` (feature
+  `number-format`, turned on by `rule-check`).
+- `graphrt eval`: the `numbers` assertion scores the share of a reference
+  text's numbers the output states, passes at `threshold` (default 1) and names
+  the missing and the added numbers in its reason.
+- Project config (`graphrt.yaml`): `plugin_env` gives process plugins their
+  settings by plugin name (`plugin_env: { pptx-template: { PPTX_TEMPLATE_OUTPUT_DIR: ./out } }`),
+  so a project whose plugins read folders or limits from their environment
+  runs with `graphrt run` alone. Items starting with `./`, `../` or `~/` are
+  made absolute against the config's folder; each variable must be one the
+  plugin's `permissions.env` asks for. Read by `run`, `serve`, `validate`,
+  `inspect` and `plugin prepare`. `graphrt_cli::extensions::PluginOptions` and
+  `PluginArgs` gained an `env` field (struct literals need it, or
+  `..Default::default()`).
+- `rule-check` node: declarative checks of values, such as the quality checks
+  of a report's numbers. Each rule has an expression (`when`, Jinja2 syntax),
+  a severity (`error`, `warning`, `info`), a message and an optional section,
+  and `for_each` checks every item of a list. Outputs `flags`, `passed`,
+  `errors`, `warnings`, `infos` and `notes`; `on_fail: error` fails the run on
+  an error flag (kind `rule_check`). Cargo feature `rule-check` (default, not in
+  the slim builds).
+- A `forbid` or `require` list of `text-check` (and of `revise.checks` of the
+  `llm` node) may mix written rules and selectors of computed lists, so fixed
+  style rules and rules computed from the facts go in one list.
+- `graphrt deploy capabilities`: `model_providers` lists `bedrock` (Claude and
+  the other AWS Bedrock models), with `AWS_REGION`, the two credential sets an
+  app may send (`env_one_of`: access keys, or `AWS_BEARER_TOKEN_BEDROCK`) and
+  `targets` (Fly.io and Cloud Run; Lambda refuses `AWS_*` secrets). An app
+  can now send the keys of a Bedrock backup model (`model.fallbacks`) to a
+  direct deploy. A deployed server already built Bedrock from these variables.
+- `graphrt plugin install <name>`: catalog entries with `platforms` (one
+  tarball per `<os>-<arch>`, such as `linux-x64`, `darwin-arm64` or
+  `win32-x64`, for plugins with native npm dependencies) install the build of
+  the running platform, with the same sha256, size and https checks. A
+  platform without a build is an error naming it and the platforms that have
+  one, never a fallback to the top-level tarball. Entries without `platforms`
+  install as before.
+
+### Changed
+
+- Breaking for Rust users of the `graphrt-cli` library: `project::Project`
+  gained `plugin_env`, `args::PluginArgs` and `extensions::PluginOptions`
+  gained `env`, and `plugin_catalog::index::CatalogEntry` gained `platforms`. Struct literals need the field or `..Default::default()`
+  (`docs/upgrading.md`). The public crates `graphrt-core`, `graphrt-llm`,
+  `graphrt-plugin-sdk` and `graphrt-bundle` have no API break.
+- Releases start from CI: merging the `chore(release): X.Y.Z` PR tags `vX.Y.Z` and
+  runs the release workflow (`release-tag.yml`), and every release deploys its
+  `-collab` image to https://collab.graphrt.com with a backup first and an automatic
+  rollback when `/v1/info` does not report the new version (`collab-deploy.yml`).
+
+### Fixed
+
+- `llm` node: the `model` and `provider` metadata of its `node_succeeded`
+  event name the fallback model that answered after a failover
+  (`model.fallbacks`), not the model the node was set to. The cost was
+  already charged at the answering model's price.
+- The Homebrew tap (`brew install graphrt/graphrt/graphrt`) follows the
+  releases again: the release workflow publishes the formula to
+  Graphrt/homebrew-graphrt once the GitHub Release is out, after checking the
+  four macOS and Linux archives against `SHA256SUMS`. The tap had stayed at
+  0.6.2. A tap failure leaves the release green and shows as a warning in its
+  summary, and `gh workflow run homebrew-tap.yml -f tag=vX.Y.Z` publishes the
+  formula of an existing release.
+
 ## [0.9.0] - 2026-12-01
 
 0.9.0 is 0.8.0 plus the changes below. It was prepared as 0.8.1, which was
@@ -3310,7 +3398,8 @@ laptop, a server, a container, the edge or a phone.
   credentials, plugins, WebAssembly runtime, document extraction and retrieval,
   with regression tests for every finding.
 
-[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Graphrt/graphrt/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Graphrt/graphrt/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Graphrt/graphrt/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Graphrt/graphrt/compare/v0.6.5...v0.7.0
