@@ -83,6 +83,7 @@ impl BundledPlugin {
 
 /// Result of [`Bundle::check`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct CompatReport {
     /// Node kinds the workflows use that the host registry lacks.
     pub missing_node_kinds: Vec<String>,

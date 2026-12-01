@@ -129,6 +129,7 @@ pub enum OnFail {
 /// `numbers` of a `grounding` block: how numbers are compared.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct NumbersConfig {
     #[serde(default)]
     tolerance: ToleranceConfig,
@@ -157,6 +158,7 @@ impl NumbersConfig {
 /// The `grounding` block of an `llm` node.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct GroundingConfig {
     /// Values the answer may state facts from.
     #[serde(default)]
