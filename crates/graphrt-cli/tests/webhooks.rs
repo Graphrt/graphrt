@@ -123,6 +123,10 @@ async fn state_with(
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         allow_private_network: allow_private,
         ..ServiceOptions::default()
@@ -364,6 +368,10 @@ async fn hooks_must_name_served_workflows() {
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         ..ServiceOptions::default()
     };
@@ -555,6 +563,10 @@ async fn a_deployment_namespaces_idempotent_run_ids_like_the_gateway() {
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         ..ServiceOptions::default()
     };

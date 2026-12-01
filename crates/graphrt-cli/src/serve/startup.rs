@@ -47,6 +47,19 @@ enum Stopped {
 }
 
 /// Execute `graphrt serve`.
+/// `args` with the project config (`graphrt.yaml`) filling what the flags left
+/// out, as for `graphrt run`: found in the served folder (or the served file's
+/// folder) or above it, else in the current directory or above it.
+#[cfg(feature = "project")]
+fn with_project_config(mut args: ServeArgs) -> Result<ServeArgs, CliError> {
+    let anchor = if args.path.is_dir() { args.path.join(crate::project::FILE_NAMES[0]) } else { args.path.clone() };
+    if let Some(project) = crate::project::find(&anchor, &args.project.lookup())? {
+        project.apply(&mut args.services);
+        eprintln!("project config: {}", project.path.display());
+    }
+    Ok(args)
+}
+
 pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     // An agent behind a gateway is started because a run is on its way: the
     // model HTTP client (the system trust store, ~2 ms of certificate files)
@@ -56,6 +69,8 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     if args.gateway.trust_gateway {
         graphrt_llm::prewarm_http_client();
     }
+    #[cfg(feature = "project")]
+    let args = with_project_config(args)?;
     let mut options = service_options(&args.services)?;
     let mut args = args;
     super::env_flags::apply(&mut args, |name| lookup_env(&options, name))?;
@@ -829,4 +844,40 @@ fn spawn_retention(store: Arc<dyn RunStore>, days: u64) {
             }
         }
     });
+}
+
+#[cfg(all(test, feature = "project"))]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod project_config_tests {
+    use clap::Parser as _;
+
+    use super::*;
+    use crate::args::{Cli, Command};
+
+    fn parsed(line: &[&str]) -> ServeArgs {
+        match Cli::try_parse_from(line).unwrap().command {
+            Command::Serve(args) => *args,
+            _ => panic!("the line is a serve command"),
+        }
+    }
+
+    #[test]
+    fn serve_reads_the_project_config_of_the_served_folder_and_flags_win() {
+        let root = std::env::temp_dir().join(format!("graphrt-serve-project-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&root);
+        let flows = root.join("flows");
+        std::fs::create_dir_all(&flows).unwrap();
+        std::fs::write(root.join("graphrt.yaml"), "plugins: [plugins]\nrun:\n  timeout_ms: 900000\n  max_steps: 7\n")
+            .unwrap();
+        let dir = flows.to_str().unwrap();
+
+        let args = with_project_config(parsed(&["graphrt", "serve", dir, "--max-steps", "3"])).unwrap();
+        assert_eq!(args.services.plugins.dirs, vec![root.join("plugins")], "found above the served folder");
+        assert_eq!(args.services.timeout_ms, Some(900_000));
+        assert_eq!(args.services.max_steps, Some(3), "a flag wins over the file");
+
+        let off = with_project_config(parsed(&["graphrt", "serve", dir, "--no-config"])).unwrap();
+        assert!(off.services.plugins.dirs.is_empty() && off.services.timeout_ms.is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

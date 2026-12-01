@@ -189,6 +189,9 @@ struct RawManifest {
     inherit_env: bool,
     #[serde(default)]
     cwd: Option<String>,
+    #[cfg(feature = "environments")]
+    #[serde(default)]
+    environment: Option<crate::environment::Environment>,
     // http
     #[serde(default)]
     url: Option<String>,
@@ -240,6 +243,8 @@ impl TryFrom<RawManifest> for PluginManifest {
             ("env", !raw.env.is_empty()),
             ("inherit_env", raw.inherit_env),
             ("cwd", raw.cwd.is_some()),
+            #[cfg(feature = "environments")]
+            ("environment", raw.environment.is_some()),
         ];
         let http_fields = [
             ("url", raw.url.is_some()),
@@ -256,12 +261,21 @@ impl TryFrom<RawManifest> for PluginManifest {
                 misplaced("process", &http_fields)?;
                 misplaced("process", &wasm_fields)?;
                 misplaced("process", &mcp_fields)?;
+                let command = raw.command.ok_or("runtime `process` requires `command`")?;
+                #[cfg(feature = "environments")]
+                if let Some(environment) = &raw.environment {
+                    environment.validate(&command)?;
+                }
                 Runtime::Process(ProcessRuntime {
-                    command: raw.command.ok_or("runtime `process` requires `command`")?,
+                    command,
                     args: raw.args,
                     env: raw.env,
                     inherit_env: raw.inherit_env,
                     cwd: raw.cwd,
+                    #[cfg(feature = "environments")]
+                    environment: raw.environment,
+                    #[cfg(feature = "environments")]
+                    prepared: None,
                 })
             }
             "http" => {
@@ -358,6 +372,17 @@ pub struct ProcessRuntime {
     /// Working directory relative to the plugin directory.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// A runtime the host provisions before starting the process (see
+    /// [`crate::environment`]).
+    #[cfg(feature = "environments")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<crate::environment::Environment>,
+    /// The interpreter an [`crate::EnvironmentProvider`] prepared for
+    /// `environment`, run instead of `command`. Set by the host, never read from
+    /// a manifest.
+    #[cfg(feature = "environments")]
+    #[serde(skip)]
+    pub prepared: Option<PathBuf>,
 }
 
 /// `runtime: http` settings.

@@ -30,6 +30,10 @@ git = []
 # `runtime: mcp` (MCP server presets, no code) and `templates` in manifests: parsed and
 # validated for hosts that connect MCP servers. Without it, both are unknown manifest fields.
 mcp-presets = []
+# `environment` in process plugin manifests: a Python version and lockfile the
+# host provisions through an `EnvironmentProvider` (the CLI's runs `uv`). Without
+# it, `environment` is an unknown manifest field.
+environments = ["process"]
 # `catalog_signature`: check the minisign signature of a plugin catalog index
 # against trusted public keys (verification only, one crate without dependencies).
 catalog-signature = ["dep:minisign-verify"]

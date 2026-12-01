@@ -19,7 +19,7 @@ graphrt serve bundles/                                # serve every .grt (and .y
 | `bundle.sig` | Optional Ed25519 signature over `bundle.json` |
 | `workflow.yaml` | The entry workflow |
 | `workflows/` | The workflows its agents start as `subagents` |
-| `plugins/<name>/` | Plugins: WebAssembly plugins are portable; process / HTTP plugins are kept but flagged non-portable |
+| `plugins/<name>/` | Plugins: WebAssembly plugins are portable. Process plugins with a Python `environment` are recorded as provisioned (see [Python plugins](#python-plugins)). Other process and HTTP plugins are kept but flagged non-portable |
 | `knowledge/` | Knowledge-base config, plus prebuilt memory-store files it references |
 | `providers.json` | Prices for the host's model providers (`providers.md`), **never secrets** |
 | `assets/` | Anything else (`--include dir`) |
@@ -92,7 +92,8 @@ so a new budget comes with a new format version.
 The manifest records what a host must provide:
 
 - `node_kinds` — every node kind used (built-in or from plugins);
-- `plugins` — bundled plugins, with runtime and portability;
+- `plugins` — bundled plugins, with runtime and portability, and the
+  `environment` of Python process plugins (e.g. `python 3.12.8`);
 - `providers` — model providers referenced (`model.provider`), configured by the host;
 - `env` — declared environment variables (names only; values never travel);
 - `graphrt` — the runtime version requirement: `>=major.minor` of the graphrt
@@ -189,8 +190,10 @@ never chooses an endpoint or names a credential of the host:
   model of the same provider (so a part of 0 only where the host prices that
   part for none of them), or below 0.001 per million when the host prices none.
   An unknown value of `GRAPHRT_BUNDLE_PRICES` turns bundle prices off.
-- **Plugins, MCP, channels.** Only WebAssembly plugins load from a bundle, with
-  no env and no network. MCP servers and channels come from the host's flags.
+- **Plugins, MCP, channels.** Only WebAssembly plugins load from a bundle by
+  default (Python process plugins with `--bundle-process-plugins`, see
+  [Python plugins](#python-plugins)). WebAssembly plugins get no env and no
+  network. MCP servers and channels come from the host's flags.
 
 ## Running bundles
 
@@ -212,6 +215,31 @@ never chooses an endpoint or names a credential of the host:
 - Phones and other embedded hosts: `Runtime.loadBundle(bytes, trustedKeys)` in
   the Kotlin / Swift bindings (`load_bundle` in Rust). Bundles needing process or
   HTTP plugins are rejected there.
+
+## Python plugins
+
+A process plugin with an `environment` (an exact Python version and a hashed
+lockfile, [plugins.md](plugins.md#python-environments)) needs no Python on the
+host: graphrt provisions it. `graphrt bundle build --plugin DIR` keeps such a
+plugin with its lockfile, and the manifest records its environment, so `bundle
+inspect` shows `plugin: acme 1.0.0 (process, python 3.12.8 provisioned by
+graphrt, not on phones)` instead of `NOT portable`, and `Bundle::check` lists
+it in `provisioned_plugins` instead of `non_portable_plugins`.
+
+It is native code, so a host runs it only when told to:
+
+```sh
+graphrt run app.grt --bundle-process-plugins
+graphrt serve ./bundles --bundle-process-plugins
+```
+
+The plugin is extracted to a private temporary directory, its environment
+prepared (or found in `GRAPHRT_RUNTIME_DIR`) and its nodes and tools registered
+like those of a host plugin. A host plugin of the same name wins. Without the
+flag the run stops at the plugin's first node kind with a warning naming the
+flag. Sign such bundles and run them with `--trust-key`, so only bundles from
+your key run code on the host. Phones never run them (`Runtime.loadBundle`
+refuses bundles with process plugins).
 
 ## Library API
 

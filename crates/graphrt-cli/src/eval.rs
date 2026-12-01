@@ -110,6 +110,9 @@ async fn build_target(
     if suite.calibration.is_some() && args.judge_model.is_some() {
         options.model_override.clone_from(&args.judge_model);
     }
+    #[cfg(feature = "plugin-env")]
+    let extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
+    #[cfg(not(feature = "plugin-env"))]
     let extensions = Extensions::load(&options.plugins)?;
     let graph = setup::load_graph_with(&suite.workflow, options.model_override.as_deref(), &extensions.registry)?;
     for warning in graph.warnings() {

@@ -47,7 +47,17 @@ pub async fn build_state(
     limits: Limits,
     api_key: Option<String>,
 ) -> Result<AppState, CliError> {
+    #[cfg(feature = "plugin-env")]
+    let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
+    #[cfg(not(feature = "plugin-env"))]
     let mut extensions = Extensions::load(&options.plugins)?;
+    // Python plugins of bundles join before services are built, so their tools reach agents.
+    #[cfg(all(feature = "bundle", feature = "plugin-env"))]
+    for (_, path) in files {
+        if crate::bundle_cmd::is_bundle(path) {
+            extensions.add_bundle_plugins(path, &options.trust_keys, &options.plugins)?;
+        }
+    }
     let services = Arc::new(setup::services(options, extensions.tools.clone()).await?);
     let mut workflows = IndexMap::new();
     #[cfg(feature = "skills")]

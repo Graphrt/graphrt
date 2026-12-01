@@ -33,7 +33,57 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
         PluginCommand::Remove { name, dir } => remove(&name, dir),
         PluginCommand::Info { name, json, plugins } => info(&name, &plugins.options(), json),
         PluginCommand::New { name, lang, dir } => scaffold(&name, lang, dir),
+        #[cfg(feature = "plugin-env")]
+        PluginCommand::Prepare { workflow, prune, plugins, project } => {
+            prepare(workflow.as_deref(), prune, plugins, &project)
+        }
     }
+}
+
+/// `graphrt plugin prepare`: load the plugins with their environments prepared and
+/// report each one that declares an environment. Fails when any of them failed.
+#[cfg(feature = "plugin-env")]
+fn prepare(
+    workflow: Option<&Path>,
+    prune: bool,
+    #[allow(unused_mut)] mut plugins: crate::args::PluginArgs,
+    project: &crate::args::ProjectArgs,
+) -> Result<u8, CliError> {
+    #[cfg(feature = "project")]
+    if let Some(found) = crate::project::find(workflow.unwrap_or(Path::new("")), &project.lookup())? {
+        found.apply_plugins(&mut plugins);
+    }
+    #[cfg(not(feature = "project"))]
+    let _ = (workflow, project);
+    let options = plugins.options().preparing_environments();
+    let extensions = Extensions::load(&options)?;
+    let mut out = std::io::stdout().lock();
+    let mut failed = Vec::new();
+    let mut prepared = 0;
+    for plugin in &extensions.plugins {
+        match (&plugin.error, &plugin.environment) {
+            (Some(error), _) => failed.push(format!("{}: {error}", plugin.name)),
+            (None, Some(environment)) => {
+                prepared += 1;
+                writeln!(out, "{}: {environment} ready", plugin.name).map_err(io_err)?;
+            }
+            (None, None) => {}
+        }
+    }
+    if !failed.is_empty() {
+        return Err(CliError::failed(format!("cannot prepare every plugin:\n  {}", failed.join("\n  "))));
+    }
+    if prepared == 0 {
+        writeln!(out, "no plugin declares an environment (search paths: {})", describe_paths(&options.search_paths()))
+            .map_err(io_err)?;
+    }
+    if prune {
+        let environments = crate::plugin_env::UvEnvironments::from_env().map_err(CliError::failed)?;
+        let removed = environments.prune().map_err(CliError::failed)?;
+        writeln!(out, "pruned uv and its cache from {} ({} MB)", environments.root().display(), removed / 1_000_000)
+            .map_err(io_err)?;
+    }
+    Ok(EXIT_OK)
 }
 
 fn io_err(e: std::io::Error) -> CliError {

@@ -50,6 +50,10 @@ async fn app(tag: &str, store_inputs: bool, exporter: &InMemoryExporter) -> axum
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         capture_content: true,
         ..ServiceOptions::default()

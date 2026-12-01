@@ -22,10 +22,11 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
-# read next to the workflow or in the current directory by `run`, `validate`
-# and `inspect` (`--config`, `--no-config`). Not in the slim builds.
+# read next to the workflow (or the served folder) or in the current directory
+# by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
+# in the slim builds.
 project = []
 # llm, question-classifier, parameter-extractor and agent nodes.
 llm = ["dep:graphrt-llm"]
@@ -94,6 +95,11 @@ plugins = [
     "graphrt-plugin/catalog-signature",
     "dep:reqwest", "dep:rustls", "dep:flate2", "dep:sha2",
 ]
+# Python process plugins with an `environment` (a Python version and lockfile):
+# `run`, `serve` and `graphrt plugin prepare` download the interpreter and the
+# locked packages with a pinned `uv` into `$GRAPHRT_RUNTIME_DIR`. Not in the slim
+# builds, which refuse such manifests.
+plugin-env = ["plugins", "graphrt-plugin/environments"]
 # Sandboxed WebAssembly plugins (manifests with `runtime: wasm`, or bare `.wasm` files).
 # Accept MCP server preset plugins (`runtime: mcp`) and plugin `templates` in `plugin install/list`.
 mcp-presets = ["dep:graphrt-plugin", "graphrt-plugin/mcp-presets"]

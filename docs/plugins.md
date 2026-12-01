@@ -430,6 +430,85 @@ From Rust: `PluginHost::new().with_pool(PoolConfig { size, idle_timeout })`
 before loading, then `PluginHost::prewarm()` (also the warm hint);
 `PluginHost::warm_plugins()` lists the plugins whose process is up.
 
+## Python environments
+
+A Python plugin normally needs Python and its packages on the host. With an
+`environment` in the manifest, graphrt provisions both itself, so the plugin
+runs on a host without Python, the distroless container image included:
+
+```json
+{
+  "name": "acme",
+  "runtime": "process",
+  "command": "python",
+  "args": ["-u", "plugin.py"],
+  "environment": { "python": "3.12.8", "lockfile": "requirements.txt" },
+  "nodes": [{ "kind": "acme.sentiment", "title": "Sentiment" }]
+}
+```
+
+`requirements.txt` pins every package with its hashes:
+
+```sh
+uv pip compile --generate-hashes --python-version 3.12 requirements.in -o requirements.txt
+# or, for a uv project: lockfile "uv.lock" (pyproject.toml beside it), or
+uv export --frozen --no-dev --no-emit-project --format requirements-txt -o requirements.txt
+```
+
+`graphrt run`, `graphrt serve` and `graphrt eval` prepare the environment while
+loading the plugin, before the first node runs. The first time this downloads:
+
+1. `uv` (a single static binary, a pinned release whose SHA-256 is compiled
+   into graphrt) from `github.com/astral-sh/uv` releases,
+2. the CPython build of `environment.python` (`uv python install`, which checks
+   the archive against the checksum uv ships with),
+3. the locked packages, installed into a virtual environment with
+   `--require-hashes --only-binary :all:`.
+
+Later starts find the environment in the cache and take milliseconds. A
+different Python version or lockfile content gets an environment of its own.
+
+What is refused, so the plugin fails to load instead of running with something
+else:
+
+- a version that is not exact (`3.12`, `>=3.11`), a requirement without `==` or
+  without a `--hash`, and a hash that does not match the downloaded file,
+- packages that would be built from source (sdists run their build scripts),
+- requirement lines that name another index, a link, a URL, a local path, an
+  editable install or another requirements file. Packages come from PyPI, or
+  from `UV_DEFAULT_INDEX` / `UV_INDEX_URL` when the operator sets them.
+
+uv runs with a cleared environment: `PATH`, `HOME`, temporary directories,
+proxy and certificate variables, and `UV_DEFAULT_INDEX`, `UV_INDEX_URL`,
+`UV_PYTHON_INSTALL_MIRROR`, `UV_NATIVE_TLS`, `UV_HTTP_TIMEOUT` pass through. uv
+config files are ignored. Network access goes to `github.com` and
+`release-assets.githubusercontent.com` (uv and the Python builds, or the
+`UV_PYTHON_INSTALL_MIRROR`) and to the package index, nowhere else.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GRAPHRT_RUNTIME_DIR` | `~/.graphrt/runtimes` | Where uv, the Python builds, uv's package cache and the environments live. Mount a volume here to keep them across container restarts. |
+| `GRAPHRT_RUNTIME_OFFLINE` | unset | `1`: never download. An environment that is not ready is rebuilt from the cache when the Python build is there, otherwise the plugin fails to load. |
+| `GRAPHRT_UV` | unset | A `uv` executable to use instead of the pinned release (needed on hosts without a pinned release, such as Windows, where `uv` on `PATH` is used otherwise). |
+
+To prepare environments ahead of time, for example while building an image:
+
+```sh
+graphrt plugin prepare --plugins ./plugins     # or: graphrt plugin prepare path/to/workflow.yaml
+```
+
+It reads the plugin folders of the project config (`graphrt.yaml`) like `run`
+does, prints one line per prepared plugin and exits non zero when one fails.
+`--prune` then removes uv and its download cache from the runtime directory:
+the prepared environments run without them, which saves about 150 MB in an
+image (an environment that is not ready can then no longer be built offline).
+Commands that only read manifests (`validate`, `inspect`, `nodes`, `plugin
+list`) never download anything. A host that loads such a plugin without
+preparing it (an embedder without an `EnvironmentProvider`) refuses to start
+it. The environment is tied to the runtime directory's path: bake and run with
+the same `GRAPHRT_RUNTIME_DIR`. Container images:
+[deploy.md](deploy.md#python-plugins).
+
 ## Security model
 
 Manifest permissions are **requests**; the operator grants them:
@@ -455,6 +534,10 @@ Manifest permissions are **requests**; the operator grants them:
   rewrite the plugin directory can update both, and files are hashed before
   they are executed by path. Keep plugin directories writable only by the
   operator, and pin the entrypoint (required when `checksums` is used).
+- A Python `environment` is installed from exact pins with hashes, from wheels
+  only, so installing it runs no package code (see
+  [Python environments](#python-environments)). The plugin itself still runs
+  as native code.
 - Only install native (`process`) plugins you trust. For untrusted code, use the
   `wasm` runtime: modules run in an interpreter with fuel, memory and output
   limits and no file system or network access.

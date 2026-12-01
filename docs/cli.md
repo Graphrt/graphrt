@@ -58,7 +58,7 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--session-id ID`, `--user-id ID`, `--tag TAG`, `--metadata key=value` | Caller context stamped on every OpenTelemetry span of the run (`session.id`, `user.id`, `langfuse.*`); see [observability](observability.md#sessions-users-tags-and-metadata). `--tag` and `--metadata` repeat. |
 | `--plugins DIR` | Plugin directory: one plugin, a directory of plugins, or a `.wasm` module. Searched before `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. Repeatable. Also accepted by `serve`, `validate`, `inspect`, `nodes` and `plugin list/info`. |
 | `--no-default-plugins` | Ignore `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. |
-| `--config FILE` | Project config to read instead of the one found next to the workflow (see [project config](#project-config-graphrtyaml)). Also on `validate` and `inspect`. |
+| `--config FILE` | Project config to read instead of the one found next to the workflow (see [project config](#project-config-graphrtyaml)). Also on `validate`, `inspect` and `serve`. |
 | `--no-config` | Read no project config. |
 
 Ctrl-C aborts the run and cancels in-flight nodes.
@@ -74,9 +74,9 @@ every `node.run` request (see [plugins](plugins.md#noderun)).
 
 A project that runs its workflows with the same flags every time writes them
 once in `graphrt.yaml`, and `graphrt run workflows/report.yaml` needs nothing
-else. `run`, `validate` and `inspect` read the first `graphrt.yaml` (or
-`graphrt.yml`) in the workflow's folder or a folder above it, else in the
-current directory or a folder above it. `--config FILE` names another one and
+else. `run`, `validate`, `inspect` and `serve` read the first `graphrt.yaml`
+(or `graphrt.yml`) in the workflow's folder (for `serve`, the served folder) or
+a folder above it, else in the current directory or a folder above it. `--config FILE` names another one and
 `--no-config` reads none. `graphrt inspect` shows which file was read and what
 it sets.
 

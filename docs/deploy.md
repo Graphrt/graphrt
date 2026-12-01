@@ -129,6 +129,68 @@ Emulated arm64 builds are slow; on CI prefer native arm64 runners and
 If `apk add` fails during the build with "temporary error", the Docker bridge
 network on the build host has no DNS. Build with `docker build --network host .`.
 
+### Python plugins
+
+Process plugins written in Python can declare an `environment` (an exact
+Python version and a hashed lockfile, see
+[plugins.md](plugins.md#python-environments)). graphrt then downloads a static
+`uv`, the Python build and the locked wheels itself, so the image needs no
+Python. It needs glibc though: the Python builds uv installs and most binary
+wheels (`manylinux`) link against glibc and libstdc++, which
+`distroless/static` does not have (uv then fails with "Failed to determine the
+libc"). `RUNTIME=python` builds the image on `distroless/cc` (glibc, libgcc,
+libstdc++, no shell) plus the two libraries Debian puts in every system that
+distroless leaves out and wheels still load: `libz.so.1` (Pillow, for example,
+fails to import without it) and `libcrypt.so.1` (Python's `crypt` module). The
+graphrt binary stays the same static one:
+
+```sh
+docker build --build-arg RUNTIME=python -t graphrt:python .
+```
+
+Another wheel may need another system library (`ImportError: libX.so: cannot
+open shared object file` when the plugin starts). Add it to the
+`python-libs` stage of the Dockerfile, from the same Debian release.
+
+Then pick when the environment is prepared.
+
+**Baked into the image** (no network at start, the image holds the Python build,
+about 100 MB, and the plugin's packages): run `graphrt plugin prepare` on the
+same base. `RUN` in exec form needs no shell. `--prune` then removes uv and its
+download cache, which the prepared environments do not need (about 150 MB).
+
+```dockerfile
+FROM graphrt:python
+COPY --chown=nonroot:nonroot . /workflows
+RUN ["graphrt", "plugin", "prepare", "--prune", "--plugins", "/workflows/plugins"]
+# Starts never download: a missing environment is an error, not a fetch.
+ENV GRAPHRT_RUNTIME_OFFLINE=1
+```
+
+**Pulled at start, cached on a volume** (small image, the first start downloads
+and later starts reuse the volume): mount a writable volume at
+`GRAPHRT_RUNTIME_DIR` (default `/home/nonroot/.graphrt/runtimes` in the image).
+On Kubernetes, give the pod egress to `github.com`, `release-assets.githubusercontent.com`
+and the package index (`pypi.org`, `files.pythonhosted.org`, or your mirror in
+`UV_DEFAULT_INDEX`) and nothing else.
+
+```yaml
+containers:
+  - name: graphrt
+    image: graphrt:python
+    env:
+      - { name: GRAPHRT_RUNTIME_DIR, value: /runtimes }
+    volumeMounts:
+      - { name: runtimes, mountPath: /runtimes }
+volumes:
+  - name: runtimes
+    persistentVolumeClaim: { claimName: graphrt-runtimes }
+```
+
+An `emptyDir` works too and is filled again on every new pod. The environment
+remembers absolute paths, so keep `GRAPHRT_RUNTIME_DIR` the same between the
+pod that prepared it and the pods that use it.
+
 ## Configuration
 
 | What | How |

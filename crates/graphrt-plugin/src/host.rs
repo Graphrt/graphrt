@@ -55,6 +55,10 @@ pub struct PluginInfo {
     pub trusted: bool,
     /// Requested permissions that were not granted, and similar notes for operators.
     pub warnings: Vec<String>,
+    /// The runtime a process plugin declares in `environment` (e.g. `python 3.12.8`).
+    #[cfg(feature = "environments")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 /// A node kind with its factory.
@@ -80,6 +84,8 @@ pub struct PluginHost {
     trusted: std::collections::HashSet<String>,
     #[cfg(feature = "process")]
     pool: crate::pool::PoolConfig,
+    #[cfg(feature = "environments")]
+    environments: Option<Arc<dyn crate::environment::EnvironmentProvider>>,
 }
 
 impl fmt::Debug for PluginHost {
@@ -109,6 +115,33 @@ impl PluginHost {
     pub fn with_pool(mut self, config: crate::pool::PoolConfig) -> Self {
         self.pool = config;
         self
+    }
+
+    /// Prepare the `environment` of process plugins added after this call with
+    /// `provider` (download and cache the interpreter and packages). Without a
+    /// provider such plugins load, so their nodes can be listed and validated,
+    /// but they do not start.
+    #[cfg(feature = "environments")]
+    pub fn with_environments(mut self, provider: Arc<dyn crate::environment::EnvironmentProvider>) -> Self {
+        self.environments = Some(provider);
+        self
+    }
+
+    /// Run the environment provider for `plugin` when it declares an environment.
+    #[cfg(feature = "environments")]
+    fn prepare_environment(&self, plugin: &mut LoadedManifest) -> Result<(), PluginError> {
+        let Some(provider) = &self.environments else { return Ok(()) };
+        let snapshot = plugin.clone();
+        if let Runtime::Process(process) = &mut plugin.manifest.runtime
+            && let Some(environment) = &process.environment
+        {
+            let python = provider.prepare(&snapshot, environment).map_err(|message| PluginError::Runtime {
+                plugin: snapshot.manifest.name.clone(),
+                message: format!("cannot prepare its {} environment: {message}", environment.label()),
+            })?;
+            process.prepared = Some(python);
+        }
+        Ok(())
     }
 
     /// Trust the plugin named `name`: it may receive plaintext secrets and HTTP
@@ -178,6 +211,8 @@ impl PluginHost {
             return Err(PluginError::DuplicatePlugin(name));
         }
         let (trusted, warnings) = self.apply_policy(&mut plugin)?;
+        #[cfg(feature = "environments")]
+        self.prepare_environment(&mut plugin)?;
         let transport = self.make_transport(&plugin)?;
         let shared = transport.map(|t| Arc::new(PluginShared::new(&plugin.manifest, t)));
         let entry = Entry { plugin, shared, trusted, warnings };
@@ -368,6 +403,11 @@ fn info(entry: &Entry) -> PluginInfo {
         permissions: m.permissions.clone(),
         trusted: entry.trusted,
         warnings: entry.warnings.clone(),
+        #[cfg(feature = "environments")]
+        environment: match &m.runtime {
+            Runtime::Process(process) => process.environment.as_ref().map(crate::environment::Environment::label),
+            _ => None,
+        },
     }
 }
 

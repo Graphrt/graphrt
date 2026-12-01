@@ -245,6 +245,17 @@ impl ProcessTransport {
     /// (`./bin/plugin`) is relative to the plugin directory; a bare name
     /// (`python3`) is looked up on PATH.
     fn program(&self) -> Result<PathBuf, CallError> {
+        #[cfg(feature = "environments")]
+        if let Some(environment) = &self.runtime.environment {
+            return self.runtime.prepared.clone().ok_or_else(|| {
+                CallError::Start(format!(
+                    "plugin `{}` declares a {} environment that this host did not prepare \
+                     (run it with `graphrt run` or `graphrt serve`, or prepare it with `graphrt plugin prepare`)",
+                    self.plugin.manifest.name,
+                    environment.label()
+                ))
+            });
+        }
         let command = Path::new(&self.runtime.command);
         // `has_root` too: on Windows `/usr/bin/x` is "relative" (no drive) but rooted.
         let in_plugin_dir = command.is_relative() && !command.has_root() && command.components().count() > 1;

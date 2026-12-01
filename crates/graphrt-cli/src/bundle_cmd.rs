@@ -120,6 +120,15 @@ pub fn bundle_parts(
     for plugin in &report.non_portable_plugins {
         eprintln!("warning: bundle plugin `{plugin}` is not WebAssembly and is not loaded from the bundle");
     }
+    for plugin in &report.provisioned_plugins {
+        let source = format!("plugin:{plugin}");
+        if !registry.descriptors().iter().any(|d| d.source == source) {
+            eprintln!(
+                "warning: bundle plugin `{plugin}` runs on a Python graphrt provisions; it is not loaded \
+                 (pass --bundle-process-plugins to run it, in a build with the `plugin-env` feature)"
+            );
+        }
+    }
     if let Some(mismatch) = &report.version_mismatch {
         return Err(CliError::invalid(format!("{}: {mismatch}", path.display())));
     }
@@ -187,7 +196,7 @@ pub fn bundle_graph(
 }
 
 #[cfg(feature = "bundle")]
-fn open(path: &Path, trust: &[String]) -> Result<graphrt_bundle::Bundle, CliError> {
+pub(crate) fn open(path: &Path, trust: &[String]) -> Result<graphrt_bundle::Bundle, CliError> {
     let mut opts = graphrt_bundle::OpenOptions::default();
     for key in trusted_keys(trust) {
         opts = opts.trust_key(key);
@@ -247,7 +256,7 @@ fn check_providers_file(name: &str, text: &str) -> Result<(), CliError> {
 /// exists, so another local user cannot pre-create it (or plant symlinks in it) to
 /// redirect writes or swap `providers.json` between extraction and use.
 #[cfg(feature = "bundle")]
-fn create_private_dir(label: &str) -> Result<std::path::PathBuf, CliError> {
+pub(crate) fn create_private_dir(label: &str) -> Result<std::path::PathBuf, CliError> {
     let prefix = format!("graphrt-bundle-{label}");
     graphrt_core::private_fs::create_fresh_temp_dir(&prefix)
         .map_err(|e| CliError::failed(format!("cannot create a `{prefix}` temp directory: {e}")))
@@ -573,7 +582,11 @@ fn inspect(path: &Path, json: bool, trust: &[String]) -> Result<u8, CliError> {
         lines.insert(1, format!("about:     {}", m.description));
     }
     for p in &m.requires.plugins {
-        let portable = if p.portable { "portable" } else { "NOT portable" };
+        let portable = match &p.environment {
+            _ if p.portable => "portable".to_owned(),
+            Some(environment) if p.is_provisioned() => format!("{environment} provisioned by graphrt, not on phones"),
+            _ => "NOT portable".to_owned(),
+        };
         lines.push(format!("plugin:    {} {} ({}, {portable})", p.name, p.version, p.runtime));
     }
     for (name, stored) in m.subagent_workflows() {

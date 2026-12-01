@@ -114,4 +114,17 @@ pub struct PluginRef {
     pub portable: bool,
     /// SHA-256 of the plugin manifest file.
     pub sha256: String,
+    /// The runtime a process plugin declares in `environment` (e.g. `python 3.12.8`):
+    /// hosts that provision environments (`graphrt run` and `serve`) run it without
+    /// a Python installed. Not on phones, which run WebAssembly plugins only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+}
+
+impl PluginRef {
+    /// A process plugin whose runtime the host can provision (it declares an
+    /// `environment`), so it needs no interpreter installed on the host.
+    pub fn is_provisioned(&self) -> bool {
+        self.runtime == "process" && self.environment.is_some()
+    }
 }

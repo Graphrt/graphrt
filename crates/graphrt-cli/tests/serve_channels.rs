@@ -503,6 +503,10 @@ async fn start(tag: &str, setup: Setup, telegram: &str, whatsapp: &str) -> Serve
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         workspace: setup
             .workspace

@@ -110,6 +110,9 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
         }
     }
     let mut options = service_options(&args.services)?;
+    #[cfg(feature = "plugin-env")]
+    let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
+    #[cfg(not(feature = "plugin-env"))]
     let mut extensions = Extensions::load(&options.plugins)?;
     // A bundle brings the workflows of its subagents and the budgets of its runs.
     #[cfg(feature = "bundle")]
@@ -125,6 +128,8 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
             ));
         }
         let trust = &args.services.trust_key;
+        #[cfg(all(feature = "bundle", feature = "plugin-env"))]
+        extensions.add_bundle_plugins(&args.workflow, trust, &options.plugins)?;
         #[cfg(feature = "bundle")]
         {
             let parts = crate::bundle_cmd::bundle_parts(&args.workflow, &mut options, &mut extensions.registry, trust)?;
