@@ -21,6 +21,8 @@ use indexmap::IndexMap;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
+use crate::node::NodeError;
+use crate::pool::{Selector, VariablePool};
 use crate::value::Value;
 
 /// Upper bound on the compiled size of one pattern.
@@ -438,6 +440,216 @@ pub fn issues_from(value: &Value) -> Result<Vec<Issue>, RuleError> {
         issues.push(Issue { field: text("field").unwrap_or_default(), rule: reason, message, found });
     }
     Ok(issues)
+}
+
+/// The rules of a check as a workflow writes them: `forbid`, `require` and
+/// `paragraphs`, each inline or a selector of a value an earlier node computed,
+/// and `ignore`. Used by the `text-check` node and by `revise.checks` of the
+/// `llm` node.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesConfig {
+    #[serde(default)]
+    pub forbid: Option<serde_json::Value>,
+    #[serde(default)]
+    pub require: Option<serde_json::Value>,
+    #[serde(default)]
+    pub paragraphs: Option<serde_json::Value>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+/// Rules given in the document, or a selector of rules an earlier node computed.
+#[derive(Clone, Debug)]
+enum Given<T> {
+    Inline(T),
+    From(Selector),
+}
+
+impl<T: Clone> Given<T> {
+    /// A selector is a list of strings or a dotted string, anything else is the rules themselves.
+    fn parse<F>(value: &serde_json::Value, parse: F) -> Result<Self, RuleError>
+    where
+        F: FnOnce(&serde_json::Value) -> Result<T, RuleError>,
+    {
+        let is_selector = match value {
+            serde_json::Value::String(_) => true,
+            serde_json::Value::Array(items) => !items.is_empty() && items.iter().all(serde_json::Value::is_string),
+            _ => false,
+        };
+        if is_selector {
+            return serde_json::from_value::<Selector>(value.clone())
+                .map(Given::From)
+                .map_err(|e| RuleError(e.to_string()));
+        }
+        parse(value).map(Given::Inline)
+    }
+
+    fn selector(&self) -> Option<&Selector> {
+        match self {
+            Given::From(selector) => Some(selector),
+            Given::Inline(_) => None,
+        }
+    }
+
+    /// The rules: inline ones, or the value of the selector read with `parse` (null is `empty`).
+    fn resolve<F>(&self, pool: &VariablePool, empty: T, parse: F) -> Result<T, NodeError>
+    where
+        F: FnOnce(&serde_json::Value) -> Result<T, RuleError>,
+    {
+        match self {
+            Given::Inline(rules) => Ok(rules.clone()),
+            Given::From(selector) => match pool.get_or_null(selector) {
+                Value::Null => Ok(empty),
+                value => parse(&value.to_json()).map_err(|e| NodeError::invalid_input(format!("`{selector}`: {e}"))),
+            },
+        }
+    }
+}
+
+/// [`RulesConfig`] parsed: inline rules compiled, selectors kept for the run.
+#[derive(Clone, Debug, Default)]
+pub struct RuleSources {
+    forbid: Option<Given<Vec<Forbid>>>,
+    require: Option<Given<Vec<Require>>>,
+    paragraphs: Option<Given<IndexMap<String, usize>>>,
+    ignore: Vec<String>,
+}
+
+impl RuleSources {
+    /// Parses the rules. An error names the field it is about (`forbid`, `require`, `paragraphs`).
+    pub fn parse(config: &RulesConfig) -> Result<Self, (&'static str, RuleError)> {
+        let forbid = config
+            .forbid
+            .as_ref()
+            .map(|value| Given::parse(value, parse_forbid))
+            .transpose()
+            .map_err(|e| ("forbid", e))?;
+        let require = config
+            .require
+            .as_ref()
+            .map(|value| Given::parse(value, parse_require))
+            .transpose()
+            .map_err(|e| ("require", e))?;
+        let paragraphs = config
+            .paragraphs
+            .as_ref()
+            .map(|value| Given::parse(value, parse_paragraphs))
+            .transpose()
+            .map_err(|e| ("paragraphs", e))?;
+        Ok(Self { forbid, require, paragraphs, ignore: config.ignore.clone() })
+    }
+
+    /// Whether no rule is given.
+    pub fn is_empty(&self) -> bool {
+        self.forbid.is_none() && self.require.is_none() && self.paragraphs.is_none()
+    }
+
+    /// The rules for a run: computed rules are read from `pool`, a missing value is no rules.
+    pub fn resolve(&self, pool: &VariablePool) -> Result<Rules, NodeError> {
+        let forbid = match &self.forbid {
+            Some(given) => given.resolve(pool, Vec::new(), parse_forbid)?,
+            None => Vec::new(),
+        };
+        let require = match &self.require {
+            Some(given) => given.resolve(pool, Vec::new(), parse_require)?,
+            None => Vec::new(),
+        };
+        let paragraphs = match &self.paragraphs {
+            Some(given) => given.resolve(pool, IndexMap::new(), parse_paragraphs)?,
+            None => IndexMap::new(),
+        };
+        Ok(Rules { forbid, require, paragraphs, ignore: self.ignore.clone() })
+    }
+
+    /// The selectors of computed rules.
+    pub fn selectors(&self) -> Vec<Selector> {
+        let mut out = Vec::new();
+        out.extend(self.forbid.as_ref().and_then(Given::selector).cloned());
+        out.extend(self.require.as_ref().and_then(Given::selector).cloned());
+        out.extend(self.paragraphs.as_ref().and_then(Given::selector).cloned());
+        out
+    }
+}
+
+/// Rules are objects: serde would also read a list (`["a", "b"]`) as one.
+fn objects(value: &serde_json::Value, what: &str) -> Result<(), RuleError> {
+    match value {
+        serde_json::Value::Array(items) if items.iter().all(serde_json::Value::is_object) => Ok(()),
+        _ => Err(RuleError(format!("{what} must be a list of rules (objects)"))),
+    }
+}
+
+fn parse_forbid(value: &serde_json::Value) -> Result<Vec<Forbid>, RuleError> {
+    objects(value, "forbid")?;
+    let specs: Vec<ForbidSpec> =
+        serde_json::from_value(value.clone()).map_err(|e| RuleError(format!("forbid must be a list of rules: {e}")))?;
+    specs.iter().map(ForbidSpec::compile).collect()
+}
+
+fn parse_require(value: &serde_json::Value) -> Result<Vec<Require>, RuleError> {
+    objects(value, "require")?;
+    let rules: Vec<Require> = serde_json::from_value(value.clone())
+        .map_err(|e| RuleError(format!("require must be a list of `{{field, text}}`: {e}")))?;
+    for rule in &rules {
+        check_field_pattern(&rule.field)?;
+        if rule.text.is_empty() {
+            return Err(RuleError(format!("require of `{}`: `text` must not be empty", rule.field)));
+        }
+    }
+    Ok(rules)
+}
+
+fn parse_paragraphs(value: &serde_json::Value) -> Result<IndexMap<String, usize>, RuleError> {
+    let counts: IndexMap<String, usize> = serde_json::from_value(value.clone())
+        .map_err(|e| RuleError(format!("paragraphs must map fields to counts: {e}")))?;
+    for field in counts.keys() {
+        check_field_pattern(field)?;
+    }
+    Ok(counts)
+}
+
+/// JSON Schema properties of [`RulesConfig`] (`forbid`, `require`, `paragraphs`, `ignore`).
+pub fn rules_schema() -> serde_json::Value {
+    use serde_json::json;
+
+    use crate::catalog::schema::selector;
+
+    let field = json!({ "type": "string", "minLength": 1, "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it" });
+    let forbid_rule = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "Name of the rule in the issues" },
+            "text": { "type": "string", "minLength": 1, "description": "A phrase: any case, any spacing, whole words" },
+            "pattern": { "type": "string", "minLength": 1, "description": "A regular expression (no look-around; `(?i)` for any case)" },
+            "detect": { "type": "string", "enum": ["email", "phone"], "description": "A built-in detector" },
+            "message": { "type": "string", "description": "The message of its issues" },
+            "fields": { "type": "array", "items": field.clone(), "description": "Fields the rule applies to (default: all)" },
+            "replace": { "type": "string", "description": "What `fixed` writes instead of a match (`$1` for a group)" },
+            "redact": { "type": "boolean", "description": "Leave the matched text out of the issues (default: on for detectors)" }
+        },
+        "additionalProperties": false
+    });
+    let require_rule = json!({
+        "type": "object",
+        "properties": {
+            "field": field.clone(),
+            "text": { "type": "string", "minLength": 1, "description": "The text the field must contain, as written" },
+            "message": { "type": "string" }
+        },
+        "required": ["field", "text"],
+        "additionalProperties": false
+    });
+    let or_selector = |inline: serde_json::Value, description: &str| json!({ "description": description, "anyOf": [inline, selector()] });
+    json!({
+        "forbid": or_selector(json!({ "type": "array", "items": forbid_rule }), "Texts that must not appear, or a selector of such rules"),
+        "require": or_selector(json!({ "type": "array", "items": require_rule }), "Texts a field must state, or a selector of such rules"),
+        "paragraphs": or_selector(
+            json!({ "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }),
+            "Paragraphs per field (`{field: count}`), or a selector of such an object"
+        ),
+        "ignore": { "type": "array", "items": { "type": "string" }, "description": "Whole texts (`N/A`) that `require` and `paragraphs` skip" }
+    })
 }
 
 /// A field pattern is a path (`summary`, `items[2].note`, `items[*].note`).

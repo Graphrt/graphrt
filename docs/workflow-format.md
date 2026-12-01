@@ -436,9 +436,10 @@ issues in the error message, so the run stops before anything is sent:
   on_fail: error
 ```
 
-A typical draft loop: an `llm` node writes, `text-check` reads its answer with
-`issues: [[write, unsupported]]`, and an `if-else` on `issues_total` sends the
-draft and the `notes` to a revising `llm` node (or a `loop` repeats the pair).
+For a model's draft, `revise` of the `llm` node takes the same rules and asks
+the model again while they find issues (see
+[Revised answers](#revised-answers-revise)). A separate `text-check` fits a
+value no model wrote, a guard, or a check whose `issues` steer an `if-else`.
 
 `text-check` is in the default CLI and in builds of `graphrt-core` with the
 `text-check` feature. The slim agent builds leave it out.
@@ -814,6 +815,47 @@ The check is lexical: it does not judge metrics (Toys' order count written as
 its revenue passes), and a sentence that names two entities around one figure
 may give it to the wrong one. It is made to keep true reports out of
 `unsupported`, so it judges only what the text and the facts tie together.
+
+#### Revised answers (`revise`)
+
+A draft that breaks a rule can be fixed by the model that wrote it. With
+`revise`, the node checks its answer and, while it has issues, sends it back in
+the same conversation with the issues listed, up to `max_rounds` more times:
+
+```yaml
+- id: write
+  type: llm
+  prompt_template:
+    - { role: system, file: ../prompts/report-rules.md }
+    - { role: user, text: "Facts: {{#figures.json#}}" }
+  structured_output_enabled: true
+  structured_output: { schema: { type: object } }
+  grounding: { facts: [[figures, json]], check: numbers, on_fail: output }
+  revise:
+    max_rounds: 2                          # default 1, at most 5
+    checks:                                # the rules of the text-check node
+      forbid: [{ text: ";", message: "split the sentence with a full stop" }]
+      require: [prep, key_figures]
+      paragraphs: { highlights: 2 }
+    message: { file: ../prompts/revise.md }  # or { text: ... }, a default is built in
+```
+
+The issues of an answer are the `unsupported` items of a `check: numbers`
+grounding (values and attribution), an answer that is not JSON of the schema,
+and the issues of `checks`, which take the rules of
+[`text-check`](#text-check) (`forbid`, `require`, `paragraphs`, `ignore`,
+inline or from a selector). A revision sends the answer as the model's turn and
+a user message: `message` (a template, its `file` read like a prompt file)
+followed by the issues, one per line, as in the `notes` of `text-check`.
+
+The last answer is the node's answer: `grounding` reports on it as usual
+(`on_fail: error` fails the node only when the last answer still has
+unsupported numbers), and nothing is streamed. Outputs with `revise`:
+`revisions` (how many times the model was asked again) and `issues`
+(`[{field, rule, message, found?}]`, what the last answer still has). `usage`
+counts every call. `revise` goes with no `grounding` or a `check: numbers` one.
+It is in the default CLI and in builds of `graphrt-llm` with the `revise`
+feature, and the small agent builds refuse it.
 
 ### `agent`
 

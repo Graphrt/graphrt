@@ -10,13 +10,12 @@
 //! the node instead (kind `text_check`).
 
 use futures::future::BoxFuture;
-use indexmap::IndexMap;
 use serde::Deserialize;
 
 use crate::dsl::NodeDoc;
 use crate::node::{ConfigError, Node, NodeContext, NodeError, NodeOutput, NodeResult};
 use crate::pool::{Selector, VariablePool};
-use crate::text_check::{self, Forbid, ForbidSpec, Issue, Require, RuleError, Rules, Texts};
+use crate::text_check::{self, Issue, RuleSources, RulesConfig, Texts};
 use crate::value::Value;
 
 /// Error kind of a failed check with `on_fail: error`.
@@ -56,50 +55,13 @@ pub struct TextCheckConfig {
     pub on_fail: OnFail,
 }
 
-/// Rules given in the document, or a selector of rules an earlier node computed.
-#[derive(Clone, Debug)]
-enum Given<T> {
-    Inline(T),
-    From(Selector),
-}
-
-impl<T: Clone> Given<T> {
-    fn selector(&self) -> Option<&Selector> {
-        match self {
-            Given::From(selector) => Some(selector),
-            Given::Inline(_) => None,
-        }
-    }
-}
-
-/// A selector is a list of strings or a dotted string; anything else is the rules themselves.
-fn given<T, F>(doc: &NodeDoc, field: &str, value: &serde_json::Value, parse: F) -> Result<Given<T>, ConfigError>
-where
-    F: FnOnce(&serde_json::Value) -> Result<T, String>,
-{
-    let is_selector = match value {
-        serde_json::Value::String(_) => true,
-        serde_json::Value::Array(items) => !items.is_empty() && items.iter().all(serde_json::Value::is_string),
-        _ => false,
-    };
-    if is_selector {
-        return serde_json::from_value::<Selector>(value.clone())
-            .map(Given::From)
-            .map_err(|e| ConfigError::new(doc, e.to_string()).at_field(field));
-    }
-    parse(value).map(Given::Inline).map_err(|message| ConfigError::new(doc, message).at_field(field))
-}
-
 /// The `text-check` node.
 #[derive(Debug)]
 pub struct TextCheckNode {
     texts: Vec<Selector>,
     /// Field paths are prefixed with the selector when several values are checked.
     prefixed: bool,
-    forbid: Option<Given<Vec<Forbid>>>,
-    require: Option<Given<Vec<Require>>>,
-    paragraphs: Option<Given<IndexMap<String, usize>>>,
-    ignore: Vec<String>,
+    rules: RuleSources,
     issues: Vec<Selector>,
     on_fail: OnFail,
 }
@@ -107,66 +69,17 @@ pub struct TextCheckNode {
 impl TextCheckNode {
     pub fn new(doc: &NodeDoc, config: TextCheckConfig) -> Result<Self, ConfigError> {
         let texts = texts(&config.text).map_err(|message| ConfigError::new(doc, message).at_field("text"))?;
-        let forbid = config
-            .forbid
-            .as_ref()
-            .map(|value| given(doc, "forbid", value, |value| parse_forbid(value).map_err(|e| e.0)))
-            .transpose()?;
-        let require = config
-            .require
-            .as_ref()
-            .map(|value| given(doc, "require", value, |value| parse_require(value).map_err(|e| e.0)))
-            .transpose()?;
-        let paragraphs = config
-            .paragraphs
-            .as_ref()
-            .map(|value| given(doc, "paragraphs", value, |value| parse_paragraphs(value).map_err(|e| e.0)))
-            .transpose()?;
-        let has_rules = forbid.is_some() || require.is_some() || paragraphs.is_some() || !config.issues.is_empty();
-        if !has_rules {
+        let rules = RuleSources::parse(&RulesConfig {
+            forbid: config.forbid,
+            require: config.require,
+            paragraphs: config.paragraphs,
+            ignore: config.ignore,
+        })
+        .map_err(|(field, error)| ConfigError::new(doc, error.0).at_field(field))?;
+        if rules.is_empty() && config.issues.is_empty() {
             return Err(ConfigError::new(doc, "give at least one of `forbid`, `require`, `paragraphs` and `issues`"));
         }
-        Ok(Self {
-            prefixed: texts.len() > 1,
-            texts,
-            forbid,
-            require,
-            paragraphs,
-            ignore: config.ignore,
-            issues: config.issues,
-            on_fail: config.on_fail,
-        })
-    }
-
-    fn rules(&self, pool: &VariablePool) -> Result<Rules, NodeError> {
-        let read = |selector: &Selector| pool.get_or_null(selector);
-        let invalid =
-            |selector: &Selector, error: RuleError| NodeError::invalid_input(format!("`{selector}`: {error}"));
-        let forbid = match &self.forbid {
-            None => Vec::new(),
-            Some(Given::Inline(rules)) => rules.clone(),
-            Some(Given::From(selector)) => match read(selector) {
-                Value::Null => Vec::new(),
-                value => parse_forbid(&value.to_json()).map_err(|e| invalid(selector, e))?,
-            },
-        };
-        let require = match &self.require {
-            None => Vec::new(),
-            Some(Given::Inline(rules)) => rules.clone(),
-            Some(Given::From(selector)) => match read(selector) {
-                Value::Null => Vec::new(),
-                value => parse_require(&value.to_json()).map_err(|e| invalid(selector, e))?,
-            },
-        };
-        let paragraphs = match &self.paragraphs {
-            None => IndexMap::new(),
-            Some(Given::Inline(counts)) => counts.clone(),
-            Some(Given::From(selector)) => match read(selector) {
-                Value::Null => IndexMap::new(),
-                value => parse_paragraphs(&value.to_json()).map_err(|e| invalid(selector, e))?,
-            },
-        };
-        Ok(Rules { forbid, require, paragraphs, ignore: self.ignore.clone() })
+        Ok(Self { prefixed: texts.len() > 1, texts, rules, issues: config.issues, on_fail: config.on_fail })
     }
 
     fn prefix(&self, selector: &Selector) -> String {
@@ -174,7 +87,7 @@ impl TextCheckNode {
     }
 
     fn compute(&self, pool: &VariablePool) -> Result<NodeOutput, NodeError> {
-        let rules = self.rules(pool)?;
+        let rules = self.rules.resolve(pool)?;
         let mut texts = Texts::default();
         let mut fixed = Vec::with_capacity(self.texts.len());
         for selector in &self.texts {
@@ -223,43 +136,6 @@ fn texts(value: &serde_json::Value) -> Result<Vec<Selector>, String> {
     Ok(selectors)
 }
 
-/// Rules are objects: serde would also read a list (`["a", "b"]`) as one.
-fn objects(value: &serde_json::Value, what: &str) -> Result<(), RuleError> {
-    match value {
-        serde_json::Value::Array(items) if items.iter().all(serde_json::Value::is_object) => Ok(()),
-        _ => Err(RuleError(format!("{what} must be a list of rules (objects)"))),
-    }
-}
-
-fn parse_forbid(value: &serde_json::Value) -> Result<Vec<Forbid>, RuleError> {
-    objects(value, "forbid")?;
-    let specs: Vec<ForbidSpec> =
-        serde_json::from_value(value.clone()).map_err(|e| RuleError(format!("forbid must be a list of rules: {e}")))?;
-    specs.iter().map(ForbidSpec::compile).collect()
-}
-
-fn parse_require(value: &serde_json::Value) -> Result<Vec<Require>, RuleError> {
-    objects(value, "require")?;
-    let rules: Vec<Require> = serde_json::from_value(value.clone())
-        .map_err(|e| RuleError(format!("require must be a list of `{{field, text}}`: {e}")))?;
-    for rule in &rules {
-        text_check::check_field_pattern(&rule.field)?;
-        if rule.text.is_empty() {
-            return Err(RuleError(format!("require of `{}`: `text` must not be empty", rule.field)));
-        }
-    }
-    Ok(rules)
-}
-
-fn parse_paragraphs(value: &serde_json::Value) -> Result<IndexMap<String, usize>, RuleError> {
-    let counts: IndexMap<String, usize> = serde_json::from_value(value.clone())
-        .map_err(|e| RuleError(format!("paragraphs must map fields to counts: {e}")))?;
-    for field in counts.keys() {
-        text_check::check_field_pattern(field)?;
-    }
-    Ok(counts)
-}
-
 impl Node for TextCheckNode {
     fn run(&self, ctx: NodeContext) -> BoxFuture<'_, NodeResult> {
         Box::pin(async move { self.compute(&ctx.pool).map(Into::into) })
@@ -267,9 +143,7 @@ impl Node for TextCheckNode {
 
     fn inputs(&self) -> Vec<Selector> {
         let mut out = self.texts.clone();
-        out.extend(self.forbid.as_ref().and_then(Given::selector).cloned());
-        out.extend(self.require.as_ref().and_then(Given::selector).cloned());
-        out.extend(self.paragraphs.as_ref().and_then(Given::selector).cloned());
+        out.extend(self.rules.selectors());
         out.extend(self.issues.iter().cloned());
         out
     }

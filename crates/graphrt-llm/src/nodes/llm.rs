@@ -12,6 +12,9 @@
 //! more. Only the history (`memory`) is ever removed: the messages of the
 //! prompt template always stay.
 //!
+//! `revise` (cargo feature `revise`, see [`super::revise`]) checks the answer
+//! and asks the model again, in the same conversation, while it has issues.
+//!
 //! Structured output is parsed from the answer and checked against the schema
 //! (top-level type, required properties, property types); a mismatch is a
 //! retryable `structured_output` error.
@@ -81,6 +84,10 @@ pub struct LlmConfig {
     /// [`super::grounding`]). Answers are not streamed while it is on.
     #[serde(default)]
     pub grounding: Option<super::grounding::GroundingConfig>,
+    /// Asks the model again while the answer has issues (see [`super::revise`],
+    /// cargo feature `revise`).
+    #[serde(default)]
+    pub revise: Option<Json>,
 }
 
 impl LlmConfig {
@@ -111,6 +118,34 @@ pub struct LlmNode {
     /// Parsed `context_window`.
     #[cfg(feature = "context")]
     context: crate::context::ContextWindow,
+    /// Parsed `revise`.
+    #[cfg(feature = "revise")]
+    revise: Option<super::revise::Revise>,
+}
+
+/// One answer of the model, as the node reads it.
+struct Answer {
+    text: String,
+    reasoning: String,
+    usage: graphrt_core::event::Usage,
+    warnings: Vec<String>,
+    finish: FinishCheck,
+    cut_short: bool,
+    finish_reason: Value,
+    /// The answer as a turn of the conversation (provider state included), for a revision.
+    #[cfg_attr(not(feature = "revise"), allow(dead_code))]
+    message: crate::types::Message,
+    /// How the conversation was trimmed to fit the context window.
+    #[cfg(feature = "context")]
+    trimmed: Option<Json>,
+}
+
+/// What the revisions did.
+#[cfg(feature = "revise")]
+struct Revision {
+    rounds: u32,
+    /// The issues of the last answer.
+    issues: Vec<graphrt_core::text_check::Issue>,
 }
 
 impl LlmNode {
@@ -140,6 +175,15 @@ impl LlmNode {
         }
         #[cfg(feature = "context")]
         let context = crate::context::ContextWindow::parse(doc, config.context_window.as_ref())?;
+        if config.revise.is_some() && config.grounding.as_ref().is_some_and(|grounding| !grounding.checks_numbers()) {
+            return Err(ConfigError::new(doc, "`revise` goes with `grounding` of `check: numbers`").at_field("revise"));
+        }
+        #[cfg(not(feature = "revise"))]
+        if config.revise.is_some() {
+            return Err(ConfigError::new(doc, "`revise` needs a build with the `revise` feature").at_field("revise"));
+        }
+        #[cfg(feature = "revise")]
+        let revise = config.revise.as_ref().map(|value| super::revise::Revise::parse(doc, value)).transpose()?;
         Ok(Self {
             config,
             schema,
@@ -147,6 +191,8 @@ impl LlmNode {
             provider,
             #[cfg(feature = "context")]
             context,
+            #[cfg(feature = "revise")]
+            revise,
         })
     }
 
@@ -187,80 +233,35 @@ impl LlmNode {
         let mode = match cfg.reasoning_format {
             // Only the checked answer may reach anyone, unless the check changes nothing.
             _ if cfg.grounding.as_ref().is_some_and(|grounding| !grounding.keeps_the_answer()) => StreamMode::Off,
+            // Only the last revision may reach anyone.
+            _ if self.revises() => StreamMode::Off,
             ReasoningFormat::Tagged => StreamMode::Raw,
             ReasoningFormat::Separated => StreamMode::SeparateThink,
         };
-        #[cfg(not(feature = "context"))]
-        let response = invoke(&ctx, model.as_ref(), request(messages)?, mode).await?;
+        #[cfg(feature = "revise")]
+        let conversation = self.revise.as_ref().map(|_| messages.clone());
+        #[cfg_attr(not(feature = "revise"), allow(unused_mut))]
+        let mut answer = self.ask(&ctx, model.as_ref(), &request, mode, messages).await?;
+        #[cfg(feature = "revise")]
+        let revision = match (&self.revise, conversation) {
+            (Some(revise), Some(conversation)) => Some(
+                self.revised(
+                    &ctx,
+                    model.as_ref(),
+                    &request,
+                    mode,
+                    conversation,
+                    &mut answer,
+                    revise,
+                    context.as_deref(),
+                )
+                .await?,
+            ),
+            _ => None,
+        };
+        let Answer { text, reasoning, usage, warnings, finish, cut_short, finish_reason, .. } = answer;
         #[cfg(feature = "context")]
-        let (response, trimmed) = {
-            let mut messages = messages;
-            // Only the history may be removed: the messages of the prompt
-            // template are the owner's, wherever they stand.
-            // `build_messages` puts the history right after the leading system
-            // messages of the template (the history may start with system items of its own).
-            let template = cfg.prompt_template.messages();
-            let leading = template.iter().take_while(|m| m.role == crate::types::Role::System).count();
-            let history = match &cfg.memory {
-                Some(memory) if self.context.is_on() => memory.history(pool)?.len(),
-                _ => 0,
-            };
-            let scope = crate::context::Scope { pinned: &[], tail: messages.len().saturating_sub(leading + history) };
-            let mut guard = self.context.session(&ctx, model.as_ref(), &cfg.model, scope);
-            let mut state = crate::context::ContextState::default();
-            // Tokens of a summary the guard asked a model for.
-            let mut spent = graphrt_core::event::Usage::default();
-            let outcome: Result<ChatResponse, NodeError> = 'call: loop {
-                if let Err(error) = guard.fit(&mut state, &mut messages, &[], &mut spent).await {
-                    break 'call Err(error);
-                }
-                let built = match request(state.request_messages(&messages)) {
-                    Ok(built) => built,
-                    Err(error) => break 'call Err(error),
-                };
-                match invoke(&ctx, model.as_ref(), built, mode).await {
-                    Ok(response) => break 'call Ok(response),
-                    // A request the provider refused for its size is trimmed and sent
-                    // once more. Any other error, and a second refusal, fail the node.
-                    Err(error) => {
-                        if let Err(error) = guard.refused(&mut state, &mut messages, &[], error, &mut spent).await {
-                            break 'call Err(error);
-                        }
-                    }
-                }
-            };
-            let mut response = match outcome {
-                Ok(response) => response,
-                Err(error) => {
-                    // A summary made for the call was paid for, even when the call failed.
-                    if !spent.is_zero() {
-                        // Past a limit the budget stops the run itself: the call's own error is the answer.
-                        let _limit_reached = crate::nodes::common::charge_model(&ctx, &cfg.model, &spent).is_err();
-                    }
-                    return Err(error);
-                }
-            };
-            response.usage.add(&spent);
-            (response, state.report())
-        };
-        // Paid for whatever comes next, a broken answer too.
-        crate::nodes::common::charge_model(
-            &ctx,
-            &crate::nodes::common::answered_by(&cfg.model, &response),
-            &response.usage,
-        )?;
-        let finish = check_finish(&response)?;
-        let cut_short = response.finish_reason == Some(crate::types::FinishReason::Length);
-        let finish_reason = finish_reason_value(response.finish_reason.as_ref());
-        let ChatResponse { text: answer, reasoning: model_reasoning, usage, warnings, .. } = response;
-
-        let (text, mut reasoning) = match cfg.reasoning_format {
-            ReasoningFormat::Tagged => (answer, String::new()),
-            ReasoningFormat::Separated => split_think_tags(&answer),
-        };
-        if !model_reasoning.is_empty() {
-            reasoning = if reasoning.is_empty() { model_reasoning } else { format!("{model_reasoning}\n{reasoning}") };
-        }
+        let trimmed = answer.trimmed;
 
         let (text, usage, grounding_outputs) = match &cfg.grounding {
             // With structured output, the fields are checked once they are parsed (below).
@@ -310,6 +311,12 @@ impl LlmNode {
         for (name, value) in grounding_outputs.into_iter().flatten() {
             output = output.with(name, value);
         }
+        #[cfg(feature = "revise")]
+        if let Some(revision) = &revision {
+            output = output
+                .with("revisions", Value::Int(i64::from(revision.rounds)))
+                .with("issues", Value::array(revision.issues.iter().map(graphrt_core::text_check::Issue::to_value)));
+        }
         let mut warnings: Vec<Value> = warnings.into_iter().map(Value::from).collect();
         if let FinishCheck::Unknown(reason) = &finish {
             warnings.push(Value::from(format!("unrecognized finish reason `{reason}`")));
@@ -325,12 +332,7 @@ impl LlmNode {
             output = output.meta("warnings", Value::from(warnings));
         }
         if let Some(schema) = &self.schema {
-            let parsed = extract_json_where(&text, |v| schema::matches_top_level_type(v, schema)).ok_or_else(|| {
-                NodeError::new("structured_output", "model output contains no JSON value of the requested type")
-            })?;
-            schema::validate(&parsed, schema).map_err(|problem| {
-                NodeError::new("structured_output", format!("model output does not match the schema: {problem}"))
-            })?;
+            let parsed = structured(&text, schema)?;
             if let Some(grounding) = cfg.grounding.as_ref().filter(|grounding| grounding.checks_numbers()) {
                 let report = grounding.check_numbers_fields(&ctx.pool, context.as_deref(), &parsed)?;
                 if !report.grounded && grounding.fails_the_node() {
@@ -342,6 +344,198 @@ impl LlmNode {
         }
         Ok(output.into())
     }
+
+    /// Whether answers are revised (`revise`).
+    fn revises(&self) -> bool {
+        #[cfg(feature = "revise")]
+        return self.revise.is_some();
+        #[cfg(not(feature = "revise"))]
+        false
+    }
+
+    /// One call of the model with `messages`, charged to the run.
+    async fn ask(
+        &self,
+        ctx: &NodeContext,
+        model: &dyn crate::types::ChatModel,
+        request: &(dyn Fn(Vec<crate::types::Message>) -> Result<crate::types::ChatRequest, NodeError> + Sync),
+        mode: StreamMode,
+        messages: Vec<crate::types::Message>,
+    ) -> Result<Answer, NodeError> {
+        let cfg = &self.config;
+        #[cfg(not(feature = "context"))]
+        let response = invoke(ctx, model, request(messages)?, mode).await?;
+        #[cfg(feature = "context")]
+        let (response, trimmed) = {
+            let mut messages = messages;
+            // Only the history may be removed: the messages of the prompt
+            // template are the owner's, wherever they stand.
+            // `build_messages` puts the history right after the leading system
+            // messages of the template (the history may start with system items of its own).
+            let template = cfg.prompt_template.messages();
+            let leading = template.iter().take_while(|m| m.role == crate::types::Role::System).count();
+            let history = match &cfg.memory {
+                Some(memory) if self.context.is_on() => memory.history(&ctx.pool)?.len(),
+                _ => 0,
+            };
+            let scope = crate::context::Scope { pinned: &[], tail: messages.len().saturating_sub(leading + history) };
+            let mut guard = self.context.session(ctx, model, &cfg.model, scope);
+            let mut state = crate::context::ContextState::default();
+            // Tokens of a summary the guard asked a model for.
+            let mut spent = graphrt_core::event::Usage::default();
+            let outcome: Result<ChatResponse, NodeError> = 'call: loop {
+                if let Err(error) = guard.fit(&mut state, &mut messages, &[], &mut spent).await {
+                    break 'call Err(error);
+                }
+                let built = match request(state.request_messages(&messages)) {
+                    Ok(built) => built,
+                    Err(error) => break 'call Err(error),
+                };
+                match invoke(ctx, model, built, mode).await {
+                    Ok(response) => break 'call Ok(response),
+                    // A request the provider refused for its size is trimmed and sent
+                    // once more. Any other error, and a second refusal, fail the node.
+                    Err(error) => {
+                        if let Err(error) = guard.refused(&mut state, &mut messages, &[], error, &mut spent).await {
+                            break 'call Err(error);
+                        }
+                    }
+                }
+            };
+            let mut response = match outcome {
+                Ok(response) => response,
+                Err(error) => {
+                    // A summary made for the call was paid for, even when the call failed.
+                    if !spent.is_zero() {
+                        // Past a limit the budget stops the run itself: the call's own error is the answer.
+                        let _limit_reached = crate::nodes::common::charge_model(ctx, &cfg.model, &spent).is_err();
+                    }
+                    return Err(error);
+                }
+            };
+            response.usage.add(&spent);
+            (response, state.report())
+        };
+        // Paid for whatever comes next, a broken answer too.
+        crate::nodes::common::charge_model(
+            ctx,
+            &crate::nodes::common::answered_by(&cfg.model, &response),
+            &response.usage,
+        )?;
+        let finish = check_finish(&response)?;
+        let cut_short = response.finish_reason == Some(crate::types::FinishReason::Length);
+        let finish_reason = finish_reason_value(response.finish_reason.as_ref());
+        let message = response.to_message();
+        let ChatResponse { text: answer, reasoning: model_reasoning, usage, warnings, .. } = response;
+
+        let (text, mut reasoning) = match cfg.reasoning_format {
+            ReasoningFormat::Tagged => (answer, String::new()),
+            ReasoningFormat::Separated => split_think_tags(&answer),
+        };
+        if !model_reasoning.is_empty() {
+            reasoning = if reasoning.is_empty() { model_reasoning } else { format!("{model_reasoning}\n{reasoning}") };
+        }
+        Ok(Answer {
+            text,
+            reasoning,
+            usage,
+            warnings,
+            finish,
+            cut_short,
+            finish_reason,
+            message,
+            #[cfg(feature = "context")]
+            trimmed,
+        })
+    }
+
+    /// Asks again, with the issues of the answer, until it has none or the rounds are spent.
+    #[cfg(feature = "revise")]
+    #[allow(clippy::too_many_arguments)]
+    async fn revised(
+        &self,
+        ctx: &NodeContext,
+        model: &dyn crate::types::ChatModel,
+        request: &(dyn Fn(Vec<crate::types::Message>) -> Result<crate::types::ChatRequest, NodeError> + Sync),
+        mode: StreamMode,
+        mut conversation: Vec<crate::types::Message>,
+        answer: &mut Answer,
+        revise: &super::revise::Revise,
+        context: Option<&str>,
+    ) -> Result<Revision, NodeError> {
+        let mut rounds = 0;
+        loop {
+            let issues = self.issues_of(&ctx.pool, context, &answer.text, revise)?;
+            if issues.is_empty() || rounds >= revise.max_rounds() {
+                return Ok(Revision { rounds, issues });
+            }
+            ctx.progress(
+                "revise",
+                Value::object([
+                    ("round", Value::Int(i64::from(rounds + 1))),
+                    ("issues", Value::Int(i64::try_from(issues.len()).unwrap_or(i64::MAX))),
+                ]),
+            );
+            conversation.push(answer.message.clone());
+            conversation.push(crate::types::Message::user(revise.message(&ctx.pool, &issues)));
+            let mut next = self.ask(ctx, model, request, mode, conversation.clone()).await?;
+            let mut usage = answer.usage;
+            usage.add(&next.usage);
+            next.usage = usage;
+            let mut warnings = std::mem::take(&mut answer.warnings);
+            warnings.append(&mut next.warnings);
+            next.warnings = warnings;
+            *answer = next;
+            rounds += 1;
+        }
+    }
+
+    /// The issues of an answer: the numbers `grounding` finds, an unreadable
+    /// structured output and the `checks` of `revise`.
+    #[cfg(feature = "revise")]
+    fn issues_of(
+        &self,
+        pool: &graphrt_core::pool::VariablePool,
+        context: Option<&str>,
+        text: &str,
+        revise: &super::revise::Revise,
+    ) -> Result<Vec<graphrt_core::text_check::Issue>, NodeError> {
+        let grounding = self.config.grounding.as_ref().filter(|grounding| grounding.checks_numbers());
+        let mut issues = Vec::new();
+        let answer = match &self.schema {
+            Some(schema) => match structured(text, schema) {
+                Ok(parsed) => {
+                    if let Some(grounding) = grounding {
+                        let report = grounding.check_numbers_fields(pool, context, &parsed)?;
+                        issues.extend(super::revise::grounding_issues(&report.unsupported)?);
+                    }
+                    Value::from_json(parsed)
+                }
+                Err(error) => return Ok(vec![super::revise::unreadable(&error)]),
+            },
+            None => {
+                if let Some(grounding) = grounding {
+                    let report = grounding.check_numbers_text(pool, context, text)?;
+                    issues.extend(super::revise::grounding_issues(&report.unsupported)?);
+                }
+                Value::from(text)
+            }
+        };
+        issues.extend(revise.check(pool, &answer)?);
+        issues.truncate(graphrt_core::text_check::MAX_ISSUES);
+        Ok(issues)
+    }
+}
+
+/// The structured output of `text`: its JSON value of the schema's type, checked against the schema.
+fn structured(text: &str, schema: &Json) -> Result<Json, NodeError> {
+    let parsed = extract_json_where(text, |v| schema::matches_top_level_type(v, schema)).ok_or_else(|| {
+        NodeError::new("structured_output", "model output contains no JSON value of the requested type")
+    })?;
+    schema::validate(&parsed, schema).map_err(|problem| {
+        NodeError::new("structured_output", format!("model output does not match the schema: {problem}"))
+    })?;
+    Ok(parsed)
 }
 
 impl Node for LlmNode {
@@ -365,6 +559,10 @@ impl Node for LlmNode {
         out.extend(cfg.model.selectors());
         if let Some(grounding) = &cfg.grounding {
             out.extend(grounding.selectors());
+        }
+        #[cfg(feature = "revise")]
+        if let Some(revise) = &self.revise {
+            out.extend(revise.selectors());
         }
         #[cfg(feature = "context")]
         out.extend(self.context.selectors());
@@ -1174,5 +1372,132 @@ mod tests {
     fn rejects_empty_prompt() {
         let err = LlmNode::from_doc(&doc(serde_json::json!({"model": {"provider": "p", "name": "m"}}))).unwrap_err();
         assert!(err.message.contains("prompt_template"));
+    }
+
+    /// A structured report with a numbers check and `revise`.
+    #[cfg(feature = "revise")]
+    fn revising_node(revise: serde_json::Value) -> Result<LlmNode, ConfigError> {
+        let mut config = serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Write the report."}],
+            "structured_output": {"schema": {"type": "object", "required": ["summary", "notes"], "properties": {
+                "summary": {"type": "string"},
+                "notes": {"type": "array", "items": {"type": "string"}}
+            }}},
+            "grounding": {"facts": [["figures", "json"]], "check": "numbers",
+                "numbers": {"ratios_as_percent": true}, "on_fail": "output"}
+        });
+        config["revise"] = revise;
+        LlmNode::from_doc(&doc(config))
+    }
+
+    #[cfg(feature = "revise")]
+    fn scored(text: &str) -> Vec<ChatDelta> {
+        vec![
+            ChatDelta::Text(text.into()),
+            ChatDelta::Usage(graphrt_core::event::Usage { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }),
+            ChatDelta::Finish(crate::types::FinishReason::Stop),
+        ]
+    }
+
+    #[cfg(feature = "revise")]
+    #[tokio::test]
+    async fn a_report_with_issues_is_revised_in_the_same_conversation() {
+        let model = Arc::new(MockModel::new(vec![
+            scored(r#"{"summary": "Sales reached 1.2 million; growth was 17%.", "notes": ["One note."]}"#),
+            scored(r#"{"summary": "Sales reached 1.2 million. Growth was 13.2%.", "notes": ["First.", "Second."]}"#),
+        ]));
+        let (ctx, events) = ctx_with(Arc::clone(&model), figures_pool());
+        let node = revising_node(serde_json::json!({
+            "max_rounds": 2,
+            "checks": {"forbid": [{"name": "semicolon", "text": ";", "message": "split the sentence with a full stop"}],
+                       "paragraphs": {"notes": 2}},
+            "message": {"text": "Fix these issues:"}
+        }))
+        .unwrap();
+        let out = completed(node.run(ctx).await);
+        assert_eq!(out.outputs["revisions"], Value::Int(1));
+        assert_eq!(out.outputs["issues"].to_json(), serde_json::json!([]));
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+        assert_eq!(
+            out.outputs["structured_output"].to_json()["summary"],
+            "Sales reached 1.2 million. Growth was 13.2%."
+        );
+        assert_eq!(out.outputs["usage"].to_json()["total_tokens"], 30);
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        let messages = &requests[1].messages;
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].role, Role::Assistant);
+        assert!(messages[1].text().contains("growth was 17%"));
+        assert_eq!(
+            messages[2].text(),
+            "Fix these issues:\n\n- summary: 17% is not in the facts (\"Sales reached 1.2 million; growth was 17%.\")\n\
+             - summary: split the sentence with a full stop (\";\")\n- notes: write exactly 2 paragraphs, not 1"
+        );
+        // Only the last answer may reach anyone: nothing is streamed.
+        assert!(!events.lock().unwrap().iter().any(|event| matches!(event, Event::NodeChunk { .. })));
+    }
+
+    #[cfg(feature = "revise")]
+    #[tokio::test]
+    async fn the_rounds_end_with_the_issues_the_last_answer_still_has() {
+        let model = Arc::new(MockModel::new(vec![
+            answer("Here is the report."),
+            answer(r#"{"summary": "Growth was 17%.", "notes": []}"#),
+        ]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(revising_node(serde_json::json!({})).unwrap().run(ctx).await);
+        assert_eq!(out.outputs["revisions"], Value::Int(1));
+        assert_eq!(out.outputs["grounded"], Value::from(false));
+        assert_eq!(out.outputs["issues"].to_json()[0]["message"], "17% is not in the facts");
+        // The first answer was not JSON: the model was told so.
+        let asked = model.requests()[1].messages[2].text();
+        assert!(asked.contains("model output contains no JSON value"), "{asked}");
+        assert!(asked.contains("Answer with one JSON value that matches the schema"), "{asked}");
+    }
+
+    #[cfg(feature = "revise")]
+    #[tokio::test]
+    async fn a_clean_first_answer_is_not_revised() {
+        let model = Arc::new(MockModel::new(vec![answer(r#"{"summary": "Growth was 13.2%.", "notes": ["a"]}"#)]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(revising_node(serde_json::json!({"max_rounds": 3})).unwrap().run(ctx).await);
+        assert_eq!(out.outputs["revisions"], Value::Int(0));
+        assert_eq!(model.requests().len(), 1);
+    }
+
+    #[cfg(feature = "revise")]
+    #[test]
+    fn revise_goes_with_a_numbers_check() {
+        let error = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Hi"}],
+            "grounding": {"facts": [["a", "b"]], "fallback": "?"},
+            "revise": {}
+        })))
+        .unwrap_err();
+        assert!(error.to_string().contains("`revise` goes with `grounding` of `check: numbers`"), "{error}");
+        let error = revising_node(serde_json::json!({"max_rounds": 9})).unwrap_err();
+        assert!(error.to_string().contains("`max_rounds` is 1 to 5"), "{error}");
+        // Without grounding, the checks alone decide.
+        let node = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Hi"}],
+            "revise": {"checks": {"forbid": [{"text": ";"}]}}
+        })));
+        assert!(node.is_ok());
+    }
+
+    #[cfg(not(feature = "revise"))]
+    #[test]
+    fn revise_needs_its_feature() {
+        let error = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Hi"}],
+            "revise": {}
+        })))
+        .unwrap_err();
+        assert!(error.to_string().contains("`revise` feature"), "{error}");
     }
 }

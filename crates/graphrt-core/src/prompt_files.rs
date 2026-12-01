@@ -1,5 +1,6 @@
 //! Prompt messages read from files: a message of a node's `prompt_template`
-//! may name a `file` instead of writing its `text`.
+//! (and the `revise.message` of an `llm` node) may name a `file` instead of
+//! writing its `text`.
 //!
 //! ```yaml
 //! prompt_template:
@@ -43,7 +44,12 @@ pub fn inline(raw: &mut serde_json::Value, read: Option<ReadFile<'_>>) -> Vec<Di
             true => (node.get_mut("data"), node_path.key("data")),
             false => (Some(node), node_path),
         };
-        let Some(template) = config.and_then(|config| config.get_mut("prompt_template")) else { continue };
+        let Some(config) = config else { continue };
+        // The revision message of an `llm` node's `revise` is a prompt message too.
+        if let Some(message) = config.get_mut("revise").and_then(|revise| revise.get_mut("message")) {
+            inline_message(message, &path.key("revise").key("message"), read, &mut found);
+        }
+        let Some(template) = config.get_mut("prompt_template") else { continue };
         let path = path.key("prompt_template");
         match template {
             serde_json::Value::Array(messages) => {
@@ -179,6 +185,18 @@ mod tests {
         let mut raw = doc(json!({"file": "gone.md", "required": false}));
         assert!(inline(&mut raw, Some(&files)).is_empty());
         assert_eq!(raw["graph"]["nodes"][0]["prompt_template"][0], json!({"text": ""}));
+    }
+
+    #[test]
+    fn the_revision_message_of_an_llm_node_is_read_too() {
+        let mut raw = json!({"graph": {"nodes": [{"id": "w", "type": "llm",
+            "prompt_template": [{"text": "Go."}], "revise": {"max_rounds": 2, "message": {"file": "rules.md"}}}]}});
+        assert!(inline(&mut raw, Some(&files)).is_empty());
+        assert!(raw["graph"]["nodes"][0]["revise"]["message"]["text"].as_str().unwrap().starts_with("Write"));
+        let mut raw =
+            json!({"graph": {"nodes": [{"id": "w", "type": "llm", "revise": {"message": {"file": "gone.md"}}}]}});
+        let found = inline(&mut raw, Some(&files));
+        assert_eq!(found[0].path.to_string(), "graph.nodes[0].revise.message.file");
     }
 
     #[test]

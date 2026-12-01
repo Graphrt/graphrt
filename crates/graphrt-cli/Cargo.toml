@@ -31,9 +31,10 @@ project = []
 llm = ["dep:graphrt-llm"]
 # `grounding.attribution` of the `llm` node (left out of the small builds).
 grounding-attribution = ["graphrt-llm?/grounding-attribution"]
-# The `text-check` node: phrases, patterns and contact details that must not
-# appear in a text, texts that must, paragraphs per field (left out of the small builds).
-text-check = ["graphrt-core/text-check"]
+# The `text-check` node (phrases, patterns and contact details that must not
+# appear in a text, texts that must, paragraphs per field) and `revise` of the
+# `llm` node (left out of the small builds).
+text-check = ["graphrt-core/text-check", "graphrt-llm?/revise"]
 # `context_window` of the `llm` and `agent` nodes: a conversation that outgrows the
 # model's context window is trimmed and sent again instead of failing the node. Not in
 # the slim builds (`serve,llm,plugins`), whose nodes send every message as before.
