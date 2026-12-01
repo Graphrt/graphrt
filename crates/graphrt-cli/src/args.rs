@@ -330,6 +330,9 @@ pub struct PluginArgs {
     #[cfg(feature = "plugin-env")]
     #[arg(long)]
     pub bundle_process_plugins: bool,
+    /// Variables per process plugin, from `plugin_env` of the project config.
+    #[arg(skip)]
+    pub env: crate::extensions::PluginEnv,
 }
 
 impl PluginArgs {
@@ -341,6 +344,7 @@ impl PluginArgs {
             trusted: self.trusted.clone(),
             pool: crate::extensions::PluginPool::default(),
             allow_private_network: false,
+            env: self.env.clone(),
             #[cfg(feature = "plugin-env")]
             prepare_environments: false,
             #[cfg(feature = "plugin-env")]

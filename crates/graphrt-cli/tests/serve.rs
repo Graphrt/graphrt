@@ -27,6 +27,7 @@ async fn state(api_key: Option<&str>) -> Arc<AppState> {
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            env: Default::default(),
             #[cfg(feature = "plugin-env")]
             prepare_environments: false,
             #[cfg(feature = "plugin-env")]

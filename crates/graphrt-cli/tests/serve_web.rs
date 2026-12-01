@@ -167,6 +167,7 @@ async fn app(dir: &TempDir, setup: Setup) -> axum::Router {
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            env: Default::default(),
             #[cfg(feature = "plugin-env")]
             prepare_environments: false,
             #[cfg(feature = "plugin-env")]
