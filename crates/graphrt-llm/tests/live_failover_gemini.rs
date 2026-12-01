@@ -119,9 +119,14 @@ fn models(openai_base: &str) -> ModelRegistry {
     .unwrap()
 }
 
+/// The tool's name: Desktop names helper agents by their id, which may start with a digit.
+fn tool_name() -> String {
+    std::env::var("GRAPHRT_LIVE_TOOL_NAME").unwrap_or_else(|_| "order_status".into())
+}
+
 fn tools() -> ToolRegistry {
     let spec = ToolSpec {
-        name: "order_status".into(),
+        name: tool_name(),
         description: "Status of an order by its number".into(),
         parameters: json!({"type": "object", "properties": {"order": {"type": "string"}}, "required": ["order"]}),
         effects: Vec::new(),
@@ -138,7 +143,7 @@ fn agent_graph() -> Arc<Graph> {
     let doc = json!({"graph": {
         "nodes": [
             {"id": "start", "type": "start"},
-            {"id": "agent", "type": "agent", "query": "{{#sys.query#}}", "tools": ["shop/order_status"],
+            {"id": "agent", "type": "agent", "query": "{{#sys.query#}}", "tools": [format!("shop/{}", tool_name())],
              "instruction": "Answer in one short sentence. Always use the tool for order questions.",
              "model": {"provider": "openai", "name": "gpt-4o-mini", "completion_params": {"temperature": 0},
                        "fallbacks": [{"provider": "gemini", "name": gemini_model()}]}},
@@ -192,6 +197,20 @@ async fn live_openai_outage_runs_the_agent_on_gemini() {
     assert!(text.contains("12") || text.to_lowercase().contains("march"), "{text}");
     assert!(!failovers.is_empty() && failovers.iter().all(|f| f["provider"] == "gemini"));
     assert!(seen.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live: needs OPENAI_API_KEY and GEMINI_API_KEY"]
+async fn live_gemini_calls_a_tool_whose_name_starts_with_a_digit() {
+    if std::env::var("GRAPHRT_LIVE_TOOL_NAME").is_err() {
+        panic!("run with GRAPHRT_LIVE_TOOL_NAME=3f2a9c1e-77aa-4b1e-9d1f-0c3b2a1d4e5f");
+    }
+    let (base, _) = flaky_openai(0).await;
+    let (text, failovers, tools) = run(models(&base)).await;
+    println!("tool `{}` on {}: {text:?}\n  tools: {tools:?}", tool_name(), gemini_model());
+    let text = text.unwrap();
+    assert!(text.contains("12") || text.to_lowercase().contains("march"), "{text}");
+    assert!(!tools.is_empty() && failovers.iter().all(|f| f["provider"] == "gemini"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
