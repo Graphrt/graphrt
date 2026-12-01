@@ -734,6 +734,17 @@ How a name is resolved and installed:
    not atomic: if it is interrupted between the removal and the rename, the
    plugin is left uninstalled (run the install again).
 
+Plugins with native npm dependencies (DuckDB, sharp) publish one tarball per
+platform. Their entry carries `platforms`, keyed by Node style `<os>-<arch>`
+(`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`), each
+with its own `tarball_url`, `sha256` and `size_bytes`. graphrt then downloads
+the build of the platform it runs on, with the same checks as above. When that
+platform has no build, the install fails with a message naming the platform and
+the platforms that have one, for example `duckdb 0.1.1 has no build for
+linux-arm64 (builds: darwin-arm64, linux-x64, win32-x64)`. It never falls back
+to the entry's top-level tarball, which is the `linux-x64` build kept for older
+graphrt versions.
+
 #### Catalog signatures
 
 The graphrt-plugins release workflow signs `index.json` with

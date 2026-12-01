@@ -539,6 +539,84 @@ fn index_strings_are_printed_without_control_characters() {
     assert!(stdout(&install(&home, "demo", &index, &[])).contains("reason ?]52;c;"));
 }
 
+/// Write `tarball` next to the index as the build for `platform` and return
+/// its `platforms` entry.
+fn platform_build(catalog_dir: &Path, platform: &str, tarball: &[u8], sha256: Option<String>) -> serde_json::Value {
+    let tarball_path = catalog_dir.join(format!("demo-1.0.0-{platform}.tar.gz"));
+    std::fs::write(&tarball_path, tarball).unwrap();
+    serde_json::json!({
+        "tarball_url": format!("file://{}", tarball_path.display()),
+        "sha256": sha256.unwrap_or_else(|| sha256_hex(tarball)),
+        "size_bytes": tarball.len(),
+    })
+}
+
+/// A catalog whose `demo` 1.0.0 lists `platforms`. Its top-level tarball
+/// holds demo 2.0.0, so installing it instead of a platform build fails.
+fn write_platform_catalog(home: &Path, builds: impl FnOnce(&Path) -> serde_json::Value) -> PathBuf {
+    let catalog_dir = home.join("catalog");
+    let top_level = FixturePlugin::with_entries("demo", "1.0.0", &plugin_entries("demo", "2.0.0"));
+    let index = write_catalog(&catalog_dir, &[top_level]);
+    let platforms = builds(&catalog_dir);
+    edit_index(&index, |entry| entry["platforms"] = platforms.clone());
+    index
+}
+
+fn host_platform() -> Option<String> {
+    graphrt_cli::plugin_catalog::index::host_platform_key()
+}
+
+#[test]
+fn installs_the_build_of_the_running_platform() {
+    let Some(host) = host_platform() else { return };
+    let home = scratch("platform-build");
+    let index = write_platform_catalog(&home, |dir| {
+        let valid = build_tar_gz(&plugin_entries("demo", "1.0.0"));
+        let foreign = build_tar_gz(&plugin_entries("demo", "3.0.0"));
+        let mut builds = serde_json::Map::new();
+        builds.insert(host.clone(), platform_build(dir, &host, &valid, None));
+        builds.insert("other-x64".into(), platform_build(dir, "other-x64", &foreign, None));
+        serde_json::Value::Object(builds)
+    });
+    let output = install(&home, "demo", &index, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("installed demo 1.0.0"), "{}", stdout(&output));
+    assert!(home.join("installed/demo/run.sh").is_file());
+}
+
+#[test]
+fn the_platform_build_is_checked_against_its_own_sha256() {
+    let Some(host) = host_platform() else { return };
+    let home = scratch("platform-sha256");
+    let index = write_platform_catalog(&home, |dir| {
+        let valid = build_tar_gz(&plugin_entries("demo", "1.0.0"));
+        serde_json::json!({ host.clone(): platform_build(dir, &host, &valid, Some("0".repeat(64))) })
+    });
+    let output = install(&home, "demo", &index, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(stderr(&output).contains("sha256 mismatch"), "{}", stderr(&output));
+    assert_eq!(installed_files(&home), 0);
+}
+
+#[test]
+fn a_platform_without_a_build_is_refused_without_falling_back() {
+    let home = scratch("platform-missing");
+    let index = write_platform_catalog(&home, |dir| {
+        let valid = build_tar_gz(&plugin_entries("demo", "1.0.0"));
+        serde_json::json!({
+            "other-x64": platform_build(dir, "other-x64", &valid, None),
+            "other-arm64": platform_build(dir, "other-arm64", &valid, None),
+        })
+    });
+    let output = install(&home, "demo", &index, &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let platform = host_platform().unwrap_or_else(|| "this platform".to_owned());
+    let expected = format!("demo 1.0.0 has no build for {platform}");
+    assert!(stderr(&output).contains(&expected), "{}", stderr(&output));
+    assert!(stderr(&output).contains("(builds: other-arm64, other-x64)"), "{}", stderr(&output));
+    assert_eq!(installed_files(&home), 0);
+}
+
 #[test]
 fn non_https_tarball_urls_are_refused() {
     let home = scratch("plain-http");
