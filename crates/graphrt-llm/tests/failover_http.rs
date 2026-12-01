@@ -339,6 +339,16 @@ async fn a_dead_provider_fails_over_to_claude_with_structured_output_charged_at_
     assert_eq!(body["model"], "claude-haiku-4-5");
     assert!(body["system"].as_str().unwrap().contains("JSON Schema"), "{body}");
     assert_eq!(failovers(&events)[0]["provider"], "anthropic");
+    // The step names the model that answered, not the one it was set to.
+    let metadata = events
+        .iter()
+        .find_map(|e| match e {
+            Event::NodeSucceeded { node_id, metadata, .. } if &**node_id == "llm" => Some(metadata.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(metadata["provider"].to_json(), "anthropic");
+    assert_eq!(metadata["model"].to_json(), "claude-haiku-4-5");
     let limits = Limits { max_cost_micros: Some(3_000), ..Limits::default() };
     let events = run(graph(node), models, limits).await;
     let error = failure(&events);

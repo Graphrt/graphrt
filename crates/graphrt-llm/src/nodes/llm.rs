@@ -113,7 +113,8 @@ impl LlmConfig {
 pub struct LlmNode {
     config: LlmConfig,
     schema: Option<Json>,
-    /// `model` and `provider` metadata, built once instead of per run.
+    /// `model` and `provider` metadata, built once instead of per run (a call that failed
+    /// over names the fallback that answered instead).
     model_name: Value,
     provider: Value,
     /// Parsed `context_window`.
@@ -268,12 +269,16 @@ impl LlmNode {
             response.usage.add(&spent);
             (response, state.report())
         };
-        // Paid for whatever comes next, a broken answer too.
-        crate::nodes::common::charge_model(
-            &ctx,
-            &crate::nodes::common::answered_by(&cfg.model, &response),
-            &response.usage,
-        )?;
+        // The model that answered: a fallback when the call failed over. Paid for whatever
+        // comes next, a broken answer too.
+        let answered = crate::nodes::common::answered_by(&cfg.model, &response);
+        crate::nodes::common::charge_model(&ctx, &answered, &response.usage)?;
+        let (model_name, provider) = match &answered {
+            std::borrow::Cow::Owned(fallback) => {
+                (Value::from(fallback.name.as_str()), Value::from(fallback.provider.as_str()))
+            }
+            std::borrow::Cow::Borrowed(_) => (self.model_name.clone(), self.provider.clone()),
+        };
         let finish = check_finish(&response)?;
         let cut_short = response.finish_reason == Some(crate::types::FinishReason::Length);
         let finish_reason = finish_reason_value(response.finish_reason.as_ref());
@@ -340,8 +345,8 @@ impl LlmNode {
             .with("usage", usage_value(&usage))
             .with("finish_reason", finish_reason)
             .usage(usage)
-            .meta("model", self.model_name.clone())
-            .meta("provider", self.provider.clone());
+            .meta("model", model_name)
+            .meta("provider", provider);
         if !reasoning.is_empty() {
             output = output.with("reasoning", reasoning);
         }

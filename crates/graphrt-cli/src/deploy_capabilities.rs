@@ -182,9 +182,10 @@ pub fn capabilities() -> Value {
 }
 
 /// The model providers a deployed `graphrt serve` registers from its environment (the
-/// `--secret`s of a deploy), with the variables each needs and may read
-/// (`graphrt_llm::ModelRegistry::from_vars`, docs/providers.md). An app sends a provider's
-/// key to a target only when the provider is listed here.
+/// `--secret`s of a deploy), with the variables each needs (`env`, plus every variable of one
+/// set of `env_one_of`) and may read (`graphrt_llm::ModelRegistry::from_vars`,
+/// docs/providers.md). An app sends a provider's key to a target only when the provider is
+/// listed here, and to the targets of `targets` only when that is given.
 #[cfg(feature = "llm")]
 fn model_providers() -> Value {
     json!([
@@ -197,6 +198,16 @@ fn model_providers() -> Value {
             "env": ["AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY"],
             "optional_env": ["AZURE_OPENAI_API_VERSION"],
             "models": "deployment names of the resource (v1 API)",
+        },
+        {
+            // Claude and the other Bedrock models (Converse API). Lambda refuses `AWS_*`
+            // secrets (its runtime sets them for the function's own role), so not there.
+            "provider": "bedrock",
+            "env": ["AWS_REGION"],
+            "env_one_of": [["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"], ["AWS_BEARER_TOKEN_BEDROCK"]],
+            "optional_env": ["AWS_SESSION_TOKEN", "BEDROCK_ENDPOINT_URL"],
+            "models": "Bedrock model or inference profile ids, e.g. us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "targets": ["fly", "cloud-run"],
         },
     ])
 }
@@ -327,6 +338,21 @@ mod tests {
         ];
         let registry = graphrt_llm::ModelRegistry::from_vars(&vars).unwrap_or_default();
         assert!(registry.get("azure-openai").is_ok() && registry.get("deepseek").is_ok());
+        // Bedrock: the region and either set of credentials, never on Lambda.
+        let bedrock = providers.iter().find(|provider| provider["provider"] == "bedrock").cloned().unwrap_or_default();
+        assert_eq!(bedrock["targets"], json!(["fly", "cloud-run"]));
+        for set in bedrock["env_one_of"].as_array().cloned().unwrap_or_default() {
+            let mut vars: Vec<(String, String)> = vec![("AWS_REGION".to_owned(), "us-east-1".to_owned())];
+            vars.extend(
+                set.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|name| (name.to_owned(), "k".to_owned())),
+            );
+            let registry = graphrt_llm::ModelRegistry::from_vars(&vars).unwrap_or_default();
+            assert!(registry.get("bedrock").is_ok(), "{set}");
+        }
         assert_eq!(value["model_fallbacks"], json!(true));
     }
 }
