@@ -2,6 +2,10 @@
 
 > Status: preview, may change in a minor release ([stability.md](stability.md)).
 
+Self learning turns user feedback and patterns from earlier runs into short
+lessons. Once approved, they are added to the agent's system prompt for later
+runs.
+
 **Availability.** From 0.6.3, self learning is in the
 release binaries, the Homebrew formula and the container image (agent and
 gateway builds). A build from source needs the `learning` cargo feature

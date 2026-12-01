@@ -1,5 +1,8 @@
 # Knowledge connectors: sync a knowledge base
 
+Knowledge connectors keep the datasets of a knowledge base in sync with web
+pages, REST APIs, Google Drive, Notion and SharePoint, with no file uploads.
+
 A knowledge base does not have to be filled by uploading files. The `sources:`
 list of a knowledge config names the places a team already keeps its
 knowledge, and Graphrt keeps the datasets in sync with them:

@@ -2,6 +2,9 @@
 
 > Status: preview, may change in a minor release ([stability.md](stability.md)).
 
+Skills give an agent new abilities without rewriting it. A skill is a `SKILL.md`
+directory with instructions, reference files and the tools it asks to use.
+
 **Availability.** From 0.6.3, skills are in the release
 binaries, the Homebrew formula and the container image (agent and gateway
 builds). A build from source needs the `skills` cargo feature
