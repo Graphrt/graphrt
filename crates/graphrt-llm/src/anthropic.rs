@@ -141,8 +141,9 @@ impl ChatModel for AnthropicModel {
         Some(DEFAULT_MAX_TOKENS)
     }
 
-    fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
+    fn chat(&self, mut request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
+            let warning = crate::params::fit_claude_sampling(&mut request);
             let body = build_body(&request)?;
             let name = self.config.credential_name.as_str();
             let mut retried = false;
@@ -158,7 +159,7 @@ impl ChatModel for AnthropicModel {
                         source.invalidate(name);
                         retried = true;
                     }
-                    (result, _) => return result,
+                    (result, _) => return result.map(|stream| crate::params::with_warning(stream, warning)),
                 }
             }
         })

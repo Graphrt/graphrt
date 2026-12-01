@@ -152,6 +152,59 @@ pub(crate) fn adapt_request(
     warnings
 }
 
+/// Whether the Claude model `model` (an Anthropic API id such as
+/// `claude-haiku-4-5`, or a Bedrock id such as
+/// `us.anthropic.claude-sonnet-4-6`) refuses `temperature` and `top_p` in one
+/// request: Claude 4.1 and later ("`temperature` and `top_p` cannot both be
+/// specified for this model"). Earlier models (`claude-sonnet-4-20250514`,
+/// `claude-3-5-sonnet-...`) take both, and so does any other model.
+#[cfg(any(feature = "anthropic", feature = "bedrock"))]
+fn takes_temperature_or_top_p(model: &str) -> bool {
+    let lowered = model.to_ascii_lowercase();
+    let Some((_, rest)) = lowered.split_once("claude-") else {
+        return false;
+    };
+    let mut parts = rest.split(|c: char| !c.is_ascii_alphanumeric());
+    let family = parts.next().unwrap_or_default();
+    if family.is_empty() || !family.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let version = |part: Option<&str>| part.filter(|p| p.len() <= 2).and_then(|p| p.parse::<u32>().ok());
+    match (version(parts.next()), version(parts.next())) {
+        (Some(major), _) if major > 4 => true,
+        (Some(4), Some(minor)) => minor >= 1,
+        _ => false,
+    }
+}
+
+/// For a Claude model that takes `temperature` or `top_p` but not both
+/// ([`takes_temperature_or_top_p`]): when a request sets both, `top_p` is
+/// left out (the temperature is the setting nodes and providers files use
+/// most). Returns the warning naming it, never its value.
+#[cfg(any(feature = "anthropic", feature = "bedrock"))]
+pub(crate) fn fit_claude_sampling(request: &mut ChatRequest) -> Option<String> {
+    if request.temperature.is_none() || request.top_p.is_none() || !takes_temperature_or_top_p(&request.model) {
+        return None;
+    }
+    request.top_p = None;
+    Some(format!(
+        "completion parameter `top_p` was not sent: {} takes `temperature` or `top_p`, not both",
+        request.model
+    ))
+}
+
+/// `stream` with a [`crate::ChatDelta::Warning`] in front when there is one.
+#[cfg(any(feature = "anthropic", feature = "bedrock"))]
+pub(crate) fn with_warning(stream: crate::ChatStream, warning: Option<String>) -> crate::ChatStream {
+    match warning {
+        None => stream,
+        Some(warning) => {
+            let head = futures::stream::iter([Ok(crate::ChatDelta::Warning(warning))]);
+            Box::pin(futures::StreamExt::chain(head, stream))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +215,60 @@ mod tests {
             Json::Object(map) => map,
             _ => Map::new(),
         }
+    }
+
+    #[cfg(any(feature = "anthropic", feature = "bedrock"))]
+    #[test]
+    fn claude_4_1_and_later_take_temperature_or_top_p() {
+        for model in [
+            "claude-haiku-4-5",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-6",
+            "claude-opus-4-1-20250805",
+            "claude-opus-4-5",
+            "claude-fable-5-2",
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "global.anthropic.claude-sonnet-4-6",
+            "anthropic.claude-opus-4-1-20250805-v1:0",
+            "claude-haiku-4-5@20251001",
+        ] {
+            assert!(takes_temperature_or_top_p(model), "{model}");
+        }
+        for model in [
+            "claude-sonnet-4-20250514",
+            "claude-opus-4-20250514",
+            "us.anthropic.claude-sonnet-4-20250514-v1:0",
+            "claude-3-5-sonnet-20241022",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+            "claude-3-7-sonnet-latest",
+            "amazon.nova-lite-v1:0",
+            "gpt-4o-mini",
+            "arn:aws:bedrock:us-east-1:123:application-inference-profile/abc",
+        ] {
+            assert!(!takes_temperature_or_top_p(model), "{model}");
+        }
+    }
+
+    #[cfg(any(feature = "anthropic", feature = "bedrock"))]
+    #[test]
+    fn only_top_p_is_dropped_and_only_when_both_are_set() {
+        let mut both = ChatRequest::new("claude-haiku-4-5", Vec::new());
+        both.temperature = Some(0.3);
+        both.top_p = Some(0.9);
+        let warning = fit_claude_sampling(&mut both).unwrap();
+        assert_eq!((both.temperature, both.top_p), (Some(0.3), None));
+        assert!(warning.contains("`top_p`") && !warning.contains("0.9"), "{warning}");
+
+        let mut top_p_only = ChatRequest::new("claude-haiku-4-5", Vec::new());
+        top_p_only.top_p = Some(0.9);
+        assert!(fit_claude_sampling(&mut top_p_only).is_none());
+        assert_eq!(top_p_only.top_p, Some(0.9));
+
+        let mut older = ChatRequest::new("claude-sonnet-4-20250514", Vec::new());
+        older.temperature = Some(0.3);
+        older.top_p = Some(0.9);
+        assert!(fit_claude_sampling(&mut older).is_none());
+        assert_eq!(older.top_p, Some(0.9));
     }
 
     #[test]
