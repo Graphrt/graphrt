@@ -85,7 +85,7 @@ impl Object for TemplateVars {
 /// Convert a pool value for the template. Scalars and strings convert
 /// directly (a string shares its `Arc<str>` instead of being copied); everything
 /// else goes through `Serialize`, which masks secrets.
-fn to_template_value(value: Value) -> minijinja::Value {
+pub(crate) fn to_template_value(value: Value) -> minijinja::Value {
     match value {
         Value::Null => minijinja::Value::from(()),
         Value::Bool(b) => minijinja::Value::from(b),
@@ -96,7 +96,7 @@ fn to_template_value(value: Value) -> minijinja::Value {
     }
 }
 
-fn sandboxed_env() -> Environment<'static> {
+pub(crate) fn sandboxed_env() -> Environment<'static> {
     let mut env = Environment::new();
     env.set_fuel(Some(FUEL));
     env.set_recursion_limit(RECURSION_LIMIT);

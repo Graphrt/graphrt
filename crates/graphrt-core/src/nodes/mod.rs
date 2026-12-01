@@ -41,6 +41,8 @@ mod iteration;
 mod list_operator;
 mod loop_node;
 mod markers;
+#[cfg(feature = "rule-check")]
+pub mod rule_check;
 pub(crate) mod start;
 #[cfg(feature = "jinja")]
 mod template_transform;
@@ -100,6 +102,10 @@ pub fn register_builtins(registry: &mut Registry) {
     #[cfg(feature = "jinja")]
     registry.register_lazily_described("template-transform", descriptors::template_transform, |doc| {
         Ok(Arc::new(template_transform::TemplateTransformNode::new(doc, parse_config(doc)?)?))
+    });
+    #[cfg(feature = "rule-check")]
+    registry.register_lazily_described("rule-check", descriptors::rule_check, |doc| {
+        Ok(Arc::new(rule_check::RuleCheckNode::new(doc, parse_config(doc)?)?))
     });
     #[cfg(feature = "text-check")]
     registry.register_lazily_described("text-check", descriptors::text_check, |doc| {

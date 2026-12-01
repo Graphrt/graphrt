@@ -130,6 +130,47 @@ pub(crate) fn text_check() -> NodeDescriptor {
         )
 }
 
+#[cfg(feature = "rule-check")]
+pub(crate) fn rule_check() -> NodeDescriptor {
+    let rule = nested(
+        json!({
+            "id": { "type": "string", "minLength": 1, "description": "Name of the rule in its flags" },
+            "when": { "type": "string", "minLength": 1, "description": "Expression (Jinja2 syntax): the rule raises a flag when it is true" },
+            "message": { "type": "string", "description": "The flag's message, a template" },
+            "severity": { "type": "string", "enum": ["error", "warning", "info"], "default": "warning" },
+            "section": { "type": "string", "description": "What the flag is about (a report section), a template" },
+            "for_each": { "type": "string", "description": "Expression giving a list: the rule is checked for every item, as `item` (and `index`, from 0)" }
+        }),
+        &["id", "when", "message"],
+    );
+    base("rule-check", "Rule Check", NodeCategory::Transform, "list-checks")
+        .describe(
+            "Checks values against declarative rules: an expression, a severity and a message each, optionally for \
+             every item of a list. Raises flags such as the quality checks of a report, and can fail the run on an \
+             error flag.",
+        )
+        .schema(object(
+            json!({
+                "values": {
+                    "type": "object",
+                    "additionalProperties": selector(),
+                    "description": "The values the rules read, by name: {facts: [extract, facts]}"
+                },
+                "rules": { "type": "array", "items": rule, "minItems": 1 },
+                "on_fail": { "type": "string", "enum": ["output", "error"], "default": "output" }
+            }),
+            &["values", "rules"],
+        ))
+        .output(OutputDescriptor::new("passed", ValueType::Boolean).describe("No flag of severity `error` was raised"))
+        .output(
+            OutputDescriptor::new("flags", ValueType::ArrayObject).describe("[{rule, severity, section?, message}]"),
+        )
+        .output(OutputDescriptor::new("errors", ValueType::Integer))
+        .output(OutputDescriptor::new("warnings", ValueType::Integer))
+        .output(OutputDescriptor::new("infos", ValueType::Integer))
+        .output(OutputDescriptor::new("notes", ValueType::String).describe("The flags, one per line"))
+}
+
 pub(crate) fn aggregator() -> NodeDescriptor {
     let group = nested(
         json!({ "group_name": { "type": "string", "minLength": 1 }, "variables": { "type": "array", "items": selector() } }),

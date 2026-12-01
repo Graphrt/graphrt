@@ -464,6 +464,61 @@ pub struct RulesConfig {
 enum Given<T> {
     Inline(T),
     From(Selector),
+    /// A list of rules mixing inline ones and selectors of computed lists, in order.
+    Parts(Vec<Given<T>>),
+}
+
+/// A selector as a rule list writes it: a list of strings or a dotted string.
+fn is_selector(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(_) => true,
+        serde_json::Value::Array(items) => !items.is_empty() && items.iter().all(serde_json::Value::is_string),
+        _ => false,
+    }
+}
+
+impl<R: Clone> Given<Vec<R>> {
+    /// A list of rules: inline, one selector, or inline rules and selectors mixed
+    /// (`[{text: ";"}, [prep, banned]]`), whose rules are put together in order.
+    fn parse_list<F>(value: &serde_json::Value, parse: F) -> Result<Self, RuleError>
+    where
+        F: Fn(&serde_json::Value) -> Result<Vec<R>, RuleError>,
+    {
+        let serde_json::Value::Array(items) = value else { return Given::parse(value, parse) };
+        // Rules and selectors mixed, or several selectors written as lists (`[[a, b], [c, d]]`).
+        // A list of plain strings stays one selector (`[prep, banned]`).
+        let mixed = items.iter().any(serde_json::Value::is_object) && items.iter().any(is_selector);
+        let selectors = items.len() > 1 && items.iter().all(|item| item.is_array() && is_selector(item));
+        if !mixed && !selectors {
+            return Given::parse(value, parse);
+        }
+        items
+            .iter()
+            .map(|item| match item {
+                serde_json::Value::Object(_) => parse(&serde_json::Value::Array(vec![item.clone()])).map(Given::Inline),
+                other => Given::parse(other, &parse),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Given::Parts)
+    }
+
+    /// The rules of a list for a run, parts put together in order.
+    fn resolve_list<F>(&self, pool: &VariablePool, parse: F) -> Result<Vec<R>, NodeError>
+    where
+        F: Fn(&serde_json::Value) -> Result<Vec<R>, RuleError>,
+    {
+        match self {
+            Given::Parts(parts) => {
+                let mut rules = Vec::new();
+                // Parts are inline rules and selectors, never parts themselves.
+                for part in parts {
+                    rules.extend(part.resolve(pool, Vec::new(), &parse)?);
+                }
+                Ok(rules)
+            }
+            other => other.resolve(pool, Vec::new(), parse),
+        }
+    }
 }
 
 impl<T: Clone> Given<T> {
@@ -472,12 +527,7 @@ impl<T: Clone> Given<T> {
     where
         F: FnOnce(&serde_json::Value) -> Result<T, RuleError>,
     {
-        let is_selector = match value {
-            serde_json::Value::String(_) => true,
-            serde_json::Value::Array(items) => !items.is_empty() && items.iter().all(serde_json::Value::is_string),
-            _ => false,
-        };
-        if is_selector {
+        if is_selector(value) {
             return serde_json::from_value::<Selector>(value.clone())
                 .map(Given::From)
                 .map_err(|e| RuleError(e.to_string()));
@@ -485,10 +535,11 @@ impl<T: Clone> Given<T> {
         parse(value).map(Given::Inline)
     }
 
-    fn selector(&self) -> Option<&Selector> {
+    fn selectors(&self) -> Vec<Selector> {
         match self {
-            Given::From(selector) => Some(selector),
-            Given::Inline(_) => None,
+            Given::From(selector) => vec![selector.clone()],
+            Given::Inline(_) => Vec::new(),
+            Given::Parts(parts) => parts.iter().flat_map(Given::selectors).collect(),
         }
     }
 
@@ -503,6 +554,8 @@ impl<T: Clone> Given<T> {
                 Value::Null => Ok(empty),
                 value => parse(&value.to_json()).map_err(|e| NodeError::invalid_input(format!("`{selector}`: {e}"))),
             },
+            // Lists of parts are resolved by `resolve_list`; other rules are never written in parts.
+            Given::Parts(_) => Ok(empty),
         }
     }
 }
@@ -522,13 +575,13 @@ impl RuleSources {
         let forbid = config
             .forbid
             .as_ref()
-            .map(|value| Given::parse(value, parse_forbid))
+            .map(|value| Given::parse_list(value, parse_forbid))
             .transpose()
             .map_err(|e| ("forbid", e))?;
         let require = config
             .require
             .as_ref()
-            .map(|value| Given::parse(value, parse_require))
+            .map(|value| Given::parse_list(value, parse_require))
             .transpose()
             .map_err(|e| ("require", e))?;
         let paragraphs = config
@@ -548,11 +601,11 @@ impl RuleSources {
     /// The rules for a run: computed rules are read from `pool`, a missing value is no rules.
     pub fn resolve(&self, pool: &VariablePool) -> Result<Rules, NodeError> {
         let forbid = match &self.forbid {
-            Some(given) => given.resolve(pool, Vec::new(), parse_forbid)?,
+            Some(given) => given.resolve_list(pool, parse_forbid)?,
             None => Vec::new(),
         };
         let require = match &self.require {
-            Some(given) => given.resolve(pool, Vec::new(), parse_require)?,
+            Some(given) => given.resolve_list(pool, parse_require)?,
             None => Vec::new(),
         };
         let paragraphs = match &self.paragraphs {
@@ -565,9 +618,9 @@ impl RuleSources {
     /// The selectors of computed rules.
     pub fn selectors(&self) -> Vec<Selector> {
         let mut out = Vec::new();
-        out.extend(self.forbid.as_ref().and_then(Given::selector).cloned());
-        out.extend(self.require.as_ref().and_then(Given::selector).cloned());
-        out.extend(self.paragraphs.as_ref().and_then(Given::selector).cloned());
+        out.extend(self.forbid.as_ref().map(Given::selectors).unwrap_or_default());
+        out.extend(self.require.as_ref().map(Given::selectors).unwrap_or_default());
+        out.extend(self.paragraphs.as_ref().map(Given::selectors).unwrap_or_default());
         out
     }
 }
@@ -641,9 +694,13 @@ pub fn rules_schema() -> serde_json::Value {
         "additionalProperties": false
     });
     let or_selector = |inline: serde_json::Value, description: &str| json!({ "description": description, "anyOf": [inline, selector()] });
+    // A list may mix inline rules and selectors (as lists) of computed lists.
+    let selector_list = json!({ "type": "array", "items": { "type": "string" }, "minItems": 1 });
+    let rule_list =
+        |rule: serde_json::Value| json!({ "type": "array", "items": { "anyOf": [rule, selector_list.clone()] } });
     json!({
-        "forbid": or_selector(json!({ "type": "array", "items": forbid_rule }), "Texts that must not appear, or a selector of such rules"),
-        "require": or_selector(json!({ "type": "array", "items": require_rule }), "Texts a field must state, or a selector of such rules"),
+        "forbid": or_selector(rule_list(forbid_rule), "Texts that must not appear, or a selector of such rules (a list may mix rules and selectors)"),
+        "require": or_selector(rule_list(require_rule), "Texts a field must state, or a selector of such rules (a list may mix rules and selectors)"),
         "paragraphs": or_selector(
             json!({ "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }),
             "Paragraphs per field (`{field: count}`), or a selector of such an object"
@@ -875,6 +932,58 @@ mod tests {
         );
         assert!(issues_from(&Value::Null).unwrap().is_empty());
         assert!(issues_from(&Value::from("x")).is_err());
+    }
+
+    #[test]
+    fn a_rule_list_mixes_written_rules_and_computed_ones() {
+        let config = RulesConfig {
+            forbid: Some(serde_json::json!([
+                {"name": "semicolon", "text": ";"},
+                ["prep", "banned"],
+                "prep.more"
+            ])),
+            require: Some(serde_json::json!([["prep", "required"], {"field": "summary", "text": "May"}])),
+            ..RulesConfig::default()
+        };
+        let sources = RuleSources::parse(&config).unwrap();
+        assert_eq!(
+            sources.selectors().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            vec!["prep.banned", "prep.more", "prep.required"]
+        );
+        let mut pool = VariablePool::new();
+        pool.insert("prep", "banned", Value::from_json(serde_json::json!([{"name": "zero flow", "text": "Birthday"}])));
+        pool.insert("prep", "required", Value::from_json(serde_json::json!([{"field": "summary", "text": "4%"}])));
+        let rules = sources.resolve(&pool).unwrap();
+        let names: Vec<&str> = rules.forbid.iter().map(|rule| rule.name.as_str()).collect();
+        assert_eq!(names, vec!["semicolon", "zero flow"], "a missing computed list adds no rule");
+        let required: Vec<&str> = rules.require.iter().map(|rule| rule.text.as_str()).collect();
+        assert_eq!(required, vec!["4%", "May"], "parts keep their order");
+        let issues = check(&Texts::of(&Value::from_json(serde_json::json!({"summary": "Birthday; up"})), ""), &rules);
+        assert_eq!(issues.len(), 4, "{issues:?}");
+    }
+
+    #[test]
+    fn a_list_of_selector_lists_reads_every_selector() {
+        let config = RulesConfig {
+            forbid: Some(serde_json::json!([["prep", "banned"], ["prep", "more"]])),
+            ..RulesConfig::default()
+        };
+        let sources = RuleSources::parse(&config).unwrap();
+        assert_eq!(
+            sources.selectors().iter().map(ToString::to_string).collect::<Vec<_>>(),
+            vec!["prep.banned", "prep.more"]
+        );
+        let mut pool = VariablePool::new();
+        pool.insert("prep", "banned", Value::from_json(serde_json::json!([{"text": "a"}])));
+        pool.insert("prep", "more", Value::from_json(serde_json::json!([{"text": "b"}])));
+        assert_eq!(sources.resolve(&pool).unwrap().forbid.len(), 2);
+    }
+
+    #[test]
+    fn a_list_of_strings_alone_is_still_one_selector() {
+        let config = RulesConfig { forbid: Some(serde_json::json!(["prep", "banned"])), ..RulesConfig::default() };
+        let sources = RuleSources::parse(&config).unwrap();
+        assert_eq!(sources.selectors().iter().map(ToString::to_string).collect::<Vec<_>>(), vec!["prep.banned"]);
     }
 
     #[test]

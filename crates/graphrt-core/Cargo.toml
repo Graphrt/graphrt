@@ -53,6 +53,9 @@ prompt-files = []
 # contact details that must not appear in a text, texts that must, and the number
 # of paragraphs of a field. Left out of the slim builds.
 text-check = ["dep:regex"]
+# The `rule-check` node: declarative checks of values (an expression, a severity
+# and a message per rule), on the template engine. Left out of the slim builds.
+rule-check = ["jinja"]
 
 [dependencies]
 futures.workspace = true
