@@ -15,9 +15,12 @@
 #   TAP_BRANCH    tap branch (default main)
 #   DRY_RUN=1     do everything but the push
 #
-# Prints `tap-result=<updated|unchanged|skipped>` and `tap-version=<version>`
+# Prints `tap-result=<updated|unchanged|skipped|waiting>` and `tap-version=<version>`
 # lines for the workflow summary. A draft or prerelease, or a tap that already
-# has a newer version, is skipped and not an error.
+# has a newer version, is skipped and not an error. A release whose macOS
+# archives are not uploaded yet (the macOS jobs of release.yml run after the
+# release is out) is `waiting` and not an error: the release workflow runs this
+# again once they are uploaded.
 set -euo pipefail
 
 tag="${1:?usage: update-tap.sh vX.Y.Z}"
@@ -44,6 +47,15 @@ fi
 
 # The formula's URLs and checksums are checked here, before a user's brew sees them.
 targets="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
+assets="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name')"
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  if ! grep -qx "graphrt-${target}.tar.gz" <<< "$assets"; then
+    echo "update-tap: $tag has no graphrt-${target}.tar.gz yet (the macOS archives follow the release), the tap stays as it is until they are uploaded"
+    echo "tap-result=waiting"
+    echo "tap-version=$version"
+    exit 0
+  fi
+done
 mkdir "$work/assets"
 patterns=(-p SHA256SUMS)
 for target in $targets; do

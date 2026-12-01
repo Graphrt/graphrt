@@ -7,6 +7,16 @@ name: Release
 # update the Homebrew tap, push multi-arch agent and gateway images to GHCR and (optionally) publish
 # crates to crates.io, the `@graphrt-dev/graphrt` package to npm and the AAR to Maven
 # Central. Nothing is published unless the tests pass.
+#
+# macOS runners do not hold the release: the GitHub Release (Linux, Windows,
+# Android), GHCR, crates.io and npm go out once the Linux and Windows jobs pass.
+# The macOS jobs (tests, the two darwin archives, the XCFramework and Swift
+# package) run next to them, and `macos-assets` adds their files to the same
+# GitHub Release, writes SHA256SUMS again and removes the "macOS follows" note
+# from the release notes. The Homebrew tap waits for the darwin archives. When
+# the macOS pool never takes the jobs, rerun them later with
+# `gh run rerun <run id> --failed`, or run the release again for the tag with
+# `-f macos_runner=macos-15-intel` (publishing again is a no-op for what is out).
 on:
   push:
     tags: ["v*"]
@@ -80,13 +90,13 @@ jobs:
     with:
       linux: true
       ref: ${{ needs.tag.outputs.ref }}
-      macos-runner: ${{ inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || '' }}
+      # macOS is tested in `test-macos` below, which does not hold the release.
+      skip-macos: true
 
   build:
     name: build ${{ matrix.target }}
     needs: [tag, test]
-    # `macos` is macos-latest (arm64), or Intel when a dispatched run asks for it.
-    runs-on: ${{ matrix.os == 'macos' && (inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-latest') || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       # Link the C runtime statically: the .exe then runs without the Visual C++
@@ -96,11 +106,10 @@ jobs:
       fail-fast: false
       matrix:
         # `smoke`: the runner can execute the binary, so the packaged build runs a workflow.
+        # The darwin targets are built in `build-macos`.
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, zig: true, smoke: true }
-          - { os: macos, target: aarch64-apple-darwin, zig: false, smoke: true }
-          - { os: macos, target: x86_64-apple-darwin, zig: false, smoke: false }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, zig: false, smoke: true }
     steps:
       - name: Keep LF line endings
@@ -130,50 +139,83 @@ jobs:
       - name: Build and package (agent and gateway)
         id: package
         shell: bash
-        run: |
-          set -euo pipefail
-          ext=""
-          case "${{ matrix.target }}" in *windows*) ext=".exe" ;; esac
-          mkdir -p dist
-          # archive-prefix:features (the agent first, then the gateway build).
-          specs=("${BIN}:$EXTRA_FEATURES" "${BIN}-gateway:$GATEWAY_FEATURES")
-          for spec in "${specs[@]}"; do
-            prefix=${spec%%:*}
-            features=${spec#*:}
-            if [ "${{ matrix.zig }}" = "true" ]; then
-              cargo zigbuild -p graphrt-cli --locked --profile "$PROFILE" --features "$features" --target "${{ matrix.target }}"
-            else
-              cargo build -p graphrt-cli --locked --profile "$PROFILE" --features "$features" --target "${{ matrix.target }}"
-            fi
-            name="${prefix}-${{ matrix.target }}"
-            mkdir -p "dist/$name"
-            cp "target/${{ matrix.target }}/${PROFILE}/${BIN}${ext}" "dist/$name/"
-            cp LICENSE README.md CHANGELOG.md "dist/$name/"
-            (
-              cd dist
-              case "${{ matrix.target }}" in
-                *windows*) 7z a "$name.zip" "$name" >/dev/null ;;
-                *) tar -czf "$name.tar.gz" "$name" ;;
-              esac
-            )
-          done
-          echo "agent=dist/${BIN}-${{ matrix.target }}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
-          echo "gateway=dist/${BIN}-gateway-${{ matrix.target }}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
+        run: scripts/package-release-binaries.sh "${{ matrix.target }}" "${{ matrix.zig }}"
       - name: Smoke test the packaged binaries
-        # An Intel runner cannot execute the aarch64 binary it cross compiled.
-        if: matrix.smoke && !(matrix.target == 'aarch64-apple-darwin' && inputs.macos_runner == 'macos-15-intel')
+        if: matrix.smoke
         shell: bash
         run: |
           sh scripts/smoke-release-binary.sh "${{ steps.package.outputs.agent }}"
-          if [ -n "${{ steps.package.outputs.gateway }}" ]; then
-            SMOKE_REQUIRED_FEATURES="eval online-eval skills learning deploy-fly deploy-cloud-run deploy-aws gateway" sh scripts/smoke-release-binary.sh "${{ steps.package.outputs.gateway }}"
-          fi
+          SMOKE_REQUIRED_FEATURES="eval online-eval skills learning deploy-fly deploy-cloud-run deploy-aws gateway" sh scripts/smoke-release-binary.sh "${{ steps.package.outputs.gateway }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+          if-no-files-found: error
+
+  # The workspace test suite on macOS. Outside the release gate: its runners are
+  # often short of capacity, so only the darwin archives and the Swift package
+  # wait for it, never the release itself.
+  test-macos:
+    name: test (macOS)
+    needs: tag
+    # arm64 (macos-latest), or Intel when a dispatched run asks for it.
+    runs-on: ${{ inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tag.outputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cross-platform
+          save-if: false
+      - run: cargo test --workspace --all-features --locked --no-fail-fast
+
+  build-macos:
+    name: build ${{ matrix.target }}
+    needs: [tag, test-macos]
+    # arm64 (macos-latest), or Intel when a dispatched run asks for it.
+    runs-on: ${{ inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-latest' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, smoke: true }
+          - { target: x86_64-apple-darwin, smoke: false }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tag.outputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - name: Build and package (agent and gateway)
+        id: package
+        shell: bash
+        run: scripts/package-release-binaries.sh "${{ matrix.target }}" false
+      - name: Smoke test the packaged binaries
+        # An Intel runner cannot execute the aarch64 binary it cross compiled.
+        if: matrix.smoke && inputs.macos_runner != 'macos-15-intel'
+        shell: bash
+        run: |
+          sh scripts/smoke-release-binary.sh "${{ steps.package.outputs.agent }}"
+          SMOKE_REQUIRED_FEATURES="eval online-eval skills learning deploy-fly deploy-cloud-run deploy-aws gateway" sh scripts/smoke-release-binary.sh "${{ steps.package.outputs.gateway }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   # The Android SDK: libgraphrt_ffi.so for arm64-v8a, armeabi-v7a and x86_64
@@ -229,7 +271,7 @@ jobs:
   # arm64 + x86_64, macOS arm64 + x86_64) and a Swift package that points at it.
   swift-sdk:
     name: Swift SDK (XCFramework + Swift package)
-    needs: [tag, test]
+    needs: [tag, test-macos]
     runs-on: ${{ inputs.macos_runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 90
     env:
@@ -283,7 +325,8 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [tag, build, android-sdk, swift-sdk, semver]
+    # Not the macOS jobs: their files follow in `macos-assets`.
+    needs: [tag, build, android-sdk, semver]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -313,6 +356,14 @@ jobs:
           RELEASE_REPO: ${{ github.repository }}
         run: |
           scripts/release-notes.sh "$TAG" > release-notes.md
+          # `macos-assets` removes this note once the darwin archives and the
+          # Swift package are on the release.
+          {
+            echo
+            echo '<!-- macos-pending -->'
+            echo '> **macOS follows**: the macOS archives (`graphrt-*-apple-darwin.tar.gz`) and the Swift package are built on macOS runners after this release is out, then added to this page with `SHA256SUMS` updated. Until then, install on macOS from the previous release or with `cargo install graphrt-cli`.'
+            echo '<!-- /macos-pending -->'
+          } >> release-notes.md
           cat release-notes.md
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
@@ -323,6 +374,57 @@ jobs:
           files: |
             dist/*
             install.sh
+
+  # Adds the macOS files to the GitHub Release once their jobs pass, writes
+  # SHA256SUMS again over every asset and, when both the darwin archives and the
+  # Swift package are on it, removes the "macOS follows" note. A macOS job that
+  # never got a runner fails, and so this job is skipped: `gh run rerun <run id>
+  # --failed` runs them, this job and the Homebrew tap again.
+  macos-assets:
+    name: macOS files to the GitHub Release
+    needs: [tag, release, build-macos, swift-sdk]
+    if: ${{ always() && needs.release.result == 'success' && (needs.build-macos.result == 'success' || needs.swift-sdk.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build-macos.result == 'success'
+        with:
+          pattern: "*-apple-darwin"
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.swift-sdk.result == 'success'
+        with:
+          name: swift-sdk
+          path: dist
+      - name: Upload, write SHA256SUMS again, update the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          REPO: ${{ github.repository }}
+          COMPLETE: ${{ needs.build-macos.result == 'success' && needs.swift-sdk.result == 'success' }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          gh release upload "$TAG" dist/* --clobber -R "$REPO"
+          # SHA256SUMS covers every asset but itself and install.sh, as the release job writes it.
+          mkdir assets
+          gh release download "$TAG" -R "$REPO" -D assets
+          rm -f assets/SHA256SUMS assets/install.sh
+          (cd assets && sha256sum -- * > ../SHA256SUMS && sha256sum -c ../SHA256SUMS)
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber -R "$REPO"
+          if [ "$COMPLETE" = "true" ]; then
+            gh release view "$TAG" -R "$REPO" --json body --jq .body > notes.md
+            sed -i '/<!-- macos-pending -->/,/<!-- \/macos-pending -->/d' notes.md
+            gh release edit "$TAG" -R "$REPO" --notes-file notes.md
+            echo "### macOS archives and Swift package added to $TAG, SHA256SUMS updated" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning title=macOS files incomplete::darwin archives: ${{ needs.build-macos.result }}, Swift package: ${{ needs.swift-sdk.result }}. Rerun the failed jobs: gh run rerun ${{ github.run_id }} --failed"
+          fi
 
   docker:
     name: Container image (GHCR, ${{ matrix.flavor }})
@@ -434,13 +536,14 @@ jobs:
 
   # The Homebrew tap Graphrt/homebrew-graphrt gets the formula of the release
   # (homebrew-tap.yml, as the GitHub App in the secrets HOMEBREW_TAP_APP_ID and
-  # HOMEBREW_TAP_APP_PRIVATE_KEY). Missing secrets or a tap failure do not fail
-  # the release: they show as a warning and in the run summary. Rerun the job or
-  # run `gh workflow run homebrew-tap.yml -f tag=vX.Y.Z`.
+  # HOMEBREW_TAP_APP_PRIVATE_KEY) once the darwin archives are on it. Missing
+  # secrets or a tap failure do not fail the release: they show as a warning and
+  # in the run summary. Rerun the job or run
+  # `gh workflow run homebrew-tap.yml -f tag=vX.Y.Z`.
   homebrew-tap:
     name: Homebrew tap
-    needs: [tag, release]
-    if: ${{ github.repository == 'Graphrt/graphrt' }}
+    needs: [tag, build-macos, macos-assets]
+    if: ${{ always() && github.repository == 'Graphrt/graphrt' && needs.build-macos.result == 'success' && needs.macos-assets.result == 'success' }}
     permissions:
       contents: read
     uses: ./.github/workflows/homebrew-tap.yml
