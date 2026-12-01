@@ -91,8 +91,10 @@ fn example_fixture_and_scaffolded_manifests_match_the_schema() {
 /// The field names serde lists in its `unknown field ..., expected one of ...` error.
 fn fields_the_parser_accepts(manifest_with_unknown_field: &Value) -> BTreeSet<String> {
     let message = PluginManifest::from_json(&manifest_with_unknown_field.to_string()).unwrap_err().to_string();
-    let expected_list = message.split("expected one of ").nth(1).unwrap_or_else(|| panic!("no field list: {message}"));
-    expected_list.split(", ").filter_map(|item| item.split('`').nth(1)).map(str::to_owned).collect()
+    // serde says "expected one of `a`, `b`, `c`", or "expected `a` or `b`" for two fields.
+    let expected_list = message.split("expected ").nth(1).unwrap_or_else(|| panic!("no field list: {message}"));
+    let expected_list = expected_list.strip_prefix("one of ").unwrap_or(expected_list);
+    expected_list.split('`').skip(1).step_by(2).map(str::to_owned).collect()
 }
 
 fn schema_properties(schema_object: &Value) -> BTreeSet<String> {
@@ -158,6 +160,14 @@ fn schema_lists_exactly_the_fields_the_parser_accepts() {
         ("mcp approval", &unknown_approval_field, &definitions["mcp_approval"]),
         ("template", &unknown_template_field, &definitions["template"]),
     ];
+    {
+        let mut unknown_environment_field = base_manifest();
+        unknown_environment_field["command"] = json!("python");
+        unknown_environment_field["environment"] = json!({ "python": "3.12.8", "zz_unknown": 1 });
+        let listed = schema_properties(&definitions["environment"]);
+        assert_eq!(listed, fields_the_parser_accepts(&unknown_environment_field), "environment fields");
+        assert_eq!(definitions["environment"]["additionalProperties"], json!(false));
+    }
     for (label, manifest, schema_object) in cases {
         assert_eq!(schema_properties(schema_object), fields_the_parser_accepts(manifest), "{label} fields");
         assert_eq!(schema_object["additionalProperties"], json!(false), "{label} uses deny_unknown_fields");
@@ -216,6 +226,26 @@ fn agreement_cases() -> Vec<(&'static str, Value)> {
         ("wasm with env", json!({ "name": "w", "runtime": "wasm", "module": "p.wasm", "env": { "A": "1" } })),
         ("wasm module escaping", json!({ "name": "w", "runtime": "wasm", "module": "../p.wasm" })),
         ("wasm absolute module", json!({ "name": "w", "runtime": "wasm", "module": "/p.wasm" })),
+        ("python environment", python_environment(json!({ "python": "3.12.8", "lockfile": "requirements.txt" }))),
+        ("python environment without lockfile", python_environment(json!({ "python": "3.12.8" }))),
+        ("null environment", edit(|m| m["environment"] = Value::Null)),
+        ("environment with a loose version", python_environment(json!({ "python": "3.12" }))),
+        ("environment with Python 2", python_environment(json!({ "python": "2.7.18" }))),
+        ("environment with a version range", python_environment(json!({ "python": ">=3.11" }))),
+        ("environment without python", python_environment(json!({ "lockfile": "uv.lock" }))),
+        ("environment with an unknown field", python_environment(json!({ "python": "3.12.8", "pip": true }))),
+        (
+            "environment lockfile outside the plugin",
+            python_environment(json!({ "python": "3.12.8", "lockfile": "../uv.lock" })),
+        ),
+        (
+            "environment with another command",
+            json!({ "name": "acme", "runtime": "process", "command": "node", "environment": { "python": "3.12.8" } }),
+        ),
+        (
+            "http with an environment",
+            json!({ "name": "h", "runtime": "http", "url": "https://p.example", "environment": { "python": "3.12.8" } }),
+        ),
         ("permissions", edit(|m| m["permissions"] = json!({ "network": true, "env": ["A"], "secrets": false }))),
         ("permissions.env not strings", edit(|m| m["permissions"] = json!({ "env": [1] }))),
         ("limits", edit(|m| m["limits"] = json!({ "timeout_ms": 1, "max_concurrency": 1, "max_message_bytes": 1024 }))),
@@ -343,6 +373,11 @@ fn agreement_cases() -> Vec<(&'static str, Value)> {
         ),
         ("trigger unknown field", with_trigger(json!({ "id": "t", "title": "T", "watch": "acme.x", "wacth": 1 }))),
     ]
+}
+
+/// A process manifest running `python` with `environment`.
+fn python_environment(environment: Value) -> Value {
+    json!({ "name": "acme", "runtime": "process", "command": "python", "args": ["plugin.py"], "environment": environment })
 }
 
 #[test]

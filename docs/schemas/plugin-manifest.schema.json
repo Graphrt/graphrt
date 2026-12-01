@@ -56,6 +56,11 @@
       "type": ["string", "null"],
       "default": null
     },
+    "environment": {
+      "description": "runtime process: a Python version and lockfile the host provisions with uv before starting the plugin (`command` must then be `python` or `python3`). See docs/plugins.md, \"Python environments\".",
+      "oneOf": [{ "$ref": "#/$defs/environment" }, { "type": "null" }],
+      "default": null
+    },
     "url": { "description": "runtime http: JSON-RPC endpoint, `http://` or `https://`.", "type": ["string", "null"] },
     "headers": {
       "description": "runtime http: extra request headers.",
@@ -116,6 +121,10 @@
   },
   "allOf": [
     {
+      "if": { "properties": { "environment": { "type": "object" } }, "required": ["environment"] },
+      "then": { "properties": { "command": { "enum": ["python", "python3"] } } }
+    },
+    {
       "if": { "properties": { "runtime": { "const": "process" } }, "required": ["runtime"] },
       "then": {
         "required": ["command"],
@@ -140,6 +149,7 @@
           "env": { "maxProperties": 0 },
           "inherit_env": { "const": false },
           "cwd": { "type": "null" },
+          "environment": { "type": "null" },
           "module": { "type": "null" },
           "mcp": { "type": "null" }
         }
@@ -156,6 +166,7 @@
           "env": { "maxProperties": 0 },
           "inherit_env": { "const": false },
           "cwd": { "type": "null" },
+          "environment": { "type": "null" },
           "url": { "type": "null" },
           "headers": { "maxProperties": 0 },
           "bearer_token_env": { "type": "null" },
@@ -174,6 +185,7 @@
           "env": { "maxProperties": 0 },
           "inherit_env": { "const": false },
           "cwd": { "type": "null" },
+          "environment": { "type": "null" },
           "url": { "type": "null" },
           "headers": { "maxProperties": 0 },
           "bearer_token_env": { "type": "null" },
@@ -185,6 +197,24 @@
     }
   ],
   "$defs": {
+    "environment": {
+      "description": "A runtime the host provisions for a process plugin: an exact CPython version and, optionally, its locked dependencies.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["python"],
+      "properties": {
+        "python": {
+          "description": "Exact CPython version `3.MINOR.PATCH`, 3.9 or newer, e.g. `3.12.8`.",
+          "type": "string",
+          "pattern": "^3\\.(9|[1-9][0-9]{1,3})\\.[0-9]{1,4}$"
+        },
+        "lockfile": {
+          "description": "Dependencies, relative to the plugin directory: a requirements file with a `--hash` on every pinned package (`uv pip compile --generate-hashes`), or a `uv.lock` with its `pyproject.toml` beside it.",
+          "oneOf": [{ "$ref": "#/$defs/relative_path" }, { "type": "null" }],
+          "default": null
+        }
+      }
+    },
     "mcp_server": {
       "description": "A remote MCP server (runtime mcp). Its tools come from the server, so the manifest has no `nodes` or `tools`.",
       "type": "object",

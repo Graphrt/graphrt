@@ -86,8 +86,13 @@ impl BundledPlugin {
 pub struct CompatReport {
     /// Node kinds the workflows use that the host registry lacks.
     pub missing_node_kinds: Vec<String>,
-    /// Plugins the host cannot load portably (process / http plugins).
+    /// Plugins the host cannot load portably (http plugins, and process plugins
+    /// without an `environment`).
     pub non_portable_plugins: Vec<String>,
+    /// Process plugins with an `environment`: a host that provisions environments
+    /// (`graphrt run` and `serve` with `--bundle-process-plugins`) runs them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provisioned_plugins: Vec<String>,
     /// Model providers the workflows reference (the host must configure them).
     pub providers: Vec<String>,
     /// Environment variables the workflows declare (the host must supply them).
@@ -357,16 +362,42 @@ impl Bundle {
         Ok(())
     }
 
+    /// Write the files of the bundled plugin `name` (`plugins/<name>/...`) under
+    /// `dir/<name>/` and return that directory. Paths were validated on open.
+    ///
+    /// @throws BundleError::Manifest - When the bundle has no plugin `name`.
+    /// @throws BundleError::Io - When a file cannot be written.
+    pub fn extract_plugin(&self, name: &str, dir: &Path) -> Result<std::path::PathBuf, BundleError> {
+        if !self.manifest.requires.plugins.iter().any(|p| p.name == name) {
+            return Err(BundleError::Manifest(format!("the bundle has no plugin `{name}`")));
+        }
+        let prefix = format!("plugins/{name}/");
+        let paths: Vec<&str> = self.files.keys().map(String::as_str).filter(|p| p.starts_with(&prefix)).collect();
+        check_extractable(paths.iter().copied())?;
+        for path in paths {
+            let Some(data) = self.files.get(path) else { continue };
+            let target = dir.join(path.trim_start_matches("plugins/"));
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| BundleError::io(parent, &e))?;
+            }
+            std::fs::write(&target, data).map_err(|e| BundleError::io(&target, &e))?;
+        }
+        Ok(dir.join(name))
+    }
+
     /// Compare the bundle's requirements with a host registry (after bundled
     /// plugins were registered) and this runtime's version.
     pub fn check(&self, registry: &Registry) -> CompatReport {
         let req = &self.manifest.requires;
         let missing_node_kinds = req.node_kinds.iter().filter(|k| !registry.contains(k)).cloned().collect();
-        let non_portable_plugins = req.plugins.iter().filter(|p| !p.portable).map(|p| p.name.clone()).collect();
+        let non_portable_plugins =
+            req.plugins.iter().filter(|p| !p.portable && !p.is_provisioned()).map(|p| p.name.clone()).collect();
+        let provisioned_plugins = req.plugins.iter().filter(|p| p.is_provisioned()).map(|p| p.name.clone()).collect();
         let version_mismatch = version_mismatch(&req.graphrt, env!("CARGO_PKG_VERSION"));
         CompatReport {
             missing_node_kinds,
             non_portable_plugins,
+            provisioned_plugins,
             providers: req.providers.clone(),
             env: req.env.clone(),
             version_mismatch,

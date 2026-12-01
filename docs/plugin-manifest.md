@@ -113,6 +113,33 @@ first use and restarted after crashes.
 | `env` | object of strings | `{}` | Fixed environment variables. |
 | `inherit_env` | boolean | `false` | `true` passes the whole host environment. Otherwise the process gets `PATH`, `HOME`, `LANG`, `TMPDIR` (and `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `TEMP`, `TMP`, `PATHEXT` on Windows) plus `permissions.env`. |
 | `cwd` | string \| null | `null` | Working directory, a [relative path](#relative-paths) inside the plugin directory; default the plugin directory. |
+| `environment` | object \| null | `null` | A Python the host provisions before starting the process, see [`environment`](#environment). `command` must then be `python` or `python3`. |
+
+#### `environment`
+
+A process plugin written in Python can declare the interpreter and packages it
+needs instead of relying on a Python installed on the host. graphrt prepares
+them with a pinned `uv` before the first start and caches them, so the plugin
+runs in the distroless container image too (see
+[plugins.md](plugins.md#python-environments)).
+
+```json
+{
+  "runtime": "process",
+  "command": "python",
+  "args": ["-u", "plugin.py"],
+  "environment": { "python": "3.12.8", "lockfile": "requirements.txt" }
+}
+```
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `python` | string | required | Exact CPython version `3.MINOR.PATCH`, 3.9 or newer. Ranges and partial versions are refused, so two hosts never pick different interpreters. |
+| `lockfile` | string \| null | `null` | A [relative path](#relative-paths) inside the plugin directory, not a symlink. A file named `uv.lock` is a uv lockfile (its `pyproject.toml` must sit beside it). Any other name is a requirements file in which every package is pinned with `==` and has at least one `--hash=sha256:...` (`uv pip compile --generate-hashes`), with no options other than `--hash`, no URLs and no paths. `null`: standard library only. |
+
+`command` runs the environment's interpreter, with `args`, `env` and `cwd` as
+for any process plugin. Hosts without the `plugin-env` feature (the slim
+builds) refuse the field.
 
 ### `runtime: http`
 
@@ -398,7 +425,7 @@ services:
 
 ## Relative paths
 
-`module`, `checksums` keys and `cwd` are paths inside the
+`module`, `checksums` keys, `cwd` and `environment.lockfile` are paths inside the
 plugin directory: not blank, not absolute, and without a `..` segment (`/` and
 `\` both separate segments).
 
@@ -415,7 +442,10 @@ After parsing, a manifest is rejected when:
    [prefix rule](#node-kinds), is a `container`, or is a duplicate;
 5. a tool `name` is blank, contains control characters or is a duplicate;
 6. a process `command` is blank or a relative path with a `..` segment, or
-   its `cwd` is not a [relative path](#relative-paths); an http `url` is not `http(s)://`, or breaks
+   its `cwd` is not a [relative path](#relative-paths), or it has an
+   `environment` whose `python` is not an exact `3.MINOR.PATCH` (3.9 or newer),
+   whose `lockfile` is not a relative path, or whose `command` is not `python`
+   or `python3`; an http `url` is not `http(s)://`, or breaks
    the https / `permissions.env` rules for credentials; a wasm `module` is
    blank or not a [relative path](#relative-paths);
 7. a `checksums` key is not a relative path, or a non-empty `checksums` does
@@ -501,3 +531,4 @@ new one, with a deprecation warning).
 | 1 | 0.6.3 | Optional `services` (not breaking: a new optional field). |
 | 1 | 0.7.0 | Optional `min_graphrt_version` (not breaking: a new optional field). Hosts from 0.7.0 refuse a plugin that needs a newer graphrt, older hosts refuse the unknown field. |
 | 1 | 0.7.0 | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |
+| 1 | 0.9.0 | Optional `environment` on process plugins (not breaking: a new optional field). Hosts that understand it provision the Python and lockfile it names, older hosts and slim builds refuse the unknown field. |

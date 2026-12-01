@@ -129,6 +129,59 @@ Emulated arm64 builds are slow; on CI prefer native arm64 runners and
 If `apk add` fails during the build with "temporary error", the Docker bridge
 network on the build host has no DNS. Build with `docker build --network host .`.
 
+### Python plugins
+
+Process plugins written in Python can declare an `environment` (an exact
+Python version and a hashed lockfile, see
+[plugins.md](plugins.md#python-environments)). graphrt then downloads a static
+`uv`, the Python build and the locked wheels itself, so the image needs no
+Python. It needs glibc though: the Python builds uv installs and most binary
+wheels (`manylinux`) link against glibc and libstdc++, which
+`distroless/static` does not have. Build the image on `distroless/cc` (glibc,
+libgcc, libstdc++, no shell), the graphrt binary stays the same static one:
+
+```sh
+docker build --build-arg RUNTIME_BASE=gcr.io/distroless/cc-debian12:nonroot -t graphrt:cc .
+```
+
+Then pick when the environment is prepared.
+
+**Baked into the image** (no network at start, the image holds about 120 MB more
+per Python version): run `graphrt plugin prepare` in a build stage on the same
+base. `RUN` in exec form needs no shell.
+
+```dockerfile
+FROM graphrt:cc
+COPY --chown=nonroot:nonroot . /workflows
+RUN ["graphrt", "plugin", "prepare", "--plugins", "/workflows/plugins"]
+# Starts never download: a missing environment is an error, not a fetch.
+ENV GRAPHRT_RUNTIME_OFFLINE=1
+```
+
+**Pulled at start, cached on a volume** (small image, the first start downloads
+and later starts reuse the volume): mount a writable volume at
+`GRAPHRT_RUNTIME_DIR` (default `/home/nonroot/.graphrt/runtimes` in the image).
+On Kubernetes, give the pod egress to `github.com`, `release-assets.githubusercontent.com`
+and the package index (`pypi.org`, `files.pythonhosted.org`, or your mirror in
+`UV_DEFAULT_INDEX`) and nothing else.
+
+```yaml
+containers:
+  - name: graphrt
+    image: graphrt:cc
+    env:
+      - { name: GRAPHRT_RUNTIME_DIR, value: /runtimes }
+    volumeMounts:
+      - { name: runtimes, mountPath: /runtimes }
+volumes:
+  - name: runtimes
+    persistentVolumeClaim: { claimName: graphrt-runtimes }
+```
+
+An `emptyDir` works too and is filled again on every new pod. The environment
+remembers absolute paths, so keep `GRAPHRT_RUNTIME_DIR` the same between the
+pod that prepared it and the pods that use it.
+
 ## Configuration
 
 | What | How |

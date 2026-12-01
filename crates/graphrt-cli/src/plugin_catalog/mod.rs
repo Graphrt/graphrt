@@ -20,9 +20,9 @@
 //!    install (manifest validation, checksums, staged copy, remove-then-rename).
 
 #[cfg(feature = "plugins")]
-mod archive;
+pub(crate) mod archive;
 #[cfg(feature = "plugins")]
-mod fetch;
+pub(crate) mod fetch;
 #[cfg(feature = "plugins")]
 mod freshness;
 pub mod index;

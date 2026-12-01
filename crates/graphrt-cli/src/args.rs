@@ -323,6 +323,13 @@ pub struct PluginArgs {
     /// `$GRAPHRT_TRUSTED_PLUGINS` (comma-separated).
     #[arg(long = "trust-plugin", value_name = "NAME")]
     pub trusted: Vec<String>,
+    /// Run the Python process plugins a bundle carries (plugins with an
+    /// `environment`, which graphrt provisions). They run as native code with
+    /// this process's privileges, so only for bundles you trust; without the
+    /// flag a bundle loads WebAssembly plugins only.
+    #[cfg(feature = "plugin-env")]
+    #[arg(long)]
+    pub bundle_process_plugins: bool,
 }
 
 impl PluginArgs {
@@ -334,6 +341,10 @@ impl PluginArgs {
             trusted: self.trusted.clone(),
             pool: crate::extensions::PluginPool::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: self.bundle_process_plugins,
         }
     }
 }
@@ -859,6 +870,20 @@ pub enum PluginCommand {
         json: bool,
         #[command(flatten)]
         plugins: PluginArgs,
+    },
+    /// Prepare the `environment` of process plugins ahead of time: download their
+    /// Python and locked packages into `$GRAPHRT_RUNTIME_DIR` (default
+    /// `~/.graphrt/runtimes`), e.g. while building a container image, so later
+    /// starts work offline.
+    #[cfg(feature = "plugin-env")]
+    Prepare {
+        /// A workflow whose project config (`graphrt.yaml`) names plugin folders
+        /// [default: the current directory's project config].
+        workflow: Option<PathBuf>,
+        #[command(flatten)]
+        plugins: PluginArgs,
+        #[command(flatten)]
+        project: ProjectArgs,
     },
     /// Scaffold a new plugin in `<dir>/<name>`.
     New {

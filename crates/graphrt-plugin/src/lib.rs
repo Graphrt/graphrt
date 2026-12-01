@@ -29,6 +29,8 @@
 pub mod catalog_signature;
 mod conn;
 mod discover;
+#[cfg(feature = "environments")]
+pub mod environment;
 mod error;
 mod host;
 #[cfg(feature = "http")]
@@ -53,6 +55,8 @@ pub use discover::{
 };
 #[cfg(feature = "git")]
 pub use discover::{install_from_git, install_from_git_subdir};
+#[cfg(feature = "environments")]
+pub use environment::{Environment, EnvironmentProvider, LockfileKind};
 pub use error::{CallError, PluginError};
 pub use host::{LoadedPlugin, PluginHost, PluginInfo, PluginLoader};
 #[cfg(feature = "http")]

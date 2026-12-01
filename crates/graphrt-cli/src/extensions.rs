@@ -38,6 +38,15 @@ pub struct PluginOptions {
     /// WebAssembly plugins with `permissions.network` may reach private
     /// addresses (`--allow-private-network`).
     pub allow_private_network: bool,
+    /// Prepare the `environment` of process plugins (download and cache their
+    /// interpreter and packages) while loading: set by the commands that run
+    /// workflows. Without it such plugins load for listings and validation only.
+    #[cfg(feature = "plugin-env")]
+    pub prepare_environments: bool,
+    /// Load the process plugins with an `environment` that a bundle carries
+    /// (`--bundle-process-plugins`), see [`Extensions::add_bundle_plugins`].
+    #[cfg(feature = "plugin-env")]
+    pub bundle_process_plugins: bool,
 }
 
 /// How `serve` keeps process plugins warm (`--plugin-pool`, `--plugin-idle`).
@@ -61,6 +70,14 @@ impl PluginOptions {
         }
         names
     }
+    /// These options, preparing plugin environments (see [`Self::prepare_environments`]).
+    #[cfg(feature = "plugin-env")]
+    #[must_use]
+    pub fn preparing_environments(mut self) -> Self {
+        self.prepare_environments = true;
+        self
+    }
+
     /// Search paths in priority order.
     pub fn search_paths(&self) -> Vec<PathBuf> {
         let mut paths = self.dirs.clone();
@@ -103,6 +120,10 @@ pub struct PluginSummary {
     /// Requested permissions that were not granted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The runtime a process plugin declares in `environment` (e.g. `python 3.12.8`).
+    #[cfg(feature = "plugin-env")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 /// Node kinds and tools available to one command.
@@ -184,6 +205,56 @@ impl Extensions {
         self.plugins.iter().filter(|p| p.error.is_none())
     }
 
+    /// Load the process plugins with an `environment` that the bundle at `path`
+    /// carries, when `options.bundle_process_plugins` allows it: each is extracted
+    /// to a private directory, its environment prepared and its nodes and tools
+    /// registered like a plugin of the host. Other plugins of the bundle are left
+    /// to [`crate::bundle_cmd::bundle_parts`] (WebAssembly) or are not loaded.
+    ///
+    /// @throws CliError - when the bundle cannot be opened, or a plugin it
+    ///   carries fails to load (the bundle's workflows need it).
+    #[cfg(all(feature = "plugin-env", feature = "bundle"))]
+    pub fn add_bundle_plugins(
+        &mut self,
+        path: &Path,
+        trust: &[String],
+        options: &PluginOptions,
+    ) -> Result<(), CliError> {
+        if !options.bundle_process_plugins {
+            return Ok(());
+        }
+        let bundle = crate::bundle_cmd::open(path, trust)?;
+        let provisioned: Vec<String> =
+            bundle.manifest().requires.plugins.iter().filter(|p| p.is_provisioned()).map(|p| p.name.clone()).collect();
+        if provisioned.is_empty() {
+            return Ok(());
+        }
+        let fingerprint = graphrt_bundle::sha256_hex(bundle.manifest_bytes());
+        let label = format!("plugins-{}", fingerprint.get(..16).unwrap_or(&fingerprint));
+        let dir = crate::bundle_cmd::create_private_dir(&label)?;
+        let trusted = options.trusted_names();
+        let options = options.clone().preparing_environments();
+        for name in provisioned {
+            // Host plugins win: a plugin already loaded under this name keeps its kinds.
+            if self.loaded().any(|p| p.name == name) {
+                eprintln!("bundle: plugin `{name}` is installed on the host, using that one");
+                continue;
+            }
+            let plugin_dir = bundle
+                .extract_plugin(&name, &dir)
+                .map_err(|e| CliError::invalid(format!("{}: {e}", path.display())))?;
+            let Some(manifest) = graphrt_plugin::manifest_in(&plugin_dir) else {
+                return Err(CliError::invalid(format!("{}: plugin `{name}` has no manifest", path.display())));
+            };
+            self.add_manifest(&manifest, &trusted, &options);
+            if let Some(error) = self.plugins.last().and_then(|p| p.error.clone()) {
+                return Err(CliError::invalid(format!("{}: bundle plugin `{name}`: {error}", path.display())));
+            }
+            eprintln!("bundle: loaded process plugin `{name}`");
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "plugins", feature = "wasm"))]
     fn add_manifest(&mut self, manifest: &Path, trusted: &[String], options: &PluginOptions) {
         let pool = options.pool;
@@ -197,6 +268,17 @@ impl Extensions {
         }
         #[cfg(not(feature = "plugins"))]
         let _ = pool;
+        #[cfg(feature = "plugin-env")]
+        if options.prepare_environments {
+            match environment_provider() {
+                Ok(provider) => host = host.with_environments(provider),
+                Err(e) => {
+                    summary.error = Some(e);
+                    self.plugins.push(summary);
+                    return;
+                }
+            }
+        }
         #[cfg(feature = "wasm")]
         {
             let loader = crate::wasm_loader::WasmLoader::default().with_private_network(options.allow_private_network);
@@ -221,6 +303,8 @@ impl Extensions {
         summary.runtime.clone_from(&info.runtime);
         summary.tools.clone_from(&info.tools);
         summary.warnings.clone_from(&info.warnings);
+        #[cfg(feature = "plugin-env")]
+        summary.environment.clone_from(&info.environment);
         // Register into copies so a failure leaves the command's registry untouched.
         let mut registry = self.registry.clone();
         let mut tools = self.tools.clone();
@@ -261,6 +345,19 @@ impl Extensions {
             Err(e) => summary.error = Some(e.to_string()),
         }
         self.plugins.push(summary);
+    }
+}
+
+/// The provider every plugin host of this process shares: one runtime directory,
+/// and one preparation at a time.
+#[cfg(feature = "plugin-env")]
+fn environment_provider() -> Result<std::sync::Arc<dyn graphrt_plugin::EnvironmentProvider>, String> {
+    static PROVIDER: std::sync::OnceLock<Result<std::sync::Arc<crate::plugin_env::UvEnvironments>, String>> =
+        std::sync::OnceLock::new();
+    let provider = PROVIDER.get_or_init(|| crate::plugin_env::UvEnvironments::from_env().map(std::sync::Arc::new));
+    match provider {
+        Ok(provider) => Ok(provider.clone()),
+        Err(e) => Err(e.clone()),
     }
 }
 

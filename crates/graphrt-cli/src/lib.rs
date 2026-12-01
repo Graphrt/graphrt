@@ -80,6 +80,8 @@ pub mod otel;
 pub mod plugin;
 #[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod plugin_catalog;
+#[cfg(feature = "plugin-env")]
+pub mod plugin_env;
 #[cfg(feature = "project")]
 pub mod project;
 pub mod run;

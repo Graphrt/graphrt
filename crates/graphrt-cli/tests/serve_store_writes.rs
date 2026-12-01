@@ -117,6 +117,10 @@ async fn app_with(store: Arc<dyn RunStore>, tag: &str) -> (axum::Router, PathBuf
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         ..ServiceOptions::default()
     };
@@ -271,6 +275,10 @@ graph:
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         ..ServiceOptions::default()
     };

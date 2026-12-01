@@ -101,6 +101,10 @@ async fn try_app(dir: &TempDir, setup: Setup) -> Result<axum::Router, String> {
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            #[cfg(feature = "plugin-env")]
+            prepare_environments: false,
+            #[cfg(feature = "plugin-env")]
+            bundle_process_plugins: false,
         },
         workspace: Some(WorkspaceOptions {
             dir: dir.workspace(),

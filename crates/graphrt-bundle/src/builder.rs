@@ -87,7 +87,9 @@ impl BundleBuilder {
 
     /// Add a plugin directory (with `graphrt-plugin.json` or `.yaml`) under
     /// `plugins/<name>/`. The manifest is stored as JSON. WebAssembly plugins are
-    /// portable; process and http plugins are kept but flagged non-portable.
+    /// portable; process and http plugins are kept but flagged non-portable, except
+    /// process plugins with an `environment` (a Python the host provisions), which
+    /// are recorded as provisioned (see [`crate::PluginRef::is_provisioned`]).
     pub fn plugin_dir(mut self, dir: &Path) -> Result<Self, BundleError> {
         let manifest = read_plugin_manifest(dir)?;
         let name = manifest
@@ -124,12 +126,19 @@ impl BundleBuilder {
                 return Err(BundleError::Build(format!("plugin `{name}`: module `{module}` not found")));
             }
         }
+        let environment = manifest
+            .get("environment")
+            .and_then(|e| e.get("python"))
+            .and_then(|v| v.as_str())
+            .filter(|_| runtime == "process")
+            .map(|version| format!("python {version}"));
         self.plugins.push(PluginRef {
             name: name.clone(),
             version,
             portable: runtime == "wasm",
             runtime,
             sha256: sha256_hex(&manifest_bytes),
+            environment,
         });
         self.files.insert(format!("{prefix}/graphrt-plugin.json"), manifest_bytes);
         Ok(self)
@@ -159,6 +168,7 @@ impl BundleBuilder {
             runtime: "wasm".into(),
             portable: true,
             sha256: sha256_hex(&manifest_bytes),
+            environment: None,
         });
         self.files.insert(format!("plugins/{name}/graphrt-plugin.json"), manifest_bytes);
         Ok(self)
