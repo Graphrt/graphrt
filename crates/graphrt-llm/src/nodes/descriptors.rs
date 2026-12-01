@@ -53,6 +53,32 @@ fn usage_output() -> OutputDescriptor {
 }
 
 pub(crate) fn llm() -> NodeDescriptor {
+    let descriptor = llm_base();
+    // Builds without revisions leave the key out of the schema: a document that sets it
+    // is told the key is unknown.
+    #[cfg(feature = "revise")]
+    let descriptor = with_revise(descriptor);
+    descriptor
+}
+
+/// `revise` in the schema of the `llm` node, and its outputs.
+#[cfg(feature = "revise")]
+fn with_revise(mut descriptor: NodeDescriptor) -> NodeDescriptor {
+    if let Some(properties) = descriptor.config_schema.get_mut("properties").and_then(Json::as_object_mut) {
+        properties.insert("revise".into(), revise());
+    }
+    descriptor
+        .output(
+            OutputDescriptor::new("revisions", ValueType::Integer)
+                .describe("With `revise`: how many times the model was asked again"),
+        )
+        .output(
+            OutputDescriptor::new("issues", ValueType::ArrayObject)
+                .describe("With `revise`: the issues the last answer still has, `[{field, rule, message, found?}]`"),
+        )
+}
+
+fn llm_base() -> NodeDescriptor {
     base("llm", "LLM", "brain")
         .describe(
             "Calls a chat model with a prompt template, optional retrieved context, image inputs, \
@@ -104,6 +130,36 @@ pub(crate) fn llm() -> NodeDescriptor {
         .output(OutputDescriptor::new("unsupported", ValueType::ArrayObject).describe("With `grounding`: the sentences left out, `[{sentence, reason}]`, or with `check: numbers` the numbers, `[{field, number, sentence, reason}]` (`named` and `owners` for `reason: attribution`)"))
         .output(OutputDescriptor::new("confirmed", ValueType::ArrayString).describe("With `grounding` and `confirm: model`: the sentences the model confirmed"))
         .output(OutputDescriptor::new("check_usage", ValueType::Object).describe("With `grounding` and `confirm: model`: the tokens of the confirming call"))
+}
+
+/// The schema of `revise`.
+#[cfg(feature = "revise")]
+fn revise() -> Json {
+    json!({
+        "type": "object",
+        "description": "Ask the model again while the answer has issues: numbers the `grounding` (`check: numbers`) does not find, an unreadable structured output, and the `checks`",
+        "properties": {
+            "max_rounds": { "type": "integer", "minimum": 1, "maximum": 5, "default": 1 },
+            "checks": {
+                "type": "object",
+                "description": "The rules of the `text-check` node",
+                "properties": graphrt_core::text_check::rules_schema(),
+                "additionalProperties": false
+            },
+            "message": {
+                "type": "object",
+                "description": "Said before the issues: `text`, or a `file` relative to the workflow",
+                "properties": {
+                    "text": { "type": "string" },
+                    "file": { "type": "string" },
+                    "required": { "type": "boolean" },
+                    "strip_comments": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        },
+        "additionalProperties": false
+    })
 }
 
 /// Builds without the attribution check accept the key, and the node refuses it.

@@ -11,6 +11,8 @@ mod grounding_attribution;
 #[cfg(not(feature = "grounding-attribution"))]
 mod grounding_attribution_off;
 pub mod llm;
+#[cfg(feature = "revise")]
+pub(crate) mod revise;
 pub mod schema;
 #[cfg(feature = "typesafe")]
 pub mod system_one;
