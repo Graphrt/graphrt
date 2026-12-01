@@ -289,6 +289,11 @@ fn function_response(text: &str) -> Json {
     }
 }
 
+/// The thought signature Google documents for function calls Gemini did not make
+/// (ai.google.dev/gemini-api/docs/thought-signatures): Gemini 3 refuses a step's first call
+/// without one.
+const FOREIGN_CALL_SIGNATURE: &str = "skip_thought_signature_validator";
+
 /// Prefix of tool-call ids synthesized by the decoder when Gemini sends none.
 const SYNTHETIC_ID_PREFIX: &str = "gemini_call_";
 
@@ -363,13 +368,21 @@ pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<S
                     continue;
                 }
                 let mut parts = content_parts(&m.content)?;
-                for c in &m.tool_calls {
+                for (index, c) in m.tool_calls.iter().enumerate() {
                     let args = c.arguments_json().map_err(|e| LlmError::Config(e.to_string()))?;
                     let mut call = json!({"name": c.name, "args": args});
                     if let (Some(id), Some(obj)) = (provider_call_id(&c.id), call.as_object_mut()) {
                         obj.insert("id".into(), json!(id));
                     }
-                    parts.push(json!({ "functionCall": call }));
+                    // Calls Gemini did not make (another model's, after a failover, or a history
+                    // the host wrote) carry no thought signature, which Gemini 3 refuses on a
+                    // step's first call: Google's documented placeholder stands in for it.
+                    let part = if index == 0 {
+                        json!({ "functionCall": call, "thoughtSignature": FOREIGN_CALL_SIGNATURE })
+                    } else {
+                        json!({ "functionCall": call })
+                    };
+                    parts.push(part);
                 }
                 push("model", parts);
             }
@@ -888,6 +901,23 @@ mod tests {
             }
             Err(_) => Ok((deltas, false)),
         }
+    }
+
+    #[test]
+    fn calls_of_another_model_get_the_documented_placeholder_signature() {
+        let mut assistant = Message::assistant("");
+        assistant.tool_calls = vec![
+            ToolCall { id: "call_openai1".into(), name: "a".into(), arguments: "{}".into() },
+            ToolCall { id: "call_openai2".into(), name: "b".into(), arguments: "{}".into() },
+        ];
+        let req = ChatRequest::new(
+            "gemini-3.8-flash",
+            vec![Message::user("x"), assistant, Message::tool("call_openai1", "1"), Message::tool("call_openai2", "2")],
+        );
+        let body = build_body(&req).unwrap();
+        let parts = body["contents"][1]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["thoughtSignature"], FOREIGN_CALL_SIGNATURE, "the step's first call");
+        assert!(parts[1].get("thoughtSignature").is_none());
     }
 
     #[test]
