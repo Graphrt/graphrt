@@ -122,7 +122,13 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
 2. `scripts/publish.sh` — dry run: verifies `graphrt-core` against crates.io and
    packages every other crate.
 3. `scripts/test-install.sh` — checks `install.sh` against a fake local release.
-4. Tag `vX.Y.Z` and push the tag. The release workflow runs the test suite on
+4. Open the PR `chore(release): X.Y.Z` with the changelog and the version bump. When it
+   merges, `.github/workflows/release-tag.yml` tags the commit `vX.Y.Z` and dispatches
+   the release workflow; nobody tags by hand. It tags only when the version has no tag
+   yet, `CHANGELOG.md` has its section and the commit is a `chore(release): X.Y.Z`
+   commit (`scripts/release-tag.sh`, tested by `scripts/test-release-tag.sh`); otherwise
+   it says why in the run summary. Retry with `gh workflow run release-tag.yml`.
+   Pushing a tag by hand still starts the release, as a fallback. The release workflow runs the test suite on
    Linux, macOS and Windows (`.github/workflows/cross-platform.yml`), builds
    binaries for Linux (static musl, x86_64 and aarch64), macOS (x86_64 and
    aarch64) and Windows (x86_64 MSVC, static C runtime), runs each binary that
@@ -146,6 +152,8 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
    App ID and the key in the secrets of Graphrt/graphrt:
    `gh secret set HOMEBREW_TAP_APP_ID -R Graphrt/graphrt` and
    `gh secret set HOMEBREW_TAP_APP_PRIVATE_KEY -R Graphrt/graphrt < key.pem`.
+   Last, it deploys the new `-collab` image to https://collab.graphrt.com
+   (`.github/workflows/collab-deploy.yml`, see `deploy/collab/hosted/README.md`).
 5. When the macOS jobs of the release never get an arm64 runner ("not acquired
    by Runner", the pool is short of capacity), nothing is published, since the
    rest waits for the tests. Run the release again for the same tag on Intel:

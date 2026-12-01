@@ -1,0 +1,66 @@
+name: Release tag
+
+# Starts a release when a `chore(release): X.Y.Z` PR reaches main: when the
+# [workspace.package] version in Cargo.toml has no `vX.Y.Z` tag yet, this workflow
+# tags the commit that set it and dispatches release.yml for that tag. (A tag made
+# with the workflow token starts no workflow by itself, hence the dispatch.)
+# scripts/release-tag.sh decides, so it is idempotent: a version that is tagged
+# already, has no CHANGELOG.md section, or was not set by a chore(release) commit is
+# never tagged. Run it by hand to retry after a failed run (same rules).
+# See CONTRIBUTING.md, Releasing.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: tag the version on main
+    if: ${{ github.repository == 'Graphrt/graphrt' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag
+      actions: write # dispatch release.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Decide
+        id: decide
+        run: |
+          set -euo pipefail
+          scripts/release-tag.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Nothing to tag
+        if: steps.decide.outputs.action != 'create'
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: echo "::notice title=No release::$REASON" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Create the tag and dispatch the release
+        if: steps.decide.outputs.action == 'create'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          COMMIT: ${{ steps.decide.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2> /dev/null; then
+            echo "::notice::$TAG appeared meanwhile, not tagging again"
+            exit 0
+          fi
+          tag_object="$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/tags" \
+            -f tag="$TAG" -f message="$TAG" -f object="$COMMIT" -f type=commit --jq .sha)"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$tag_object" --silent
+          echo "Created $TAG at $COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"
+          echo "Dispatched release.yml for $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
