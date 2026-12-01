@@ -234,6 +234,7 @@ pub fn no_plugins() -> graphrt_cli::extensions::PluginOptions {
         trusted: Vec::new(),
         pool: Default::default(),
         allow_private_network: false,
+        env: Default::default(),
         #[cfg(feature = "plugin-env")]
         prepare_environments: false,
         #[cfg(feature = "plugin-env")]
