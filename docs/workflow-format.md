@@ -697,7 +697,12 @@ How a figure is read:
   and words such as "while", "whereas", "but", "sedangkan", "namun", but not
   inside a label ("Buy One, Get One"). "31% of revenue came from gadgets, 14%
   from garden" gives 14% to garden, and "Toys, which took 15,350 with 3 new
-  buyers" gives 15,350 to Toys.
+  buyers" gives 15,350 to Toys. The search ahead stops at a joining word:
+  "Revenue rose 31%, while Toys fell" gives 31% to no entity.
+- **Lists**: entities named one after the other in a clause, with no figure
+  between them, share the figures that follow ("Electronics and Toys followed
+  at 31% and 10%"): each figure may belong to any of them. "Electronics at 10%
+  and Toys at 31%" is no list, so each figure goes to the entity before it.
 - **Groups**: a group (`group: true`, or a word in `groups`) names no entity of
   its own. A figure next to a group belongs to the entity the sentence names,
   else to the scope when the scope holds it. A group with no facts allows any

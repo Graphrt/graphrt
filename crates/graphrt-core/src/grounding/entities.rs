@@ -207,8 +207,10 @@ impl Entities {
         };
         let mentions = self.mentions(text);
         let blanked = blank(text, &mentions);
+        let numbers = scan(&blanked);
+        let spans: Vec<(usize, usize)> = numbers.iter().map(|number| (number.at, number.end)).collect();
         let mut found = Vec::new();
-        for number in scan(&blanked) {
+        for number in numbers {
             if number.plain_value().is_some_and(|value| value <= rules.integers_up_to || is_a_year(value)) {
                 continue;
             }
@@ -225,7 +227,7 @@ impl Entities {
             let Some(named) = self.given_to(text, &mentions, number.at, number.end, scope, &owners) else {
                 continue;
             };
-            if owners.contains(&named) {
+            if owners.contains(&named) || listed(text, &mentions, &spans, number.at, named, &owners) {
                 continue;
             }
             found.push(Misattributed {
@@ -250,7 +252,8 @@ impl Entities {
         owners: &[usize],
     ) -> Option<usize> {
         let (sentence_start, sentence_end) = sentence_span(text, start);
-        let (clause_start, clause_end) = clause_span(text, sentence_start, sentence_end, start, mentions);
+        let clause = clause_span(text, sentence_start, sentence_end, start, mentions);
+        let (clause_start, clause_end) = (clause.start, clause.end);
         let within = |from: usize, to: usize, specific: bool| -> Vec<Mention> {
             mentions
                 .iter()
@@ -266,12 +269,14 @@ impl Entities {
             !before.trim_end_matches(|c: char| c.is_alphabetic() || c == '$').contains(char::is_alphabetic)
         });
         let pick = |specific: bool| {
-            let clause = within(clause_start, clause_end, specific);
+            let in_clause = within(clause_start, clause_end, specific);
             let sentence = within(sentence_start, sentence_end, specific);
-            before(&clause, start)
-                .or_else(|| if opens_the_clause { after(&clause, end) } else { None })
+            // Never past a joining word: "X rose 5%, while campaigns fell" is not about campaigns.
+            let ahead = within(sentence_start, clause.next_statement, specific);
+            before(&in_clause, start)
+                .or_else(|| if opens_the_clause { after(&in_clause, end) } else { None })
                 .or_else(|| before(&sentence, start))
-                .or_else(|| after(&sentence, end))
+                .or_else(|| after(&ahead, end))
         };
         let named = pick(false).or(scope)?;
         let Some(group) = self.list.get(named).filter(|entity| entity.group) else {
@@ -324,6 +329,36 @@ impl Entities {
         }
         found
     }
+}
+
+/// Whether the figure at `at` follows a list of entities in its clause that includes `named` and
+/// one of `owners`, named one after the other with no figure between them ("A and B followed at 49.7%
+/// and 32.1%"): the figures may go to them in order. "A at 30% and B at 50%" is no such list.
+fn listed(
+    text: &str,
+    mentions: &[Mention],
+    figures: &[(usize, usize)],
+    at: usize,
+    named: usize,
+    owners: &[usize],
+) -> bool {
+    let (sentence_start, sentence_end) = sentence_span(text, at);
+    let clause = clause_span(text, sentence_start, sentence_end, at, mentions);
+    let mut earlier: Vec<&Mention> =
+        mentions.iter().filter(|mention| mention.start >= clause.start && mention.end <= at).collect();
+    earlier.sort_by_key(|mention| mention.start);
+    let Some(last) = earlier.pop() else { return false };
+    let mut run = vec![last.entity];
+    let mut next = last;
+    while let Some(previous) = earlier.pop() {
+        let figure_between = figures.iter().any(|(start, end)| *start >= previous.end && *end <= next.start);
+        if figure_between {
+            break;
+        }
+        run.push(previous.entity);
+        next = previous;
+    }
+    run.len() >= 2 && run.contains(&named) && run.iter().any(|entity| owners.contains(entity))
 }
 
 /// The entity of the mention closest before `start` (by where it ends).
@@ -388,17 +423,21 @@ fn blank(text: &str, mentions: &[Mention]) -> String {
         .collect()
 }
 
-/// The byte span of the clause around `at`, inside the sentence `sentence_start..sentence_end`.
-/// A comma or a word inside a label ("Buy One, Get One") ends no clause.
-fn clause_span(
-    text: &str,
-    sentence_start: usize,
-    sentence_end: usize,
-    at: usize,
-    mentions: &[Mention],
-) -> (usize, usize) {
+/// The clauses of a sentence around a figure.
+struct Clause {
+    start: usize,
+    end: usize,
+    /// Where the first joining word after the figure starts ("while", "but"), else the end of
+    /// the sentence: what comes after it is another statement.
+    next_statement: usize,
+}
+
+/// The clause around `at`, inside the sentence `sentence_start..sentence_end`. A comma or a
+/// word inside a label ("Buy One, Get One") ends no clause.
+fn clause_span(text: &str, sentence_start: usize, sentence_end: usize, at: usize, mentions: &[Mention]) -> Clause {
     let sentence = text.get(sentence_start..sentence_end).unwrap_or_default();
-    let mut breaks: Vec<(usize, usize)> = Vec::new();
+    // Each break: its span in the sentence and whether it is a joining word.
+    let mut breaks: Vec<(usize, usize, bool)> = Vec::new();
     let chars: Vec<(usize, char)> = sentence.char_indices().collect();
     for (position, &(offset, c)) in chars.iter().enumerate() {
         let next_is_space = chars.get(position + 1).is_some_and(|(_, next)| next.is_whitespace());
@@ -410,7 +449,7 @@ fn clause_span(
             _ => false,
         };
         if cuts {
-            breaks.push((offset, offset + c.len_utf8()));
+            breaks.push((offset, offset + c.len_utf8(), false));
         }
     }
     let mut word_start = None;
@@ -422,7 +461,7 @@ fn clause_span(
                 let to = offset + c.len_utf8();
                 let word = sentence.get(from..to).unwrap_or_default().to_lowercase();
                 if JOINERS.contains(&word.as_str()) {
-                    breaks.push((from, to));
+                    breaks.push((from, to, true));
                 }
                 word_start = None;
             }
@@ -430,14 +469,21 @@ fn clause_span(
             word_start = None;
         }
     }
-    breaks.retain(|(from, to)| {
+    breaks.retain(|(from, to, _)| {
         let (from, to) = (sentence_start + from, sentence_start + to);
         !mentions.iter().any(|mention| from < mention.end && to > mention.start)
     });
     let at = at.saturating_sub(sentence_start);
-    let start = breaks.iter().filter(|(_, end)| *end <= at).map(|(_, end)| *end).max().unwrap_or(0);
-    let end = breaks.iter().filter(|(from, _)| *from >= at).map(|(from, _)| *from).min().unwrap_or(sentence.len());
-    (sentence_start + start, sentence_start + end)
+    let start = breaks.iter().filter(|(_, end, _)| *end <= at).map(|(_, end, _)| *end).max().unwrap_or(0);
+    let end =
+        breaks.iter().filter(|(from, _, _)| *from >= at).map(|(from, _, _)| *from).min().unwrap_or(sentence.len());
+    let next_statement = breaks
+        .iter()
+        .filter(|(from, _, joiner)| *joiner && *from >= at)
+        .map(|(from, _, _)| *from)
+        .min()
+        .unwrap_or(sentence.len());
+    Clause { start: sentence_start + start, end: sentence_start + end, next_statement: sentence_start + next_statement }
 }
 
 fn is_a_year(value: f64) -> bool {
@@ -604,6 +650,23 @@ mod tests {
         assert!(offers.misattributed(text, None, rules()).is_empty());
         let swapped = "Get One led with 12.77%, followed by Buy One, Get One at 61.70%.";
         assert_eq!(offers.misattributed(swapped, None, rules()).len(), 2);
+    }
+
+    #[test]
+    fn figures_after_a_list_of_entities_go_to_them_in_order() {
+        assert_eq!(found("Electronics and Toys followed at 31.25% and 9.95%.", None), []);
+        assert_eq!(found("Toys and Electronics followed at 31.25% and 9.95%.", None), []);
+        // Interleaved, each figure is next to its entity.
+        assert_eq!(found("Electronics at 9.95% and Toys at 31.25%.", None).len(), 2);
+        // A list that does not hold the figure is still caught.
+        assert_eq!(found("Garden Tools and Toys followed at 31.25%.", None).len(), 1);
+    }
+
+    #[test]
+    fn a_joining_word_ends_the_search_ahead() {
+        // Nothing named before the figure, and the entity ahead is in another statement.
+        assert_eq!(found("Revenue rose 31.25%, while Toys fell.", None), []);
+        assert_eq!(found("Revenue rose 31.25% for Toys.", None).len(), 1);
     }
 
     #[test]
