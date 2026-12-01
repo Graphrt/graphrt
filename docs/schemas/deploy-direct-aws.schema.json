@@ -202,7 +202,8 @@
         "last_deployed_at",
         "machines",
         "store",
-        "region"
+        "region",
+        "image"
       ],
       "properties": {
         "type": {
@@ -236,6 +237,10 @@
             "scale-to-zero",
             null
           ]
+        },
+        "image": {
+          "description": "The graphrt image the serving version was made from, tag included (the graphrt.dev/image label of its copy in ECR; for a copy made by an older graphrt, ghcr.io/graphrt/graphrt:<release> from its org.opencontainers.image.version label, else the copy's ECR URI by digest). null when nothing serves.",
+          "$ref": "#/$defs/nullable_string"
         },
         "machines": {
           "type": "array",

@@ -181,7 +181,12 @@ Differences from Fly:
 - `store` (deploy and status) is `{bucket, region, in_use}` or `null`,
 - the deploy result's `image` is the graphrt image the version was made
   from (`--image` or `ghcr.io/graphrt/graphrt:<version of this CLI>`), before
-  it was copied into ECR; `status` does not name it,
+  it was copied into ECR. `status` names it too, for the serving version, tag
+  included: the deploy writes it as the `graphrt.dev/image` label of the copy
+  (Lambda itself reports the copy only by digest). For a copy made by an older
+  graphrt, it is graphrt's published image of the release the copy's
+  `org.opencontainers.image.version` label names, else the copy's own
+  `…@sha256:…` URI; `null` when nothing serves,
 - `list-versions` entries add `lambda_version`.
 
 | `code` | Meaning and what to do |

@@ -9,7 +9,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::layer::{Entry, build, extract_file};
-use super::registry::{Ecr, ImageRef, RegistryReader, config_with_layer, manifest_with_layer};
+use super::registry::{
+    Ecr, ImageRef, RegistryReader, config_labels, config_with_label, config_with_layer, manifest_with_layer,
+};
 use super::{
     AGENT_PORT, API_KEY_ENV, DeployOutcome, DeployRequest, DirectError, ErrorCode, FUNCTION_TIMEOUT_SECS, LIVE_ALIAS,
     LambdaDirect, Step, StepEvent, StepStatus, WORKFLOW_DIR, account,
@@ -41,6 +43,16 @@ const MAX_ENVIRONMENT_BYTES: usize = 4 * 1024;
 /// Path of the adapter binary inside its image.
 const ADAPTER_BINARY: &str = "lambda-adapter";
 const DESCRIPTION_PREFIX: &str = "graphrt";
+/// Label of the copied image naming the graphrt image it was made from (`--image`), so `status`
+/// can name it: Lambda reports the ECR copy by digest only. Same name as Cloud Run's annotation.
+const IMAGE_LABEL: &str = "graphrt.dev/image";
+/// Labels graphrt's published images carry (docker/metadata-action): the release version and
+/// the repository it was built from.
+const OCI_VERSION_LABEL: &str = "org.opencontainers.image.version";
+const OCI_SOURCE_LABEL: &str = "org.opencontainers.image.source";
+/// Repository of graphrt's published images, and where they are built from.
+const GRAPHRT_IMAGE_REPOSITORY: &str = "ghcr.io/graphrt/graphrt";
+const GRAPHRT_SOURCE: &str = "https://github.com/graphrt/graphrt";
 /// `graphrt serve`'s switch that holds a response until the server is idle.
 const HOLD_ENV: &str = "GRAPHRT_HOLD_UNTIL_IDLE";
 /// Days a finished run stays in the store bucket (`graphrt serve --store-ttl-days`).
@@ -102,6 +114,9 @@ pub struct DeploymentStatus {
     /// Always `scale-to-zero`.
     pub mode: Option<String>,
     pub last_deployed_at: Option<String>,
+    /// The graphrt image the serving version was made from, tag included (see
+    /// [`deployed_image`]); `None` when nothing serves.
+    pub image: Option<String>,
     /// Lambda has no Machines: always empty (kept for the shape the Fly status has).
     pub machines: Vec<Value>,
     pub store: Option<super::StoreSummary>,
@@ -153,6 +168,43 @@ fn parse_description(description: &str) -> Option<(String, String, u64)> {
         }
     }
     Some((label?, workflow.unwrap_or_default(), deployed.unwrap_or(0)))
+}
+
+/// The graphrt image a version was made from, told by the labels of its copy in ECR (`uri`, by
+/// digest): the [`IMAGE_LABEL`] the deploy wrote, else (copies made before it) graphrt's published
+/// image of the release the copy's OCI labels name, else `uri` itself.
+fn deployed_image(labels: &BTreeMap<String, String>, uri: &str) -> String {
+    if let Some(image) = labels.get(IMAGE_LABEL).filter(|image| !image.is_empty()) {
+        return image.clone();
+    }
+    let from_graphrt = labels
+        .get(OCI_SOURCE_LABEL)
+        .is_some_and(|source| source.trim_end_matches('/').eq_ignore_ascii_case(GRAPHRT_SOURCE));
+    match labels.get(OCI_VERSION_LABEL) {
+        Some(version) if from_graphrt && is_release_version(version) => format!("{GRAPHRT_IMAGE_REPOSITORY}:{version}"),
+        _ => uri.to_owned(),
+    }
+}
+
+/// Whether `version` names a graphrt release (`0.7.0`, `0.8.0-rc.1`), not a branch build or an
+/// image flavour (`main`, `sha-…`, `0.7.0-gateway`).
+fn is_release_version(version: &str) -> bool {
+    let (numbers, pre_release) = match version.split_once('-') {
+        Some((numbers, pre_release)) => (numbers, Some(pre_release)),
+        None => (version, None),
+    };
+    let numbers_ok = numbers.split('.').count() == 3
+        && numbers.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let pre_release_ok = pre_release.is_none_or(|pre_release| {
+        ["alpha", "beta", "rc"].iter().any(|kind| {
+            pre_release == *kind
+                || pre_release
+                    .strip_prefix(kind)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        })
+    });
+    numbers_ok && pre_release_ok
 }
 
 /// Whether `label` can be a version label here (it is an image tag too).
@@ -465,7 +517,11 @@ impl LambdaDirect {
         .map_err(|message| DirectError::new(ErrorCode::Internal, message))?;
         let repository = self.repository();
         ecr.ensure_repository(&repository, &[("graphrt:deployment", request.deployment.as_str())]).await?;
-        let config = config_with_layer(&base.config, &extra, &format!("graphrt deploy: {}", request.agent.file_name));
+        let config = config_with_label(
+            config_with_layer(&base.config, &extra, &format!("graphrt deploy: {}", request.agent.file_name)),
+            IMAGE_LABEL,
+            &request.image,
+        );
         let config_bytes = serde_json::to_vec(&config).map_err(|error| {
             DirectError::new(ErrorCode::Internal, format!("cannot encode the image config: {error}"))
         })?;
@@ -933,6 +989,37 @@ impl LambdaDirect {
         }
     }
 
+    /// The graphrt image Lambda version `number` was made from ([`deployed_image`]). Reading the
+    /// copy's labels from ECR is best effort: when it fails, the copy's own URI (by digest) is
+    /// named, and `None` only when the version itself cannot be read.
+    async fn serving_image(&self, number: u64) -> Option<String> {
+        let version = match self.get_function(Some(&number.to_string())).await {
+            Ok(Some(version)) => version,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(function = %self.function, number, error = %error.message, "could not read the serving version's image");
+                return None;
+            }
+        };
+        let uri = version.pointer("/Code/ImageUri").and_then(Value::as_str).filter(|uri| !uri.is_empty())?.to_owned();
+        match self.image_labels(&uri).await {
+            Ok(labels) => Some(deployed_image(&labels, &uri)),
+            Err(error) => {
+                tracing::warn!(function = %self.function, image = %uri, error = %error.message, "could not read the labels of the serving image");
+                Some(uri)
+            }
+        }
+    }
+
+    /// The labels of the image `uri` in this account's ECR.
+    async fn image_labels(&self, uri: &str) -> Result<BTreeMap<String, String>, DirectError> {
+        let ecr = Ecr { client: self.ecr.clone() };
+        let image = ImageRef::parse(uri)?;
+        let authorization = if image.is_private_ecr() { Some(ecr.authorization().await?) } else { None };
+        let pulled = RegistryReader::new(image, authorization)?.pull(&["arm64", "amd64"]).await?;
+        Ok(config_labels(&pulled.config))
+    }
+
     /// The deployment's state.
     pub async fn status(&self) -> Result<DeploymentStatus, DirectError> {
         let function = self.require_function().await?;
@@ -967,6 +1054,10 @@ impl LambdaDirect {
             workflow: current.map(|version| version.workflow.clone()),
             mode: Some("scale-to-zero".to_owned()),
             last_deployed_at: current.map(|version| rfc3339(version.deployed_ms)),
+            image: match current {
+                Some(version) => self.serving_image(version.number).await,
+                None => None,
+            },
             machines: Vec::new(),
             store: self.store_summary(live).await?,
         })
@@ -1230,6 +1321,49 @@ fn validate(request: &DeployRequest) -> Result<(), DirectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_names_the_image_with_its_tag() {
+        let uri = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/graphrt-bot@sha256:212f";
+        let labels = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect()
+        };
+        let released = |version: &str| {
+            labels(&[(OCI_SOURCE_LABEL, "https://github.com/Graphrt/graphrt"), (OCI_VERSION_LABEL, version)])
+        };
+        // Copies made by this deploy name the image they were made from.
+        let mut written = released("0.8.0");
+        written.insert(IMAGE_LABEL.to_owned(), "docker.io/me/graphrt:0.9.0".to_owned());
+        assert_eq!(deployed_image(&written, uri), "docker.io/me/graphrt:0.9.0");
+        // Older copies: graphrt's published image of the release their labels name.
+        assert_eq!(deployed_image(&released("0.6.4"), uri), "ghcr.io/graphrt/graphrt:0.6.4");
+        assert_eq!(deployed_image(&released("0.8.0-rc.1"), uri), "ghcr.io/graphrt/graphrt:0.8.0-rc.1");
+        // Anything else is named by the digest of the copy: a version is never guessed.
+        for other in [
+            released("main"),
+            released("sha-f1b89d3"),
+            released("0.7.0-gateway"),
+            released("0.7"),
+            labels(&[(OCI_SOURCE_LABEL, "https://github.com/someone/fork"), (OCI_VERSION_LABEL, "0.7.0")]),
+            labels(&[(OCI_VERSION_LABEL, "0.7.0")]),
+            labels(&[(IMAGE_LABEL, "")]),
+            BTreeMap::new(),
+        ] {
+            assert_eq!(deployed_image(&other, uri), uri, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn release_versions_are_told_from_branch_builds() {
+        for version in ["0.6.4", "10.20.30", "1.0.0-rc.2", "1.0.0-beta", "1.0.0-alpha.1"] {
+            assert!(is_release_version(version), "{version}");
+        }
+        for version in
+            ["", "0.7", "0.7.0.1", "v0.7.0", "0.7.x", "0.7.0-", "0.7.0-rc.", "0.7.0-rc1", "0.7.0-collab", "latest"]
+        {
+            assert!(!is_release_version(version), "{version}");
+        }
+    }
 
     #[test]
     fn descriptions_round_trip() {
