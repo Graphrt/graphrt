@@ -411,7 +411,15 @@ values in `text`, each path starts with its selector (`extract.facts.rows[0].not
 `forbid`, `require` and `paragraphs` may each be a selector of rules an earlier
 node computed from the facts (the key figures a report must state, the names it
 must leave out this month). A missing value there means no rules, and a value of
-the wrong shape fails the node.
+the wrong shape fails the node. A `forbid` or `require` list may also mix
+written rules and selectors of computed lists, or hold several selectors, and
+the rules are added in order (a list of plain strings stays one selector):
+
+```yaml
+forbid:
+  - { name: semicolon, text: ";", message: "split the sentence with a full stop" }
+  - [prep, banned]          # the names to leave out this month, computed earlier
+```
 
 A field is a path where `[*]` stands for any index (`stores[*].note`), and it
 covers the fields inside it (`highlights` covers `highlights[1]`).
@@ -443,6 +451,56 @@ value no model wrote, a guard, or a check whose `issues` steer an `if-else`.
 
 `text-check` is in the default CLI and in builds of `graphrt-core` with the
 `text-check` feature. The slim agent builds leave it out.
+
+### `rule-check`
+
+Checks values against declarative rules, such as the quality checks of a
+report's numbers before it goes out. Each rule is an expression, a severity and
+a message, so a threshold lives in the workflow instead of a code node:
+
+```yaml
+- id: qc
+  type: rule-check
+  values: { facts: [extract, facts] }    # the names the rules read
+  rules:
+    - id: few_orders
+      when: facts.orders is number and facts.orders < 30
+      severity: warning                   # error | warning (default) | info
+      section: overview                   # optional, a template
+      message: "Only {{ facts.orders }} orders this month: shares are not meaningful."
+    - id: negative_store_revenue
+      for_each: facts.stores              # checked for every item, as `item` (and `index`, from 0)
+      when: item.revenue is number and item.revenue < 0
+      severity: error
+      section: "{{ item.name }}"
+      message: "{{ item.name }} has negative revenue ({{ item.revenue }})."
+  on_fail: output                         # or error
+```
+
+`when` and `for_each` are expressions and `message` and `section` templates, in
+the sandboxed Jinja2 of [`template-transform`](#template-transform): attributes
+(`facts.stores`), comparisons, `and`/`or`/`not`, tests (`is number`, `is none`)
+and filters (`| length`, `| abs`, `| round(2)`). A key the data does not have
+is undefined, and a value whose selector has nothing is none: both render as an
+empty text, a `for_each` over them checks nothing, and values of different kinds
+compare by kind (undefined and none below every number, a text above), so a
+threshold on a value that may be missing or not a number is guarded with
+`is number`.
+
+Outputs: `flags` (`[{rule, severity, section?, message}]`, in rule order, the
+first 200), `passed` (no flag of severity `error`), `errors`, `warnings`,
+`infos` (counts of every flag, also past 200) and `notes` (one flag per line: `- [error] Dago: Dago has
+negative revenue (-320). (negative_store_revenue)`). With `on_fail: error` a
+flag of severity `error` fails the node (kind `rule_check`) with the flags in
+the error message; warnings and infos never do. A rule whose expression cannot
+be evaluated (a `for_each` that is not a list) fails the node (kind
+`invalid_input`), and an expression or template that does not parse is a
+validation error of the workflow.
+
+Rules can live in their own workflow file run by a [`workflow`](#workflow)
+node, so the quality checks of a report are one file a business reader edits.
+`rule-check` is in the default CLI and in builds of `graphrt-core` with the
+`rule-check` feature. The slim agent builds leave it out.
 
 ### `iteration` (container)
 

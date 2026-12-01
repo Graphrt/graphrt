@@ -3952,58 +3952,69 @@
               "description": "The rules of the `text-check` node",
               "properties": {
                 "forbid": {
-                  "description": "Texts that must not appear, or a selector of such rules",
+                  "description": "Texts that must not appear, or a selector of such rules (a list may mix rules and selectors)",
                   "anyOf": [
                     {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "properties": {
-                          "name": {
-                            "type": "string",
-                            "description": "Name of the rule in the issues"
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "description": "Name of the rule in the issues"
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "A phrase: any case, any spacing, whole words"
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "A regular expression (no look-around; `(?i)` for any case)"
+                              },
+                              "detect": {
+                                "type": "string",
+                                "enum": [
+                                  "email",
+                                  "phone"
+                                ],
+                                "description": "A built-in detector"
+                              },
+                              "message": {
+                                "type": "string",
+                                "description": "The message of its issues"
+                              },
+                              "fields": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                                },
+                                "description": "Fields the rule applies to (default: all)"
+                              },
+                              "replace": {
+                                "type": "string",
+                                "description": "What `fixed` writes instead of a match (`$1` for a group)"
+                              },
+                              "redact": {
+                                "type": "boolean",
+                                "description": "Leave the matched text out of the issues (default: on for detectors)"
+                              }
+                            },
+                            "additionalProperties": false
                           },
-                          "text": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "A phrase: any case, any spacing, whole words"
-                          },
-                          "pattern": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "A regular expression (no look-around; `(?i)` for any case)"
-                          },
-                          "detect": {
-                            "type": "string",
-                            "enum": [
-                              "email",
-                              "phone"
-                            ],
-                            "description": "A built-in detector"
-                          },
-                          "message": {
-                            "type": "string",
-                            "description": "The message of its issues"
-                          },
-                          "fields": {
+                          {
                             "type": "array",
                             "items": {
-                              "type": "string",
-                              "minLength": 1,
-                              "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                              "type": "string"
                             },
-                            "description": "Fields the rule applies to (default: all)"
-                          },
-                          "replace": {
-                            "type": "string",
-                            "description": "What `fixed` writes instead of a match (`$1` for a group)"
-                          },
-                          "redact": {
-                            "type": "boolean",
-                            "description": "Leave the matched text out of the issues (default: on for detectors)"
+                            "minItems": 1
                           }
-                        },
-                        "additionalProperties": false
+                        ]
                       }
                     },
                     {
@@ -4026,32 +4037,43 @@
                   ]
                 },
                 "require": {
-                  "description": "Texts a field must state, or a selector of such rules",
+                  "description": "Texts a field must state, or a selector of such rules (a list may mix rules and selectors)",
                   "anyOf": [
                     {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                              },
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "The text the field must contain, as written"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "field",
+                              "text"
+                            ],
+                            "additionalProperties": false
                           },
-                          "text": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The text the field must contain, as written"
-                          },
-                          "message": {
-                            "type": "string"
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "minItems": 1
                           }
-                        },
-                        "required": [
-                          "field",
-                          "text"
-                        ],
-                        "additionalProperties": false
+                        ]
                       }
                     },
                     {
@@ -5352,6 +5374,171 @@
       },
       "additionalProperties": false
     },
+    "node:rule-check": {
+      "title": "Rule Check",
+      "description": "Checks values against declarative rules: an expression, a severity and a message each, optionally for every item of a list. Raises flags such as the quality checks of a report, and can fail the run on an error flag.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "rule-check"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 2
+              },
+              {
+                "type": "string",
+                "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+              }
+            ]
+          },
+          "description": "The values the rules read, by name: {facts: [extract, facts]}"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Name of the rule in its flags"
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Expression (Jinja2 syntax): the rule raises a flag when it is true"
+              },
+              "message": {
+                "type": "string",
+                "description": "The flag's message, a template"
+              },
+              "severity": {
+                "type": "string",
+                "enum": [
+                  "error",
+                  "warning",
+                  "info"
+                ],
+                "default": "warning"
+              },
+              "section": {
+                "type": "string",
+                "description": "What the flag is about (a report section), a template"
+              },
+              "for_each": {
+                "type": "string",
+                "description": "Expression giving a list: the rule is checked for every item, as `item` (and `index`, from 0)"
+              }
+            },
+            "required": [
+              "id",
+              "when",
+              "message"
+            ]
+          },
+          "minItems": 1
+        },
+        "on_fail": {
+          "type": "string",
+          "enum": [
+            "output",
+            "error"
+          ],
+          "default": "output"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "values",
+        "rules"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:start": {
       "title": "Start",
       "description": "Entry point. Validates and coerces run inputs and exposes them as outputs.",
@@ -5951,58 +6138,69 @@
           "description": "Deprecated alias of `retry`"
         },
         "forbid": {
-          "description": "Texts that must not appear, or a selector of such rules",
+          "description": "Texts that must not appear, or a selector of such rules (a list may mix rules and selectors)",
           "anyOf": [
             {
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "Name of the rule in the issues"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "Name of the rule in the issues"
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "A phrase: any case, any spacing, whole words"
+                      },
+                      "pattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "A regular expression (no look-around; `(?i)` for any case)"
+                      },
+                      "detect": {
+                        "type": "string",
+                        "enum": [
+                          "email",
+                          "phone"
+                        ],
+                        "description": "A built-in detector"
+                      },
+                      "message": {
+                        "type": "string",
+                        "description": "The message of its issues"
+                      },
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                        },
+                        "description": "Fields the rule applies to (default: all)"
+                      },
+                      "replace": {
+                        "type": "string",
+                        "description": "What `fixed` writes instead of a match (`$1` for a group)"
+                      },
+                      "redact": {
+                        "type": "boolean",
+                        "description": "Leave the matched text out of the issues (default: on for detectors)"
+                      }
+                    },
+                    "additionalProperties": false
                   },
-                  "text": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "A phrase: any case, any spacing, whole words"
-                  },
-                  "pattern": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "A regular expression (no look-around; `(?i)` for any case)"
-                  },
-                  "detect": {
-                    "type": "string",
-                    "enum": [
-                      "email",
-                      "phone"
-                    ],
-                    "description": "A built-in detector"
-                  },
-                  "message": {
-                    "type": "string",
-                    "description": "The message of its issues"
-                  },
-                  "fields": {
+                  {
                     "type": "array",
                     "items": {
-                      "type": "string",
-                      "minLength": 1,
-                      "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                      "type": "string"
                     },
-                    "description": "Fields the rule applies to (default: all)"
-                  },
-                  "replace": {
-                    "type": "string",
-                    "description": "What `fixed` writes instead of a match (`$1` for a group)"
-                  },
-                  "redact": {
-                    "type": "boolean",
-                    "description": "Leave the matched text out of the issues (default: on for detectors)"
+                    "minItems": 1
                   }
-                },
-                "additionalProperties": false
+                ]
               }
             },
             {
@@ -6025,32 +6223,43 @@
           ]
         },
         "require": {
-          "description": "Texts a field must state, or a selector of such rules",
+          "description": "Texts a field must state, or a selector of such rules (a list may mix rules and selectors)",
           "anyOf": [
             {
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "field": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The text the field must contain, as written"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "text"
+                    ],
+                    "additionalProperties": false
                   },
-                  "text": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The text the field must contain, as written"
-                  },
-                  "message": {
-                    "type": "string"
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
                   }
-                },
-                "required": [
-                  "field",
-                  "text"
-                ],
-                "additionalProperties": false
+                ]
               }
             },
             {
@@ -6916,6 +7125,7 @@
             "loop-start",
             "parameter-extractor",
             "question-classifier",
+            "rule-check",
             "start",
             "system-one",
             "template-transform",
@@ -6984,6 +7194,9 @@
         },
         {
           "$ref": "#/$defs/node:question-classifier"
+        },
+        {
+          "$ref": "#/$defs/node:rule-check"
         },
         {
           "$ref": "#/$defs/node:start"
