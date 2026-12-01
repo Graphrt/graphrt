@@ -1321,6 +1321,8 @@ pub struct ServeArgs {
     pub gateway: GatewayTrustArgs,
     #[command(flatten)]
     pub services: ServiceArgs,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// Conversations kept by `graphrt serve` (see docs/web.md).
