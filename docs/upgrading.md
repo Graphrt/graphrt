@@ -5,7 +5,8 @@ the breaking changes, with what to do about each. It also lists the data
 Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
-0.8.0 and 0.9.0 (each heading names the version), so moving to 0.9.0 applies them.
+0.8.0, 0.9.0 and 0.10.0 (each heading names the version), so moving to 0.10.0
+applies them.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -177,6 +178,21 @@ fields works as before.
 | `graphrt_bundle::PluginRef` | `environment` | Read it from the bundle manifest (the bundle builder writes it) |
 
 Workflow files, bundles and their manifests need no change.
+
+### Rust: `graphrt-cli` project, plugin options and catalog entries have new fields (0.10.0)
+
+`plugin_env` in `graphrt.yaml` and per platform builds of catalog plugins
+added public fields to four structs of the `graphrt-cli` library. Struct
+literals of them need the new field, or `..Default::default()` (all four
+implement `Default`). Workflow files, bundles,
+project configs and the CLI need no change.
+
+| Type | New field | In a literal |
+| --- | --- | --- |
+| `graphrt_cli::project::Project` | `plugin_env` | `plugin_env: Default::default()` |
+| `graphrt_cli::args::PluginArgs` | `env` | `env: Default::default()` |
+| `graphrt_cli::extensions::PluginOptions` | `env` | `env: Default::default()` |
+| `graphrt_cli::plugin_catalog::index::CatalogEntry` | `platforms` | `platforms: None` |
 
 ## Stores and their formats
 
