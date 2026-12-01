@@ -44,8 +44,10 @@ struct Slot {
 ///   fails, every request that was waiting behind it gets the same error instead of
 ///   retrying the failing fetch one after another.
 /// - A fetch that does not finish within the fetch timeout (default 15 s) fails
-///   with [`LlmError::Auth`]. The timeout needs a Tokio runtime; elsewhere fetches
-///   are not time-limited.
+///   with [`LlmError::Auth`]. The timeout needs the `http` feature (it brings the
+///   Tokio timer) and a Tokio runtime. In builds without `http`, or outside a Tokio
+///   runtime, fetches are not time-limited: a source that never answers keeps its
+///   waiters waiting.
 /// - `invalidate` drops the cached value and forwards to the inner source.
 pub struct CachedCredentials<S> {
     inner: S,
@@ -281,32 +283,52 @@ mod tests {
         assert_eq!(cache.inner().0.load(Ordering::SeqCst), 1);
     }
 
+    /// A source that never answers.
+    #[derive(Debug, Default)]
+    struct Hangs(AtomicUsize);
+    impl CredentialSource for Hangs {
+        fn credential<'a>(&'a self, _p: &'a str) -> BoxFuture<'a, Result<Credential, LlmError>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                futures::future::pending::<()>().await;
+                Ok(Credential::new("never"))
+            })
+        }
+    }
+
+    /// Longest the timeout test waits: a regression fails the test instead of hanging it.
+    #[cfg(feature = "http")]
+    const TEST_LIMIT: Duration = Duration::from_secs(5);
+
+    #[cfg(feature = "http")]
     #[tokio::test]
     async fn waiters_share_one_failure_and_hung_sources_time_out() {
-        #[derive(Debug, Default)]
-        struct Hangs(AtomicUsize);
-        impl CredentialSource for Hangs {
-            fn credential<'a>(&'a self, _p: &'a str) -> BoxFuture<'a, Result<Credential, LlmError>> {
-                Box::pin(async move {
-                    self.0.fetch_add(1, Ordering::SeqCst);
-                    futures::future::pending::<()>().await;
-                    Ok(Credential::new("never"))
-                })
-            }
-        }
         let cache = Arc::new(CachedCredentials::new(Hangs::default()).fetch_timeout(Duration::from_millis(50)));
         let started = std::time::Instant::now();
         let futs = (0..6).map(|_| {
             let c = cache.clone();
             async move { c.credential("p").await }
         });
-        let results = futures::future::join_all(futs).await;
+        let results = tokio::time::timeout(TEST_LIMIT, futures::future::join_all(futs))
+            .await
+            .expect("the fetch timeout ends every waiter");
         assert!(results.iter().all(|r| matches!(r, Err(LlmError::Auth(_)))));
         // One fetch timed out and every waiter got its error: not 6 serial timeouts.
         assert_eq!(cache.inner().0.load(Ordering::SeqCst), 1);
         assert!(started.elapsed() < Duration::from_millis(250), "{:?}", started.elapsed());
         // A later request tries again.
-        assert!(cache.credential("p").await.is_err());
+        let again = tokio::time::timeout(TEST_LIMIT, cache.credential("p")).await.expect("times out again");
+        assert!(again.is_err());
         assert_eq!(cache.inner().0.load(Ordering::SeqCst), 2);
+    }
+
+    /// Without `http` there is no timer: a hung source is not cut short, as documented.
+    #[cfg(not(feature = "http"))]
+    #[tokio::test]
+    async fn without_http_a_hung_source_is_not_time_limited() {
+        let cache = CachedCredentials::new(Hangs::default()).fetch_timeout(Duration::from_millis(10));
+        let waited = tokio::time::timeout(Duration::from_millis(200), cache.credential("p")).await;
+        assert!(waited.is_err(), "the fetch should still be pending");
+        assert_eq!(cache.inner().0.load(Ordering::SeqCst), 1);
     }
 }
