@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up the graphrt collab data_dir
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/graphrt-collab-backup

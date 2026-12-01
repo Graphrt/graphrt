@@ -1,0 +1,27 @@
+# The hosted collab server on the shared app host (/opt/graphrt-collab), behind
+# the host's edge Caddy (Graphrt/graphrt-landing-page deploy/aws/host). Written
+# by deploy.sh, which also fills .env (IMAGE, CONFIG_HASH).
+#   collab.yaml  ../collab-hosted.yaml
+#   collab.env   signing and secrets keys, Google client id and secret (0600)
+#   data/        data_dir, owned by 65532 (the image's nonroot user)
+services:
+  collab:
+    image: ${IMAGE:?set IMAGE}
+    command: ["collab", "serve", "--config", "/etc/graphrt/collab.yaml"]
+    restart: unless-stopped
+    env_file: collab.env
+    labels:
+      # A new config recreates the container (the file is bind mounted).
+      graphrt.config-hash: ${CONFIG_HASH:-none}
+    volumes:
+      - ./collab.yaml:/etc/graphrt/collab.yaml:ro
+      - ./data:/data
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [edge]
+networks:
+  edge:
+    external: true
