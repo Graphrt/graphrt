@@ -127,7 +127,11 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
    "Graphrt X.Y.Z" (body from `scripts/release-notes.sh`) with `SHA256SUMS`, pushes `ghcr.io/<owner>/graphrt`, and publishes crates when the
    repository variable `PUBLISH_CRATES=true` and secret `CARGO_REGISTRY_TOKEN` are set.
    It publishes the npm package `@graphrt-dev/graphrt` with the same version when the
-   repository variable `PUBLISH_NPM=true` is set (no token, see `web/README.md`).
+   repository variable `PUBLISH_NPM=true` is set, with trusted publishing or the
+   secret `NPM_TOKEN` (a granular npm token that expires: renew it in time, see
+   `web/README.md`, Publishing). When the npm job fails, publish the tag again
+   with `gh workflow run npm-publish.yml -f tag=vX.Y.Z`. Publishing by hand is
+   only the fallback.
 5. When the macOS jobs of the release never get an arm64 runner ("not acquired
    by Runner", the pool is short of capacity), nothing is published, since the
    rest waits for the tests. Run the release again for the same tag on Intel:

@@ -15,9 +15,9 @@
 //   --version  the version to publish. It must be the version in Cargo.toml, so
 //              a release tag and its package always agree. Default: that version.
 //
-// In the release workflow publishing takes no token: release.yml is the trusted
-// publisher of `@graphrt-dev/graphrt` on npmjs.com (OIDC), and npm gives every version a
-// provenance statement. See web/README.md.
+// The release workflow runs `--pack` and publishes the tarball itself
+// (.github/workflows/npm-publish.yml): trusted publishing first, then the
+// secret NPM_TOKEN. See web/README.md.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

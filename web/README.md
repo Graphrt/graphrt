@@ -44,18 +44,41 @@ checks the copy as a user gets it: only `dist/`, `README.md`, `LICENSE` and
 `package.json` are uploaded, every entry point loads in Node.js by its package
 name, and esbuild leaves out every part a page does not import.
 
-The `npm` job of [the release workflow](../.github/workflows/release.yml)
+Publishing is automatic. The `npm` job of [the release workflow](../.github/workflows/release.yml)
 publishes `@graphrt-dev/graphrt` when a release tag is pushed and the repository variable
-`PUBLISH_NPM` is `true`, refusing a tag that is not the version of `Cargo.toml`.
-It uses no token: `release.yml` (environment `npm`) is the trusted publisher of
-`@graphrt-dev/graphrt` on npmjs.com (OIDC), and npm attaches a provenance statement to every
-version. A version that is on npm already is left alone.
+`PUBLISH_NPM` is `true`. It calls [`npm-publish.yml`](../.github/workflows/npm-publish.yml),
+which checks out the tag, builds and checks the package with the tag's own
+`scripts/publish.mjs --pack` (refusing a tag that is not the version of
+`Cargo.toml`) and publishes the tarball with a provenance statement:
 
-A failed publish does not fail the release (`continue-on-error`): the job shows
-as failed and the run gets a warning. Until npm accepts the OIDC subject of this
-repository ([npm/cli#9969](https://github.com/npm/cli/issues/9969)) an owner of
-the npm organization publishes the version by hand, from a clean checkout of the
-tag:
+1. With trusted publishing first: `release.yml` (environment `npm`) is the trusted
+   publisher of `@graphrt-dev/graphrt` on npmjs.com (OIDC). npm refuses the OIDC
+   exchange of this repository for now ([npm/cli#9969](https://github.com/npm/cli/issues/9969)),
+   so this attempt fails until that is fixed.
+2. Then with the repository secret `NPM_TOKEN`.
+
+When both fail, the job fails and so does the release run. The GitHub Release
+and the other registries are out by then. A version that is on npm already is
+left alone, so a rerun is harmless. A prerelease gets the dist-tag `next`, and
+a version older than `latest` gets `release-X.Y`, so `latest` never moves back.
+
+To publish a tag whose npm job failed or never ran (one at a time, oldest
+first):
+
+```sh
+gh workflow run npm-publish.yml -f tag=vX.Y.Z
+```
+
+`NPM_TOKEN` is a granular access token, made by an owner of the npm organization
+`graphrt-dev` on npmjs.com, Access Tokens, Generate New Token, Granular Access
+Token: permission Read and write, only the package `@graphrt-dev/graphrt`, with
+"Bypass two-factor authentication" on. Store it with `gh secret set NPM_TOKEN`.
+A granular token expires: make a new one and replace the secret before the old
+one runs out, or the next release fails its npm job. Its expiry date is on the
+Access Tokens page.
+
+Publishing by hand is the fallback when neither works, by an owner of the npm
+organization from a clean checkout of the tag:
 
 ```sh
 cd web && npm ci
@@ -92,6 +115,7 @@ web/scripts/first-publish.sh --rename v0.6.3
 
 Then on npmjs.com, package `@graphrt-dev/graphrt`, Settings, Trusted publishing: GitHub
 Actions, organization `Graphrt`, repository `graphrt`, workflow `release.yml`,
-environment `npm`. Under Publishing access, choose "Require two-factor
-authentication and disallow tokens". From then on set `PUBLISH_NPM` to `true`
+environment `npm`. Under Publishing access, allow granular access tokens
+(not "disallow tokens"), or the `NPM_TOKEN` fallback is refused. Store the token
+as above and set `PUBLISH_NPM` to `true`
 and every release tag publishes.

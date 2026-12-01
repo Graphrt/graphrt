@@ -1,0 +1,174 @@
+name: npm publish
+
+# Publishes `@graphrt-dev/graphrt` for one release tag, built from a checkout of
+# that tag. The release workflow calls it after the GitHub Release is out, and
+# an owner can run it by hand for a tag whose npm job failed or never ran:
+#
+#   gh workflow run npm-publish.yml -f tag=vX.Y.Z
+#
+# It tries trusted publishing (OIDC) first and falls back to the repository
+# secret NPM_TOKEN, a granular npm token limited to this package. npm refuses
+# the OIDC exchange of this repository for now (immutable OIDC subject,
+# npm/cli#9969), and the trusted publisher on npmjs.com names release.yml, so a
+# run dispatched by hand always takes the token. A version on npm already is left
+# alone, so a rerun is harmless. See web/README.md, Publishing.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v0.1.0"
+        type: string
+        required: true
+    secrets:
+      NPM_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish to npm, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    name: Publish @graphrt-dev/graphrt to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    # One publish at a time: the dist-tag of a version depends on what is on
+    # npm already.
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # A dispatched run names its tag as free text: refuse anything but an
+      # existing `v*` tag, and check out `refs/tags/<tag>` so a branch with the
+      # same name is never built instead.
+      - name: Require an existing v* tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::release tag must look like v1.2.3, got '$TAG'"; exit 1 ;;
+          esac
+          case "$TAG" in
+            *[!0-9A-Za-z.+-]*) echo "::error::release tag '$TAG' has characters a version tag cannot have"; exit 1 ;;
+          esac
+          gh api "repos/$REPO/git/ref/tags/$TAG" --silent || { echo "::error::$TAG is not a tag of $REPO"; exit 1; }
+          echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.tag.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # Trusted publishing needs Node.js 22.14+ and npm 11.5.1+.
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Require an npm that can publish with OIDC
+        run: |
+          version="$(npm --version)"
+          echo "npm $version"
+          node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$version" \
+            || { echo "::error::npm $version is older than 11.5.1"; exit 1; }
+      - run: npm ci
+        working-directory: web
+      # The tag's own scripts/publish.mjs builds the package, checks what would
+      # be uploaded and writes the tarball. It refuses a tag that is not the
+      # version of Cargo.toml.
+      - name: Build and check the package
+        env:
+          TAG: ${{ inputs.tag }}
+        run: node scripts/publish.mjs --pack --version "${TAG#v}"
+        working-directory: web
+      # The logic lives here and not in a script of the repository: the
+      # checkout is the tag, and an older tag must publish the same way.
+      - name: Publish @graphrt-dev/graphrt
+        env:
+          TAG: ${{ inputs.tag }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: web
+        run: |
+          set -euo pipefail
+          package="@graphrt-dev/graphrt"
+          v="${TAG#v}"
+          spec="$package@$v"
+          tarball=".pack/graphrt-dev-graphrt-$v.tgz"
+          [ -f "$tarball" ] || { echo "::error::$tarball was not built"; exit 1; }
+
+          # 0: the version is on npm, 1: it is not, anything else: npm failed.
+          on_npm() {
+            local out
+            if out="$(npm view "$spec" version --json 2>&1)"; then
+              case "$out" in *"\"$v\""*) return 0 ;; esac
+            fi
+            case "$out" in *E404*) return 1 ;; esac
+            echo "::error::cannot ask npm about $spec"
+            echo "$out"
+            return 2
+          }
+
+          status=0
+          on_npm || status=$?
+          case "$status" in
+            0) echo "$spec is on npm already"; exit 0 ;;
+            1) ;;
+            *) exit 1 ;;
+          esac
+
+          # A prerelease goes to `next`. A version older than `latest` (a patch
+          # of an older line, or a late backfill) gets `release-X.Y`, so `latest`
+          # never moves back.
+          if [[ "$v" == *-* ]]; then
+            dist_tag=next
+          else
+            dist_tag=latest
+            current="$(npm view "$package" dist-tags.latest 2>/dev/null || true)"
+            if [ -n "$current" ] && [ "$current" != "$v" ] \
+              && [ "$(printf '%s\n%s\n' "$current" "$v" | sort -V | tail -n 1)" = "$current" ]; then
+              dist_tag="release-$(echo "$v" | cut -d. -f1-2)"
+              echo "latest is $current, so $v is published with the dist-tag $dist_tag"
+            fi
+          fi
+          publish=(publish "$tarball" --access public --tag "$dist_tag" --provenance)
+
+          echo "::group::trusted publishing (OIDC)"
+          if npm "${publish[@]}"; then
+            echo "::endgroup::"
+            echo "published $spec with trusted publishing"
+            exit 0
+          fi
+          echo "::endgroup::"
+
+          # The attempt may have reached the registry before it failed.
+          status=0
+          on_npm || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "$spec is on npm"
+            exit 0
+          fi
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error::trusted publishing failed and the secret NPM_TOKEN is not set"
+            exit 1
+          fi
+          echo "::warning title=npm trusted publishing failed::falling back to NPM_TOKEN (npm/cli#9969)"
+          NODE_AUTH_TOKEN="$NPM_TOKEN" npm "${publish[@]}"
+          echo "published $spec with NPM_TOKEN"
+      - name: Say how to publish by hand
+        if: failure()
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          v="${TAG#v}"
+          msg="@graphrt-dev/graphrt $v is not on npm. Neither trusted publishing nor NPM_TOKEN could publish it (the step above has npm's error). When the token expired or was revoked, make a new one and store it as NPM_TOKEN, then run: gh workflow run npm-publish.yml -f tag=$TAG. As a last resort an owner of the npm organization graphrt-dev publishes by hand (web/README.md, Publishing)."
+          echo "::error title=npm publish failed::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
