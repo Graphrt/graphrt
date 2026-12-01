@@ -4,8 +4,9 @@
 #   packaging/homebrew/render-formula.sh 0.3.0 path/to/SHA256SUMS > Formula/graphrt.rb
 #
 # The formula installs the prebuilt binaries from the GitHub release, so it needs
-# the checksums of the four macOS/Linux archives. Publish the output to the tap
-# repository Graphrt/homebrew-graphrt as Formula/graphrt.rb.
+# the checksums of the four macOS/Linux archives. update-tap.sh (run by the
+# release workflow) publishes the output to the tap repository
+# Graphrt/homebrew-graphrt as Formula/graphrt.rb.
 set -euo pipefail
 
 version="${1:?usage: render-formula.sh VERSION SHA256SUMS}"

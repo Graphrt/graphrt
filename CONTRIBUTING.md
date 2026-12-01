@@ -134,7 +134,12 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
    secret `NPM_TOKEN` (a granular npm token that expires: renew it in time, see
    `web/README.md`, Publishing). When the npm job fails, publish the tag again
    with `gh workflow run npm-publish.yml -f tag=vX.Y.Z`. Publishing by hand is
-   only the fallback.
+   only the fallback. Once the GitHub Release is out it commits the new
+   `Formula/graphrt.rb` to the Homebrew tap Graphrt/homebrew-graphrt
+   (`.github/workflows/homebrew-tap.yml`, `packaging/homebrew/update-tap.sh`)
+   with the write deploy key in the secret `HOMEBREW_TAP_DEPLOY_KEY`. A tap
+   failure leaves the release green and shows as a warning in the run summary.
+   Publish the formula again with `gh workflow run homebrew-tap.yml -f tag=vX.Y.Z`.
 5. When the macOS jobs of the release never get an arm64 runner ("not acquired
    by Runner", the pool is short of capacity), nothing is published, since the
    rest waits for the tests. Run the release again for the same tag on Intel:

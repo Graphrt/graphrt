@@ -28,6 +28,9 @@ curl -fsSL https://raw.githubusercontent.com/Graphrt/graphrt/main/install.sh | s
 # The gateway build: the same CLI plus `graphrt gateway` and `graphrt deploy`
 curl -fsSL https://raw.githubusercontent.com/Graphrt/graphrt/main/install.sh | sh -s -- --gateway
 
+# Homebrew (macOS and Linux, arm64 and x86_64), the agent build
+brew install graphrt/graphrt/graphrt
+
 # Container (linux/amd64, linux/arm64), serves the workflows in ./flows
 docker run --rm -p 8080:8080 -v "$PWD/flows:/workflows:ro" -e GRAPHRT_API_KEY=change-me ghcr.io/graphrt/graphrt
 
@@ -42,8 +45,9 @@ builds: `graphrt-<target>` (run, serve, eval) and `graphrt-gateway-<target>`
 (adds the gateway and `graphrt deploy`). The container image has the same two
 flavors: `ghcr.io/graphrt/graphrt` and `ghcr.io/graphrt/graphrt:gateway`.
 
-A Homebrew tap also exists (`brew install graphrt/graphrt/graphrt`), but it can
-lag behind the latest release. Check `graphrt --version`.
+The Homebrew tap [Graphrt/homebrew-graphrt](https://github.com/Graphrt/homebrew-graphrt)
+gets the formula of each release when the release is published, and installs
+the same agent archive as `install.sh`.
 
 Optional features for `cargo install`: `eval,online-eval` (`graphrt eval`,
 `serve --evaluators`), `skills,learning` (`graphrt skill`, `graphrt learn`),

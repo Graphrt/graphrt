@@ -1,0 +1,91 @@
+name: Homebrew tap
+
+# Publishes Formula/graphrt.rb of a release to the tap Graphrt/homebrew-graphrt
+# (`brew install graphrt/graphrt/graphrt`) with packaging/homebrew/update-tap.sh.
+# release.yml calls it after the GitHub Release is out, with `soft-fail` so a
+# tap failure leaves the release green and shows as a warning in its summary.
+# Run it by hand to publish the formula of an existing release again:
+#
+#   gh workflow run homebrew-tap.yml -f tag=vX.Y.Z
+#
+# Pushes with the deploy key in the secret HOMEBREW_TAP_DEPLOY_KEY (an ed25519
+# private key whose public key is a write deploy key of the tap).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      soft-fail:
+        type: boolean
+        default: false
+    secrets:
+      HOMEBREW_TAP_DEPLOY_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Released tag whose formula goes to the tap, e.g. v0.8.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-tap
+  cancel-in-progress: false
+
+jobs:
+  tap:
+    name: update the Homebrew tap
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/homebrew
+      - name: Publish the formula
+        id: publish
+        continue-on-error: ${{ inputs.soft-fail == true }}
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GRAPHRT_REPO: ${{ github.repository }}
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::the secret HOMEBREW_TAP_DEPLOY_KEY is not set"
+            exit 1
+          fi
+          ssh_dir="$RUNNER_TEMP/tap-ssh"
+          mkdir -m 700 "$ssh_dir"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
+          # github.com's published ed25519 host key (api.github.com/meta).
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          status=0
+          packaging/homebrew/update-tap.sh "$TAG" | tee "$RUNNER_TEMP/tap.log" || status=$?
+          rm -rf "$ssh_dir"
+          grep -E '^tap-(result|version)=' "$RUNNER_TEMP/tap.log" >> "$GITHUB_OUTPUT" || true
+          exit "$status"
+      - name: Summary
+        if: always()
+        env:
+          TAG: ${{ inputs.tag }}
+          OUTCOME: ${{ steps.publish.outcome }}
+          RESULT: ${{ steps.publish.outputs.tap-result }}
+          VERSION: ${{ steps.publish.outputs.tap-version }}
+        run: |
+          case "$OUTCOME:$RESULT" in
+            success:updated) line="Homebrew tap: Formula/graphrt.rb now installs graphrt $VERSION." ;;
+            success:unchanged) line="Homebrew tap: already at graphrt $VERSION, nothing to push." ;;
+            success:skipped) line="Homebrew tap: not changed for $TAG (prerelease, or the tap has the newer ${VERSION:-version}). See the job log." ;;
+            *)
+              line="Homebrew tap NOT updated for $TAG (step $OUTCOME). The release itself is fine. Fix the cause and run: gh workflow run homebrew-tap.yml -f tag=$TAG"
+              echo "::warning title=Homebrew tap not updated::$line"
+              ;;
+          esac
+          echo "$line"
+          echo "### $line" >> "$GITHUB_STEP_SUMMARY"
