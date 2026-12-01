@@ -63,7 +63,7 @@ RUN --mount=type=cache,id=cargo-registry-${TARGETPLATFORM},target=/usr/local/car
 
 # The glibc libraries binary Python wheels expect that distroless/cc lacks,
 # from the Debian release distroless is built from.
-FROM debian:12-slim AS python-libs
+FROM debian:13-slim AS python-libs
 RUN mkdir /out && cp -L --parents /usr/lib/*-linux-gnu/libz.so.1 /usr/lib/*-linux-gnu/libcrypt.so.1 /out/
 
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime-static
