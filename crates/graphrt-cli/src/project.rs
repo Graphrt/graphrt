@@ -486,7 +486,8 @@ mod tests {
         )
         .unwrap();
         let env = &project.plugin_env["pptx-template"];
-        assert_eq!(env["PPTX_TEMPLATE_INPUT_DIRS"], "/repo/data,/repo/../shared,/abs");
+        let repo = |rest: &str| Path::new("/repo").join(rest).display().to_string();
+        assert_eq!(env["PPTX_TEMPLATE_INPUT_DIRS"], format!("{},{},/abs", repo("data"), repo("../shared")));
         assert_eq!(env["PPTX_TEMPLATE_OUTPUT_DIR"], "/repo");
         assert_eq!(env["PPTX_TEMPLATE_TIMEOUT_MS"], "60000");
         assert_eq!(env["MODE"], "fast");
