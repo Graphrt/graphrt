@@ -1806,6 +1806,7 @@ dependencies = [
  "futures",
  "indexmap",
  "minijinja",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_json",

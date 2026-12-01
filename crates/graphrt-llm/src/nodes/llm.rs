@@ -12,6 +12,9 @@
 //! more. Only the history (`memory`) is ever removed: the messages of the
 //! prompt template always stay.
 //!
+//! `revise` (cargo feature `revise`, see [`super::revise`]) checks the answer
+//! and asks the model again, in the same conversation, while it has issues.
+//!
 //! Structured output is parsed from the answer and checked against the schema
 //! (top-level type, required properties, property types); a mismatch is a
 //! retryable `structured_output` error.
@@ -81,6 +84,11 @@ pub struct LlmConfig {
     /// [`super::grounding`]). Answers are not streamed while it is on.
     #[serde(default)]
     pub grounding: Option<super::grounding::GroundingConfig>,
+    /// Asks the model again while the answer has issues (see [`super::revise`],
+    /// cargo feature `revise`; builds without it report the key as unknown).
+    #[cfg(feature = "revise")]
+    #[serde(default)]
+    pub revise: Option<Json>,
 }
 
 impl LlmConfig {
@@ -111,6 +119,9 @@ pub struct LlmNode {
     /// Parsed `context_window`.
     #[cfg(feature = "context")]
     context: crate::context::ContextWindow,
+    /// Parsed `revise`.
+    #[cfg(feature = "revise")]
+    revise: Option<super::revise::Revise>,
 }
 
 impl LlmNode {
@@ -140,6 +151,12 @@ impl LlmNode {
         }
         #[cfg(feature = "context")]
         let context = crate::context::ContextWindow::parse(doc, config.context_window.as_ref())?;
+        #[cfg(feature = "revise")]
+        if config.revise.is_some() && config.grounding.as_ref().is_some_and(|grounding| !grounding.checks_numbers()) {
+            return Err(ConfigError::new(doc, "`revise` goes with `grounding` of `check: numbers`").at_field("revise"));
+        }
+        #[cfg(feature = "revise")]
+        let revise = config.revise.as_ref().map(|value| super::revise::Revise::parse(doc, value)).transpose()?;
         Ok(Self {
             config,
             schema,
@@ -147,6 +164,8 @@ impl LlmNode {
             provider,
             #[cfg(feature = "context")]
             context,
+            #[cfg(feature = "revise")]
+            revise,
         })
     }
 
@@ -187,9 +206,15 @@ impl LlmNode {
         let mode = match cfg.reasoning_format {
             // Only the checked answer may reach anyone, unless the check changes nothing.
             _ if cfg.grounding.as_ref().is_some_and(|grounding| !grounding.keeps_the_answer()) => StreamMode::Off,
+            // Only the last revision may reach anyone.
+            #[cfg(feature = "revise")]
+            _ if self.revise.is_some() => StreamMode::Off,
             ReasoningFormat::Tagged => StreamMode::Raw,
             ReasoningFormat::Separated => StreamMode::SeparateThink,
         };
+        // The conversation a revision continues.
+        #[cfg(feature = "revise")]
+        let conversation = self.revise.as_ref().map(|_| messages.clone());
         #[cfg(not(feature = "context"))]
         let response = invoke(&ctx, model.as_ref(), request(messages)?, mode).await?;
         #[cfg(feature = "context")]
@@ -252,6 +277,8 @@ impl LlmNode {
         let finish = check_finish(&response)?;
         let cut_short = response.finish_reason == Some(crate::types::FinishReason::Length);
         let finish_reason = finish_reason_value(response.finish_reason.as_ref());
+        #[cfg(feature = "revise")]
+        let turn = response.to_message();
         let ChatResponse { text: answer, reasoning: model_reasoning, usage, warnings, .. } = response;
 
         let (text, mut reasoning) = match cfg.reasoning_format {
@@ -261,6 +288,17 @@ impl LlmNode {
         if !model_reasoning.is_empty() {
             reasoning = if reasoning.is_empty() { model_reasoning } else { format!("{model_reasoning}\n{reasoning}") };
         }
+        #[cfg(feature = "revise")]
+        let (text, reasoning, usage, finish_reason, revision) = match (&self.revise, conversation) {
+            (Some(revise), Some(conversation)) => {
+                let first = super::revise::Answered { text, reasoning, usage, finish_reason, turn };
+                let (last, revision) = self
+                    .revised(&ctx, model.as_ref(), &request, conversation, first, revise, context.as_deref())
+                    .await?;
+                (last.text, last.reasoning, last.usage, last.finish_reason, Some(revision))
+            }
+            _ => (text, reasoning, usage, finish_reason, None),
+        };
 
         let (text, usage, grounding_outputs) = match &cfg.grounding {
             // With structured output, the fields are checked once they are parsed (below).
@@ -310,6 +348,12 @@ impl LlmNode {
         for (name, value) in grounding_outputs.into_iter().flatten() {
             output = output.with(name, value);
         }
+        #[cfg(feature = "revise")]
+        if let Some(revision) = &revision {
+            output = output
+                .with("revisions", Value::Int(i64::from(revision.rounds)))
+                .with("issues", Value::array(revision.issues.iter().map(graphrt_core::text_check::Issue::to_value)));
+        }
         let mut warnings: Vec<Value> = warnings.into_iter().map(Value::from).collect();
         if let FinishCheck::Unknown(reason) = &finish {
             warnings.push(Value::from(format!("unrecognized finish reason `{reason}`")));
@@ -342,6 +386,110 @@ impl LlmNode {
         }
         Ok(output.into())
     }
+
+    /// Asks again, with the issues of the answer, until it has none or the rounds are spent.
+    /// A revision continues the conversation as it was sent: the context guard of the
+    /// first call does not trim it again.
+    #[cfg(feature = "revise")]
+    #[allow(clippy::too_many_arguments)]
+    async fn revised(
+        &self,
+        ctx: &NodeContext,
+        model: &dyn crate::types::ChatModel,
+        request: &(dyn Fn(Vec<crate::types::Message>) -> Result<crate::types::ChatRequest, NodeError> + Sync),
+        mut conversation: Vec<crate::types::Message>,
+        mut answer: super::revise::Answered,
+        revise: &super::revise::Revise,
+        context: Option<&str>,
+    ) -> Result<(super::revise::Answered, super::revise::Revision), NodeError> {
+        let cfg = &self.config;
+        let mut rounds = 0;
+        loop {
+            let issues = self.issues_of(&ctx.pool, context, &answer.text, revise)?;
+            if issues.is_empty() || rounds >= revise.max_rounds() {
+                return Ok((answer, super::revise::Revision { rounds, issues }));
+            }
+            ctx.progress(
+                "revise",
+                Value::object([
+                    ("round", Value::Int(i64::from(rounds + 1))),
+                    ("issues", Value::Int(i64::try_from(issues.len()).unwrap_or(i64::MAX))),
+                ]),
+            );
+            conversation.push(answer.turn.clone());
+            conversation.push(crate::types::Message::user(revise.message(&ctx.pool, &issues)));
+            let response = invoke(ctx, model, request(conversation.clone())?, StreamMode::Off).await?;
+            crate::nodes::common::charge_model(
+                ctx,
+                &crate::nodes::common::answered_by(&cfg.model, &response),
+                &response.usage,
+            )?;
+            check_finish(&response)?;
+            let finish_reason = finish_reason_value(response.finish_reason.as_ref());
+            let turn = response.to_message();
+            let ChatResponse { text: raw, reasoning: model_reasoning, usage, .. } = response;
+            let (text, mut reasoning) = match cfg.reasoning_format {
+                ReasoningFormat::Tagged => (raw, String::new()),
+                ReasoningFormat::Separated => split_think_tags(&raw),
+            };
+            if !model_reasoning.is_empty() {
+                reasoning =
+                    if reasoning.is_empty() { model_reasoning } else { format!("{model_reasoning}\n{reasoning}") };
+            }
+            let mut total = answer.usage;
+            total.add(&usage);
+            answer = super::revise::Answered { text, reasoning, usage: total, finish_reason, turn };
+            rounds += 1;
+        }
+    }
+
+    /// The issues of an answer: the numbers `grounding` finds, an unreadable
+    /// structured output and the `checks` of `revise`.
+    #[cfg(feature = "revise")]
+    fn issues_of(
+        &self,
+        pool: &graphrt_core::pool::VariablePool,
+        context: Option<&str>,
+        text: &str,
+        revise: &super::revise::Revise,
+    ) -> Result<Vec<graphrt_core::text_check::Issue>, NodeError> {
+        let grounding = self.config.grounding.as_ref().filter(|grounding| grounding.checks_numbers());
+        let mut issues = Vec::new();
+        let answer = match &self.schema {
+            Some(schema) => match structured(text, schema) {
+                Ok(parsed) => {
+                    if let Some(grounding) = grounding {
+                        let report = grounding.check_numbers_fields(pool, context, &parsed)?;
+                        issues.extend(super::revise::grounding_issues(&report.unsupported)?);
+                    }
+                    Value::from_json(parsed)
+                }
+                Err(error) => return Ok(vec![super::revise::unreadable(&error)]),
+            },
+            None => {
+                if let Some(grounding) = grounding {
+                    let report = grounding.check_numbers_text(pool, context, text)?;
+                    issues.extend(super::revise::grounding_issues(&report.unsupported)?);
+                }
+                Value::from(text)
+            }
+        };
+        issues.extend(revise.check(pool, &answer)?);
+        issues.truncate(graphrt_core::text_check::MAX_ISSUES);
+        Ok(issues)
+    }
+}
+
+/// The structured output of `text`: its JSON value of the schema's type, checked against the schema.
+#[cfg(feature = "revise")]
+fn structured(text: &str, schema: &Json) -> Result<Json, NodeError> {
+    let parsed = extract_json_where(text, |v| schema::matches_top_level_type(v, schema)).ok_or_else(|| {
+        NodeError::new("structured_output", "model output contains no JSON value of the requested type")
+    })?;
+    schema::validate(&parsed, schema).map_err(|problem| {
+        NodeError::new("structured_output", format!("model output does not match the schema: {problem}"))
+    })?;
+    Ok(parsed)
 }
 
 impl Node for LlmNode {
@@ -365,6 +513,10 @@ impl Node for LlmNode {
         out.extend(cfg.model.selectors());
         if let Some(grounding) = &cfg.grounding {
             out.extend(grounding.selectors());
+        }
+        #[cfg(feature = "revise")]
+        if let Some(revise) = &self.revise {
+            out.extend(revise.selectors());
         }
         #[cfg(feature = "context")]
         out.extend(self.context.selectors());
@@ -1174,5 +1326,128 @@ mod tests {
     fn rejects_empty_prompt() {
         let err = LlmNode::from_doc(&doc(serde_json::json!({"model": {"provider": "p", "name": "m"}}))).unwrap_err();
         assert!(err.message.contains("prompt_template"));
+    }
+
+    /// A structured report with a numbers check and `revise`.
+    #[cfg(feature = "revise")]
+    fn revising_node(revise: serde_json::Value) -> Result<LlmNode, ConfigError> {
+        let mut config = serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Write the report."}],
+            "structured_output": {"schema": {"type": "object", "required": ["summary", "notes"], "properties": {
+                "summary": {"type": "string"},
+                "notes": {"type": "array", "items": {"type": "string"}}
+            }}},
+            "grounding": {"facts": [["figures", "json"]], "check": "numbers",
+                "numbers": {"ratios_as_percent": true}, "on_fail": "output"}
+        });
+        config["revise"] = revise;
+        LlmNode::from_doc(&doc(config))
+    }
+
+    #[cfg(feature = "revise")]
+    fn scored(text: &str) -> Vec<ChatDelta> {
+        vec![
+            ChatDelta::Text(text.into()),
+            ChatDelta::Usage(graphrt_core::event::Usage { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }),
+            ChatDelta::Finish(crate::types::FinishReason::Stop),
+        ]
+    }
+
+    #[cfg(feature = "revise")]
+    #[tokio::test]
+    async fn a_report_with_issues_is_revised_in_the_same_conversation() {
+        let model = Arc::new(MockModel::new(vec![
+            scored(r#"{"summary": "Sales reached 1.2 million; growth was 17%.", "notes": ["One note."]}"#),
+            scored(r#"{"summary": "Sales reached 1.2 million. Growth was 13.2%.", "notes": ["First.", "Second."]}"#),
+        ]));
+        let (ctx, events) = ctx_with(Arc::clone(&model), figures_pool());
+        let node = revising_node(serde_json::json!({
+            "max_rounds": 2,
+            "checks": {"forbid": [{"name": "semicolon", "text": ";", "message": "split the sentence with a full stop"}],
+                       "paragraphs": {"notes": 2}},
+            "message": {"text": "Fix these issues:"}
+        }))
+        .unwrap();
+        let out = completed(node.run(ctx).await);
+        assert_eq!(out.outputs["revisions"], Value::Int(1));
+        assert_eq!(out.outputs["issues"].to_json(), serde_json::json!([]));
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+        assert_eq!(
+            out.outputs["structured_output"].to_json()["summary"],
+            "Sales reached 1.2 million. Growth was 13.2%."
+        );
+        assert_eq!(out.outputs["usage"].to_json()["total_tokens"], 30);
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2);
+        let messages = &requests[1].messages;
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].role, Role::Assistant);
+        assert!(messages[1].text().contains("growth was 17%"));
+        assert_eq!(
+            messages[2].text(),
+            "Fix these issues:\n\n- summary: 17% is not in the facts (\"Sales reached 1.2 million; growth was 17%.\")\n\
+             - summary: split the sentence with a full stop (\";\")\n- notes: write exactly 2 paragraphs, not 1"
+        );
+        // Only the last answer may reach anyone: nothing is streamed.
+        assert!(!events.lock().unwrap().iter().any(|event| matches!(event, Event::NodeChunk { .. })));
+    }
+
+    #[cfg(feature = "revise")]
+    #[tokio::test]
+    async fn the_rounds_end_with_the_issues_the_last_answer_still_has() {
+        let model = Arc::new(MockModel::new(vec![
+            answer("Here is the report."),
+            answer(r#"{"summary": "Growth was 17%.", "notes": []}"#),
+        ]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(revising_node(serde_json::json!({})).unwrap().run(ctx).await);
+        assert_eq!(out.outputs["revisions"], Value::Int(1));
+        assert_eq!(out.outputs["grounded"], Value::from(false));
+        assert_eq!(out.outputs["issues"].to_json()[0]["message"], "17% is not in the facts");
+        // The first answer was not JSON: the model was told so.
+        let asked = model.requests()[1].messages[2].text();
+        assert!(asked.contains("model output contains no JSON value"), "{asked}");
+        assert!(asked.contains("Answer with one JSON value that matches the schema"), "{asked}");
+    }
+
+    #[cfg(feature = "revise")]
+    #[tokio::test]
+    async fn a_clean_first_answer_is_not_revised() {
+        let model = Arc::new(MockModel::new(vec![answer(r#"{"summary": "Growth was 13.2%.", "notes": ["a"]}"#)]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), figures_pool());
+        let out = completed(revising_node(serde_json::json!({"max_rounds": 3})).unwrap().run(ctx).await);
+        assert_eq!(out.outputs["revisions"], Value::Int(0));
+        assert_eq!(model.requests().len(), 1);
+    }
+
+    #[cfg(feature = "revise")]
+    #[test]
+    fn revise_goes_with_a_numbers_check() {
+        let error = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Hi"}],
+            "grounding": {"facts": [["a", "b"]], "fallback": "?"},
+            "revise": {}
+        })))
+        .unwrap_err();
+        assert!(error.to_string().contains("`revise` goes with `grounding` of `check: numbers`"), "{error}");
+        let error = revising_node(serde_json::json!({"max_rounds": 9})).unwrap_err();
+        assert!(error.to_string().contains("`max_rounds` is 1 to 5"), "{error}");
+        // Without grounding, the checks alone decide.
+        let node = LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "gpt"},
+            "prompt_template": [{"role": "user", "text": "Hi"}],
+            "revise": {"checks": {"forbid": [{"text": ";"}]}}
+        })));
+        assert!(node.is_ok());
+    }
+
+    #[test]
+    fn revise_is_in_the_schema_only_with_its_feature() {
+        let descriptor = crate::nodes::descriptors::llm();
+        let has = descriptor.config_schema["properties"].get("revise").is_some();
+        assert_eq!(has, cfg!(feature = "revise"));
+        assert_eq!(descriptor.outputs.iter().any(|o| o.name == "revisions"), cfg!(feature = "revise"));
     }
 }

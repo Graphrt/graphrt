@@ -3936,6 +3936,203 @@
               "required": []
             }
           ]
+        },
+        "revise": {
+          "type": "object",
+          "description": "Ask the model again while the answer has issues: numbers the `grounding` (`check: numbers`) does not find, an unreadable structured output, and the `checks`",
+          "properties": {
+            "max_rounds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5,
+              "default": 1
+            },
+            "checks": {
+              "type": "object",
+              "description": "The rules of the `text-check` node",
+              "properties": {
+                "forbid": {
+                  "description": "Texts that must not appear, or a selector of such rules",
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "Name of the rule in the issues"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "A phrase: any case, any spacing, whole words"
+                          },
+                          "pattern": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "A regular expression (no look-around; `(?i)` for any case)"
+                          },
+                          "detect": {
+                            "type": "string",
+                            "enum": [
+                              "email",
+                              "phone"
+                            ],
+                            "description": "A built-in detector"
+                          },
+                          "message": {
+                            "type": "string",
+                            "description": "The message of its issues"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                            },
+                            "description": "Fields the rule applies to (default: all)"
+                          },
+                          "replace": {
+                            "type": "string",
+                            "description": "What `fixed` writes instead of a match (`$1` for a group)"
+                          },
+                          "redact": {
+                            "type": "boolean",
+                            "description": "Leave the matched text out of the issues (default: on for detectors)"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                      "oneOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 2
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "require": {
+                  "description": "Texts a field must state, or a selector of such rules",
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "The text the field must contain, as written"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "field",
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                      "oneOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 2
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "paragraphs": {
+                  "description": "Paragraphs per field (`{field: count}`), or a selector of such an object",
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    {
+                      "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                      "oneOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "minItems": 2
+                        },
+                        {
+                          "type": "string",
+                          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "ignore": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Whole texts (`N/A`) that `require` and `paragraphs` skip"
+                }
+              },
+              "additionalProperties": false
+            },
+            "message": {
+              "type": "object",
+              "description": "Said before the issues: `text`, or a `file` relative to the workflow",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "strip_comments": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [
@@ -5676,6 +5873,326 @@
       },
       "additionalProperties": false
     },
+    "node:text-check": {
+      "title": "Text Check",
+      "description": "Checks the text of values against rules: phrases, patterns, email addresses and phone numbers that must not appear, texts that must, and the number of paragraphs of a field. Counts in the issues of other checks (an llm node's `unsupported`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "text-check"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "forbid": {
+          "description": "Texts that must not appear, or a selector of such rules",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Name of the rule in the issues"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A phrase: any case, any spacing, whole words"
+                  },
+                  "pattern": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A regular expression (no look-around; `(?i)` for any case)"
+                  },
+                  "detect": {
+                    "type": "string",
+                    "enum": [
+                      "email",
+                      "phone"
+                    ],
+                    "description": "A built-in detector"
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "The message of its issues"
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                    },
+                    "description": "Fields the rule applies to (default: all)"
+                  },
+                  "replace": {
+                    "type": "string",
+                    "description": "What `fixed` writes instead of a match (`$1` for a group)"
+                  },
+                  "redact": {
+                    "type": "boolean",
+                    "description": "Leave the matched text out of the issues (default: on for detectors)"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            {
+              "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 2
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                }
+              ]
+            }
+          ]
+        },
+        "require": {
+          "description": "Texts a field must state, or a selector of such rules",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Field path (`summary`, `items[*].note`); it covers the fields inside it"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The text the field must contain, as written"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "field",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 2
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                }
+              ]
+            }
+          ]
+        },
+        "paragraphs": {
+          "description": "Paragraphs per field (`{field: count}`), or a selector of such an object",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            {
+              "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 2
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                }
+              ]
+            }
+          ]
+        },
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Whole texts (`N/A`) that `require` and `paragraphs` skip"
+        },
+        "text": {
+          "description": "The value to check (every string and number in it), or a list of values",
+          "anyOf": [
+            {
+              "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minItems": 2
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                }
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 2
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                  }
+                ]
+              },
+              "minItems": 1
+            }
+          ]
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 2
+              },
+              {
+                "type": "string",
+                "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+              }
+            ]
+          },
+          "description": "Issues found by other checks, counted in"
+        },
+        "on_fail": {
+          "type": "string",
+          "enum": [
+            "output",
+            "error"
+          ],
+          "default": "output"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "text"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:tool": {
       "title": "Tool",
       "description": "Calls one tool from a registered tool provider (native tools, MCP servers, plugins). Arguments: `tool_parameters` (mixed template / variable / constant) override `arguments` (strings are templates) which override `tool_configurations` (constants).",
@@ -6402,6 +6919,7 @@
             "start",
             "system-one",
             "template-transform",
+            "text-check",
             "tool",
             "variable-aggregator",
             "variable-assigner",
@@ -6475,6 +6993,9 @@
         },
         {
           "$ref": "#/$defs/node:template-transform"
+        },
+        {
+          "$ref": "#/$defs/node:text-check"
         },
         {
           "$ref": "#/$defs/node:tool"

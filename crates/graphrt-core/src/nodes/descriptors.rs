@@ -93,6 +93,43 @@ pub(crate) fn template_transform() -> NodeDescriptor {
         .output(OutputDescriptor::new("output", ValueType::String))
 }
 
+#[cfg(feature = "text-check")]
+pub(crate) fn text_check() -> NodeDescriptor {
+    let mut properties = crate::text_check::rules_schema();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "text".into(),
+            json!({
+                "description": "The value to check (every string and number in it), or a list of values",
+                "anyOf": [selector(), { "type": "array", "items": selector(), "minItems": 1 }]
+            }),
+        );
+        map.insert(
+            "issues".into(),
+            json!({ "type": "array", "items": selector(), "description": "Issues found by other checks, counted in" }),
+        );
+        map.insert("on_fail".into(), json!({ "type": "string", "enum": ["output", "error"], "default": "output" }));
+    }
+    base("text-check", "Text Check", NodeCategory::Transform, "spell-check")
+        .describe(
+            "Checks the text of values against rules: phrases, patterns, email addresses and phone numbers that must \
+             not appear, texts that must, and the number of paragraphs of a field. Counts in the issues of other \
+             checks (an llm node's `unsupported`).",
+        )
+        .schema(object(properties, &["text"]))
+        .output(OutputDescriptor::new("passed", ValueType::Boolean).describe("No issue was found"))
+        .output(OutputDescriptor::new("issues", ValueType::ArrayObject).describe("[{field, rule, message, found?}]"))
+        .output(OutputDescriptor::new("issues_total", ValueType::Integer))
+        .output(
+            OutputDescriptor::new("notes", ValueType::String)
+                .describe("The issues, one per line, for a revision prompt"),
+        )
+        .output(
+            OutputDescriptor::new("fixed", ValueType::Any)
+                .describe("The value with the `replace` of the forbid rules applied"),
+        )
+}
+
 pub(crate) fn aggregator() -> NodeDescriptor {
     let group = nested(
         json!({ "group_name": { "type": "string", "minLength": 1 }, "variables": { "type": "array", "items": selector() } }),

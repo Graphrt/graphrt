@@ -361,6 +361,89 @@ extract_by: { enabled: false, serial: "1" }
 
 Outputs `result`, `first_record`, `last_record`.
 
+### `text-check`
+
+Checks the written text of a value against rules: a model's draft before it
+goes out, a report before it is filled into a document, a payload before it is
+sent to a model. Business rules live in the workflow (or in a value an earlier
+node computed), not in a code node.
+
+```yaml
+- id: check
+  type: text-check
+  text: [write, structured_output]     # a selector, or a list of selectors
+  forbid:
+    - { name: semicolon, text: ";", message: "split the sentence with a full stop", replace: "." }
+    - { text: "Spring Sale", fields: [highlights], message: "the sale has ended" }
+    - { pattern: "(?i)\\b(fell|dropped)\\s+(by\\s+)?-\\d", message: "no minus sign after a falling verb" }
+  require:                              # a list, or a selector of a computed list
+    - { field: summary, text: "12.5%", message: "state the revenue growth (12.5%)" }
+  paragraphs: { highlights: 2 }         # an object, or a selector of a computed one
+  ignore: ["N/A"]                       # whole texts that require and paragraphs skip
+  issues: [[write, unsupported]]        # issues of other checks, counted in
+  on_fail: output                       # or error
+```
+
+The text of a value is every string and number in it, each with the path of its
+field (`summary`, `highlights[1]`, `stores[2].note`), the paths the `grounding`
+of the `llm` node reports too. A plain string is the field `text`. With several
+values in `text`, each path starts with its selector (`extract.facts.rows[0].note`).
+
+- **`forbid`**: texts that must not appear. Each rule has one of `text` (a
+  phrase, matched in any case, with any run of spaces between its words, as
+  whole words where it starts or ends with a letter or digit), `pattern` (a
+  regular expression in Rust `regex` syntax, without look-around, `(?i)` for any
+  case) or `detect` (`email`, or `phone` for numbers written in international
+  form with a leading `+`). `fields` limits a rule to some fields, `message` and
+  `name` word its issues, and `replace` is what the `fixed` output writes
+  instead of a match (`$1` for a group of the pattern). The matched text is part
+  of the issue, except for detectors and rules with `redact: true`.
+- **`require`**: `{field, text, message?}`. The field must contain the text as
+  written. A field covers the fields inside it, so the text of a list is all its
+  items. A field the value does not have is skipped.
+- **`paragraphs`**: `{field: count}`. A list field must have that many items, a
+  text field that many blocks separated by blank lines.
+- **`issues`**: lists of issues found elsewhere, such as the `unsupported` items
+  of an `llm` node's `grounding` (`{field, number, reason, ...}`) or the `issues`
+  of another `text-check`. They are counted in and worded for a reader
+  ("31% belongs to Electronics, not Toys").
+
+`forbid`, `require` and `paragraphs` may each be a selector of rules an earlier
+node computed from the facts (the key figures a report must state, the names it
+must leave out this month). A missing value there means no rules, and a value of
+the wrong shape fails the node.
+
+A field is a path where `[*]` stands for any index (`stores[*].note`), and it
+covers the fields inside it (`highlights` covers `highlights[1]`).
+
+Outputs: `passed` (bool), `issues` (`[{field, rule, message, found?}]`),
+`issues_total`, `notes` (one issue per line, ready for a revision prompt:
+`- summary: split the sentence with a full stop (";")`) and `fixed` (the value
+with the `replace` of the forbid rules applied, a list of values when `text`
+names several). At most 200 issues are reported.
+
+With `on_fail: error` an issue fails the node (kind `text_check`) with the
+issues in the error message, so the run stops before anything is sent:
+
+```yaml
+- id: guard
+  type: text-check
+  text: [[extract, rows], [extract, notes]]
+  forbid:
+    - { detect: email }
+    - { detect: phone }
+    - { name: local phone, pattern: "(?:^|\\D)08\\d{8,11}(?:\\D|$)", redact: true }
+  on_fail: error
+```
+
+For a model's draft, `revise` of the `llm` node takes the same rules and asks
+the model again while they find issues (see
+[Revised answers](#revised-answers-revise)). A separate `text-check` fits a
+value no model wrote, a guard, or a check whose `issues` steer an `if-else`.
+
+`text-check` is in the default CLI and in builds of `graphrt-core` with the
+`text-check` feature. The slim agent builds leave it out.
+
 ### `iteration` (container)
 
 ```yaml
@@ -737,6 +820,49 @@ The check is lexical: it does not judge metrics (Toys' order count written as
 its revenue passes), and a sentence that names two entities around one figure
 may give it to the wrong one. It is made to keep true reports out of
 `unsupported`, so it judges only what the text and the facts tie together.
+
+#### Revised answers (`revise`)
+
+A draft that breaks a rule can be fixed by the model that wrote it. With
+`revise`, the node checks its answer and, while it has issues, sends it back in
+the same conversation with the issues listed, up to `max_rounds` more times:
+
+```yaml
+- id: write
+  type: llm
+  prompt_template:
+    - { role: system, file: ../prompts/report-rules.md }
+    - { role: user, text: "Facts: {{#figures.json#}}" }
+  structured_output_enabled: true
+  structured_output: { schema: { type: object } }
+  grounding: { facts: [[figures, json]], check: numbers, on_fail: output }
+  revise:
+    max_rounds: 2                          # default 1, at most 5
+    checks:                                # the rules of the text-check node
+      forbid: [{ text: ";", message: "split the sentence with a full stop" }]
+      require: [prep, key_figures]
+      paragraphs: { highlights: 2 }
+    message: { file: ../prompts/revise.md }  # or { text: ... }, a default is built in
+```
+
+The issues of an answer are the `unsupported` items of a `check: numbers`
+grounding (values and attribution), an answer that is not JSON of the schema,
+and the issues of `checks`, which take the rules of
+[`text-check`](#text-check) (`forbid`, `require`, `paragraphs`, `ignore`,
+inline or from a selector). A revision sends the answer as the model's turn and
+a user message: `message` (a template, its `file` read like a prompt file)
+followed by the issues, one per line, as in the `notes` of `text-check`.
+
+The last answer is the node's answer: `grounding` reports on it as usual
+(`on_fail: error` fails the node only when the last answer still has
+unsupported numbers), and nothing is streamed. Outputs with `revise`:
+`revisions` (how many times the model was asked again) and `issues`
+(`[{field, rule, message, found?}]`, what the last answer still has). `usage`
+counts every call. A revision is sent as the conversation stands: the
+`context_window` guard trims the first call only. `revise` goes with no
+`grounding` or a `check: numbers` one.
+It is in the default CLI and in builds of `graphrt-llm` with the `revise`
+feature. The small agent builds leave it out, and a document that sets it there is told `revise` is an unknown field.
 
 ### `agent`
 

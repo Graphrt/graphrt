@@ -48,6 +48,8 @@ pub mod store_conformance;
 #[cfg(feature = "tokio")]
 pub mod task;
 pub mod template;
+#[cfg(feature = "text-check")]
+pub mod text_check;
 pub mod text_model;
 pub mod tool;
 pub mod tool_node;
