@@ -1,0 +1,10 @@
+# Site on the shared host's edge Caddy (/opt/edge/sites/graphrt-collab.caddy).
+# TLS from Let's Encrypt; WebSockets pass through reverse_proxy with no timeout.
+collab.graphrt.com {
+	import hsts
+	header X-Content-Type-Options nosniff
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy collab:8790
+}

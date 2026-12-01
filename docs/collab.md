@@ -256,8 +256,8 @@ invite codes for people without it, and the free plan's quotas:
 They are config, so a plan change is a config change and a restart. A
 person over a quota gets an error that names the limit.
 
-`deploy/collab/hosted/` has the Kubernetes manifests of the hosted server
-(k3s, ingress-nginx, cert-manager), its deploy script, daily backups with a
+`deploy/collab/hosted/` has the setup of the hosted server (Docker Compose
+on an AWS Lightsail host behind Caddy), its deploy script, daily backups with a
 restore script, and a smoke test of the live server.
 
 ## Plugin services
