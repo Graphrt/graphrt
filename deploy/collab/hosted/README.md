@@ -18,6 +18,33 @@ record (Cloudflare, DNS only) to the host's static IP.
 
 ## Deploy
 
+Deploys run in GitHub Actions ([`collab-deploy.yml`](../../../.github/workflows/collab-deploy.yml)):
+
+| Trigger | What |
+| --- | --- |
+| Every release (job `collab` of `release.yml`, after the images are pushed) | deploys `ghcr.io/graphrt/graphrt:<version>-collab` |
+| `gh workflow run collab-deploy.yml -f version=X.Y.Z` | deploys that released version: a redeploy, or a rollback to an earlier one |
+
+Each run backs up `data_dir` first (`systemctl start graphrt-collab-backup`), deploys
+with `deploy.sh`, then requires `/v1/info` to report the new version with the Google
+provider and HSTS. When that fails it puts the image that ran before back and fails.
+The deploy files (compose, Caddy, `collab-hosted.yaml`) come from `main` (or the
+release tag). SSH uses a deploy-only key, secret `APPS_HOST_SSH_KEY` of the
+environment `collab` (main and `v*` tags only); it is `gha-deploy-graphrt-collab` in
+root's `authorized_keys` on the host (rotation: Graphrt/graphrt-landing-page
+`deploy/aws/ci/README.md`).
+
+Rollback to the previous release:
+
+```sh
+curl -s https://collab.graphrt.com/v1/info | jq -r .version   # what runs now
+gh workflow run collab-deploy.yml -R Graphrt/graphrt -f version=<earlier version>
+```
+
+A data rollback is separate: `restore.sh apply` (below).
+
+By hand (break glass), from an operator machine with SSH access:
+
 ```sh
 docker build --build-arg FEATURES=collab -t graphrt-collab:$(git rev-parse --short HEAD) .
 DEPLOY_HOST=root@collab.graphrt.com deploy/collab/hosted/deploy.sh

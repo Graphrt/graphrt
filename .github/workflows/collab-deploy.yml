@@ -1,0 +1,134 @@
+name: Collab deploy
+
+# Deploys the hosted team server (https://collab.graphrt.com, deploy/collab/hosted)
+# with the released image ghcr.io/graphrt/graphrt:<version>-collab:
+# - release.yml calls it after a release's images are pushed;
+# - run it by hand with a version to deploy that release again, or to roll back:
+#
+#     gh workflow run collab-deploy.yml -f version=0.9.0
+#
+# Each deploy takes a backup of data_dir first, deploys with deploy.sh, then checks
+# /v1/info (the new version, Google sign in listed). If that check fails it deploys
+# the image that ran before and fails. The deploy files (compose, Caddy, collab.yaml)
+# come from the ref the workflow runs on (main, or the release tag).
+#
+# SSH to the shared app host with a deploy-only key: secret APPS_HOST_SSH_KEY of the
+# environment `collab` (main and v* tags only). No AWS access is needed.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Released version, e.g. 0.9.0 (a leading v is accepted)"
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version to deploy, e.g. 0.9.0 (rollback: an earlier version)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collab-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy collab.graphrt.com
+    if: ${{ github.repository == 'Graphrt/graphrt' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: collab
+      url: https://collab.graphrt.com/v1/info
+    env:
+      DEPLOY_HOST: root@collab.graphrt.com
+      # Host key of the shared app host (apps-1, 46.137.255.107); not a secret.
+      KNOWN_HOSTS: collab.graphrt.com,origin.graphrt.com,46.137.255.107 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIsoI07cnzFZLWksIBZXREuxMXGcIntECmPbzfDImQkN
+      INFO_URL: https://collab.graphrt.com/v1/info
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the image
+        id: image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::'$VERSION' is not a version"; exit 1; }
+          image="ghcr.io/graphrt/graphrt:${version}-collab"
+          docker manifest inspect "$image" > /dev/null || { echo "::error::$image does not exist"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Deploying $image" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: SSH key
+        env:
+          SSH_KEY: ${{ secrets.APPS_HOST_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$SSH_KEY" ]] || { echo "::error::secret APPS_HOST_SSH_KEY (environment collab) is not set"; exit 1; }
+          install -d -m 0700 ~/.ssh
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/apps_host)
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host collab.graphrt.com\n  IdentityFile ~/.ssh/apps_host\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+
+      - name: Back up data_dir and note the running image
+        id: before
+        run: |
+          set -euo pipefail
+          ssh "$DEPLOY_HOST" 'systemctl start graphrt-collab-backup.service && ls -1t /var/backups/graphrt-collab | head -n 1'
+          previous="$(ssh "$DEPLOY_HOST" "sed -n 's/^IMAGE=//p' /opt/graphrt-collab/.env")"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "Running before: ${previous:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: deploy/collab/hosted/deploy.sh "$IMAGE"
+
+      - name: Check /v1/info
+        id: check
+        env:
+          VERSION: ${{ steps.image.outputs.version }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 20); do
+            if info="$(curl -fsS --max-time 10 "$INFO_URL")" \
+              && jq -e --arg v "$VERSION" '.version == $v and any(.sign_in.providers[]?; .id == "google")' <<<"$info" > /dev/null \
+              && curl -fsSI --max-time 10 "$INFO_URL" | grep -qi '^strict-transport-security: max-age=63072000'; then
+              echo "collab.graphrt.com runs $VERSION with Google sign in and HSTS" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::$INFO_URL does not report version $VERSION with Google sign in: ${info:-no answer}"
+          exit 1
+
+      - name: Roll back to the previous image
+        if: failure() && steps.before.outputs.previous != '' && steps.before.outputs.previous != steps.image.outputs.image
+        env:
+          PREVIOUS: ${{ steps.before.outputs.previous }}
+        run: |
+          set -euo pipefail
+          echo "::warning::deploy failed, going back to $PREVIOUS"
+          [[ "$PREVIOUS" =~ ^[A-Za-z0-9./:@_-]+$ ]] || { echo "::error::unexpected previous image '$PREVIOUS'"; exit 1; }
+          # The previous image is still on the host (deploy.sh prunes dangling images only),
+          # so this works for a registry image and for one loaded by hand.
+          ssh "$DEPLOY_HOST" bash -s -- "$PREVIOUS" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/graphrt-collab
+          sed -i "s|^IMAGE=.*|IMAGE=$1|" .env
+          docker compose up -d --remove-orphans
+          REMOTE
+          curl -fsS --retry 10 --retry-all-errors "$INFO_URL"
+          echo "Rolled back to $PREVIOUS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/apps_host

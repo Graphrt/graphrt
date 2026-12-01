@@ -75,6 +75,7 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/test-release-notes.sh
+      - run: scripts/test-release-tag.sh
       - run: scripts/test-changelog.sh
 
   # Dependencies against deny.toml: RustSec advisories (vulnerable, unsound,

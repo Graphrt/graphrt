@@ -451,6 +451,22 @@ jobs:
       HOMEBREW_TAP_APP_ID: ${{ secrets.HOMEBREW_TAP_APP_ID }}
       HOMEBREW_TAP_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
 
+  # The hosted team server https://collab.graphrt.com runs the new `-collab` image
+  # (collab-deploy.yml): a backup of data_dir first, then the deploy, then /v1/info
+  # must report the new version with Google sign in, else the previous image is put
+  # back and this job fails (the release itself is out by then). Deploy again or roll
+  # back with `gh workflow run collab-deploy.yml -f version=X.Y.Z`.
+  collab:
+    name: Deploy collab.graphrt.com
+    needs: [tag, release, docker]
+    if: ${{ github.repository == 'Graphrt/graphrt' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/collab-deploy.yml
+    with:
+      version: ${{ needs.tag.outputs.tag }}
+    secrets: inherit
+
   # Opt-in, and off until the owner has set it up (see docs/mobile.md#publishing):
   # repository variable PUBLISH_MAVEN=true, secrets MAVEN_CENTRAL_USERNAME and
   # MAVEN_CENTRAL_PASSWORD (a Central Portal user token), SIGNING_KEY (an
