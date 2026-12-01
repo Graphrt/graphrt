@@ -292,6 +292,12 @@ impl ProcessTransport {
         cmd.current_dir(&cwd);
         let pass_env = self.plugin.manifest.permissions.env.iter().map(String::as_str);
         set_child_env_with(cmd.as_std_mut(), self.runtime.inherit_env, pass_env, fixes);
+        #[cfg(feature = "environments")]
+        if let Some(environment) = &self.runtime.environment
+            && let Some(python_path) = crate::environment::python_path_value(environment, &self.plugin.dir)
+        {
+            cmd.env("PYTHONPATH", python_path);
+        }
         cmd.envs(&self.runtime.env);
         cmd.env("GRAPHRT_PLUGIN", &self.plugin.manifest.name);
         cmd.env("GRAPHRT_PLUGIN_PROTOCOL", crate::manifest::PROTOCOL_VERSION.to_string());

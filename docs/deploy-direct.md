@@ -88,7 +88,7 @@ graphrt deploy remove         --target fly --direct --deployment <name> [--org <
 | `--secret NAME` | – | Repeatable. Stores the value of the environment variable `NAME` as the Fly secret `NAME`; `graphrt serve` sees it as `$NAME`. Values are never printed or logged. `GRAPHRT_API_KEY` is reserved. |
 | `--org` | `personal` | Fly organization slug, used only when the app has to be created. Management subcommands accept it and ignore it (apps are addressed by name). |
 | `--app` | from `--deployment` | Use this Fly app name instead (e.g. when the derived name is taken). Pass it to every later command too. |
-| `--image` | `ghcr.io/graphrt/graphrt:<this CLI's version>` | Image running `graphrt serve`. |
+| `--image` | `ghcr.io/graphrt/graphrt:<this CLI's version>`, or `...:<version>-python` for a bundle with Python plugins | Image running `graphrt serve`. See [Python plugins](#python-plugins). |
 | `--rotate-api-key` | off | Replace the deployment's API key; the new one is printed once. |
 | `--json` | off | JSON Lines on stdout (below). Without it, progress goes to stderr and a summary to stdout. |
 | `--chat`, `--monitor`, `--push`... | off | What the deployment serves besides the API: see [Chat page, monitoring and the store](#chat-page-monitoring-and-the-store). |
@@ -156,7 +156,8 @@ before the first step (only the `error` line is printed). `rollback` and
   It is the agent file's stem (`support.grt` → `support`), characters other
   than letters, digits and `_` turned into `-`.
 - `image` is the image the deployed version runs: `--image`, or
-  `ghcr.io/graphrt/graphrt:<version of this CLI>`.
+  `ghcr.io/graphrt/graphrt:<version of this CLI>` (`...-python` for a bundle
+  with Python plugins).
 - `serve` says what the version serves besides the API, and `store` is the
   deployment's volume or `null`: see
   [Chat page, monitoring and the store](#chat-page-monitoring-and-the-store).
@@ -662,3 +663,22 @@ Not checked: which operations an app deploy token
 (`fly tokens create deploy -a <app>`) allows. The table in
 [Least-privilege tokens](#least-privilege-tokens) is what Fly documents for
 it. The organization token is the one that was tested.
+
+## Python plugins
+
+A bundle may carry process plugins written in Python that declare an
+`environment` (an exact Python version and a hashed lockfile, see
+[plugins.md](plugins.md#python-environments)). `graphrt deploy --direct`
+reads that from the bundle and, on Fly.io, Cloud Run and Lambda alike:
+
+- runs the `-python` image of this CLI's version
+  (`ghcr.io/graphrt/graphrt:<version>-python`, distroless/cc with zlib and
+  libcrypt, which the Python builds need) unless `--image` names another one,
+- starts `graphrt serve` with `--bundle-process-plugins`, so the server runs
+  them (`serve.python_plugins` in the result says so).
+
+The instance prepares the environment on its first start (uv, Python and the
+wheels, a few seconds) and keeps it until the instance goes away. Lambda keeps
+it in `/tmp` (its only writable folder, 512 MB by default), so each cold start
+downloads it again. The instance needs outbound access to GitHub and the
+package index. A workflow file deployed alone carries no plugin.

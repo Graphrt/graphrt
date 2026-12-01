@@ -95,6 +95,7 @@ async fn a_plain_deploy_reports_nothing_extra_and_no_store() {
         json!({
             "chat": null, "cors_origins": [], "conversations": false, "monitor": false, "devices": false,
             "approvals": false, "expire_approvals": false, "push": false, "channels": [], "memory": false,
+            "python_plugins": false,
         })
     );
     assert!(fake.state().volumes.is_empty());

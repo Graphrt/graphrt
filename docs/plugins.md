@@ -451,9 +451,26 @@ runs on a host without Python, the distroless container image included:
 
 ```sh
 uv pip compile --generate-hashes --python-version 3.12 requirements.in -o requirements.txt
-# or, for a uv project: lockfile "uv.lock" (pyproject.toml beside it), or
-uv export --frozen --no-dev --no-emit-project --format requirements-txt -o requirements.txt
 ```
+
+A plugin that lives inside a uv project uses the project's own lockfile and
+package in place, with paths relative to the plugin directory:
+
+```json
+"environment": {
+  "python": "3.12.8",
+  "lockfile": "../../uv.lock",
+  "python_path": ["../../src"]
+}
+```
+
+graphrt exports `uv.lock` (`uv export --frozen --no-dev --no-emit-workspace`,
+with its `pyproject.toml` beside it) to the same hashed form, so the project's
+dev group and the project itself are not installed. `python_path` puts the
+project's `src` on `PYTHONPATH` instead. `graphrt bundle build` copies such
+files from above the plugin directory into the bundle (`_graphrt_env/`) and
+points the manifest there. A uv workspace with several members is not copied
+whole: give such a plugin a requirements file.
 
 `graphrt run`, `graphrt serve` and `graphrt eval` prepare the environment while
 loading the plugin, before the first node runs. The first time this downloads:

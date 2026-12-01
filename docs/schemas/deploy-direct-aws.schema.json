@@ -576,6 +576,10 @@
         "memory": {
           "description": "Long term memory of the agent is kept on the store (--memory-dir /data/memory). Absent in results of tools older than the field.",
           "type": "boolean"
+        },
+        "python_plugins": {
+          "description": "The bundle's Python process plugins run (--bundle-process-plugins, on the -python image). Absent in results of tools older than the field.",
+          "type": "boolean"
         }
       }
     },

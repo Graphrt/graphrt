@@ -148,6 +148,9 @@ graphrt binary stays the same static one:
 docker build --build-arg RUNTIME=python -t graphrt:python .
 ```
 
+Releases after 0.8 publish it as `ghcr.io/graphrt/graphrt:<version>-python`
+(and `:python`), next to the agent, gateway and collab images.
+
 Another wheel may need another system library (`ImportError: libX.so: cannot
 open shared object file` when the plugin starts). Add it to the
 `python-libs` stage of the Dockerfile, from the same Debian release.

@@ -209,11 +209,26 @@
           "pattern": "^3\\.(9|[1-9][0-9]{1,3})\\.[0-9]{1,4}$"
         },
         "lockfile": {
-          "description": "Dependencies, relative to the plugin directory: a requirements file with a `--hash` on every pinned package (`uv pip compile --generate-hashes`), or a `uv.lock` with its `pyproject.toml` beside it.",
-          "oneOf": [{ "$ref": "#/$defs/relative_path" }, { "type": "null" }],
+          "description": "Dependencies, relative to the plugin directory (`..` may reach the project around it): a requirements file with a `--hash` on every pinned package (`uv pip compile --generate-hashes`), or a `uv.lock` with its `pyproject.toml` beside it.",
+          "oneOf": [{ "$ref": "#/$defs/environment_path" }, { "type": "null" }],
           "default": null
+        },
+        "python_path": {
+          "description": "Directories put on PYTHONPATH, relative to the plugin directory (`..` may reach the project around it, e.g. `../../src`). A PYTHONPATH in `env` wins.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/environment_path" },
+          "default": []
         }
       }
+    },
+    "environment_path": {
+      "description": "A path relative to the plugin directory with `/` separators: not blank, not absolute, no empty or `.` segment, `..` allowed.",
+      "type": "string",
+      "allOf": [
+        { "pattern": "\\S" },
+        { "not": { "pattern": "\\\\" } },
+        { "not": { "pattern": "(^|/)\\.?(/|$)" } }
+      ]
     },
     "mcp_server": {
       "description": "A remote MCP server (runtime mcp). Its tools come from the server, so the manifest has no `nodes` or `tools`.",

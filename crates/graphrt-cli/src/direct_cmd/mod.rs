@@ -232,6 +232,7 @@ pub(crate) fn common_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Re
     let (agent, needs) = read_agent(&workflow_path)?;
     let mut serve = serve;
     serve.memory = needs.memory;
+    serve.python_plugins = needs.python_plugins;
     let api_key_candidate = generate_api_key()?;
     // Hidden everywhere except the field that hands it over.
     reporter.hide(&api_key_candidate);
@@ -277,6 +278,7 @@ pub(crate) fn serve_options(args: &DirectServeArgs) -> Result<ServeOptions, Fail
             .collect::<Result<_, _>>()?,
         // From the agent file, not a flag: see `read_agent`.
         memory: false,
+        python_plugins: false,
     })
 }
 
@@ -303,6 +305,9 @@ pub(crate) fn read_secrets(names: &[String]) -> Result<BTreeMap<String, String>,
 pub(crate) struct AgentNeeds {
     /// An `agent` node keeps long term memory: it needs the store.
     pub(crate) memory: bool,
+    /// The bundle carries Python process plugins with an `environment`: the
+    /// server runs them, on the `-python` image.
+    pub(crate) python_plugins: bool,
 }
 
 impl AgentNeeds {
@@ -367,7 +372,10 @@ fn check_bundle(path: &Path, contents: &[u8]) -> Result<(u64, AgentNeeds), Failu
         .map_err(|error| invalid(&error))?;
     let unpacked: usize = bundle.paths().filter_map(|file| bundle.file(file)).map(<[u8]>::len).sum();
     let manifest = bundle.manifest();
-    let mut needs = AgentNeeds::default();
+    let mut needs = AgentNeeds {
+        python_plugins: manifest.requires.plugins.iter().any(graphrt_bundle::PluginRef::is_provisioned),
+        ..AgentNeeds::default()
+    };
     for stored in &manifest.workflows {
         let workflow = bundle.workflow(Some(stored)).map_err(|error| invalid(&error))?;
         needs.add(&workflow);
@@ -383,6 +391,19 @@ fn check_bundle(path: &Path, contents: &[u8]) -> Result<(u64, AgentNeeds), Failu
     }
     Ok((u64::try_from(unpacked).unwrap_or(u64::MAX), needs))
 }
+
+/// The image a deploy runs without `--image`: the published image of this
+/// graphrt version, its `-python` variant (glibc for the Python builds) when
+/// the agent's bundle carries Python plugins. `None` leaves the agent image to
+/// the platform's own default.
+pub(crate) fn default_image_for(serve: &ServeOptions) -> Option<String> {
+    serve.python_plugins.then(|| {
+        format!("{PUBLISHED_IMAGE}:{}{}", env!("CARGO_PKG_VERSION"), graphrt_provider_api::direct::PYTHON_IMAGE_SUFFIX)
+    })
+}
+
+/// Repository of the published graphrt images.
+pub(crate) const PUBLISHED_IMAGE: &str = "ghcr.io/graphrt/graphrt";
 
 /// `grk_` + 48 random hex digits (24 bytes from the OS).
 pub(crate) fn generate_api_key() -> Result<String, Failure> {
@@ -446,6 +467,42 @@ mod tests {
             .unwrap();
         let refused = read_agent(&lead).unwrap_err();
         assert!(refused.message.contains("subagent `research`") && refused.message.contains("graphrt bundle build"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bundle_with_python_plugins_runs_them_on_the_python_image() {
+        let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-direct-python").unwrap();
+        let plugin = dir.join("acme");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.py"), "").unwrap();
+        let manifest = json!({
+            "name": "acme", "runtime": "process", "command": "python", "args": ["plugin.py"],
+            "environment": { "python": "3.12.8" },
+        });
+        std::fs::write(plugin.join("graphrt-plugin.json"), manifest.to_string()).unwrap();
+        let bundle = graphrt_bundle::BundleBuilder::new("support", "1.0.0")
+            .workflow("workflow.yaml", agent_doc("support", ""))
+            .unwrap()
+            .plugin_dir(&plugin)
+            .unwrap()
+            .build()
+            .unwrap();
+        let path = dir.join("support.grt");
+        std::fs::write(&path, bundle).unwrap();
+        let (_, needs) = read_agent(&path).unwrap();
+        assert!(needs.python_plugins);
+        let serve = ServeOptions { python_plugins: needs.python_plugins, ..ServeOptions::default() };
+        assert_eq!(serve.serve_flags("support", "", false), ["--bundle-process-plugins"]);
+        assert_eq!(
+            default_image_for(&serve),
+            Some(format!("ghcr.io/graphrt/graphrt:{}-python", env!("CARGO_PKG_VERSION")))
+        );
+        assert_eq!(default_image_for(&ServeOptions::default()), None, "the agent image stays the platform default");
+
+        let workflow = dir.join("support.yaml");
+        std::fs::write(&workflow, agent_doc("support", "")).unwrap();
+        assert!(!read_agent(&workflow).unwrap().1.python_plugins, "a workflow file carries no plugin");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -399,3 +399,39 @@ fn the_runtime_requirement_follows_the_newest_plugin_minimum() {
     let error = requirement_with("bad", &[Some("1.0")]).unwrap_err().to_string();
     assert!(error.contains("min_graphrt_version") && error.contains("not a version"), "{error}");
 }
+
+#[test]
+fn a_python_environment_above_the_plugin_travels_inside_it() {
+    let root = std::env::temp_dir().join(format!("graphrt-bundle-pyenv-{}", std::process::id()));
+    let _fresh = std::fs::remove_dir_all(&root);
+    let plugin = root.join("plugins/acme");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::create_dir_all(root.join("src/acme_lib")).unwrap();
+    std::fs::write(root.join("uv.lock"), "version = 1\n").unwrap();
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"acme\"\n").unwrap();
+    std::fs::write(root.join("src/acme_lib/__init__.py"), "VALUE = 1\n").unwrap();
+    std::fs::write(plugin.join("plugin.py"), "import acme_lib\n").unwrap();
+    let manifest = serde_json::json!({
+        "name": "acme", "version": "1.0.0", "runtime": "process", "command": "python", "args": ["plugin.py"],
+        "environment": { "python": "3.12.8", "lockfile": "../../uv.lock", "python_path": ["../../src", "lib"] },
+    });
+    std::fs::write(plugin.join("graphrt-plugin.json"), manifest.to_string()).unwrap();
+
+    let bytes = BundleBuilder::new("acme", "1")
+        .workflow("w.yaml", read("examples/hello.yaml"))
+        .unwrap()
+        .plugin_dir(&plugin)
+        .unwrap()
+        .build()
+        .unwrap();
+    let bundle = Bundle::open(&bytes, &OpenOptions::default()).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_slice(bundle.file("plugins/acme/graphrt-plugin.json").unwrap()).unwrap();
+    assert_eq!(stored["environment"]["lockfile"], "_graphrt_env/uv.lock");
+    assert_eq!(stored["environment"]["python_path"], serde_json::json!(["_graphrt_env/path0", "lib"]));
+    assert_eq!(bundle.file("plugins/acme/_graphrt_env/uv.lock").unwrap(), b"version = 1\n");
+    assert!(bundle.file("plugins/acme/_graphrt_env/pyproject.toml").is_some());
+    assert_eq!(bundle.file("plugins/acme/_graphrt_env/path0/acme_lib/__init__.py").unwrap(), b"VALUE = 1\n");
+    assert_eq!(bundle.manifest().requires.plugins[0].environment.as_deref(), Some("python 3.12.8"));
+    std::fs::remove_dir_all(&root).unwrap();
+}

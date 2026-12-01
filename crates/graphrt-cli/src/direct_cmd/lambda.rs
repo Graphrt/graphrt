@@ -115,10 +115,11 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     }
     let workflow = workflow_name_of(&common.agent.file_name);
     let direct = direct_for(&common.deployment, args.app.as_deref(), args.region.as_deref(), args.profile.as_deref())?;
+    let image = args.image.clone().or_else(|| super::default_image_for(&common.serve)).unwrap_or_else(default_image);
     let request = DeployRequest {
         deployment: common.deployment,
         version: common.version,
-        image: args.image.clone().unwrap_or_else(default_image),
+        image,
         adapter_image: std::env::var(ADAPTER_IMAGE_ENV)
             .ok()
             .filter(|image| !image.is_empty())

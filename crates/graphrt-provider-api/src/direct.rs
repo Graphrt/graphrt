@@ -152,6 +152,9 @@ pub struct ServeOptions {
     /// The agent remembers users (`long_term_memory` in one of its
     /// workflows): `--memory-dir` on the store, so notes outlive an instance.
     pub memory: bool,
+    /// The bundle carries Python process plugins (with an `environment`): the
+    /// server runs them (`--bundle-process-plugins`), on the `-python` image.
+    pub python_plugins: bool,
 }
 
 impl ServeOptions {
@@ -263,6 +266,9 @@ impl ServeOptions {
         if self.pairs_devices() {
             push("--public-url", Some(public_url.to_owned()));
         }
+        if self.python_plugins {
+            push("--bundle-process-plugins", None);
+        }
         flags
     }
 
@@ -279,6 +285,7 @@ impl ServeOptions {
             push: self.push.is_some(),
             channels: self.channels.iter().map(|channel| channel.as_str()).collect(),
             memory: self.memory,
+            python_plugins: self.python_plugins,
         }
     }
 }
@@ -306,7 +313,13 @@ pub struct ServeSummary {
     pub channels: Vec<&'static str>,
     /// Long term memory is kept on the store (`--memory-dir`).
     pub memory: bool,
+    /// The bundle's Python process plugins run (`--bundle-process-plugins`).
+    pub python_plugins: bool,
 }
+
+/// The tag suffix of the published image that runs Python plugins
+/// (`ghcr.io/graphrt/graphrt:<version>-python`: distroless/cc, see docs/deploy.md).
+pub const PYTHON_IMAGE_SUFFIX: &str = "-python";
 
 /// How a direct deployment runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -476,6 +489,7 @@ mod tests {
             push: Some("mailto:owner@example.com".into()),
             channels: vec![DirectChannel::Telegram, DirectChannel::WhatsApp],
             memory: true,
+            python_plugins: true,
         }
     }
 
@@ -546,6 +560,7 @@ mod tests {
                 "whatsapp=support",
                 "--public-url",
                 "https://support.fly.dev",
+                "--bundle-process-plugins",
             ]
         );
     }

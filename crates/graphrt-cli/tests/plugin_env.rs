@@ -30,6 +30,11 @@ case "$1" in
       *) echo "fake uv: unsafe pip sync: $*" >&2; exit 3 ;;
     esac
     ;;
+  export)
+    out=""; prev=""
+    for arg; do [ "$prev" = "--output-file" ] && out="$arg"; prev="$arg"; done
+    printf 'six==1.16.0 \\\n    --hash=sha256:1e61c37477a1626458e36f7b1d82aa5c9b094fa4802892072e49de9c60c4c926\n' > "$out"
+    ;;
   *) echo "fake uv: unexpected $*" >&2; exit 4 ;;
 esac
 "#;
@@ -275,5 +280,42 @@ fn a_bundle_runs_its_python_plugin_only_with_the_flag() {
     ]);
     assert!(ran.status.success(), "{}", stderr(&ran));
     assert!(stdout(&ran).contains("Hello, Bundle!"), "{}", stdout(&ran));
+    std::fs::remove_dir_all(&fx.home).unwrap();
+}
+
+#[test]
+fn the_project_uv_lock_and_src_above_the_plugin_are_used_in_place() {
+    if !has_python() {
+        eprintln!("skipping: python3 is required");
+        return;
+    }
+    let fx = fixture("project-lock", "");
+    std::fs::remove_file(fx.plugin.join("requirements.txt")).unwrap();
+    // The project around the plugin: its uv.lock, pyproject.toml and a src layout package.
+    std::fs::write(fx.home.join("uv.lock"), "version = 1\n").unwrap();
+    std::fs::write(fx.home.join("pyproject.toml"), "[project]\nname = \"shop\"\n").unwrap();
+    std::fs::create_dir_all(fx.home.join("src/shop_lib")).unwrap();
+    std::fs::write(fx.home.join("src/shop_lib/__init__.py"), "GREETING = 'Hi from src'\n").unwrap();
+    let manifest_path = fx.plugin.join("graphrt-plugin.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["environment"] =
+        serde_json::json!({ "python": "3.12.8", "lockfile": "../uv.lock", "python_path": ["../src"] });
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    let plugin_py = fx.plugin.join("plugin.py");
+    let code = std::fs::read_to_string(&plugin_py).unwrap();
+    let code = code.replacen(
+        "greeting = f\"Hello, {name}!\"",
+        "import shop_lib\n    greeting = f\"{shop_lib.GREETING}, {name}!\"",
+        1,
+    );
+    std::fs::write(&plugin_py, code).unwrap();
+
+    let out = fx.run_example("World");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("Hi from src, World!"), "{}", stdout(&out));
+    let calls = fx.uv_calls();
+    let export = calls.iter().find(|c| c.starts_with("export")).expect("uv export");
+    assert!(export.contains("--frozen") && export.contains(&format!("--project {}", fx.home.display())), "{export}");
+    assert!(calls.iter().any(|c| c.contains("pip sync") && c.contains("--require-hashes")), "{calls:?}");
     std::fs::remove_dir_all(&fx.home).unwrap();
 }

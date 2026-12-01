@@ -235,8 +235,29 @@ fn agreement_cases() -> Vec<(&'static str, Value)> {
         ("environment without python", python_environment(json!({ "lockfile": "uv.lock" }))),
         ("environment with an unknown field", python_environment(json!({ "python": "3.12.8", "pip": true }))),
         (
-            "environment lockfile outside the plugin",
-            python_environment(json!({ "python": "3.12.8", "lockfile": "../uv.lock" })),
+            "environment lockfile of the project around the plugin",
+            python_environment(json!({ "python": "3.12.8", "lockfile": "../../uv.lock" })),
+        ),
+        ("environment absolute lockfile", python_environment(json!({ "python": "3.12.8", "lockfile": "/uv.lock" }))),
+        (
+            "environment lockfile with a . segment",
+            python_environment(json!({ "python": "3.12.8", "lockfile": "a/./uv.lock" })),
+        ),
+        (
+            "environment lockfile with an empty segment",
+            python_environment(json!({ "python": "3.12.8", "lockfile": "a//uv.lock" })),
+        ),
+        (
+            "environment python_path",
+            python_environment(json!({ "python": "3.12.8", "python_path": ["../../src", "lib"] })),
+        ),
+        (
+            "environment absolute python_path",
+            python_environment(json!({ "python": "3.12.8", "python_path": ["/src"] })),
+        ),
+        (
+            "environment python_path not a list",
+            python_environment(json!({ "python": "3.12.8", "python_path": "../src" })),
         ),
         (
             "environment with another command",
