@@ -39,7 +39,12 @@ idle_anon_mib = 0.7
 [[build]]
 name = "agent-slim"
 features = "serve,llm,plugins"
-binary_mib = { x86_64-linux = 7.6, aarch64-linux = 6.35, default = 5.6 }
+# 2026-12-01: main measured 7.60 / 6.35 MiB, at both budgets (CI failed whenever a
+# change added a few hundred bytes, e.g. graphrt#241's Gemini tool name mapping).
+# The growth since the 2026-11-22 baseline is the features of 0.8.x in the slim
+# agent: model fallbacks (#223), grounding (#215, #230, #234), text checks (#235)
+# and Python plugin environments (#233, #239). Raised by about 2 % (+0.15 MiB).
+binary_mib = { x86_64-linux = 7.75, aarch64-linux = 6.5, default = 5.6 }
 idle_anon_mib = 0.75
 
 # The slim agent behind a graphrt gateway: what `trust-gateway` costs on top of
