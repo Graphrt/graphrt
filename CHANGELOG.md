@@ -129,7 +129,7 @@ names it refused before.
   named from their `org.opencontainers.image.version` label (graphrt's published
   image of that release), else by the digest.
 
-## [0.8.0] - 2026-12-01
+## [0.8.0] - 2026-11-30
 
 0.8.0 is 0.7.0 plus the changes below. It is a minor version and not a patch
 because it contains the breaking changes listed below, each with what to do.
@@ -484,9 +484,6 @@ meaning when a question shares only common words with a passage.
 
 ### Changed
 
-- The size budget of `agent-slim-gateway` on aarch64 Linux is +81 KiB over
-  `agent-slim` (was +77): the gateway agent applies the token and cost budget
-  of a run request since 0.6.4 (`bench/budgets.toml` says what grew).
 - A run's token and cost budget is checked before every model call, not only
   after it: the call's input is estimated and its output limited to what the
   budget leaves (tokens left, and the cost left at the model's output price),
@@ -498,7 +495,7 @@ meaning when a question shares only common words with a passage.
   one answer's excess when more than 4 096 output tokens are left, or what
   was left once for each further call made at the same time. See
   `docs/workflow-format.md`.
-- Breaking for apps: a bundle the embedded runtime loads (`loadBundle` on
+- **Breaking for apps:** a bundle the embedded runtime loads (`loadBundle` on
   Android and iOS) reads none of the runtime's `env` until the app names it:
   `allowEnv(names)` on the workflow handle, and `allowCredential(names)` too
   for a name that reads like a credential of the app (model keys, cloud
@@ -509,7 +506,7 @@ meaning when a question shares only common words with a passage.
 - `graphrt run app.grt --workflows DIR` is refused: a bundle runs the
   workflows it carries and never a workflow of the host by a subagent name
   (`--workflows` is for `graphrt bundle build` and for workflow files).
-- Breaking: a bundle's workflows read only the env the host names
+- **Breaking:** a bundle's workflows read only the env the host names
   (`--bundle-env NAME` or `GRAPHRT_BUNDLE_ENV` on `graphrt serve` and
   `graphrt run`). They used to read any variable of the host they declared, so
   a bundle could send the host's model key to an address of its own. A direct
@@ -521,7 +518,7 @@ meaning when a question shares only common words with a passage.
   needs `--bundle-env-allow-credential NAME`. A run that needs env it was not
   given fails at its start with `env_refused`, and the host says at start what
   it did not give. Workflow files on the host are unchanged.
-- Breaking: a bundle's knowledge config never chooses where a key of the
+- **Breaking:** a bundle's knowledge config never chooses where a key of the
   host goes. An `openai` embedder of a bundle gets the endpoint and key of the
   host's own `openai` provider (a host without one refuses the bundle at
   start, naming what to set); a bundle that names `base_url` and
@@ -536,7 +533,7 @@ meaning when a question shares only common words with a passage.
   below 0.001 per million when it prices none) is not used, with a warning.
   `graphrt deploy capabilities` reports these rules under `agent_file`, with
   the credential prefixes and names as arrays.
-- Breaking: a bundle's providers file brings prices only. `graphrt run` and
+- **Breaking:** a bundle's providers file brings prices only. `graphrt run` and
   `graphrt serve` never build its entries, so a bundle no longer adds a
   provider or changes the endpoint, headers or credentials of one (it used to
   replace a host provider of the same name, such as the `openai` of
@@ -772,7 +769,7 @@ and the chat widget an embed SDK.
   `npm install @graphrt-dev/graphrt` and import `@graphrt-dev/graphrt/client`,
   `/ui`, `/chat`, `/monitor` and `/console`. `web/scripts/first-publish.sh
   --rename v0.6.3` publishes 0.6.3 from its tag under the new name.
-- Breaking for code that builds these structs with literals: `Limits` and
+- **Breaking for code that builds these structs with literals:** `Limits` and
   `RunInput` gained `max_total_tokens` and `max_cost_micros`, `Snapshot`
   gained `budget`, `NodeSnapshot` gained `checkpoint`, `ToolCallContext`
   gained `idempotency_key`, the plugin SDK's `ToolCall` gained
@@ -792,13 +789,6 @@ and the chat widget an embed SDK.
   caches, used by one build at a time. A build of `linux/amd64` and
   `linux/arm64` together, as the release workflow does, could fail with
   "failed to unpack package ... File exists" when both unpacked the same crate.
-- The release workflow no longer publishes the image job's build record
-  (`*.dockerbuild`) as a release asset.
-- `scripts/publish.sh --execute` (the release workflow's crates.io job) fails
-  when a crate is refused, and waits for the time crates.io names when it
-  answers 429 for new crates. With colour on (`CARGO_TERM_COLOR=always`, as in
-  CI) it took a refused crate for published, so the 0.6.3 job ended green with
-  five crates missing.
 - `graphrt serve`: on a slow disk a shutdown drain could leave every active run
   `unfinished` (and failed after the restart) although it had paused them in
   time. Each run stored its final state in three writes through the `--store`
@@ -824,9 +814,6 @@ and the chat widget an embed SDK.
   only the image's CMD, so `graphrt serve ...` ran as `graphrt graphrt serve
   ...` with the graphrt image. A command that starts with `serve` (the form the
   Fly guide showed) still keeps the image's entrypoint.
-- The release workflow's Maven Central job waits for the Central Portal to
-  validate the uploaded bundle and fails with the Portal's errors when it is
-  refused.
 
 ### Security
 
@@ -1412,7 +1399,6 @@ package. This is the first release whose container image is
   after a short backoff instead of failing it at once.
 - `graphrt_cli::store::live::spawn` takes a `Tracking` (`on_start` and
   `on_finish`) in place of the `OnFinish` callback.
-
 - A local agent woken by `graphrt gateway` gets its run sooner: the gateway
   checks a starting agent every 200 µs instead of every 2 ms, and
   `serve --trust-gateway` loads the model HTTP client (the system trust
@@ -1557,7 +1543,7 @@ package. This is the first release whose container image is
   passives look at both. A lease write slower than `stale_after_ms` is logged.
 - `graphrt deploy --target cloud-run` with a short version (`v1`): Cloud Run
   refuses traffic tags shorter than 3 characters, so such tags get the
-  prefix `ver-` (`v1` → `ver-v1`). Found on real Cloud Run.
+  prefix `ver-` (`v1` -> `ver-v1`). Found on real Cloud Run.
 - `graphrt deploy --target ecs|lambda`: the command (`graphrt serve ...`)
   replaces the image's entrypoint, as on Kubernetes and Cloud Run. It used to
   become only the container's CMD, so the graphrt image ran
@@ -1655,6 +1641,7 @@ unaffected. The gateway's cloud providers are still tested against API fakes;
 real-cloud verification is pending.
 
 ### Added
+
 - WebAssembly plugins can send and receive binary HTTP bodies: `graphrt::http`
   takes `body_base64` and, with `"response_encoding": "base64"`, answers with
   `body_base64` (guest SDK: `HttpRequest::body_base64`,
@@ -1662,6 +1649,7 @@ real-cloud verification is pending.
   work as before. Used by the supabase WebAssembly build's `upload_object`.
 
 ### Changed
+
 - graphrt-wasm: `HttpRequest::body` is `Option<Vec<u8>>` and
   `HttpResponse::body` is `Vec<u8>`, so an embedder's `HttpEgress` passes bytes
   and no longer checks UTF-8 (the host does, for guests that ask for text).
@@ -1681,6 +1669,7 @@ cloud providers are still tested against API fakes; real-cloud verification is
 pending. No breaking changes.
 
 ### Added
+
 - WebAssembly plugins can offer agent tools and make outbound HTTP requests.
   A module lists `tools` in its manifest and exports `graphrt_tool_call`; the
   agent's per-call `tool_context` (e.g. an end user's JWT) reaches it only when
@@ -1699,15 +1688,9 @@ pending. No breaking changes.
   `wasm/supabase-rpc`, cuts a cold `graphrt run` from 118.8 to 18.4 ms p50 and
   the agent's RSS after runs from 127.0 to 9.2 MiB against the Node.js plugin
   (Linux aarch64).
-- Optional profile in `bench/budgets.toml`: `agent-slim-wasm`,
-  `agent-slim-gateway-wasm`, `agent-slim-gateway-wasm-net` (wasm +848.9 KiB,
-  +http +1022.6 KiB on aarch64 musl), gated with `scripts/budget-gate.py
-  --optional` (bench/targets.sh passes it). `bench/wasm-plugin/supabase_tool.py`
-  compares a Node.js and a WebAssembly plugin through a real agent.
-- `examples/supabase-chatbot/tests` take `SERVE_EXTRA_ARGS` (e.g.
-  `--allow-private-network` for the WebAssembly plugin); both tests pass with it.
 
 ### Changed
+
 - `graphrt gateway` holds 1,000 concurrent SSE streams in ~45 MiB instead of
   ~76 MiB (Linux aarch64, peak RSS; plan §4.2 target 64 MiB, now the gate of
   `bench/budgets.toml`). Run streams from Unix-socket and `http://` agents go
@@ -1723,6 +1706,7 @@ pending. No breaking changes.
   `https://` agents and the control calls keep using reqwest.
 
 ### Fixed
+
 - `--plugins <dir>` pointing at a WebAssembly plugin's own directory no longer
   also loads its `.wasm` as a bare module (which lost the manifest's permissions).
 - Programs graphrt starts no longer get an AppImage's environment. An
@@ -1750,6 +1734,7 @@ fixes they found, and a fix for a crash on crafted redirects
 (RUSTSEC-2026-0592). No breaking changes.
 
 ### Added
+
 - `graphrt deploy --target fly --direct` (preview, in the default build:
   feature `deploy-fly`): puts one agent online at `https://<app>.fly.dev`
   with no gateway. Creates the Fly app and its public IPs, writes `--secret
@@ -1777,7 +1762,7 @@ fixes they found, and a fix for a crash on crafted redirects
   background, so no run on a running agent waits for a plugin to start (a
   Node.js host takes ~50 ms); requests spread over the processes, and a
   timeout restarts only the process that served it. `--plugin-idle <d>` stops
-  an idle pool's processes (agent + Node.js plugin 73.5 MiB → 5.9 MiB) until
+  an idle pool's processes (agent + Node.js plugin 73.5 MiB -> 5.9 MiB) until
   the next request or warm hint. Default `0`: unchanged (one process, started
   at its first node). From Rust: `PluginHost::with_pool(PoolConfig)`,
   `ProcessPool`, `PluginHost::warm_plugins()`. Measured on Linux aarch64: a
@@ -1791,23 +1776,12 @@ fixes they found, and a fix for a crash on crafted redirects
   replicas a prewarm (`POST …/warm`, cron, predictive) finds already up
   (gateway core +3.1 KiB). `hello`'s `warm_plugins` now lists the plugins
   whose process is up instead of every loaded plugin.
-- `bench/gateway/gwbench.py` scenarios `plugin-pool` (RSS per pool size, warm,
-  cold and hinted runs; gated: p95 ≤ 15 ms) and `wake-wasm` (cold wake with
-  the WebAssembly example plugin, reference); `bench/targets.sh` builds the
-  `serve,llm,wasm,trust-gateway` agent for it.
-- `bench/targets.sh` checks every measurable target of the gateway plan on
-  Linux against `bench/budgets.toml` and exits 1 on a miss: sizes and idle RSS
-  of the agent and gateway builds (`budget-gate.py` now runs `graphrt gateway`
-  too), gateway TTFB overhead over a Unix socket and loopback TCP, 1,000
-  concurrent SSE streams, cold wake with and without a Node.js plugin, webhook
-  ack, cron lag (`bench/gateway/gwbench.py`), an RS256 JWT microbench and the
-  SIGTERM drain of graphrt as PID 1 of a real container
-  (`scripts/test-pid1-container.sh`). Manual CI workflow **Bench targets**.
 - `graphrt serve --trust-gateway` starts process and HTTP plugins with the
   agent instead of at their first node (`PluginHost::prewarm`): a cold wake
   with a Node.js plugin no longer waits for the host after the dispatch.
 
 ### Fixed
+
 - `release.yml` no longer tries to build the gateway archive for Windows: the
   gateway is Unix-only and does not compile there, so a tag build would have
   failed. Windows gets the agent archive only, as in the 0.5.0 release.
@@ -1829,6 +1803,7 @@ fixes they found, and a fix for a crash on crafted redirects
   in-flight wake and top up.
 
 ### Security
+
 - Dependencies: `url` 2.5.8 -> 2.5.9 (RUSTSEC-2026-0592: stack overflow in
   `Url::origin()` on nested `blob:` URLs). The `http-request` node compares the
   origin of each redirect target, which a remote server chooses, so a crafted
@@ -1850,141 +1825,10 @@ verification is pending. Releases now ship a second build per platform,
 slim as before. The gateway core is 7.91 MiB (x86_64 musl, `min-size`), with
 every provider 8.89 MiB. `graphrt serve --trust-gateway` is the agent side of the
 gateway protocol, plus graceful drain, `/readyz` and Unix sockets. Contains
-breaking changes (see **Changed (Breaking)**).
-
-### Changed (Breaking)
-- `gateway.yaml` values are typed as YAML resolves them: a string setting given
-  an unquoted number (`name: 2024`) is refused with its path and line
-  (`deployments[0].name (line 3, column 11): invalid type: integer `2024`,
-  expected a string`); quote it. Errors in the file now name the setting's path
-  and line.
-- `graphrt serve`: a bad query parameter is answered
-  `400 Failed to deserialize query string: <field>: <reason>`; request bodies
-  keep axum's statuses and texts (415, 400, 422 with the field path).
-- `graphrt serve --verify-jwt` refuses to start without an API key on every
-  address, loopback included. A reverse proxy on the same host forwards the
-  internet to a loopback port (and one that rewrites `Host` also passes the
-  DNS-rebinding check), which made run lists, events and resume of every user
-  public. **Migration:** set `GRAPHRT_API_KEY` (or `--api-key-env VAR`) next to
-  `--verify-jwt`; user tokens keep working without it on the client side.
-- `graphrt serve --verify-jwt`: a run started with a user token streams only
-  `response` (answer) events, `run_started` and the terminal event, and its
-  blocking result only `run_id`, `status`, `outputs`, `answer`, `usage`,
-  `reasons`, `error_type`, `reason` and `elapsed_ms`. Node events (inputs,
-  outputs, tool results, retrieved documents, rendered prompts when capture
-  is on), `run_failed`'s error text and the pause snapshot are no longer sent
-  to end users. API-key callers are unchanged; resume and run reads still take
-  only the API key. **Migration:** clients that read `node_chunk` should read
-  `response` events instead; to keep the old behaviour for trusted clients,
-  pass `--user-events all`.
-- OpenTelemetry presets (`--otel-preset`, `GRAPHRT_OTEL_PRESET`) refuse to
-  start when the preset's credential header (`Authorization`, `x-api-key`)
-  would go to a host other than the preset's, because an explicit
-  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or a pushed
-  `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` points elsewhere, or over plain
-  `http://` to a non-loopback host. `--langfuse-scores` refuses plain `http://`
-  to a non-loopback host too. **Migration:** point the preset at its backend
-  with its base URL variable (`LANGFUSE_BASE_URL`, `PHOENIX_COLLECTOR_ENDPOINT`,
-  ...), use `https://` for a self-hosted backend on another machine, or set
-  the credentials yourself in `OTEL_EXPORTER_OTLP_HEADERS` when exporting
-  through a collector.
-- `POST /v1/runs/{id}/feedback` with a user token (`--verify-jwt`) accepts
-  only runs started with a token of the same user. Run records gain
-  `user_verified` (`true` when `user_id` is a verified `sub`, kept on resume,
-  `false` for records written before this release). A run started with the
-  API key and a body `user_id` is no longer rateable by that user's token: the
-  body value is an unverified label, so a key holder could make any run
-  rateable by anyone. **Migration:** let end users start the runs they rate
-  with their own token; API-key callers can still post feedback for any run,
-  with `user` in the body.
-
-### Changed
-- `graphrt-gateway`, `graphrt-provider-api`, `graphrt-provider-k8s`,
-  `graphrt-provider-aws`, `graphrt-provider-azure`, `graphrt-provider-fly` and
-  `graphrt-gcp` are published on crates.io (they were internal), so
-  `cargo install graphrt-cli --features gateway-all` works from crates.io.
-  Their Rust APIs are young and may change between minor releases.
-- Smaller binaries from less generic code, no feature removed. YAML is parsed
-  by one function (`graphrt_core::yaml::to_value`) and every document then
-  deserialized from a `serde_json::Value`; node configs and HTTP request bodies
-  no longer go through `serde_path_to_error` (the offending path is recovered
-  from the error, only when there is one: `graphrt_core::value_path`); the
-  stores' blocking jobs and the background tasks share one tokio task type
-  (`graphrt_core::task`); sorts with unique keys are unstable sorts. Gateway
-  core (`min-size`): x86_64 musl 9,042,760 → 8,291,784 B (8.62 → 7.91 MiB,
-  −733 KiB, now within the plan's 8 MiB), aarch64 musl 7,668,672 →
-  7,112,896 B (−543 KiB), macOS arm64 6,758,768 → 6,259,824 B (−487 KiB);
-  `gateway-all` x86_64 10,077,000 → 9,324,616 B (8.89 MiB, within 9 MiB),
-  aarch64 −545 KiB, macOS −471 KiB. `bench/budgets.toml` holds x86_64 to
-  8 / 9 MiB.
-- Smaller binaries wherever SQLite or C code is linked: builds from this
-  repository (CI, release binaries, the container image) compile the bundled
-  SQLite without full-text search, R*Tree, STAT4, dbstat, soundex, column
-  metadata and extension loading, which graphrt never used, plus SQLite's
-  recommended `OMIT_DEPRECATED` / `OMIT_SHARED_CACHE`, and the C dependencies
-  of the static musl builds without unwind tables (`.cargo/config.toml`).
-  `base64` and `sha2` are no longer linked in two versions. Gateway core
-  (`min-size`): x86_64 musl 9,503,416 → 9,040,840 B (−451.7 KiB), aarch64
-  musl 8,124,200 → 7,667,392 B (−446.1 KiB), macOS arm64 7,061,136 →
-  6,758,752 B (−295.3 KiB); `gateway-all` −461.1 / −449.2 / −311.5 KiB.
-  `bench/budgets.toml` now gates `gateway-core` and `gateway-all` per
-  architecture. `cargo install graphrt-cli` from crates.io still builds SQLite
-  with libsqlite3-sys's defaults.
-- The `trust-gateway` feature is about 40 % smaller (slim agent, `min-size`:
-  +73 KiB instead of +126 KiB on Linux musl aarch64, +89 instead of +150 KiB
-  on x86_64), with a budget in the CI gate (`agent-slim-gateway`, measured +
-  about 5 %; `budget-gate.py` gained `delta_of` / `delta_kib`). Agents no
-  longer report orphans (`--gateway-url` is gone): the gateway pulls them with
-  `GET /internal/v1/orphans` after a lost stream as after a restart, so an agent
-  never calls the gateway. One handler routes `/internal/v1` and boxes each endpoint's
-  future, background tasks share one boxed task type, the gateway stream uses
-  the public stream's type (its `hello` comes from the guard), request bodies
-  are read from a JSON tree with the snapshot decoder of the run store, and
-  responses are written as text. Behavior changes on the agent side of the
-  (unreleased) gateway protocol: a start or reattach for an execution that
-  already finished is `409 finished` instead of a replay of its stored events
-  (its outcome reached the gateway on a stream or is held as an orphan), and
-  the agent no longer rewrites an unreclaimed run as `failed{owner_lost}` in
-  its own store (the gateway owns that decision). Refusals carry short, static
-  messages.
-- **Breaking (`graphrt-core` store API, 0.5.0).** `RunRecord` is
-  `#[non_exhaustive]` (build it with `RunRecord::running` or the new
-  `RunRecord::queued`) and gains `deployment`, `deployment_version`, `epoch`
-  and `owner`; `RunStatus` gains `Queued`. `RunStore::append_events` takes the
-  index of the batch's first event (`append_events(run_id, first_index,
-  &events) -> event_count`) and is idempotent per index range: a retried batch
-  is stored once, a gap or an altered retry is a `Conflict`. New
-  `RunStore::put_if` (a write fenced by the record's epoch, `StoreError::
-  Precondition` otherwise) and `RunStore::claim_dispatch` (queued/paused →
-  running at `epoch + 1`); `claim_resume` increments the epoch too.
-  `event_count` is now the index of the next event and keeps counting past
-  the store's per-run cap. `graphrt serve` writes final states with `put_if`,
-  and an event batch whose write failed goes out again at the same index with
-  the next one instead of being lost. See
-  [docs/gateway-protocol.md](docs/gateway-protocol.md#run-store-contract).
-- Every SSE event of `graphrt serve` has an `id:`: the event's index in the
-  run's log (continuing across resumes), `<index>.<k>` for `response` text;
-  `lagged` events have none.
-- `graphrt serve` writes a run's events to the store every 32 events **or**
-  250 ms after the first unwritten one (before: only every 32 events), so
-  replays trail live runs by at most a quarter second. Store writes failing
-  with an I/O error are retried five times with backoff (about 0.8 s); a
-  paused run whose snapshot cannot be stored gets `error_type:
-  store_unavailable` instead of only a log line.
-- A streaming caller or `/events` listener that falls behind a fast run is
-  refilled from the run's in-memory feed instead of silently skipping events
-  (streaming starts skipped them before); only events beyond the feed's first
-  10,000 are reported with a `lagged` event.
-- The example Fly config sets `kill_signal` and `kill_timeout`.
-- The `eval` and `online-eval` cargo features of `graphrt-cli` are no longer
-  on by default (`online-eval` needs `eval`), so `cargo install graphrt-cli`
-  and `docker build .` are smaller. Enable them with
-  `--features eval,online-eval` (Docker: `--build-arg
-  EXTRA_FEATURES=eval,online-eval`). The release binaries, Homebrew formula
-  and GHCR image are built with both, as in 0.4.0. `jwt`, `scores` and
-  `langfuse` stay on by default.
+breaking changes (see **Changed**).
 
 ### Added
+
 - Release assets: every platform gets a second archive,
   `graphrt-gateway-<target>` (features `gateway-all,eval,online-eval`: the same
   CLI plus `graphrt gateway` and `graphrt deploy` with every provider; it links
@@ -2008,9 +1852,9 @@ breaking changes (see **Changed (Breaking)**).
   `graphrt_gateway_prewarm_{started,hits,misses}_total{source}`,
   `…_warm_replica_seconds`, `…_warm_budget_replica_seconds`,
   `…_wakes_in_flight`, `…_wakes_gated_total`. Binary (`min-size`,
-  `--features gateway`): +60.8 KiB x86_64 musl (9,441,208 → 9,503,416 B),
-  +48.2 KiB aarch64 musl (8,074,536 → 8,123,944 B), +48.6 KiB macOS arm64
-  (7,011,360 → 7,061,136 B).
+  `--features gateway`): +60.8 KiB x86_64 musl (9,441,208 -> 9,503,416 B),
+  +48.2 KiB aarch64 musl (8,074,536 -> 8,123,944 B), +48.6 KiB macOS arm64
+  (7,011,360 -> 7,061,136 B).
 - `graphrt gateway` preempts runs shortly before a platform's request cap
   (Cloud Run 60 min, Container Apps standard ingress 240 s) and re-dispatches
   them, so long runs continue across the cap: the gateway sends
@@ -2077,7 +1921,7 @@ breaking changes (see **Changed (Breaking)**).
   shared fetch per token, one refresh after a 401, ±5 min clock skew corrected
   from the token endpoint's `Date`, never logged. `provider-cloud-run`: the
   Cloud Run provider (`Addressing::Url`, platform-scaled, min instances 0,
-  startup CPU boost, request-based billing, 10 s grace → preempt, 60-min cap →
+  startup CPU boost, request-based billing, 10 s grace -> preempt, 60-min cap  -> 
   planned preempt); `deploy-cloud-run`: its deploy driver over the Cloud Run
   Admin API v2 (one traffic tag per version so old versions stay wakeable
   until retired) and Secret Manager references. Conformance C1–C12 against fake Google APIs; see
@@ -2135,15 +1979,10 @@ breaking changes (see **Changed (Breaking)**).
   resume (at-least-once per node), and container bodies resume at the item
   that was running.
 - `GET /readyz` readiness endpoint.
-- CI gate `scripts/budget-gate.py` with budgets in `bench/budgets.toml`: binary
-  size and idle RSS of the `serve` and `serve,llm,plugins` builds,
-  exec→`/healthz` p95, and banned crates (cloud SDKs, Kubernetes clients, `h2`),
-  run as the `budgets` job for Linux musl x86_64 and aarch64. Baseline in
-  `bench/baseline/`.
 - `graphrt-provider-aws` crate: AWS targets of the upcoming
   gateway without the AWS SDK. `auth-aws` is a hand-rolled SigV4 signer
-  (header and presigned), the credential chain env → container endpoint (ECS
-  task role, EKS Pod Identity) → STS web identity (IRSA) → IMDSv2 with caching,
+  (header and presigned), the credential chain env -> container endpoint (ECS
+  task role, EKS Pod Identity) -> STS web identity (IRSA) -> IMDSv2 with caching,
   refresh-once on 401/403 and clock-skew correction, and presigned EKS tokens.
   `provider-ecs` runs one ECS Fargate task per replica (`RunTask` / `StopTask`
   / `DescribeTasks` / `ListTasks`, `stopTimeout` ≤ 120 s, for async and cron
@@ -2163,7 +2002,7 @@ breaking changes (see **Changed (Breaking)**).
   backups and import of `graphrt serve --store` directories; per-deployment
   API keys and JWT `iss`/`aud` with a JWKS cache; per-IP and per-user GCRA
   limits; activator (hold + singleflight wake + bounded, age-limited queue),
-  least-loaded scaler 0→N, idle release and reconciliation; quotas
+  least-loaded scaler 0 -> N, idle release and reconciliation; quotas
   (`max_replicas`, `max_queued`, `max_wakes_per_hour`); webhooks whose run
   record is the idempotency marker, with a completion-callback outbox; cron
   with time zones, an explicit DST policy, catch-up, deterministic jitter and
@@ -2206,27 +2045,7 @@ breaking changes (see **Changed (Breaking)**).
   and +48.8 KiB (`provider-aca`) on macOS arm64. See
   [docs/deploy-azure.md](docs/deploy-azure.md), including what still needs a
   real subscription and the RBAC roles.
-- Live provider test matrix: `crates/graphrt-llm/tests/live_providers.rs` sends
-  tiny streamed chat and tool-call round-trip requests to OpenAI, Anthropic,
-  Gemini and Bedrock and a typed question to TypeSafe (opt-in with
-  `GRAPHRT_LIVE_PROVIDERS=1`, each provider skipped without its credentials),
-  and the `Live providers` workflow runs it nightly and on demand behind
-  repository secrets. See [docs/providers.md](docs/providers.md#live-provider-tests).
-- CI workflow `mobile.yml` builds `graphrt-ffi` for `aarch64-linux-android` and
-  `x86_64-linux-android` (cargo-ndk) and for `aarch64-apple-ios`,
-  `aarch64-apple-ios-sim` and `x86_64-apple-ios`, builds both sample apps, and
-  runs the hello workflow in an Android emulator and an iOS simulator through
-  the new `examples/mobile/*/scripts/smoke-test.sh`. docs/mobile.md gains a
-  checklist for testing on physical devices.
-- Release automation per tag: `.github/workflows/cross-platform.yml` runs the
-  workspace tests on Windows and macOS for pull requests and `main`, and on
-  Linux, macOS and Windows before a tag is built; nothing is published unless
-  they pass. Release binaries are smoke-tested on their own OS
-  (`scripts/smoke-release-binary.sh`; x86_64 macOS is cross-built only), and
-  the Windows `.exe` links the C runtime statically (no `VCRUNTIME140.dll`).
-
-### Documentation
-- `docs/gateway.md` has a "Measured so far" table: agent exec → `/healthz`,
+- `docs/gateway.md` has a "Measured so far" table: agent exec -> `/healthz`,
   gateway restart, gateway start, a first run that wakes a local agent from
   zero (p50 17.4 ms with `curl`), HA takeover, Kubernetes (kind) wake p95
   812 ms and the gateway binary sizes (core 6.69 MiB, `gateway-all`
@@ -2236,7 +2055,143 @@ breaking changes (see **Changed (Breaking)**).
   measurement is in `docs/kubernetes-provider.md`, the README row names
   `graphrt deploy --target`, and the docs index groups the gateway guides.
 
+### Changed
+
+- Release binaries are published only after the test suite passed on Linux,
+  macOS and Windows, each binary is smoke tested on its own OS (x86_64 macOS
+  is cross built only), and the Windows `.exe` links the C runtime statically
+  (no `VCRUNTIME140.dll`).
+- **Breaking:** `gateway.yaml` values are typed as YAML resolves them: a string setting given
+  an unquoted number (`name: 2024`) is refused with its path and line
+  (`deployments[0].name (line 3, column 11): invalid type: integer `2024`,
+  expected a string`); quote it. Errors in the file now name the setting's path
+  and line.
+- **Breaking:** `graphrt serve`: a bad query parameter is answered
+  `400 Failed to deserialize query string: <field>: <reason>`; request bodies
+  keep axum's statuses and texts (415, 400, 422 with the field path).
+- **Breaking:** `graphrt serve --verify-jwt` refuses to start without an API key on every
+  address, loopback included. A reverse proxy on the same host forwards the
+  internet to a loopback port (and one that rewrites `Host` also passes the
+  DNS-rebinding check), which made run lists, events and resume of every user
+  public. **Migration:** set `GRAPHRT_API_KEY` (or `--api-key-env VAR`) next to
+  `--verify-jwt`; user tokens keep working without it on the client side.
+- **Breaking:** `graphrt serve --verify-jwt`: a run started with a user token streams only
+  `response` (answer) events, `run_started` and the terminal event, and its
+  blocking result only `run_id`, `status`, `outputs`, `answer`, `usage`,
+  `reasons`, `error_type`, `reason` and `elapsed_ms`. Node events (inputs,
+  outputs, tool results, retrieved documents, rendered prompts when capture
+  is on), `run_failed`'s error text and the pause snapshot are no longer sent
+  to end users. API-key callers are unchanged; resume and run reads still take
+  only the API key. **Migration:** clients that read `node_chunk` should read
+  `response` events instead; to keep the old behaviour for trusted clients,
+  pass `--user-events all`.
+- **Breaking:** OpenTelemetry presets (`--otel-preset`, `GRAPHRT_OTEL_PRESET`) refuse to
+  start when the preset's credential header (`Authorization`, `x-api-key`)
+  would go to a host other than the preset's, because an explicit
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or a pushed
+  `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` points elsewhere, or over plain
+  `http://` to a non-loopback host. `--langfuse-scores` refuses plain `http://`
+  to a non-loopback host too. **Migration:** point the preset at its backend
+  with its base URL variable (`LANGFUSE_BASE_URL`, `PHOENIX_COLLECTOR_ENDPOINT`,
+  ...), use `https://` for a self-hosted backend on another machine, or set
+  the credentials yourself in `OTEL_EXPORTER_OTLP_HEADERS` when exporting
+  through a collector.
+- **Breaking:** `POST /v1/runs/{id}/feedback` with a user token (`--verify-jwt`) accepts
+  only runs started with a token of the same user. Run records gain
+  `user_verified` (`true` when `user_id` is a verified `sub`, kept on resume,
+  `false` for records written before this release). A run started with the
+  API key and a body `user_id` is no longer rateable by that user's token: the
+  body value is an unverified label, so a key holder could make any run
+  rateable by anyone. **Migration:** let end users start the runs they rate
+  with their own token; API-key callers can still post feedback for any run,
+  with `user` in the body.
+- `graphrt-gateway`, `graphrt-provider-api`, `graphrt-provider-k8s`,
+  `graphrt-provider-aws`, `graphrt-provider-azure`, `graphrt-provider-fly` and
+  `graphrt-gcp` are published on crates.io (they were internal), so
+  `cargo install graphrt-cli --features gateway-all` works from crates.io.
+  Their Rust APIs are young and may change between minor releases.
+- Smaller binaries from less generic code, no feature removed. YAML is parsed
+  by one function (`graphrt_core::yaml::to_value`) and every document then
+  deserialized from a `serde_json::Value`; node configs and HTTP request bodies
+  no longer go through `serde_path_to_error` (the offending path is recovered
+  from the error, only when there is one: `graphrt_core::value_path`); the
+  stores' blocking jobs and the background tasks share one tokio task type
+  (`graphrt_core::task`); sorts with unique keys are unstable sorts. Gateway
+  core (`min-size`): x86_64 musl 9,042,760 -> 8,291,784 B (8.62 -> 7.91 MiB,
+  −733 KiB, now within the plan's 8 MiB), aarch64 musl 7,668,672  -> 
+  7,112,896 B (−543 KiB), macOS arm64 6,758,768 -> 6,259,824 B (−487 KiB);
+  `gateway-all` x86_64 10,077,000 -> 9,324,616 B (8.89 MiB, within 9 MiB),
+  aarch64 −545 KiB, macOS −471 KiB. `bench/budgets.toml` holds x86_64 to
+  8 / 9 MiB.
+- Smaller binaries wherever SQLite or C code is linked: builds from this
+  repository (CI, release binaries, the container image) compile the bundled
+  SQLite without full-text search, R*Tree, STAT4, dbstat, soundex, column
+  metadata and extension loading, which graphrt never used, plus SQLite's
+  recommended `OMIT_DEPRECATED` / `OMIT_SHARED_CACHE`, and the C dependencies
+  of the static musl builds without unwind tables (`.cargo/config.toml`).
+  `base64` and `sha2` are no longer linked in two versions. Gateway core
+  (`min-size`): x86_64 musl 9,503,416 -> 9,040,840 B (−451.7 KiB), aarch64
+  musl 8,124,200 -> 7,667,392 B (−446.1 KiB), macOS arm64 7,061,136  -> 
+  6,758,752 B (−295.3 KiB); `gateway-all` −461.1 / −449.2 / −311.5 KiB.
+  `bench/budgets.toml` now gates `gateway-core` and `gateway-all` per
+  architecture. `cargo install graphrt-cli` from crates.io still builds SQLite
+  with libsqlite3-sys's defaults.
+- The `trust-gateway` feature is about 40 % smaller (slim agent, `min-size`:
+  +73 KiB instead of +126 KiB on Linux musl aarch64, +89 instead of +150 KiB
+  on x86_64), with a budget in the CI gate (`agent-slim-gateway`, measured +
+  about 5 %; `budget-gate.py` gained `delta_of` / `delta_kib`). Agents no
+  longer report orphans (`--gateway-url` is gone): the gateway pulls them with
+  `GET /internal/v1/orphans` after a lost stream as after a restart, so an agent
+  never calls the gateway. One handler routes `/internal/v1` and boxes each endpoint's
+  future, background tasks share one boxed task type, the gateway stream uses
+  the public stream's type (its `hello` comes from the guard), request bodies
+  are read from a JSON tree with the snapshot decoder of the run store, and
+  responses are written as text. Behavior changes on the agent side of the
+  (unreleased) gateway protocol: a start or reattach for an execution that
+  already finished is `409 finished` instead of a replay of its stored events
+  (its outcome reached the gateway on a stream or is held as an orphan), and
+  the agent no longer rewrites an unreclaimed run as `failed{owner_lost}` in
+  its own store (the gateway owns that decision). Refusals carry short, static
+  messages.
+- **Breaking (`graphrt-core` store API, 0.5.0).** `RunRecord` is
+  `#[non_exhaustive]` (build it with `RunRecord::running` or the new
+  `RunRecord::queued`) and gains `deployment`, `deployment_version`, `epoch`
+  and `owner`; `RunStatus` gains `Queued`. `RunStore::append_events` takes the
+  index of the batch's first event (`append_events(run_id, first_index,
+  &events) -> event_count`) and is idempotent per index range: a retried batch
+  is stored once, a gap or an altered retry is a `Conflict`. New
+  `RunStore::put_if` (a write fenced by the record's epoch, `StoreError::
+  Precondition` otherwise) and `RunStore::claim_dispatch` (queued/paused  -> 
+  running at `epoch + 1`); `claim_resume` increments the epoch too.
+  `event_count` is now the index of the next event and keeps counting past
+  the store's per-run cap. `graphrt serve` writes final states with `put_if`,
+  and an event batch whose write failed goes out again at the same index with
+  the next one instead of being lost. See
+  [docs/gateway-protocol.md](docs/gateway-protocol.md#run-store-contract).
+- Every SSE event of `graphrt serve` has an `id:`: the event's index in the
+  run's log (continuing across resumes), `<index>.<k>` for `response` text;
+  `lagged` events have none.
+- `graphrt serve` writes a run's events to the store every 32 events **or**
+  250 ms after the first unwritten one (before: only every 32 events), so
+  replays trail live runs by at most a quarter second. Store writes failing
+  with an I/O error are retried five times with backoff (about 0.8 s); a
+  paused run whose snapshot cannot be stored gets `error_type:
+  store_unavailable` instead of only a log line.
+- A streaming caller or `/events` listener that falls behind a fast run is
+  refilled from the run's in-memory feed instead of silently skipping events
+  (streaming starts skipped them before); only events beyond the feed's first
+  10,000 are reported with a `lagged` event.
+- The example Fly config sets `kill_signal` and `kill_timeout`.
+- The `eval` and `online-eval` cargo features of `graphrt-cli` are no longer
+  on by default (`online-eval` needs `eval`), so `cargo install graphrt-cli`
+  and `docker build .` are smaller. Enable them with
+  `--features eval,online-eval` (Docker: `--build-arg
+  EXTRA_FEATURES=eval,online-eval`). The release binaries, Homebrew formula
+  and GHCR image are built with both, as in 0.4.0. `jwt`, `scores` and
+  `langfuse` stay on by default.
+
 ### Fixed
+
 - Gateway HA: a passive now takes over from an active frozen (`SIGSTOP`, VM
   pause, CPU starvation) *inside* a heartbeat. The heartbeat holds
   `graphrt-gateway.lease.lock` for its write + fsync + rename (4 ms p50, 8 ms
@@ -2268,7 +2223,7 @@ breaking changes (see **Changed (Breaking)**).
   `agent exited during start-up (exit status: 2)`: its local agents are
   `graphrt serve --trust-gateway` of the same binary, which that build could
   not run. Costs 48.8 KiB on the gateway core build (macOS arm64, `min-size`:
-  6,961,376 → 7,011,360 B) and 81.1 KiB on `gateway-all`. New test
+  6,961,376 -> 7,011,360 B) and 81.1 KiB on `gateway-all`. New test
   `crates/graphrt-cli/tests/gateway_dev.rs`, run by the new CI job
   `gateway without default features` (and `scripts/ci-local.sh` job
   `minimal-gateway`).
@@ -2337,6 +2292,7 @@ breaking changes (see **Changed (Breaking)**).
   which CPython cannot start (the Unix default `PATH` does not exist there).
 
 ### Security
+
 - Plugin manifests: a process plugin's `cwd` must be a relative path inside
   the plugin directory, and a relative `command` must not contain `..`, so a
   manifest cannot point the process at files outside its directory. Bare
@@ -2370,7 +2326,6 @@ breaking changes (see **Changed (Breaking)**).
   unauthenticated callers could make the server parse up to
   `--max-body-bytes` of JSON per request. It now authenticates first, like
   every other route. (Low; 0.4.0 is affected.)
-
 - With OpenTelemetry content capture on, the agent's `tool_result` progress
   (and so `gen_ai.tool.call.result`, `-o events` output and stored run events)
   carried the tool's raw result text, so a tool echoing its `tool_context`
@@ -2378,7 +2333,6 @@ breaking changes (see **Changed (Breaking)**).
   plaintext. It now carries the same masked text the model sees, masked before
   it is cut to `max_tool_output_chars` so no prefix of the secret survives.
   Affects 0.4.0 with capture on.
-
 - `graphrt plugin install <name>`: errors that quote a catalog tarball's
   contents (a refused entry path, a manifest field) no longer print its
   control characters, so a published plugin cannot send terminal escape
@@ -2401,18 +2355,12 @@ breaking changes (see **Changed (Breaking)**).
   64-hex digests, which it pastes into Ruby that `brew` evaluates, and no
   longer prints a formula with an empty `sha256` when an archive is missing
   from `SHA256SUMS`.
-- CI: `ci.yml` and `live-providers.yml` pin every third-party action by
-  commit SHA (a moved `@v4` / `@stable` tag could have run new code next to
-  the live provider API keys), `ci.yml` runs with a read-only token and
-  without persisted checkout credentials, and the PostgREST binary the
-  chatbot e2e job installs as root is checked against its sha256.
 - Release workflow: a manual run's `tag` input must name an existing `v*`
   tag, and every job checks out `refs/tags/<tag>`, so a branch with the same
   name can no longer be built and published as that release (the input was
   used unchecked as the ref and the release tag). `cargo-zigbuild`, which runs
   in the jobs that produce the release binaries, is pinned to 0.24.1, and no
   release job keeps checkout credentials.
-
 - Dependencies: `wasmi` 2.0.1 (yanked) is updated to 2.0.2. The remaining
   `cargo deny` ignores (unmaintained, no vulnerability) carry a reason and a
   review date.
@@ -2440,7 +2388,6 @@ breaking changes (see **Changed (Breaking)**).
   (in a workflow document, or at run time in conditions and list filters).
   The search now stops at the longest possible placeholder.
 
-
 ## [0.4.0] - 2026-11-20
 
 Evaluation. `graphrt eval` runs datasets against a workflow with deterministic,
@@ -2452,9 +2399,10 @@ OpenTelemetry `gen_ai.evaluation.result` events. Spans now follow the
 OpenTelemetry GenAI semantic conventions, with presets for Langfuse, LangSmith,
 Braintrust, Opik, Phoenix and MLflow. Also end-user JWT verification and
 per-user rate limits for `serve`. Contains breaking changes (see
-**Changed (Breaking)**).
+**Changed**).
 
 ### Added
+
 - Online evaluation: `graphrt serve --evaluators <file>` (cargo feature
   `online-eval`, on by default, not in the IoT build) scores a deterministic
   sample of finished runs with the assertions of `graphrt eval` that need no
@@ -2627,26 +2575,25 @@ per-user rate limits for `serve`. Contains breaking changes (see
   agent judged on its tool trajectory from committed cassettes, and
   retrieval metrics over a committed knowledge store.
 
-### Changed (Breaking)
-- OpenTelemetry span names: the run span is `invoke_workflow {workflow}`
+### Changed
+
+- **Breaking:** OpenTelemetry span names: the run span is `invoke_workflow {workflow}`
   (was `workflow {workflow}`) with `gen_ai.operation.name=invoke_workflow`, and
   is kind `INTERNAL` unless it continues a caller's `traceparent` (then
   `SERVER`, as before); model nodes are `chat {model}` (was the node title,
   now in `graphrt.node.title`); agents are `invoke_agent {title}` with
   `gen_ai.operation.name=invoke_agent` (was `chat`).
-- `system-one` spans report `gen_ai.operation.name=chat` (was the non-standard
+- **Breaking:** `system-one` spans report `gen_ai.operation.name=chat` (was the non-standard
   `classify`, now `graphrt.operation.kind=classify`).
-- `gen_ai.system` is deprecated in favor of `gen_ai.provider.name`; both are
+- **Breaking:** `gen_ai.system` is deprecated in favor of `gen_ai.provider.name`; both are
   emitted for this release, `gen_ai.system` will be removed in the next.
-- `tool_call` / `tool_result` progress no longer appear as span events on the
+- **Breaking:** `tool_call` / `tool_result` progress no longer appear as span events on the
   agent span (they are `execute_tool` spans); `model_request` progress never
   becomes a span event.
-- `graphrt-otel` API: `OtelConfig::capture_content: bool` is replaced by
+- **Breaking:** `graphrt-otel` API: `OtelConfig::capture_content: bool` is replaced by
   `OtelConfig::capture: CaptureMode`; `AttrValue` is `#[non_exhaustive]`;
   `RunRecord` and the CLI's `ServiceOptions` have new public fields (construct
   them with `RunRecord::running` / `..Default::default()`).
-
-### Changed
 - `agent` streams the text of every turn token by token, including turns that
   may still call tools, so the final answer of a tool-using agent no longer
   arrives as one chunk after the model finished. Tool-call arguments are never
@@ -2660,6 +2607,7 @@ per-user rate limits for `serve`. Contains breaking changes (see
   `graphrt_plugin_sdk::ToolCall` has a new `context` field.
 
 ### Fixed
+
 - Plaintext of secret-typed `conversation` variables is now scrubbed from node
   error messages, like other secrets.
 - The OTLP exporter no longer drops a run's root span when its queue is full;
@@ -2680,7 +2628,14 @@ per-user rate limits for `serve`. Contains breaking changes (see
 
 Telemetry fix and the project's collector endpoint in release builds.
 
+### Changed
+
+- Release binaries, the Homebrew formula and the container image report to
+  the project's collector (`graphrt-telemetry.bimapangestu280.workers.dev`)
+  once a user opts in with `graphrt telemetry enable`; still off by default.
+
 ### Fixed
+
 - Telemetry: the daily report of a short command such as `graphrt run` was
   lost. The background thread claimed the day and removed its counts, then the
   process exited before the request finished, so nothing arrived and nothing
@@ -2688,11 +2643,6 @@ Telemetry fix and the project's collector endpoint in release builds.
   process now waits for that once-a-day report, at most the 5-second send
   timeout. Telemetry is opt-in and no released binary had an endpoint, so no
   user data was affected.
-
-### Changed
-- Release binaries, the Homebrew formula and the container image report to
-  the project's collector (`graphrt-telemetry.bimapangestu280.workers.dev`)
-  once a user opts in with `graphrt telemetry enable`; still off by default.
 
 ## [0.3.1] - 2026-11-20
 
@@ -2702,7 +2652,20 @@ positions even when it was clean: `graphrt run` / `validate` on a 1,000-node
 workflow took ~54 ms instead of 0.2.0's ~14 ms. No behaviour changes; errors
 are reported exactly as in 0.3.0.
 
-### Performance
+### Added
+
+- The iOS sample app is verified on a physical iPhone (iOS 18.3); its README
+  has the device build, install and launch steps.
+- Plugin SDKs 0.2.0 on PyPI and npm (`graphrt-plugin`): tool handlers can
+  return images (`tool_images`), as shipped in graphrt 0.3.0.
+
+### Changed
+
+- Every crate now declares Rust **1.89** as its MSRV (was 1.85 for most). The
+  declaration was wrong, not the code: `graphrt-core`'s default `yaml` feature
+  has needed 1.89 since 0.2.0 through `serde-saphyr` 2, and the CLI, FFI and
+  RAG crates already declared it. The MSRV CI job (and `scripts/ci-local.sh`)
+  now checks the whole workspace on 1.89.
 - Validation compiles a clean document from the nodes it already built and
   checked, instead of building and checking them again in `Graph::build`.
 - Source positions are computed only when there is something to report.
@@ -2711,19 +2674,6 @@ are reported exactly as in 0.3.0.
 - `graphrt run` on a 1,000-node chain (macOS arm64, `min-size` build): 0.3.0
   55 ms, 0.3.1 16 ms, 0.2.0 15 ms.
 
-### Changed
-- Every crate now declares Rust **1.89** as its MSRV (was 1.85 for most). The
-  declaration was wrong, not the code: `graphrt-core`'s default `yaml` feature
-  has needed 1.89 since 0.2.0 through `serde-saphyr` 2, and the CLI, FFI and
-  RAG crates already declared it. The MSRV CI job (and `scripts/ci-local.sh`)
-  now checks the whole workspace on 1.89.
-
-### Added
-- The iOS sample app is verified on a physical iPhone (iOS 18.3); its README
-  has the device build, install and launch steps.
-- Plugin SDKs 0.2.0 on PyPI and npm (`graphrt-plugin`): tool handlers can
-  return images (`tool_images`), as shipped in graphrt 0.3.0.
-
 ## [0.3.0] - 2026-11-19
 
 Workflow format v1 frozen with a JSON Schema and located, collected validation
@@ -2731,9 +2681,10 @@ errors; webhook triggers; opt-in anonymous telemetry; plugins installable by
 name from the plugin catalog; a security review with fixes (most also shipped
 as 0.2.1); Android and iOS sample apps; a comparison against LangGraph; and
 another round of engine, LLM-path and server speedups. Contains breaking
-changes to the workflow format and the Rust API (see **Changed (Breaking)**).
+changes to the workflow format and the Rust API (see **Changed**).
 
 ### Added
+
 - `graphrt serve --webhooks <file>`: webhook triggers. `POST /v1/hooks/{hook}`
   starts an async run of the hook's workflow from any JSON body and answers
   `202` with the run id. Bodies map to inputs by JSON Pointer and header
@@ -2808,8 +2759,13 @@ changes to the workflow format and the Rust API (see **Changed (Breaking)**).
   manifests, `docs/schemas/plugin-manifest.schema.json`, tested against the
   example, fixture and scaffolded manifests and against the parser itself.
 
-### Changed (Breaking)
-- **Unknown fields are errors in v1 documents**: at the document, `graph`,
+### Changed
+
+- **Breaking:** `graphrt_core::tool::ToolOutput` has a new `images` field and derives
+  `Default`: struct literals must add `images: Vec::new()` or
+  `..ToolOutput::default()` (`ToolOutput::text` / `ToolOutput::error` are
+  unchanged). `graphrt_plugin_sdk::ToolResult` likewise gains `images`.
+- **Breaking:** unknown fields are errors in v1 documents: at the document, `graph`,
   node, edge, `retry`, `on_error` and variable-declaration level, and in node
   configs whose catalog schema is closed (`additionalProperties: false`; all
   built-in kinds, as `catalog::schema::object` now produces). Plugin configs
@@ -2819,28 +2775,24 @@ changes to the workflow format and the Rust API (see **Changed (Breaking)**).
   `workflow`/`app`, `data`-wrapped nodes) stays lenient.
   *Migration:* run `graphrt validate` and fix what it reports; move tool
   metadata to `x-` keys.
-- **`version`** must be `"1"` (or `1`) or absent. *Migration:* set
+- **Breaking:** `version` must be `"1"` (or `1`) or absent. *Migration:* set
   `version: "1"`.
-- **Edge handles are checked**: an edge must use a handle the source node can
+- **Breaking:** edge handles are checked: an edge must use a handle the source node can
   select (`source` for non-branch nodes; case ids and `false` for `if-else`;
   class ids; action ids; a plugin's fixed handles). Non-branch nodes used to
   follow edges with any handle. `fail-branch` edges on nodes without that
   strategy are a warning (never taken). *Migration:* use `source` or the
   node's handle.
-- **Reserved names**: top-level `imports`, `inputs`, `outputs`, `triggers`,
+- **Breaking:** reserved names: top-level `imports`, `inputs`, `outputs`, `triggers`,
   `metadata`, `requires`, `subgraphs`; node-level `disabled`, `cache`,
   `metadata` (plugin configs cannot use them either).
-- **`human-input`**: the request expiry is `expire_after_ms` (pause data still
+- **Breaking:** `human-input`: the request expiry is `expire_after_ms` (pause data still
   reports `timeout_ms`). A config `timeout_ms` was always taken as the node's
   per-attempt timeout and never reached the node. *Migration:* rename it.
-- **Loop variables** are `{name, type, input_type, value}`; `label`,
+- **Breaking:** loop variables are `{name, type, input_type, value}`; `label`,
   `var_type` and `value_type` (which meant the input source, unlike every
   other `value_type`) still work as deprecated aliases.
-- Deprecated, still accepted with a warning: `environment_variables`,
-  `conversation_variables`, declaration `value_type`, node `parentId` /
-  `container_id` / `iteration_id` / `loop_id`, `error_strategy` /
-  `default_value`, `retry_config`, edge `sourceHandle` / `source_handle`.
-- API: `NodeDoc` has a `strict` field; `ConfigError` has a `field` field;
+- **Breaking:** API: `NodeDoc` has a `strict` field; `ConfigError` has a `field` field;
   `DocumentError::Field`; `GraphError::{MissingNode, MissingParent,
   UnknownReference}` carry a `suggestion`, new `GraphError::{InvalidField,
   UnknownHandle}`. `graphrt validate` takes `--format`; `CliError` has
@@ -2865,7 +2817,7 @@ changes to the workflow format and the Rust API (see **Changed (Breaking)**).
 - **Breaking** (`graphrt-llm`): `nodes::common::PromptTemplate::messages`
   returns `&[PromptMessage]` instead of `Vec<&PromptMessage>`. New helpers
   `nodes::common::finish_reason_value` and `StreamField::shared`.
-- Node outputs and pool namespaces use the new `graphrt_core::Variables` map
+- **Breaking:** Node outputs and pool namespaces use the new `graphrt_core::Variables` map
   (keys are `graphrt_core::VarName`) instead of `IndexMap<String, Value>` /
   `IndexMap<Arc<str>, Value>`. It is a reference-counted, insertion-ordered
   flat map: cloning is a reference-count bump, so a node's outputs become its
@@ -2886,8 +2838,88 @@ changes to the workflow format and the Rust API (see **Changed (Breaking)**).
   `variables.to_index_map()` or `IndexMap::from(variables)`. Indexing a missing
   name (`outputs["x"]`) yields `Value::Null` instead of panicking. `remove`
   keeps the order of the remaining entries (like `IndexMap::shift_remove`).
+- Plugin SDKs (Python, TypeScript) answer `message_too_large` instead of
+  writing a reply line above the host's `max_message_bytes`, which used to
+  break the connection.
+- Engine, second round (shared outputs map, batched commits, one clock read
+  per node, faster ids, direct template variables). Benchmark harness, Apple
+  M3 Pro, against the first round below (p50, median of 21 alternating runs on
+  a shared machine): 1,000-node chain 0.63 -> 0.40 µs per node, 1,000-way
+  fan-out 0.99 -> 0.52 µs, 100-way fan-out 0.79 -> 0.46 µs, template chain
+  1.35 -> 1.00 µs, branches 0.60 -> 0.44 µs, parallel iteration 1.25 -> 1.03
+  µs, loop x iteration 1.20 -> 1.00 µs; allocations per node 9.1 -> 4.1 (noop
+  chain), 10.9 -> 5.4 (fan-out), 16.7 -> 11.0 (template chain). Concurrent
+  instant LLM runs (median of 15): 239k -> 282k runs/s at 1,000 in flight,
+  206k -> 230k at 100; runs bound by a 50 ms model are unchanged.
+- Engine: a node's outputs become its pool namespace and its `NodeSucceeded`
+  payload without being copied (see **Changed**), string-literal
+  output names no longer allocate, and namespace lookups scan a few entries
+  instead of hashing with SipHash.
+- Engine: nodes that have already finished are committed together before new
+  nodes start. In a wide fan-out every commit used to copy the namespace table
+  and a shard because a freshly started sibling held a snapshot of it; a batch
+  of completions now shares one copy.
+- Engine: the clock is read about once per node instead of twice. The time a
+  finished node already read is reused for the next node's start and for any
+  nodes skipped in the same step, and a batch of nodes started together shares
+  one reading.
+- Engine: execution ids are written as characters into a reused per-thread
+  buffer, which drops the UTF-8 validation pass each id needed (same format).
+- `template-transform`: string, number, boolean and null variables are handed
+  to the template directly (a string shares its allocation) instead of
+  through serde; other values still go through serde, which masks secrets.
+- Engine: fewer allocations and less work per node execution. Node task
+  futures are stored unboxed and are less than half their former size (584 ->
+  264 bytes); a node that runs alone (chains, fan-ins) is polled without a
+  `FuturesUnordered` task; the clock is read once per node start instead of
+  twice; pool namespace lookups use a keyed FxHash-style hasher instead of
+  SipHash; output names are shared across commits through a per-node cache
+  (since replaced by `Variables`, whose literal names never allocate);
+  the root pool's shards are sized from the graph. `template-transform`
+  resolves its variables when the template reads them instead of building and
+  converting a map per render. Benchmark harness, Apple M3 Pro, same machine
+  before and after (p50, median of 11 runs): 1,000-node chain 0.74 -> 0.56 µs
+  per node, 1,000-way fan-out 0.93 -> 0.86 µs, template node 1.38 -> 1.06 µs;
+  allocations per node 12.2 -> 9.1 (noop chain), 13.1 -> 10.9 (fan-out),
+  23.8 -> 16.7 (template chain). Concurrent instant LLM runs are unchanged
+  (~285k runs/s at 11 workers): their cost is outside the per-node path.
+- LLM path: fewer allocations and copies per model call and per streamed
+  chunk. Chunks share their field name and move the provider's text instead
+  of copying it; the `llm` node renders its prompt into one pre-sized message
+  list, builds `usage` directly, moves the answer out of the response and
+  builds its metadata once per node. Instant mock model, 10 chunks, Apple M3
+  Pro (11 cores), against 7444368: 133 -> 103 allocations per run;
+  -13% instructions per run (sequential and with 1,000 runs in flight);
+  sequential latency 6.5 -> 5.8 µs. Throughput of runs whose events are
+  discarded (`run_to_end`) is unchanged at 11 workers (~265k runs/s at 100 in
+  flight, ~290k at 1,000): with the macOS system allocator it is bound by the
+  allocator and by the efficiency cores, not by this work.
+- `ResponseAssembler`: no allocation per chunk on the streaming path (stream
+  buffers looked up by `&str`, template parts borrowed, only referenced
+  outputs copied), and `push_into` lets consumers reuse one chunk buffer.
+  Instant LLM run consumed through the assembler: 253 -> 161 allocations, -25%
+  instructions, time to first answer chunk 11.1 -> 9.2 µs, concurrent runs
+  +24% (161k -> 200k runs/s at 100 in flight, 171k -> 214k at 1,000).
+- `graphrt serve`: live events are shared as `Arc<Event>` between the run
+  feed, the broadcast channel and SSE listeners instead of deep-copied, and a
+  streaming run's 4,096-slot channel holds 8-byte slots instead of ~256-byte
+  events (it was over 1 MiB per streaming request). LLM workflow against a
+  local instant OpenAI-compatible endpoint, 50 connections, macOS: synchronous
+  32.7k -> 35.8k req/s, streaming 16.3k -> 21.8k req/s, server RSS after 40k
+  requests 120 -> 39 MiB. Static musl build in a 16 MiB, 1-CPU container
+  with 8 streaming clients and the default `--max-runs`: the server was
+  OOM-killed before (15.1 MiB peak even with `--max-runs 100`); it now peaks at
+  13.8 MiB (7.0 MiB with `--max-runs 100`), streaming 2.2k -> 3.6k req/s.
+
+### Deprecated
+
+- Still accepted with a warning: `environment_variables`,
+  `conversation_variables`, declaration `value_type`, node `parentId` /
+  `container_id` / `iteration_id` / `loop_id`, `error_strategy` /
+  `default_value`, `retry_config`, edge `sourceHandle` / `source_handle`.
 
 ### Fixed
+
 - `http-request` `timeout: {connect, read, write}` in a document was silently
   dropped (the loader treated `timeout` as a node policy key), so documents'
   HTTP timeouts never applied.
@@ -2899,6 +2931,7 @@ changes to the workflow format and the Rust API (see **Changed (Breaking)**).
   enables UniFFI's `cargo-metadata` so the generator reads that file.
 
 ### Security
+
 - `code` node (JavaScript): a workflow could switch off the sandbox's memory
   and stack limits by asking for `limits.memory_bytes: 0` or
   `limits.stack_bytes: 0` (QuickJS reads zero as "unlimited"), and unbounded
@@ -2970,79 +3003,6 @@ changes to the workflow format and the Rust API (see **Changed (Breaking)**).
   `graphrt-rag` now needs Rust 1.89. `paste` (unmaintained, build-time only, via
   candle) is acknowledged in `deny.toml`. Also fixed in 0.2.1.
 
-### Performance
-- Engine, second round (shared outputs map, batched commits, one clock read
-  per node, faster ids, direct template variables). Benchmark harness, Apple
-  M3 Pro, against the first round below (p50, median of 21 alternating runs on
-  a shared machine): 1,000-node chain 0.63 -> 0.40 µs per node, 1,000-way
-  fan-out 0.99 -> 0.52 µs, 100-way fan-out 0.79 -> 0.46 µs, template chain
-  1.35 -> 1.00 µs, branches 0.60 -> 0.44 µs, parallel iteration 1.25 -> 1.03
-  µs, loop x iteration 1.20 -> 1.00 µs; allocations per node 9.1 -> 4.1 (noop
-  chain), 10.9 -> 5.4 (fan-out), 16.7 -> 11.0 (template chain). Concurrent
-  instant LLM runs (median of 15): 239k -> 282k runs/s at 1,000 in flight,
-  206k -> 230k at 100; runs bound by a 50 ms model are unchanged.
-- Engine: a node's outputs become its pool namespace and its `NodeSucceeded`
-  payload without being copied (see **Changed (Breaking)**), string-literal
-  output names no longer allocate, and namespace lookups scan a few entries
-  instead of hashing with SipHash.
-- Engine: nodes that have already finished are committed together before new
-  nodes start. In a wide fan-out every commit used to copy the namespace table
-  and a shard because a freshly started sibling held a snapshot of it; a batch
-  of completions now shares one copy.
-- Engine: the clock is read about once per node instead of twice. The time a
-  finished node already read is reused for the next node's start and for any
-  nodes skipped in the same step, and a batch of nodes started together shares
-  one reading.
-- Engine: execution ids are written as characters into a reused per-thread
-  buffer, which drops the UTF-8 validation pass each id needed (same format).
-- `template-transform`: string, number, boolean and null variables are handed
-  to the template directly (a string shares its allocation) instead of
-  through serde; other values still go through serde, which masks secrets.
-- Engine: fewer allocations and less work per node execution. Node task
-  futures are stored unboxed and are less than half their former size (584 ->
-  264 bytes); a node that runs alone (chains, fan-ins) is polled without a
-  `FuturesUnordered` task; the clock is read once per node start instead of
-  twice; pool namespace lookups use a keyed FxHash-style hasher instead of
-  SipHash; output names are shared across commits through a per-node cache
-  (since replaced by `Variables`, whose literal names never allocate);
-  the root pool's shards are sized from the graph. `template-transform`
-  resolves its variables when the template reads them instead of building and
-  converting a map per render. Benchmark harness, Apple M3 Pro, same machine
-  before and after (p50, median of 11 runs): 1,000-node chain 0.74 -> 0.56 µs
-  per node, 1,000-way fan-out 0.93 -> 0.86 µs, template node 1.38 -> 1.06 µs;
-  allocations per node 12.2 -> 9.1 (noop chain), 13.1 -> 10.9 (fan-out),
-  23.8 -> 16.7 (template chain). Concurrent instant LLM runs are unchanged
-  (~285k runs/s at 11 workers): their cost is outside the per-node path.
-- `bench/run.sh` records allocations per run and per node (`graphrt-bench
-  allocs`).
-- LLM path: fewer allocations and copies per model call and per streamed
-  chunk. Chunks share their field name and move the provider's text instead
-  of copying it; the `llm` node renders its prompt into one pre-sized message
-  list, builds `usage` directly, moves the answer out of the response and
-  builds its metadata once per node. Instant mock model, 10 chunks, Apple M3
-  Pro (11 cores), against 7444368: 133 -> 103 allocations per run;
-  -13% instructions per run (sequential and with 1,000 runs in flight);
-  sequential latency 6.5 -> 5.8 µs. Throughput of runs whose events are
-  discarded (`run_to_end`) is unchanged at 11 workers (~265k runs/s at 100 in
-  flight, ~290k at 1,000): with the macOS system allocator it is bound by the
-  allocator and by the efficiency cores, not by this work.
-- `ResponseAssembler`: no allocation per chunk on the streaming path (stream
-  buffers looked up by `&str`, template parts borrowed, only referenced
-  outputs copied), and `push_into` lets consumers reuse one chunk buffer.
-  Instant LLM run consumed through the assembler: 253 -> 161 allocations, -25%
-  instructions, time to first answer chunk 11.1 -> 9.2 µs, concurrent runs
-  +24% (161k -> 200k runs/s at 100 in flight, 171k -> 214k at 1,000).
-- `graphrt serve`: live events are shared as `Arc<Event>` between the run
-  feed, the broadcast channel and SSE listeners instead of deep-copied, and a
-  streaming run's 4,096-slot channel holds 8-byte slots instead of ~256-byte
-  events (it was over 1 MiB per streaming request). LLM workflow against a
-  local instant OpenAI-compatible endpoint, 50 connections, macOS: synchronous
-  32.7k -> 35.8k req/s, streaming 16.3k -> 21.8k req/s, server RSS after 40k
-  requests 120 -> 39 MiB. Static musl build in a 16 MiB, 1-CPU container
-  with 8 streaming clients and the default `--max-runs`: the server was
-  OOM-killed before (15.1 MiB peak even with `--max-runs 100`); it now peaks at
-  13.8 MiB (7.0 MiB with `--max-runs 100`), streaming 2.2k -> 3.6k req/s.
-
 ## [0.2.1] - 2026-11-19
 
 Security patch release for 0.2.0: sandbox limits that could be switched off,
@@ -3069,6 +3029,7 @@ Upgrade notes:
   rejected.
 
 ### Security
+
 - `code` node (JavaScript): a workflow could switch off the sandbox's memory
   and stack limits by asking for `limits.memory_bytes: 0` or
   `limits.stack_bytes: 0` (QuickJS reads zero as "unlimited"), and unbounded
@@ -3148,13 +3109,8 @@ Knowledge bases you can manage from an app, in-process embeddings, small-device
 serving, and a much faster engine and server. Contains breaking API changes
 (see **Changed**).
 
-### Fixed
-- `graphrt serve` without `--store` kept every run (record and events) in memory
-  forever: under a 32 MiB limit the server was OOM-killed after ~1,800 runs. The
-  in-memory store now keeps at most `--max-runs` runs (default 1000), dropping
-  the oldest finished runs first and always keeping running and paused ones.
-
 ### Added
+
 - `graphrt serve --max-runs <n>`; see docs/serving.md for small-device numbers.
 - Knowledge base API in `graphrt serve` (with `--knowledge`): list datasets and
   documents (paged), add or replace documents from text or uploaded files
@@ -3202,6 +3158,7 @@ serving, and a much faster engine and server. Contains breaking API changes
 - `graphrt-cli`: optional `mimalloc` feature to replace the global allocator.
 
 ### Changed
+
 - **Breaking** (`graphrt-rag`): clones of a `KnowledgeBase` share their
   datasets (so datasets created through one clone are visible to all);
   `KnowledgeBase::datasets` returns `Vec<DatasetInfo>` and `chunking` returns
@@ -3224,8 +3181,6 @@ serving, and a much faster engine and server. Contains breaking API changes
 - **Breaking** (`graphrt-http`): `HttpClient::client` and
   `HttpClient::manual_redirect_client` return `Result<&reqwest::Client, ClientError>`;
   the four underlying clients are built on first use. `ClientError` is `Clone`.
-
-### Performance
 - Startup no longer loads the system trust store for HTTP clients a run never
   uses: LLM providers (`graphrt-llm`) and `graphrt-http` build their clients on
   the first request. `graphrt run hello.yaml` used to read every CA certificate
@@ -3235,16 +3190,16 @@ serving, and a much faster engine and server. Contains breaking API changes
 - `template-transform` compiles its template once instead of on every run:
   ~20% less engine time per template node.
 - Net effect, `graphrt run hello.yaml` (static musl binary, Linux arm64):
-  10.1 ms → 6.5 ms wall clock, 3.1 ms → 0.6 ms user CPU.
+  10.1 ms -> 6.5 ms wall clock, 3.1 ms -> 0.6 ms user CPU.
 - Fewer allocations per run and per node execution: a variable pool allocates
   its namespace shards on first write (an empty pool was 33 allocations, one per
   execution frame), namespace keys are reused instead of re-allocated on every
   write, node commits without variable writes skip the undo log, execution ids
   are written without `format!`, and `Arc<str>` ids are copied without going
   through `Display`. On the benchmark harness (Apple M-series, same machine
-  before and after): 1,000 concurrent instant runs 63k → 82k runs/s (+31%),
-  per-node scheduling 1.55 → 1.27 µs (noop chain) and 2.31 → 1.57 µs (1,000-way
-  fan-out), time to first streamed chunk overhead 14.5 → 11.6 µs.
+  before and after): 1,000 concurrent instant runs 63k -> 82k runs/s (+31%),
+  per-node scheduling 1.55 -> 1.27 µs (noop chain) and 2.31 -> 1.57 µs (1,000-way
+  fan-out), time to first streamed chunk overhead 14.5 -> 11.6 µs.
 - Shared `Arc<str>` event ids (see **Changed**) took the same benchmark to
   94k runs/s (+49% over 0.1.0 in total), 1.06 µs per noop node and a 10.2 µs
   streaming overhead. The response assembler and the OpenTelemetry tracer key
@@ -3266,20 +3221,13 @@ serving, and a much faster engine and server. Contains breaking API changes
   channel, and stored events kept as JSON text (297 ns and 2.6 allocations per
   event, was 485 ns and 14.3). Per-node scheduling another 7-15% lower
   (0.73 µs on a 1,000-node chain).
-- `bench/run.sh`: the harness's global allocation counter is enabled only in
-  the sections that read it; it had capped the concurrency section at ~60-80k
-  runs/s. With it gated the same machine measures ~300k runs/s for the llm
-  graph and ~390k for a no-LLM graph at 11 workers (a measurement fix, not a
-  runtime speed-up).
 
-### Changed
-- `graphrt_core::tool::ToolOutput` has a new `images` field and derives
-  `Default`: struct literals must add `images: Vec::new()` or
-  `..ToolOutput::default()` (`ToolOutput::text` / `ToolOutput::error` are
-  unchanged). `graphrt_plugin_sdk::ToolResult` likewise gains `images`.
-- Plugin SDKs (Python, TypeScript) answer `message_too_large` instead of
-  writing a reply line above the host's `max_message_bytes`, which used to
-  break the connection.
+### Fixed
+
+- `graphrt serve` without `--store` kept every run (record and events) in memory
+  forever: under a 32 MiB limit the server was OOM-killed after ~1,800 runs. The
+  in-memory store now keeps at most `--max-runs` runs (default 1000), dropping
+  the oldest finished runs first and always keeping running and paused ones.
 
 ## [0.1.0] - 2026-11-18
 
