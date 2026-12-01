@@ -15,6 +15,7 @@
 //! | `iteration-start`, `loop-start`, `loop-end` | scope markers |
 //! | `human-input` | branch |
 //! | `workflow` | executable (feature `subagents`) |
+//! | `text-check` | executable (feature `text-check`) |
 //!
 //! Node implementations are internal; they are built from workflow documents
 //! through [`register_builtins`] / [`crate::node::Registry::with_builtins`].
@@ -43,6 +44,8 @@ mod markers;
 pub(crate) mod start;
 #[cfg(feature = "jinja")]
 mod template_transform;
+#[cfg(feature = "text-check")]
+pub mod text_check;
 #[cfg(feature = "subagents")]
 pub mod workflow;
 
@@ -97,6 +100,10 @@ pub fn register_builtins(registry: &mut Registry) {
     #[cfg(feature = "jinja")]
     registry.register_lazily_described("template-transform", descriptors::template_transform, |doc| {
         Ok(Arc::new(template_transform::TemplateTransformNode::new(doc, parse_config(doc)?)?))
+    });
+    #[cfg(feature = "text-check")]
+    registry.register_lazily_described("text-check", descriptors::text_check, |doc| {
+        Ok(Arc::new(text_check::TextCheckNode::new(doc, parse_config(doc)?)?))
     });
 }
 

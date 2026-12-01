@@ -49,6 +49,10 @@ budgets = []
 # read by `validate::validate_text_with`: builds with model nodes (graphrt-llm
 # turns it on). Without it a `file` is left for the node to refuse.
 prompt-files = []
+# The `text-check` node and `graphrt_core::text_check`: phrases, patterns and
+# contact details that must not appear in a text, texts that must, and the number
+# of paragraphs of a field. Left out of the slim builds.
+text-check = ["dep:regex"]
 
 [dependencies]
 futures.workspace = true
@@ -59,6 +63,7 @@ indexmap.workspace = true
 smallvec.workspace = true
 minijinja = { workspace = true, optional = true }
 serde-saphyr = { workspace = true, optional = true }
+regex = { version = "1", optional = true, default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]

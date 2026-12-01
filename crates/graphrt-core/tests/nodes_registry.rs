@@ -104,6 +104,7 @@ fn all_kinds_registered() {
     ] {
         assert!(r.contains(kind), "missing {kind}");
     }
+    assert_eq!(r.contains("text-check"), cfg!(feature = "text-check"));
 }
 
 #[test]
