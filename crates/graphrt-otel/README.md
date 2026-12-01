@@ -8,7 +8,7 @@
 
 OpenTelemetry (OTLP) export of graphrt run events: traces per run and node, token usage, latency.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 ```toml

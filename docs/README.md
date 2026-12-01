@@ -1,4 +1,4 @@
-# graphrt documentation
+# Graphrt documentation
 
 Start with the [project README](../README.md) for install and a first workflow.
 [Compatibility](compatibility.md) lists which versions of the runtime, SDK,
@@ -33,7 +33,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 - [Admin console](console.md): sign in with OpenID Connect, roles on every route, audit log, encrypted secrets, agent registry with environments, promotion and rollback
 - [Collaboration server](collab.md): team workspaces where people build agents together in real time, invites and roles, presence, offline edits that merge, versions, plugin services, hosted or self hosted ([design](design/collab.md))
 - [Using a served agent from a browser](web.md): chat page, chat widget, guests, CORS, conversations on the server, browser client, UI blocks renderer
-- [Deploying graphrt](deploy.md): container, Fly.io, Cloud Run, systemd
+- [Deploying Graphrt](deploy.md): container, Fly.io, Cloud Run, systemd
 - [One agent on Cloud Run or ECS Fargate](deploy-cloud-run-ecs.md): `graphrt serve` without the gateway, secrets, a volume for the store, zero-downtime redeploys, verified on real GCP and AWS
 - [Direct deploys to Google Cloud Run](deploy-cloud-run.md): `graphrt deploy --target cloud-run --direct`, no gateway and no image build, a Google sign in instead of keys, the same JSON Lines as Fly
 - [Direct deploys to Fly.io](deploy-direct.md) (preview): `graphrt deploy --target fly --direct`, no gateway; JSON Lines contract for apps (status, versions, rollback, pause/resume, remove), API key, least-privilege tokens
@@ -54,9 +54,9 @@ format version of every store, and how stores of 0.6 move to 1.0.
 ## Guides
 
 - [Chatbot: Flutter / React Native + Supabase](chatbot-supabase.md): multi-user chatbot with no secret in the app, RLS, prompt-injection defences, end-to-end security tests
-- [Running graphrt on phones and desktops](mobile.md)
+- [Running Graphrt on phones and desktops](mobile.md)
 - [Model credentials on user devices](credentials.md)
-- [Embedding graphrt](embedding.md) in a Rust program
+- [Embedding Graphrt](embedding.md) in a Rust program
 
 ## Extending
 

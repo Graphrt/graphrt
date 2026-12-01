@@ -6,7 +6,7 @@
 
 Executor-agnostic graph runtime for agentic AI workflows: graph model, variable pool, scheduler, events, snapshots and built-in control nodes.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 ```toml
@@ -15,7 +15,7 @@ graphrt-core = "0.6"
 ```
 
 - Documentation: <https://docs.rs/graphrt-core>
-- Guide: [Embedding graphrt in a Rust program](https://github.com/Graphrt/graphrt/blob/main/docs/embedding.md)
+- Guide: [Embedding Graphrt in a Rust program](https://github.com/Graphrt/graphrt/blob/main/docs/embedding.md)
 - Project README: <https://github.com/Graphrt/graphrt#readme>
 
 Licensed under the Apache License, Version 2.0.

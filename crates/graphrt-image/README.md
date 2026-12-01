@@ -6,9 +6,9 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Image handling for graphrt agents: header probing, metadata stripping, bounded decoding and resizing, vision input preparation, the `image` tools and pluggable image generation.
+Image handling for Graphrt agents: header probing, metadata stripping, bounded decoding and resizing, vision input preparation, the `image` tools and pluggable image generation.
 
-Part of [graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
+Part of [Graphrt](https://github.com/Graphrt/graphrt) — **run your agent everywhere**: one small runtime for
 agentic AI workflows on servers, containers, the edge and phones.
 
 ```toml

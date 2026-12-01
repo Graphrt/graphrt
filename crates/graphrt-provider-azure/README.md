@@ -5,7 +5,7 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Azure provider family of the graphrt gateway, without an Azure SDK.
+Azure provider family of the Graphrt gateway, without an Azure SDK.
 
 | Feature | What |
 | --- | --- |

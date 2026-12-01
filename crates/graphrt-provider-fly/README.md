@@ -6,7 +6,7 @@
 > `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
 > [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
 
-Fly Machines provider of the graphrt gateway. Its API follows
+Fly Machines provider of the Graphrt gateway. Its API follows
 `graphrt-provider-api` and may change between minor releases.
 
 ## Overview
