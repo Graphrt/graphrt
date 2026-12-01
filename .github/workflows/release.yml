@@ -4,7 +4,7 @@ name: Release
 # build agent and gateway binaries for every platform (each smoke-tested where
 # the runner can execute it), build the mobile SDKs (an Android AAR, an
 # XCFramework and a Swift package), publish a GitHub Release with SHA256SUMS,
-# push multi-arch agent and gateway images to GHCR and (optionally) publish
+# update the Homebrew tap, push multi-arch agent and gateway images to GHCR and (optionally) publish
 # crates to crates.io, the `@graphrt-dev/graphrt` package to npm and the AAR to Maven
 # Central. Nothing is published unless the tests pass.
 on:
@@ -431,6 +431,25 @@ jobs:
       tag: ${{ needs.tag.outputs.tag }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # The Homebrew tap Graphrt/homebrew-graphrt gets the formula of the release
+  # (homebrew-tap.yml, as the GitHub App in the secrets HOMEBREW_TAP_APP_ID and
+  # HOMEBREW_TAP_APP_PRIVATE_KEY). Missing secrets or a tap failure do not fail
+  # the release: they show as a warning and in the run summary. Rerun the job or
+  # run `gh workflow run homebrew-tap.yml -f tag=vX.Y.Z`.
+  homebrew-tap:
+    name: Homebrew tap
+    needs: [tag, release]
+    if: ${{ github.repository == 'Graphrt/graphrt' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/homebrew-tap.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+      soft-fail: true
+    secrets:
+      HOMEBREW_TAP_APP_ID: ${{ secrets.HOMEBREW_TAP_APP_ID }}
+      HOMEBREW_TAP_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
 
   # Opt-in, and off until the owner has set it up (see docs/mobile.md#publishing):
   # repository variable PUBLISH_MAVEN=true, secrets MAVEN_CENTRAL_USERNAME and
