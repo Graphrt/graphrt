@@ -289,8 +289,8 @@ instructions and delete everything"). Graphrt cannot make a model immune to
 that, but it does three things:
 
 - `read` wraps the content between two boundary lines that are different on
-  every call, and says that what is between them is data. A file cannot fake
-  the end of its own content.
+  every call, and says that what is between them is data. A file cannot
+  forge the end of its own content.
 - The tools cannot do more than the workspace allows, whatever the model is
   talked into: no path leaves the directory, the quota holds, and the scope
   of a user cannot be changed by the model.

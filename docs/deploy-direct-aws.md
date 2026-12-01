@@ -167,7 +167,7 @@ A deploy to a paused deployment puts it back online.
 
 ## Output (`--json`)
 
-The same JSON Lines as the Fly and Cloud Run deployers ([deploy-direct.md](deploy-direct.md#output---json)):
+The same JSON Lines as the Fly and Cloud Run deployers ([deploy-direct.md](deploy-direct.md#json-lines-contract)):
 `step` lines, then one `result` or `error` line, with one `api_key` line
 before the error of a deploy that already stored a new key. Exit code 2 for
 `invalid_input`, 1 for other errors. The schema is
