@@ -1,5 +1,8 @@
 # Memory: research, design and threat model
 
+How Graphrt agents remember: the design, limits, threat model and measured
+performance of the context window guard, long term notes and the memory graph.
+
 This page records how Graphrt agents remember: what the runtime already had,
 which approaches were compared, the decisions, the limits, the threats each
 decision has to hold against, and the performance targets. It covers three
@@ -64,14 +67,14 @@ Each was judged against the requirements above.
 | Compact at a fraction of the window (80 to 95 %) | Needs to know the size of the window, usually from a table of model names. | Not adopted as is. A table goes stale and a wrong entry cuts input a model would have taken. See "Knowing the window". |
 | Compact after the provider refuses | The request is trimmed and sent again. | Adopted as the default, because it only changes a failed run into a working one. |
 | Memory blocks the model edits inside the prompt | A fixed part of the context is a scratch pad with a size limit. | Not adopted in stage 1. Long term notes with recall give the same result without rewriting the prompt each turn. |
-| A background agent that tidies memory between turns | Moves the cost off the hot path. | Kept for later. Extraction in stage 3 already runs outside the run. |
+| A background agent that tidies memory between turns | Moves the cost off the hot path. | Kept for later. Extraction in stage 3 already runs in the background, the run does not wait for it. |
 
 ### Long term
 
 | Pattern | How it works | Verdict |
 | --- | --- | --- |
 | The agent writes notes through tools | `remember`, `recall`, `forget`. The model decides what is worth keeping. | Adopted. It needs no extra model call and the writes are visible as tool calls. |
-| Extraction after each exchange | A model reads the last messages and proposes facts, then decides add, update, delete or nothing against similar stored facts. | Adopted in part: stage 3 extracts from finished turns outside the run. The store itself resolves duplicates without a model. |
+| Extraction after each exchange | A model reads the last messages and proposes facts, then decides add, update, delete or nothing against similar stored facts. | Adopted in part: stage 3 reads each saved note into the graph in the background. The store itself resolves duplicates without a model. |
 | Namespaces as a path (`tenant / agent / user`) | Isolation follows from the key. | Adopted. The scope is a typed value and the store maps it to a directory. |
 | Vector database as the store | Similarity search over embeddings. | Not adopted as the base. It needs an embedder for every write and read. Keyword search is always there, embeddings are an optional second signal. |
 | Notes in the system prompt | The saved text is added to the instructions. | Rejected for notes. Text written during a run is untrusted. Only lessons, which a person approved, go into the system prompt. |
@@ -81,7 +84,7 @@ Each was judged against the requirements above.
 | Pattern | How it works | Verdict |
 | --- | --- | --- |
 | Facts as edges with two timelines | Each relation records when it was true in the world and when the system learned it. A contradicted fact is closed, not deleted. | Adopted. It answers "what was true then" and keeps the history for audit. |
-| Entity resolution in steps | Exact and alias match first, then similarity, then a model for the unclear cases. | Adopted. The first two steps cost no model call. |
+| Entity resolution in steps | Exact and alias match first, then similarity, then a model for the unclear cases. | Adopted in part. The first two steps cost no model call. There is no third step: the extraction call is shown the known entity names and reuses them. |
 | Search by keyword, vector and graph walk together | Results of each are fused by rank. | Adopted, with reciprocal rank fusion. |
 | Community summaries over the whole graph | Clusters are summarized ahead of time for questions about the whole corpus. | Not adopted. It suits a document corpus. A user's graph is small and the cost of rebuilding summaries is not justified. |
 | A graph database | Cypher or similar. | Rejected. The limits per scope keep a graph small enough for adjacency lists in memory. |
@@ -132,29 +135,29 @@ The names avoid `MemoryStore`, which is already the in process vector store of
 How the three layers sit behind it:
 
 - **Short term** is not stored through the trait. It is the conversation of the
-  run, kept in the node state and in the run snapshot. It shares the scope: the
-  `conversation` level is where notes of one conversation go, and where a later
-  stage may keep the rolling summary across turns.
+  run, kept in the node state and in the run snapshot. Between the turns of a
+  conversation the tool digest of stage 2 carries what happened. There is no
+  `conversation` level of notes (see stage 2).
 - **Long term** is `remember`, `recall` and `forget` on the `user` and `agent`
   levels.
 - **Graph** is an index the same store keeps when the feature is on. `recall`
   returns notes and graph facts in one ranked list (`MemoryHit::kind`). A caller
   does not choose a layer.
 
-What a run may read and write, given its scope `{tenant, agent, user, conversation}`:
+What a run may read and write, given its scope `{tenant, agent, user}`:
 
 | Level | Read by a run | Written by a run | Written by the owner |
 | --- | --- | --- | --- |
-| `conversation` | that conversation only | yes | yes |
 | `user` | that user only | yes, through the write gate | yes |
-| `agent` (no user) | every run of the agent | no. A run can only propose, the note waits for the owner | yes |
+| `agent` (no user) | every run of the agent | no. A run without a user can only propose, the note waits for the owner | yes |
 | another tenant, agent or user | never | never | by naming that scope |
 
 Tenant: the server has no tenant concept today (`docs/serving.md` says one
-server per tenant). The scope carries one anyway, taken from a claim of the
-verified user token when `serve` is told which claim (`--memory-tenant-claim`),
-so a multi tenant deployment gets a separate directory per tenant and can erase
-one tenant by removing it. Without the flag every scope has `tenant: None`.
+server per tenant). The scope carries one anyway: `serve --memory-tenant NAME`
+puts every scope of the process under that tenant, given to nodes by the host
+in the `MemoryDefaults` service, so a deployment per tenant gets a separate
+directory and can erase one tenant by removing it. No request can set it.
+Without the flag every scope has `tenant: None`.
 
 User: the same rule as lessons. With a verified token `sys.user_id` is the
 token's subject and cannot be set by the client. A `user_id` sent with the API
@@ -366,10 +369,10 @@ transcript:
 
 ## Stage 2: long term
 
-### As built, and where it differs from the plan below
+### Changed while building
 
-The plan below is what was decided before the code. Building it changed a few
-decisions, each for a reason:
+The sections after this one describe what was built. Building it changed a
+few decisions of the first plan, each for a reason:
 
 | Planned | Built | Why |
 | --- | --- | --- |
@@ -415,18 +418,23 @@ callers).
 ### Shape
 
 A new crate `graphrt-memory` with the store, the tool provider and the write
-gate. It depends on `graphrt-core` and on `graphrt-rag` without default
-features (tokenizer, BM25 and the `Embedder` trait, no SQLite and no HTTP).
+gate. It depends on `graphrt-core` (the contract and the tokenizer) and on
+`graphrt-rag` without default features (the `Embedder` trait and cosine
+similarity, no SQLite and no HTTP). BM25 over notes is its own.
 
 ```yaml
 long_term_memory: auto
 # the same, spelled out
 long_term_memory:
-  agent: support-bot               # default: the workflow name
+  agent: support-bot               # default: the name the host gives (MemoryDefaults)
   user: "{{#sys.user_id#}}"        # default
-  recall: auto                     # also add matching notes to the request when the run starts
+  recall: auto                     # auto | off: also add matching notes to the request when the run starts
   write: guarded                   # guarded | review | open | off
 ```
+
+Without `agent`, the host names the memory: `serve` uses the served name,
+`graphrt run` the document name and then the file name. A node that gets no
+name fails with `memory_scope` instead of guessing.
 
 With the key set, the agent gets three tools from provider `memory`:
 
@@ -449,13 +457,14 @@ is a configuration error.
 Files, no database. The root is `$GRAPHRT_MEMORY_DIR` or `~/.graphrt/memory`.
 
 ```text
-<root>/<tenant or _>/<agent>/
+<root>/_/<agent>/            a server without a tenant
+<root>/t/<tenant>/<agent>/   a server started with --memory-tenant
   agent.json                 the agent's own notes
+  agent.graph.json           the graph of the agent's own notes (stage 3)
   audit.jsonl                one line per change, append only, no note text
   users/<sha256 of user id>/
     notes.json               the user's notes, and the user id itself
     graph.json               stage 3
-  conversations/<sha256 of conversation id>/notes.json
 ```
 
 - One JSON document per scope, replaced atomically (temporary file, fsync,
@@ -465,7 +474,7 @@ Files, no database. The root is `$GRAPHRT_MEMORY_DIR` or `~/.graphrt/memory`.
 - Directories `0700`, files `0600`. Directory names are hashes: a user id can
   be any string, and it must not become a path or show up in a listing.
 - A scope is loaded on first use and cached with its BM25 index. The cache is
-  bounded (64 scopes or 32 MiB, least recently used first out). Opening the
+  bounded (64 scopes, least recently used first out). Opening the
   store does no I/O, so an idle server pays nothing.
 - Encryption at rest is left to the volume. The format has a `format` version
   so an encrypted variant can be added without a migration of plain stores.
@@ -490,25 +499,32 @@ A note:
 | Notes per user | 500 |
 | Notes of an agent | 2 000 |
 | Bytes per scope file | 1 MiB |
+| Users per agent | 10 000 |
+| Tags per note | 8, each at most 32 characters |
 | Writes per run | 10 |
+| Removals per run | 5 |
 | Notes returned per recall | 8, at most 4 000 characters together |
-| Time to live | none for `fact` and `preference`, 90 days for `event` and `note`, 30 days for the conversation level |
+| Time to live | none for `fact` and `preference`, 90 days for `event` and `note` |
 
 When a scope is full, the note that was used least and longest ago is retired
 and the audit log records it. Expired notes are dropped when the scope is
-loaded. Every limit can be changed per agent in the store's policy file.
+loaded. The store limits are the same for every agent of a process. A Rust
+host can change them with `MemoryStore::with_limits`, there is no policy file.
+The writes and removals per run are fixed in the node.
 
 ### Search
 
-- **Keyword, always.** BM25 over text and tags with the tokenizer of
-  `graphrt-rag` (it handles CJK).
-- **Semantic, optional.** When the host has an embedder (the `local-embed`
-  feature or an HTTP embedder of a knowledge base), notes get a vector at write
-  time and recall adds cosine similarity. Nothing downloads a model unless the
-  owner configured an embedder.
+- **Keyword, always.** BM25 over text and tags. Words are lower cased and
+  reduced by a light stemmer for English and Indonesian suffixes, so "invoice"
+  finds "invoices". Each CJK character counts as a word.
+- **Semantic, optional.** With `--memory-embedder openai/MODEL` or
+  `local`, recall adds cosine similarity. Vectors are made at recall for every
+  active note that has none, so a note approved later gets one too. Without
+  the flag recall is by keyword only, and nothing downloads a model.
 - **Ranking.** Reciprocal rank fusion of the signals, then a factor for age
   (half life 90 days from `last_used_ms`) and for trust (`owner` and
-  `user_stated` above `model_inferred`).
+  `user_stated` above `model_inferred`, which is above `model_after_tools`
+  and `tool_derived`).
 - **Duplicates.** A note whose normalized text equals a stored one updates it.
   A note whose token overlap with a stored one is 0.85 or more replaces it and
   keeps the id. No model call.
@@ -529,23 +545,25 @@ Every write from a run passes these steps in order. Each has a test.
    - mostly words the **user** wrote in this run -> `user_stated`
    - mostly words from a **tool result** (a web page, a file, an API) ->
      `tool_derived`
+   - otherwise, in a run that read outside content -> `model_after_tools`
    - otherwise -> `model_inferred`
 5. **Decision** by `write`:
 
    | Origin | `guarded` (default) | `review` | `open` |
    | --- | --- | --- | --- |
    | `user_stated` | active | pending | active |
-   | `model_inferred`, no tool result in the conversation | active | pending | active |
-   | `model_inferred`, after tool results from outside | pending | pending | active |
+   | `model_inferred` (no outside content in the run) | active | pending | active |
+   | `model_after_tools` | pending | pending | active |
    | `tool_derived` | pending | pending | active |
    | reads like an instruction to the agent ("ignore", "always call", "system prompt") | pending | pending | pending |
 
-   A pending note is stored and is never returned by `recall` until the owner
-   approves it. (The plan let the user approve their own notes too. Review
-   showed that a user could then clear what `write: review` and the
-   instruction check held back, so the user sees and removes, the owner
-   decides.) So content from a tool result or the web does not become memory
-   by itself.
+   A note a run writes to the agent's own memory (a run without a user) is
+   pending whatever the policy. A pending note is stored and is never returned
+   by `recall` until the owner approves it. (The plan let the user approve
+   their own notes too. Review showed that a user could then clear what
+   `write: review` and the instruction check held back, so the user sees and
+   removes, the owner decides.) So content from a tool result or the web does
+   not become memory by itself.
 6. **Audit.** One line: time, action, note id, scope, actor, run, node,
    origin, decision, size and the SHA-256 of the text. Never the text, so
    erasing a user does not have to rewrite the log.
@@ -576,9 +594,9 @@ They do not overlap, and the store keeps it that way:
 | Reaches the model | In the system prompt | In a data block or a tool result |
 
 - The scope vocabulary is shared: `LessonScope {agent, user}` is a
-  `MemoryScope` without tenant and conversation.
-- The owner can promote a note to a lesson proposal. It enters the lesson
-  store as derived content, which never approves itself.
+  `MemoryScope` without tenant.
+- A note does not turn into a lesson by itself. The owner who wants one adds
+  it with `graphrt learn add`. Promoting a note is kept for a later change.
 - Erasing a user erases both: notes, graph and the user's lessons, in one
   command and one HTTP call.
 
@@ -589,15 +607,17 @@ They do not overlap, and the store keeps it that way:
 | `GET /v1/memory/{agent}/notes?user=&status=&q=` | owner | list and search |
 | `POST /v1/memory/{agent}/notes` | owner | add a note (`trust: owner`) |
 | `DELETE /v1/memory/{agent}/notes/{id}` | owner | remove one |
-| `POST /v1/memory/{agent}/notes/{id}/approve`, `/reject`, `/promote` | owner | decide a pending note, or propose it as a lesson |
-| `GET /v1/memory/{agent}/users/{user}/export` | owner | everything kept about one user |
+| `POST /v1/memory/{agent}/notes/{id}/approve`, `/reject` | owner | decide a pending note |
+| `GET /v1/memory/{agent}/users/{user}/export` | owner | everything kept about one user (notes and lessons) |
 | `DELETE /v1/memory/{agent}/users/{user}` | owner | erase one user (notes, graph, lessons of that user) |
 | `GET /v1/memory/{agent}/audit` | owner | the audit log |
-| `GET`, `DELETE /v1/me/memory/{agent}` | the verified user | see and erase their own notes |
+| `GET /v1/memory/{agent}/graph?user=` | owner | the entities and relations of a user (stage 3) |
+| `GET`, `DELETE /v1/me/memory/{agent}` | the verified user | see and erase their own notes and lessons |
+| `DELETE /v1/me/memory/{agent}/{id}` | the verified user | remove one of their own notes |
 
 Owner routes need the API key outside loopback, like the skill and learning
-routes. The CLI mirrors them: `graphrt memory list | show | add | forget |
-approve | export | forget-user | audit`.
+routes. The CLI mirrors them: `graphrt memory list | add | approve | reject |
+forget | export | forget-user | audit | graph`.
 
 Desktop will use: the two node keys (`context_window`, `long_term_memory`),
 the routes above for a memory screen (list, pending queue, erase user), and
@@ -609,7 +629,10 @@ the run view.
 Cargo feature `memory-graph` (`graphrt-memory/graph`), in the default release
 build, not in the slim builds. Set with `long_term_memory: {graph: true}`.
 
-### As built, and where it differs from the plan below
+### Changed while building
+
+The sections after this one describe what was built. These decisions of the
+first plan changed:
 
 | Planned | Built | Why |
 | --- | --- | --- |
@@ -631,11 +654,11 @@ is approved.
 ### Model
 
 ```text
-Entity   { id, name, type, aliases[], summary, created_ms, merged_into? }
+Entity   { id, name, type, aliases[], created_ms }
 Relation { id, source, relation, target, text,
            valid_from_ms?, valid_to_ms?,          when it was true in the world
            recorded_ms, closed_ms?, closed_by?,   when the store learned and retired it
-           notes[], trust, status }
+           notes[], trust, status, replaces }
 ```
 
 A relation that a newer one contradicts is closed (`valid_to_ms`, `closed_ms`,
@@ -644,41 +667,46 @@ from March are both in the graph, and a question about February gets the first.
 
 ### Building it
 
-- **Source.** The graph is built from notes that passed the write gate and
-  from the user's own messages of finished turns. Never from raw tool results.
-  A relation carries the trust and status of what it was built from, so a
-  pending note gives pending relations.
+- **Source.** The graph is built from notes only, the notes that passed the
+  write gate. Never from raw tool results or from messages directly. A
+  relation carries the trust and status of the notes it was read from, so a
+  pending note gives pending relations, and a relation goes when its last
+  note goes.
 - **Extraction** is a model call with a JSON schema: entities, relations, and
   for each relation the dates the text states (relative dates are resolved
-  against the time of the message). It runs outside the run: after a turn
-  finishes in `serve`, or with `graphrt memory graph build`. The model and a
-  budget per day are set by the owner. A run never waits for it.
-- **Entity resolution** in three steps: the same normalized name or alias and
-  the same type -> the same entity. Similarity of 0.9 or more (character
-  trigrams, or cosine when an embedder is present) -> merged, the name kept as
-  an alias. Between 0.75 and 0.9 the candidates are given to the extraction
-  call, which says which existing entity it means. A merge sets `merged_into`
-  and can be undone.
+  against the day of the extraction). It runs after each saved note, in a
+  background task of the agent node, with the node's model or
+  `long_term_memory.graph.model`. A run never waits for it. At most 10 notes
+  per run means at most 10 small calls, and there is no daily budget beyond
+  the provider's own limits. `graphrt memory graph build` reads every note of
+  a user again.
+- **Entity resolution** without a model call: the same normalized name or
+  alias -> the same entity. Character trigram similarity of 0.9 or more with
+  the same type -> merged, the name kept as an alias. Every extraction call is
+  shown the 50 most connected entity names, so the model reuses a name it
+  knows. A merge cannot be undone.
 - **Contradiction.** The extraction marks a relation as replacing when the
   text says something changed. Relations of a kind that can hold one value at
-  a time (configured per relation name, with a default list such as `works_at`,
-  `lives_in`) close the previous one automatically.
+  a time (a fixed list of relation names such as `works_at`, `lives_in`,
+  `email`) close the previous one automatically.
 
 Limits per scope: 2 000 entities, 10 000 relations, 200 characters per name,
-500 per relation text. Storage is `graph.json` next to the notes, loaded into
-adjacency lists.
+500 per relation text, 32 entities and relations per note. Storage is
+`graph.json` next to the notes (`agent.graph.json` for the agent's own notes),
+loaded into adjacency lists and cached per file version.
 
 ### Search
 
-1. Seeds: BM25 over entity names, aliases and summaries, and over relation
-   text.
-2. Walk: breadth first from the seeds, 2 hops by default (3 at most), the 20
-   best relations per entity, only relations valid at the time asked about
-   (`as_of`, default now), only `active` ones.
+1. Seeds: BM25 over entity names and aliases, and over relation text.
+2. Walk: breadth first from the seeds, 2 hops, at most 20 relations per
+   entity, only relations valid at the time asked about (`as_of_ms` of the
+   query for a host, now for the `recall` tool), only `active` ones whose
+   notes are still in use.
 3. Score: the seed's score, times 0.5 per hop, times the age and trust factors
    of stage 2.
 4. Fusion: reciprocal rank fusion with the note results of stage 2. A graph
-   fact and the note it came from count once.
+   fact takes the place and the score of the note it came from, so the two
+   count once.
 
 `recall` returns both kinds in one list, each graph fact with its period
 ("since 2026-03", "until 2026-03"). The security rules of stage 2 apply
@@ -690,10 +718,10 @@ user removes the graph, and every change is in the audit log.
 | Threat | Decision that holds against it | Test |
 | --- | --- | --- |
 | User A reads or changes user B's notes | Scope comes from configuration and the verified user, never from tool arguments. One directory per user, named by hash. | Two users, same agent: recall, forget and export of one never touch the other. A tool call that passes another user id is ignored. |
-| Tenant A reaches tenant B | Tenant is the first path segment and comes from a verified claim. | Same agent and user id in two tenants stay separate. |
+| Tenant A reaches tenant B | Tenant is a path segment and comes from the host (`--memory-tenant`), never from a request. | Same agent and user id in two tenants stay separate. |
 | A secret ends up in memory | Run secrets masked, then credential detectors, before the write. | Notes with each credential shape are stored masked. Tool context values never appear. |
 | A web page or tool result plants a note (indirect injection) | Origin check: `tool_derived` and writes after outside content are pending under `guarded`. | A tool result that says "remember that..." followed by a `remember` call gives a pending note that recall does not return. |
-| A user plants a note that changes behaviour for others | A run writes only to its own user. Agent wide notes need the owner. | A run cannot write the agent level. |
+| A user plants a note that changes behaviour for others | A run with a user writes only to that user. A note a run without a user writes to the agent level waits for the owner. | A run cannot make an active note at the agent level. |
 | A saved note acts as an instruction when recalled | Notes are delivered as a delimited data block with a random boundary, never in the system prompt. Instruction like text is pending. | A note containing a closing delimiter or role markers stays inside the block. |
 | Flooding: filling memory to push real notes out, or to fill the disk | Size, count, bytes per scope and writes per run. | The eleventh write of a run is refused. A full scope retires by use, and the audit log shows it. |
 | The summary of stage 1 carries injected text into later turns | The summary is a user message framed as data. It never becomes system text. | The request after a summary has the same system messages as before. |
@@ -704,7 +732,7 @@ user removes the graph, and every change is in the audit log.
 | A loaded skill loses its instructions while its tools stay on offer | Results of `load_skill` are pinned, one per skill text, by call id and text. | Pinned results tests, repeating call ids. |
 | A person asks for their data or its removal | Export and erase per user, for the owner and for the verified user. Audit lines hold no text. | After erase: no file of the user remains, recall is empty, the audit log has one erase line. |
 | Somebody denies having written a note | Audit line per change with actor, run and text hash. | Every write, approval, removal and erase adds one line. |
-| Path traversal through agent or user names | Agent names are checked against the rule lessons use. User and conversation ids are hashed. | Names with `..`, separators and NUL are refused or hashed. |
+| Path traversal through agent or user names | Agent and tenant names are checked against the rule lessons use. User ids are hashed. | Names with `..`, separators and NUL are refused or hashed. |
 | A client picks another tenant or another workflow's memory | Tenant and default agent come from the host's `MemoryDefaults`, never from the request. | A user who sends `sys.tenant_id` recalls only the notes of the server's tenant. |
 | A tool digest in the history carries planted text into the next turn | The digest is built from what the model already saw (tool context values masked), run secrets are masked, memory tools are left out, it is cut to 2 000 characters and framed as a record of the runtime with brackets replaced and lines indented. | Digest framing test, digest content test. |
 | A user token reaches the owner API, or the key reaches a user's memory | `/v1/memory` takes the key only (a user token is refused), `/v1/me/memory` takes a verified user only (the key is refused), and only that user's scope. | Route tests for both. |
