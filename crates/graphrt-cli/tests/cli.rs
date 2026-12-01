@@ -234,8 +234,22 @@ fn python_code_requires_explicit_opt_in() {
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     assert!(stdout(&out).contains("sandbox"), "{}", stdout(&out));
 
+    // Diagnostics for a Windows runner where the python subprocess once hit the
+    // 10 s limit: how long the whole run took, and which python answered.
+    let started = std::time::Instant::now();
     let out = run(&["run", wf, "--input", "n:=7", "--output", "json", "--allow-python-subprocess"]);
-    assert!(out.status.success(), "{} {}", stdout(&out), stderr(&out));
+    let elapsed = started.elapsed();
+    let python = ["python3", "python"].iter().find_map(|name| {
+        let started = std::time::Instant::now();
+        let probe = Command::new(name).arg("--version").output().ok()?;
+        Some(format!("{name}: {} in {:?}", String::from_utf8_lossy(&probe.stdout).trim(), started.elapsed()))
+    });
+    assert!(
+        out.status.success(),
+        "{} {}\nrun took {elapsed:?}, interpreter probe: {python:?}",
+        stdout(&out),
+        stderr(&out)
+    );
     let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
     assert_eq!(json["outputs"]["sq"], 49);
 }
