@@ -17,10 +17,11 @@
 #              `collab serve --config /etc/graphrt/collab.yaml`, see docs/collab.md)
 #   PROFILE    cargo profile (default: min-size)
 #   GRAPHRT_TELEMETRY_URL  opt-in telemetry endpoint baked into the binary (default: none)
-#   RUNTIME_BASE  the runtime stage's base image (default: distroless/static).
-#              Python plugins with an `environment` need glibc for the Python
-#              builds uv downloads: use gcr.io/distroless/cc-debian12:nonroot
-#              (docs/deploy.md, "Python plugins")
+#   RUNTIME    `static` (default): distroless/static, no libc. `python`:
+#              distroless/cc plus zlib and libcrypt, for Python plugins with an
+#              `environment` (the Python builds uv downloads and most binary
+#              wheels need glibc, Pillow and others link zlib), see
+#              docs/deploy.md, "Python plugins"
 #
 # The binary is linked statically against musl, so the runtime stage needs no
 # libc. The runtime image is distroless/static: CA certificates, a `nonroot`
@@ -28,7 +29,7 @@
 
 ARG RUST_VERSION=1
 ARG ALPINE_VERSION=3.22
-ARG RUNTIME_BASE=gcr.io/distroless/static-debian12:nonroot
+ARG RUNTIME=static
 
 FROM rust:${RUST_VERSION}-alpine${ALPINE_VERSION} AS builder
 # C toolchain for QuickJS (code node); everything else is pure Rust + rustls.
@@ -60,7 +61,17 @@ RUN --mount=type=cache,id=cargo-registry-${TARGETPLATFORM},target=/usr/local/car
     install -D -m 0755 "target/$PROFILE/graphrt" /out/graphrt; \
     mkdir -p /out/data /out/runtimes
 
-FROM ${RUNTIME_BASE}
+# The glibc libraries binary Python wheels expect that distroless/cc lacks,
+# from the Debian release distroless is built from.
+FROM debian:12-slim AS python-libs
+RUN mkdir /out && cp -L --parents /usr/lib/*-linux-gnu/libz.so.1 /usr/lib/*-linux-gnu/libcrypt.so.1 /out/
+
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime-static
+
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime-python
+COPY --from=python-libs /out/ /
+
+FROM runtime-${RUNTIME}
 COPY --from=builder /out/graphrt /usr/local/bin/graphrt
 # An empty /data the nonroot user owns, so a fresh volume mounted there is
 # writable (the collaboration server's data_dir, a run store).

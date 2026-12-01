@@ -297,8 +297,8 @@ impl UvEnvironments {
         if text.contains("determine the libc") {
             // distroless/static and other images without a C library.
             message.push_str(
-                "\n  hint: the Python builds uv installs need glibc; run graphrt on a glibc image \
-                 such as gcr.io/distroless/cc-debian12 (docs/deploy.md, \"Python plugins\")",
+                "\n  hint: the Python builds uv installs need glibc: build the graphrt image with \
+                 --build-arg RUNTIME=python (distroless/cc, docs/deploy.md, \"Python plugins\")",
             );
         }
         Err(message)
