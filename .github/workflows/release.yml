@@ -336,7 +336,10 @@ jobs:
         # `agent`: ghcr.io/<owner>/graphrt:<version>, <major.minor>, latest.
         # `gateway`: the same tags with a `-gateway` suffix, plus `gateway`.
         # `collab`: the collaboration server only (`graphrt collab`), `-collab` suffix, plus `collab`.
-        flavor: [agent, gateway, collab]
+        # `python`: the agent build on distroless/cc with zlib and libcrypt (RUNTIME=python), for
+        # Python plugins with an `environment`, `-python` suffix, plus `python`. `graphrt deploy
+        # --direct` picks it for a bundle with such plugins.
+        flavor: [agent, gateway, collab, python]
     permissions:
       contents: read
       packages: write
@@ -365,6 +368,7 @@ jobs:
             type=raw,value=latest,enable=${{ matrix.flavor == 'agent' }}
             type=raw,value=gateway,suffix=,enable=${{ matrix.flavor == 'gateway' }}
             type=raw,value=collab,suffix=,enable=${{ matrix.flavor == 'collab' }}
+            type=raw,value=python,suffix=,enable=${{ matrix.flavor == 'python' }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # No build record artifact: the release job downloads every artifact
@@ -381,7 +385,11 @@ jobs:
             GRAPHRT_TELEMETRY_URL=${{ env.GRAPHRT_TELEMETRY_URL }}
             EXTRA_FEATURES=${{ matrix.flavor == 'gateway' && env.GATEWAY_FEATURES || env.EXTRA_FEATURES }}
             FEATURES=${{ matrix.flavor == 'collab' && 'collab' || '' }}
-          cache-from: type=gha,scope=${{ matrix.flavor }}
+            RUNTIME=${{ matrix.flavor == 'python' && 'python' || 'static' }}
+          # The python image compiles the agent binary again: the agent's cache serves it too.
+          cache-from: |
+            type=gha,scope=${{ matrix.flavor }}
+            type=gha,scope=agent
           cache-to: type=gha,mode=max,scope=${{ matrix.flavor }}
 
   crates-io:

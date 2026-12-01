@@ -135,7 +135,8 @@ runs in the distroless container image too (see
 | Field | Type | Default | Constraints |
 | --- | --- | --- | --- |
 | `python` | string | required | Exact CPython version `3.MINOR.PATCH`, 3.9 or newer. Ranges and partial versions are refused, so two hosts never pick different interpreters. |
-| `lockfile` | string \| null | `null` | A [relative path](#relative-paths) inside the plugin directory, not a symlink. A file named `uv.lock` is a uv lockfile (its `pyproject.toml` must sit beside it). Any other name is a requirements file in which every package is pinned with `==` and has at least one `--hash=sha256:...` (`uv pip compile --generate-hashes`), with no options other than `--hash`, no URLs and no paths. `null`: standard library only. |
+| `lockfile` | string \| null | `null` | A path relative to the plugin directory, not a symlink. Unlike other manifest paths it may use `..` to reach the project around the plugin (`../../uv.lock`). No absolute paths, empty or `.` segments. A file named `uv.lock` is a uv lockfile (its `pyproject.toml` must sit beside it). Any other name is a requirements file in which every package is pinned with `==` and has at least one `--hash=sha256:...` (`uv pip compile --generate-hashes`), with no options other than `--hash`, no URLs and no paths. `null`: standard library only. |
+| `python_path` | array of strings | `[]` | Directories put on `PYTHONPATH`, relative to the plugin directory like `lockfile` (`["../../src"]` for a src layout package of the project). A `PYTHONPATH` in `env` wins. |
 
 `command` runs the environment's interpreter, with `args`, `env` and `cwd` as
 for any process plugin. Hosts without the `plugin-env` feature (the slim
@@ -425,7 +426,7 @@ services:
 
 ## Relative paths
 
-`module`, `checksums` keys, `cwd` and `environment.lockfile` are paths inside the
+`module`, `checksums` keys and `cwd` are paths inside the
 plugin directory: not blank, not absolute, and without a `..` segment (`/` and
 `\` both separate segments).
 
@@ -444,7 +445,7 @@ After parsing, a manifest is rejected when:
 6. a process `command` is blank or a relative path with a `..` segment, or
    its `cwd` is not a [relative path](#relative-paths), or it has an
    `environment` whose `python` is not an exact `3.MINOR.PATCH` (3.9 or newer),
-   whose `lockfile` is not a relative path, or whose `command` is not `python`
+   whose `lockfile` or `python_path` entries are not relative paths, or whose `command` is not `python`
    or `python3`; an http `url` is not `http(s)://`, or breaks
    the https / `permissions.env` rules for credentials; a wasm `module` is
    blank or not a [relative path](#relative-paths);
@@ -531,4 +532,4 @@ new one, with a deprecation warning).
 | 1 | 0.6.3 | Optional `services` (not breaking: a new optional field). |
 | 1 | 0.7.0 | Optional `min_graphrt_version` (not breaking: a new optional field). Hosts from 0.7.0 refuse a plugin that needs a newer graphrt, older hosts refuse the unknown field. |
 | 1 | 0.7.0 | Optional `effects` on `tools[]` (not breaking: a new optional field; unknown keys of a tool were already ignored, so older hosts accept it). Hosts that understand it make agents ask before `send` and `pay` calls. |
-| 1 | 0.9.0 | Optional `environment` on process plugins (not breaking: a new optional field). Hosts that understand it provision the Python and lockfile it names, older hosts and slim builds refuse the unknown field. |
+| 1 | 0.9.0 | Optional `environment` on process plugins (not breaking: a new optional field). Hosts that understand it provision the Python and lockfile it names, older hosts and slim builds refuse the unknown field. `lockfile` above the plugin directory and `python_path` came in the same release. |

@@ -32,13 +32,14 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     }
     let common = common_deploy(args, reporter)?;
     let direct = direct_for(&common.deployment, args.app.as_deref())?;
+    let image = args.image.clone().or_else(|| super::default_image_for(&common.serve)).unwrap_or_else(default_image);
     let request = DeployRequest {
         deployment: common.deployment,
         version: common.version,
         region: args.region.clone().unwrap_or_default(),
         mode: common.mode,
         org_slug: args.org.clone().unwrap_or_else(|| DEFAULT_ORG.to_owned()),
-        image: args.image.clone().unwrap_or_else(default_image),
+        image,
         secrets: common.secrets,
         api_key_candidate: common.api_key_candidate,
         rotate_api_key: args.rotate_api_key,

@@ -47,7 +47,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
         deployment: common.deployment,
         version: common.version,
         mode: common.mode,
-        image: args.image.clone(),
+        image: args.image.clone().or_else(|| super::default_image_for(&common.serve)),
         secrets: common.secrets,
         api_key_candidate: common.api_key_candidate,
         rotate_api_key: args.rotate_api_key,

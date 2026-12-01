@@ -17,7 +17,7 @@ on:
         description: "Which image"
         required: true
         type: choice
-        options: [agent, gateway, collab]
+        options: [agent, gateway, collab, python]
 
 permissions:
   contents: read
@@ -73,10 +73,14 @@ jobs:
             agent) features=""; extra_features="$extra" ;;
             gateway) features=""; extra_features="$gateway" ;;
             collab) features="collab"; extra_features="" ;;
+            python) features=""; extra_features="$extra" ;;
           esac
+          runtime=static
+          [ "$FLAVOR" = python ] && runtime=python
           {
             echo "features=$features"
             echo "extra_features=$extra_features"
+            echo "runtime=$runtime"
             echo "telemetry=$telemetry"
             echo "revision=$(git -C source rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
@@ -103,6 +107,7 @@ jobs:
             type=raw,value=latest,enable=${{ inputs.flavor == 'agent' }}
             type=raw,value=gateway,suffix=,enable=${{ inputs.flavor == 'gateway' }}
             type=raw,value=collab,suffix=,enable=${{ inputs.flavor == 'collab' }}
+            type=raw,value=python,suffix=,enable=${{ inputs.flavor == 'python' }}
           # The labels name the tag's commit, not this branch's.
           labels: |
             org.opencontainers.image.revision=${{ steps.settings.outputs.revision }}
@@ -119,5 +124,6 @@ jobs:
             GRAPHRT_TELEMETRY_URL=${{ steps.settings.outputs.telemetry }}
             EXTRA_FEATURES=${{ steps.settings.outputs.extra_features }}
             FEATURES=${{ steps.settings.outputs.features }}
+            RUNTIME=${{ steps.settings.outputs.runtime }}
           cache-from: type=gha,scope=${{ inputs.flavor }}
           cache-to: type=gha,mode=max,scope=${{ inputs.flavor }}

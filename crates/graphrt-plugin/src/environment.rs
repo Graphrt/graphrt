@@ -10,7 +10,8 @@
 //! args: [-u, plugin.py]
 //! environment:
 //!   python: "3.12.8"
-//!   lockfile: requirements.txt
+//!   lockfile: requirements.txt   # or ../../uv.lock: the project's own lockfile
+//!   python_path: [../../src]     # PYTHONPATH entries, e.g. a src layout package
 //! ```
 //!
 //! This crate only parses and validates the declaration. Preparing it (download
@@ -37,12 +38,18 @@ pub const MIN_PYTHON_MINOR: u32 = 9;
 pub struct Environment {
     /// Exact CPython version, `MAJOR.MINOR.PATCH` (e.g. `3.12.8`).
     pub python: String,
-    /// Dependencies, relative to the plugin directory: a requirements file with a
-    /// `--hash` for every package (`uv pip compile --generate-hashes`), or a
+    /// Dependencies, relative to the plugin directory (it may point above it, at
+    /// the lockfile of the project the plugin lives in): a requirements file with
+    /// a `--hash` for every package (`uv pip compile --generate-hashes`), or a
     /// `uv.lock` with its `pyproject.toml` beside it. None for a plugin that only
     /// uses the standard library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lockfile: Option<String>,
+    /// Directories put on `PYTHONPATH`, relative to the plugin directory (a
+    /// `src` layout package of the project, for example). A `PYTHONPATH` in
+    /// `env` wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub python_path: Vec<String>,
 }
 
 /// The format of [`Environment::lockfile`].
@@ -78,6 +85,9 @@ impl Environment {
         if let Some(lockfile) = &self.lockfile {
             check_relative_path(lockfile).map_err(|e| format!("environment.lockfile `{lockfile}`: {e}"))?;
         }
+        for entry in &self.python_path {
+            check_relative_path(entry).map_err(|e| format!("environment.python_path `{entry}`: {e}"))?;
+        }
         Ok(())
     }
 }
@@ -101,16 +111,32 @@ fn check_python_version(version: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A path inside the plugin directory: relative, only normal components.
+/// A path relative to the plugin directory, with `/` separators. `..` may lead
+/// to the project around the plugin (its `uv.lock`, its `src`); absolute paths
+/// are refused, so the manifest means the same wherever the project is.
 fn check_relative_path(path: &str) -> Result<(), String> {
     if path.is_empty() || path.contains('\\') || path.contains('\0') {
         return Err("must be a relative path with `/` separators".into());
     }
-    let normal = Path::new(path).components().all(|c| matches!(c, Component::Normal(_)));
-    if !normal {
-        return Err("must stay inside the plugin directory (no absolute paths, `.` or `..`)".into());
+    let segments_ok = path.split('/').all(|segment| !segment.is_empty() && segment != ".");
+    let relative = Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::ParentDir));
+    if !segments_ok || !relative {
+        return Err("must be relative to the plugin directory (no absolute paths, empty or `.` segments)".into());
     }
     Ok(())
+}
+
+/// The value of `PYTHONPATH` for `environment.python_path`, made absolute
+/// against the plugin directory `dir`. None when it lists nothing.
+pub fn python_path_value(environment: &Environment, dir: &Path) -> Option<std::ffi::OsString> {
+    if environment.python_path.is_empty() {
+        return None;
+    }
+    let entries = environment.python_path.iter().map(|entry| {
+        let path = dir.join(entry);
+        std::path::absolute(&path).unwrap_or(path)
+    });
+    std::env::join_paths(entries).ok()
 }
 
 /// Prepares the [`Environment`] of a process plugin when the plugin is added to
@@ -129,7 +155,7 @@ mod tests {
     use super::*;
 
     fn env(python: &str, lockfile: Option<&str>) -> Environment {
-        Environment { python: python.into(), lockfile: lockfile.map(str::to_owned) }
+        Environment { python: python.into(), lockfile: lockfile.map(str::to_owned), python_path: Vec::new() }
     }
 
     #[test]
@@ -148,12 +174,25 @@ mod tests {
     }
 
     #[test]
-    fn the_lockfile_stays_inside_the_plugin_directory() {
-        assert!(env("3.12.8", Some("requirements.txt")).validate("python").is_ok());
-        assert!(env("3.12.8", Some("deps/uv.lock")).validate("python").is_ok());
-        for outside in ["../uv.lock", "/etc/passwd", "./requirements.txt", "deps\\uv.lock", ""] {
-            assert!(env("3.12.8", Some(outside)).validate("python").is_err(), "{outside} must be refused");
+    fn the_lockfile_and_python_path_are_relative_to_the_plugin_directory() {
+        for relative in ["requirements.txt", "deps/uv.lock", "../../uv.lock"] {
+            assert!(env("3.12.8", Some(relative)).validate("python").is_ok(), "{relative}");
         }
+        for refused in ["/etc/passwd", "./requirements.txt", "deps\\uv.lock", ""] {
+            assert!(env("3.12.8", Some(refused)).validate("python").is_err(), "{refused} must be refused");
+        }
+        let mut with_path = env("3.12.8", None);
+        with_path.python_path = vec!["../../src".into(), "lib".into()];
+        assert!(with_path.validate("python").is_ok());
+        let dir = std::env::temp_dir().join("plugin");
+        let value = python_path_value(&with_path, &dir).unwrap();
+        let entries: Vec<PathBuf> = std::env::split_paths(&value).collect();
+        assert_eq!(
+            entries,
+            vec![std::path::absolute(dir.join("../../src")).unwrap(), std::path::absolute(dir.join("lib")).unwrap()]
+        );
+        with_path.python_path = vec!["/abs/src".into()];
+        assert!(with_path.validate("python").is_err());
     }
 
     #[test]

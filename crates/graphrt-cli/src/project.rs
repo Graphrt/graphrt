@@ -13,6 +13,8 @@
 //! default_plugins: false          # like --no-default-plugins
 //! trust_plugins: [sales]          # like --trust-plugin
 //! env_file: ~/.config/shop/.env   # like --env-file (refused when other users can read it)
+//! # or, for a project that also runs in a container whose secrets come as variables:
+//! # env_file: { path: ~/.config/shop/.env, optional: true }
 //! providers: providers.yaml       # like --providers
 //! mcp: mcp.json                   # like --mcp
 //! knowledge: kb.yaml              # like --knowledge
@@ -67,7 +69,7 @@ struct ProjectFile {
     default_plugins: Option<bool>,
     #[serde(default)]
     trust_plugins: Vec<String>,
-    env_file: Option<String>,
+    env_file: Option<EnvFileSetting>,
     providers: Option<String>,
     mcp: Option<String>,
     knowledge: Option<String>,
@@ -75,6 +77,25 @@ struct ProjectFile {
     model: Option<String>,
     #[serde(default)]
     run: RunDefaults,
+}
+
+/// `env_file`: a path, or `{path, optional}`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum EnvFileSetting {
+    Path(String),
+    Spec(EnvFileSpec),
+}
+
+/// `env_file: {path: ..., optional: true}`: a missing file is skipped, so the
+/// same project runs where the variables come from the process environment
+/// (a container with its secrets as environment variables).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvFileSpec {
+    path: String,
+    #[serde(default)]
+    optional: bool,
 }
 
 /// The `run` block: budgets of every run.
@@ -96,6 +117,8 @@ pub struct Project {
     pub default_plugins: Option<bool>,
     pub trust_plugins: Vec<String>,
     pub env_file: Option<PathBuf>,
+    /// `env_file.optional`: a missing env file is skipped instead of refused.
+    pub env_file_optional: bool,
     pub providers: Option<PathBuf>,
     pub mcp: Option<PathBuf>,
     pub knowledge: Option<PathBuf>,
@@ -184,7 +207,10 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
         plugins: file.plugins.iter().map(|dir| resolve(dir)).collect(),
         default_plugins: file.default_plugins,
         trust_plugins: file.trust_plugins,
-        env_file: file.env_file.as_deref().map(resolve),
+        env_file: file.env_file.as_ref().map(|setting| match setting {
+            EnvFileSetting::Path(raw) | EnvFileSetting::Spec(EnvFileSpec { path: raw, .. }) => resolve(raw),
+        }),
+        env_file_optional: matches!(file.env_file, Some(EnvFileSetting::Spec(EnvFileSpec { optional: true, .. }))),
         providers: file.providers.as_deref().map(resolve),
         mcp: file.mcp.as_deref().map(resolve),
         knowledge: file.knowledge.as_deref().map(resolve),
@@ -236,7 +262,13 @@ impl Project {
     pub fn apply(&self, services: &mut ServiceArgs) {
         self.apply_plugins(&mut services.plugins);
         if services.env_file.is_none() {
-            services.env_file.clone_from(&self.env_file);
+            match &self.env_file {
+                Some(file) if self.env_file_optional && !file.exists() => eprintln!(
+                    "project config: env file {} is missing (optional), variables come from the process environment",
+                    file.display()
+                ),
+                other => services.env_file.clone_from(other),
+            }
         }
         if services.providers.is_none() {
             services.providers.clone_from(&self.providers);
@@ -353,6 +385,33 @@ mod tests {
         assert_eq!(project.timeout_ms, Some(900_000));
         assert_eq!(project.max_tokens_per_run, Some(200_000));
         assert_eq!(project.max_cost_per_run, Some(500_000));
+    }
+
+    #[test]
+    fn an_optional_env_file_is_skipped_only_when_it_is_missing() {
+        let dir = std::env::temp_dir().join(format!("graphrt-project-env-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("graphrt.yaml");
+        let optional = parse("env_file: { path: secrets.env, optional: true }\n", &config, &dir).unwrap();
+        assert!(optional.env_file_optional);
+        let mut services = ServiceArgs::default();
+        optional.apply(&mut services);
+        assert_eq!(services.env_file, None, "missing: the process environment");
+        std::fs::write(dir.join("secrets.env"), "A=1\n").unwrap();
+        let mut services = ServiceArgs::default();
+        optional.apply(&mut services);
+        assert_eq!(services.env_file, Some(dir.join("secrets.env")), "present: read as before");
+
+        // The plain form, and `optional: false`, keep refusing a missing file later.
+        for required in ["env_file: gone.env\n", "env_file: { path: gone.env }\n"] {
+            let project = parse(required, &config, &dir).unwrap();
+            let mut services = ServiceArgs::default();
+            project.apply(&mut services);
+            assert_eq!(services.env_file, Some(dir.join("gone.env")), "{required}");
+        }
+        assert!(parse("env_file: { path: a.env, optinal: true }\n", &config, &dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

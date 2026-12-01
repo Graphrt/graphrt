@@ -90,8 +90,11 @@ impl BundleBuilder {
     /// portable; process and http plugins are kept but flagged non-portable, except
     /// process plugins with an `environment` (a Python the host provisions), which
     /// are recorded as provisioned (see [`crate::PluginRef::is_provisioned`]).
+    /// Such an environment may name a lockfile and `python_path` directories
+    /// above the plugin directory (the project's `uv.lock`, its `src`): they are
+    /// copied under `plugins/<name>/_graphrt_env/` and the manifest points there.
     pub fn plugin_dir(mut self, dir: &Path) -> Result<Self, BundleError> {
-        let manifest = read_plugin_manifest(dir)?;
+        let mut manifest = read_plugin_manifest(dir)?;
         let name = manifest
             .get("name")
             .and_then(|v| v.as_str())
@@ -104,6 +107,8 @@ impl BundleBuilder {
             return Err(BundleError::Build(format!("plugin `{name}` added twice")));
         }
         check_no_inline_secrets(&manifest, &format!("plugin `{name}` manifest"))?;
+        let environment_files =
+            if runtime == "process" { bundle_environment_paths(&mut manifest, dir)? } else { Vec::new() };
         if let Some(minimum) = manifest.get("min_graphrt_version") {
             let numbers = minimum.as_str().and_then(|text| release_numbers(text.trim())).ok_or_else(|| {
                 BundleError::Build(format!(
@@ -118,6 +123,9 @@ impl BundleBuilder {
             if rel.starts_with("graphrt-plugin.") {
                 continue;
             }
+            self = self.file(&format!("{prefix}/{rel}"), bytes)?;
+        }
+        for (rel, bytes) in environment_files {
             self = self.file(&format!("{prefix}/{rel}"), bytes)?;
         }
         if runtime == "wasm" {
@@ -331,6 +339,52 @@ fn read_plugin_manifest(dir: &Path) -> Result<serde_json::Value, BundleError> {
         }
     }
     Err(BundleError::Build(format!("{}: no graphrt-plugin.json or graphrt-plugin.yaml", dir.display())))
+}
+
+/// Where a plugin's environment files from outside its directory go in the bundle.
+const ENVIRONMENT_DIR: &str = "_graphrt_env";
+
+/// Files of `manifest`'s `environment` that lie above the plugin directory
+/// `dir` (a `lockfile` or `python_path` entry with `..`), as paths under
+/// [`ENVIRONMENT_DIR`], with the manifest rewritten to point at them. A
+/// `uv.lock` brings its `pyproject.toml`.
+fn bundle_environment_paths(
+    manifest: &mut serde_json::Value,
+    dir: &Path,
+) -> Result<Vec<(String, Vec<u8>)>, BundleError> {
+    let escapes = |path: &str| Path::new(path).components().any(|c| c == std::path::Component::ParentDir);
+    let mut files = Vec::new();
+    let Some(environment) = manifest.get_mut("environment").and_then(|e| e.as_object_mut()) else {
+        return Ok(files);
+    };
+    if let Some(lockfile) = environment.get("lockfile").and_then(|v| v.as_str()).map(str::to_owned)
+        && escapes(&lockfile)
+    {
+        let source = dir.join(&lockfile);
+        let file_name = source
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| BundleError::Build(format!("environment.lockfile `{lockfile}` names no file")))?;
+        files.push((format!("{ENVIRONMENT_DIR}/{file_name}"), read_file(&source)?));
+        if file_name == "uv.lock" {
+            files.push((
+                format!("{ENVIRONMENT_DIR}/pyproject.toml"),
+                read_file(&source.with_file_name("pyproject.toml"))?,
+            ));
+        }
+        environment.insert("lockfile".into(), format!("{ENVIRONMENT_DIR}/{file_name}").into());
+    }
+    if let Some(entries) = environment.get_mut("python_path").and_then(|v| v.as_array_mut()) {
+        for (index, entry) in entries.iter_mut().enumerate() {
+            let Some(path) = entry.as_str().filter(|p| escapes(p)).map(str::to_owned) else { continue };
+            let target = format!("{ENVIRONMENT_DIR}/path{index}");
+            for (rel, bytes) in read_tree(&dir.join(&path))? {
+                files.push((format!("{target}/{rel}"), bytes));
+            }
+            *entry = target.into();
+        }
+    }
+    Ok(files)
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, BundleError> {

@@ -86,6 +86,7 @@ plugins: [plugins]                   # like --plugins, searched before the defau
 default_plugins: false               # like --no-default-plugins
 trust_plugins: [sales]               # like --trust-plugin
 env_file: ~/.config/shop/report.env  # like --env-file: a missing or shared file is an error
+# env_file: { path: ~/.config/shop/report.env, optional: true }   # missing: use the process environment
 providers: providers.yaml            # like --providers
 mcp: mcp.json                        # like --mcp
 knowledge: kb.yaml                   # like --knowledge
@@ -103,6 +104,12 @@ against the folder of `graphrt.yaml`, `~/` against the home folder. A flag wins
 over the file (plugin folders of `--plugins` are searched first, then the
 file's), and the file wins over the environment (`$GRAPHRT_PROVIDERS`). The
 file holds paths and budgets only: keep secrets in the env file it names.
+
+`env_file: { path: ..., optional: true }` lets the same project run where the
+file does not exist and the variables come from the environment, such as a
+container with its secrets as environment variables: a missing file is skipped
+with a note on stderr. A file that exists is read as before, and a `--env-file`
+flag still wins. The plain form keeps refusing a missing file.
 
 ### Environment variables
 
