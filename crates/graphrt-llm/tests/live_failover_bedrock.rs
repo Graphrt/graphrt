@@ -18,6 +18,8 @@
 //! - OpenAI-only parameters: an `llm` node with `presence_penalty`, `frequency_penalty` and
 //!   `logit_bias` still gets its answer from Claude (they are not sent to it), with the common
 //!   parameters applied.
+//! - `temperature` with `top_p`: Claude 4.1 and later refuse both in one request, so they get
+//!   the temperature only, as the primary model (Haiku 4.5, Sonnet 4.6) and as a fallback.
 
 #![cfg(all(feature = "openai", feature = "bedrock", feature = "mock"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
@@ -313,7 +315,7 @@ async fn live_structured_output_comes_from_claude() {
 async fn live_openai_only_parameters_do_not_stop_the_failover_to_claude() {
     let (base, _) = flaky_openai(0).await;
     let model = json!({"provider": "openai", "name": "gpt-4o-mini",
-        "completion_params": {"temperature": 0, "max_tokens": 40, "stop": ["ZZZ"],
+        "completion_params": {"temperature": 0, "top_p": 0.9, "max_tokens": 40, "stop": ["ZZZ"],
                               "presence_penalty": 0.5, "frequency_penalty": 0.3, "logit_bias": {"50256": -100}},
         "fallbacks": [{"provider": "bedrock", "name": claude()}]});
     let llm = json!({"id": "llm", "type": "llm", "model": model,
@@ -331,8 +333,27 @@ async fn live_openai_only_parameters_do_not_stop_the_failover_to_claude() {
     assert!(text.as_str().unwrap().to_lowercase().contains("pong"), "{text}");
     assert_eq!(outcome.failovers.len(), 1);
     assert_eq!(outcome.failovers[0]["provider"], "bedrock");
-    for key in ["presence_penalty", "frequency_penalty", "logit_bias"] {
+    for key in ["presence_penalty", "frequency_penalty", "logit_bias", "top_p"] {
         assert!(outcome.warnings.contains(&format!("`{key}`")), "{}", outcome.warnings);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live: needs OPENAI_API_KEY and AWS Bedrock credentials"]
+async fn live_claude_as_the_primary_takes_temperature_and_top_p_set_together() {
+    let sonnet = var("GRAPHRT_LIVE_BEDROCK_SONNET").unwrap_or_else(|| "us.anthropic.claude-sonnet-4-6".into());
+    for model in [claude(), sonnet] {
+        let llm = json!({"id": "llm", "type": "llm",
+            "model": {"provider": "bedrock", "name": model,
+                      "completion_params": {"temperature": 0.2, "top_p": 0.9, "max_tokens": 20}},
+            "prompt_template": [{"role": "user", "text": "{{#sys.query#}}"}]});
+        let outcome =
+            run(graph(llm, "text"), models("http://127.0.0.1:9/v1"), RunInput::new().sys("query", "Reply with: pong"))
+                .await;
+        println!("temperature + top_p on {model}: {:?}\n  warnings: {}", outcome.out, outcome.warnings);
+        let text = outcome.out.unwrap();
+        assert!(text.as_str().unwrap().to_lowercase().contains("pong"), "{text}");
+        assert!(outcome.warnings.contains("`top_p`"), "{}", outcome.warnings);
     }
 }
 

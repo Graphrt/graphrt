@@ -1318,6 +1318,9 @@ model:
   the step's `warnings` name the ones it was not sent, such as
   `presence_penalty`, `frequency_penalty` or `logit_bias`. The primary model
   and fallbacks of the same API (OpenAI -> Azure OpenAI) get them all.
+- Claude 4.1 and later (Anthropic API and Bedrock) refuse `temperature` and
+  `top_p` together. With both set, they get the temperature only and the
+  step's `warnings` name `top_p`, as the primary model and as a fallback.
 - `model_failover` progress names the model that answered and why each one
   before it was left (`{provider, model, failed: [{provider, model, reason}]}`),
   or the fallbacks that could not be used (`{skipped: [...]}`, e.g. a

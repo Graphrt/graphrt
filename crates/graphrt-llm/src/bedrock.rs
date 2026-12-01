@@ -251,8 +251,9 @@ impl ChatModel for BedrockModel {
         Some(crate::params::ParamDialect::Bedrock)
     }
 
-    fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
+    fn chat(&self, mut request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
+            let warning = crate::params::fit_claude_sampling(&mut request);
             let body = build_body(&request)?;
             let body =
                 serde_json::to_vec(&body).map_err(|e| LlmError::Config(format!("cannot encode request: {e}")))?;
@@ -261,7 +262,7 @@ impl ChatModel for BedrockModel {
             loop {
                 let builder = self.request(&path, &body).await?;
                 match send_request(builder, classify).await {
-                    Ok(response) => return Ok(event_stream(response)),
+                    Ok(response) => return Ok(crate::params::with_warning(event_stream(response), warning)),
                     Err(LlmError::Auth(_)) if !retried && self.config.credentials.is_some() => {
                         if let Some(source) = &self.config.credentials {
                             source.invalidate(&self.config.provider_name);
