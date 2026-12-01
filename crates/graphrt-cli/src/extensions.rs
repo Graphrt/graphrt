@@ -23,6 +23,9 @@ use serde::Serialize;
 use crate::error::CliError;
 use crate::setup;
 
+/// Variables of process plugins, by plugin name (`plugin_env` of the project config).
+pub type PluginEnv = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
 /// Where to look for plugins.
 #[derive(Clone, Debug, Default)]
 pub struct PluginOptions {
@@ -38,6 +41,10 @@ pub struct PluginOptions {
     /// WebAssembly plugins with `permissions.network` may reach private
     /// addresses (`--allow-private-network`).
     pub allow_private_network: bool,
+    /// Variables a process plugin gets, by plugin name (`plugin_env` of the
+    /// project config). Each must be one the plugin's `permissions.env` asks for;
+    /// the value wins over the host environment's.
+    pub env: PluginEnv,
     /// Prepare the `environment` of process plugins (download and cache their
     /// interpreter and packages) while loading: set by the commands that run
     /// workflows. Without it such plugins load for listings and validation only.
@@ -156,6 +163,11 @@ impl Extensions {
             let trusted = options.trusted_names();
             for manifest in graphrt_plugin::discover(&paths) {
                 ext.add_manifest(&manifest, &trusted, options);
+            }
+            for name in options.env.keys() {
+                if !ext.plugins.iter().any(|p| &p.name == name) {
+                    eprintln!("warning: plugin_env names plugin `{name}`, which is not installed");
+                }
             }
             #[cfg(feature = "wasm")]
             for module in bare_wasm_modules(&paths) {
@@ -284,14 +296,12 @@ impl Extensions {
             let loader = crate::wasm_loader::WasmLoader::default().with_private_network(options.allow_private_network);
             host = host.with_loader(std::sync::Arc::new(loader));
         }
-        let info = match host.load(manifest) {
+        let loaded = graphrt_plugin::LoadedManifest::from_path(manifest)
+            .and_then(|plugin| with_project_env(plugin, &options.env));
+        let info = match loaded.and_then(|plugin| host.add(plugin)) {
             Ok(info) => info,
             Err(e) => {
-                summary.name = manifest
-                    .parent()
-                    .and_then(Path::file_name)
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                summary.name = manifest_name(manifest);
                 summary.error = Some(e.to_string());
                 self.plugins.push(summary);
                 return;
@@ -350,6 +360,45 @@ impl Extensions {
 
 /// The provider every plugin host of this process shares: one runtime directory,
 /// and one preparation at a time.
+/// The plugin's name: the folder of its manifest (what [`graphrt_plugin::discover`]
+/// and the manifest check require it to be).
+#[cfg(any(feature = "plugins", feature = "wasm"))]
+fn manifest_name(manifest: &Path) -> String {
+    manifest.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Gives a process plugin the variables of `plugin_env`: each goes into the
+/// manifest's fixed `env`, so it reaches the process even though graphrt starts
+/// plugins with a clean environment.
+///
+/// @throws PluginError - when the plugin is not a process plugin or a variable
+///   is not one its `permissions.env` asks for (a typo would otherwise pass).
+#[cfg(any(feature = "plugins", feature = "wasm"))]
+pub fn with_project_env(
+    mut plugin: graphrt_plugin::LoadedManifest,
+    env: &PluginEnv,
+) -> Result<graphrt_plugin::LoadedManifest, graphrt_plugin::PluginError> {
+    let name = plugin.manifest.name.clone();
+    let Some(variables) = env.get(&name).filter(|v| !v.is_empty()) else { return Ok(plugin) };
+    let requested = plugin.manifest.permissions.env.clone();
+    let graphrt_plugin::Runtime::Process(process) = &mut plugin.manifest.runtime else {
+        return Err(graphrt_plugin::PluginError::Manifest(format!(
+            "plugin_env of the project config: `{name}` is not a process plugin"
+        )));
+    };
+    for (variable, value) in variables {
+        if !requested.iter().any(|asked| asked == variable) {
+            return Err(graphrt_plugin::PluginError::Manifest(format!(
+                "plugin_env of the project config: plugin `{name}` does not ask for `{variable}` \
+                 (its permissions.env: {})",
+                if requested.is_empty() { "none".to_owned() } else { requested.join(", ") }
+            )));
+        }
+        process.env.insert(variable.clone(), value.clone());
+    }
+    Ok(plugin)
+}
+
 #[cfg(feature = "plugin-env")]
 fn environment_provider() -> Result<std::sync::Arc<dyn graphrt_plugin::EnvironmentProvider>, String> {
     static PROVIDER: std::sync::OnceLock<Result<std::sync::Arc<crate::plugin_env::UvEnvironments>, String>> =
@@ -402,6 +451,34 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn project_env_reaches_only_variables_the_plugin_asks_for() {
+        let dir = std::env::temp_dir().join(format!("graphrt-plugin-env-{}", std::process::id()));
+        let plugin_dir = dir.join("shop");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let manifest = plugin_dir.join("graphrt-plugin.json");
+        std::fs::write(
+            &manifest,
+            r#"{"name":"shop","version":"0.1.0","runtime":"process","command":"node","args":["plugin.mjs"],
+                "permissions":{"env":["SHOP_DIR"]},"nodes":[]}"#,
+        )
+        .unwrap();
+        let load = || graphrt_plugin::LoadedManifest::from_path(&manifest).unwrap();
+        let env = |name: &str, variable: &str| {
+            PluginEnv::from([(name.to_owned(), [(variable.to_owned(), "/srv/shop".to_owned())].into())])
+        };
+        let given = with_project_env(load(), &env("shop", "SHOP_DIR")).unwrap();
+        let graphrt_plugin::Runtime::Process(process) = &given.manifest.runtime else { panic!("process") };
+        assert_eq!(process.env.get("SHOP_DIR").map(String::as_str), Some("/srv/shop"));
+        // Another plugin's variables are not this one's.
+        let other = with_project_env(load(), &env("other", "SHOP_DIR")).unwrap();
+        let graphrt_plugin::Runtime::Process(process) = &other.manifest.runtime else { panic!("process") };
+        assert!(process.env.is_empty());
+        let error = with_project_env(load(), &env("shop", "SHOP_DIRS")).unwrap_err().to_string();
+        assert!(error.contains("does not ask for `SHOP_DIRS`") && error.contains("SHOP_DIR"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_plugin_directory_does_not_also_count_as_bare_modules() {

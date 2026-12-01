@@ -20,6 +20,10 @@
 //! knowledge: kb.yaml              # like --knowledge
 //! workflows: workflows            # like run --workflows
 //! model: openai/gpt-5.4-mini      # like --model
+//! plugin_env:                     # settings of process plugins, by plugin name
+//!   pptx-template:
+//!     PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates   # ./ and ../ items: against this folder
+//!     PPTX_TEMPLATE_OUTPUT_DIR: ./out
 //! run:
 //!   timeout_ms: 900000            # like --timeout-ms
 //!   max_steps: 5000               # like --max-steps
@@ -27,6 +31,7 @@
 //!   max_cost_per_run: 0.50        # like --max-cost-per-run
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -76,6 +81,8 @@ struct ProjectFile {
     workflows: Option<String>,
     model: Option<String>,
     #[serde(default)]
+    plugin_env: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
     run: RunDefaults,
 }
 
@@ -124,6 +131,8 @@ pub struct Project {
     pub knowledge: Option<PathBuf>,
     pub workflows: Option<PathBuf>,
     pub model: Option<String>,
+    /// `plugin_env`: variables per plugin name, path items made absolute.
+    pub plugin_env: crate::extensions::PluginEnv,
     pub timeout_ms: Option<u64>,
     pub max_steps: Option<u64>,
     pub max_tokens_per_run: Option<u64>,
@@ -202,6 +211,7 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
     {
         return Err(CliError::usage(format!("{what}: `model` is `PROVIDER/NAME`, got `{model}`")));
     }
+    let plugin_env = plugin_env(&file.plugin_env, base).map_err(|why| CliError::usage(format!("{what}: {why}")))?;
     Ok(Project {
         path: path.to_path_buf(),
         plugins: file.plugins.iter().map(|dir| resolve(dir)).collect(),
@@ -216,11 +226,57 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
         knowledge: file.knowledge.as_deref().map(resolve),
         workflows: file.workflows.as_deref().map(resolve),
         model: file.model,
+        plugin_env,
         timeout_ms: file.run.timeout_ms,
         max_steps: file.run.max_steps,
         max_tokens_per_run: file.run.max_tokens_per_run,
         max_cost_per_run,
     })
+}
+
+/// The `plugin_env` block: every value a text (numbers and booleans as written), and every
+/// comma-separated item that starts with `./`, `../` or `~/` (or is `.` or `~`) made absolute
+/// against `base`, so a project's folders work from any current directory.
+fn plugin_env(
+    raw: &BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    base: &Path,
+) -> Result<crate::extensions::PluginEnv, String> {
+    let mut env = crate::extensions::PluginEnv::new();
+    for (plugin, variables) in raw {
+        let mut resolved = BTreeMap::new();
+        for (name, value) in variables {
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(format!("plugin_env.{plugin}: `{name}` is not an environment variable name"));
+            }
+            let text = match value {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Number(number) => number.to_string(),
+                serde_json::Value::Bool(flag) => flag.to_string(),
+                _ => return Err(format!("plugin_env.{plugin}.{name} must be a text, number or boolean")),
+            };
+            resolved.insert(name.clone(), resolve_path_items(&text, base));
+        }
+        env.insert(plugin.clone(), resolved);
+    }
+    Ok(env)
+}
+
+/// `./data,./templates` -> `/repo/data,/repo/templates`; other items as written.
+fn resolve_path_items(value: &str, base: &Path) -> String {
+    value
+        .split(',')
+        .map(|item| {
+            let trimmed = item.trim();
+            let relative = [".", "..", "~"].contains(&trimmed)
+                || ["./", "../", "~/", ".\\", "..\\", "~\\"].iter().any(|prefix| trimmed.starts_with(prefix));
+            if !relative {
+                return item.to_owned();
+            }
+            let inside = trimmed.strip_prefix("./").or_else(|| trimmed.strip_prefix(".\\")).unwrap_or(trimmed);
+            if inside == "." { base.display().to_string() } else { resolve_path(inside, base).display().to_string() }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// `amount` in millionths, as `--max-cost-per-run` reads it.
@@ -310,6 +366,9 @@ impl Project {
                 plugins.trusted.push(name.clone());
             }
         }
+        for (plugin, variables) in &self.plugin_env {
+            plugins.env.entry(plugin.clone()).or_default().extend(variables.clone());
+        }
     }
 
     /// What it sets, one line each, for `graphrt inspect`.
@@ -340,6 +399,11 @@ impl Project {
         }
         if let Some(model) = &self.model {
             lines.push(format!("model: {model}"));
+        }
+        // Names only: a value is the project's to show.
+        for (plugin, variables) in &self.plugin_env {
+            let names = variables.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+            lines.push(format!("plugin_env.{plugin}: {names}"));
         }
         let budgets = [
             ("run.timeout_ms", self.timeout_ms),
@@ -412,6 +476,33 @@ mod tests {
         }
         assert!(parse("env_file: { path: a.env, optinal: true }\n", &config, &dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn plugin_env_paths_are_read_against_the_config_folder() {
+        let project = parsed(
+            "plugin_env:\n  pptx-template:\n    PPTX_TEMPLATE_INPUT_DIRS: ./data, ../shared,/abs\n    \
+             PPTX_TEMPLATE_OUTPUT_DIR: .\n    PPTX_TEMPLATE_TIMEOUT_MS: 60000\n    MODE: fast\n",
+        )
+        .unwrap();
+        let env = &project.plugin_env["pptx-template"];
+        let repo = |rest: &str| Path::new("/repo").join(rest).display().to_string();
+        assert_eq!(env["PPTX_TEMPLATE_INPUT_DIRS"], format!("{},{},/abs", repo("data"), repo("../shared")));
+        assert_eq!(env["PPTX_TEMPLATE_OUTPUT_DIR"], "/repo");
+        assert_eq!(env["PPTX_TEMPLATE_TIMEOUT_MS"], "60000");
+        assert_eq!(env["MODE"], "fast");
+        let mut plugins = PluginArgs::default();
+        project.apply_plugins(&mut plugins);
+        assert_eq!(plugins.env["pptx-template"]["MODE"], "fast");
+        assert_eq!(
+            project.describe().last().map(String::as_str),
+            Some(
+                "plugin_env.pptx-template: MODE, PPTX_TEMPLATE_INPUT_DIRS, PPTX_TEMPLATE_OUTPUT_DIR, PPTX_TEMPLATE_TIMEOUT_MS"
+            )
+        );
+        for bad in ["plugin_env: { a: { BAD-NAME: x } }\n", "plugin_env: { a: { X: [1] } }\n", "plugin_env: [a]\n"] {
+            assert!(parsed(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -92,6 +92,10 @@ mcp: mcp.json                        # like --mcp
 knowledge: kb.yaml                   # like --knowledge
 workflows: workflows                 # like run --workflows
 model: openai/gpt-4o-mini            # like --model
+plugin_env:                          # settings of process plugins, by plugin name
+  pptx-template:
+    PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates
+    PPTX_TEMPLATE_OUTPUT_DIR: ./out
 run:
   timeout_ms: 900000                 # like --timeout-ms
   max_steps: 5000                    # like --max-steps
@@ -104,6 +108,20 @@ against the folder of `graphrt.yaml`, `~/` against the home folder. A flag wins
 over the file (plugin folders of `--plugins` are searched first, then the
 file's), and the file wins over the environment (`$GRAPHRT_PROVIDERS`). The
 file holds paths and budgets only: keep secrets in the env file it names.
+
+`plugin_env` gives process plugins the settings they read from their
+environment (folders, limits, modes), so a project runs with `graphrt run` and
+nothing exported in the shell. Plugins start with a clean environment (see
+[plugins](plugins.md#security-model)); each variable here must be one the
+plugin's `permissions.env` asks for, else the plugin does not load and the
+error names the variables it does ask for. The value goes into the plugin's
+process environment and wins over a variable of the same name in the host
+environment. Values are texts (numbers and booleans as written); every
+comma-separated item that starts with `./`, `../` or `~/` (or is `.` or `~`)
+is made absolute against the folder of `graphrt.yaml`, other items stay as
+written. `graphrt inspect` lists the variable names, not their values. Secrets
+do not belong here: a plugin that needs one reads it from the host
+environment, as before.
 
 `env_file: { path: ..., optional: true }` lets the same project run where the
 file does not exist and the variables come from the environment, such as a

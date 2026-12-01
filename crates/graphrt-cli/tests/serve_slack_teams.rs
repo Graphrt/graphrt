@@ -563,6 +563,7 @@ async fn start_with(tag: &str, channels: &str, slack: &str, teams: &str, public_
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            env: Default::default(),
             #[cfg(feature = "plugin-env")]
             prepare_environments: false,
             #[cfg(feature = "plugin-env")]

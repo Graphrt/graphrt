@@ -112,6 +112,7 @@ async fn app_with_events(dir: &TempDir, per_minute: u32, events: UserEvents) -> 
             trusted: Vec::new(),
             pool: Default::default(),
             allow_private_network: false,
+            env: Default::default(),
             #[cfg(feature = "plugin-env")]
             prepare_environments: false,
             #[cfg(feature = "plugin-env")]

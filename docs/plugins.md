@@ -541,7 +541,9 @@ Manifest permissions are **requests**; the operator grants them:
 - Plugin processes start with a **clean environment**: only the variables listed
   in `permissions.env`, the fixed `env` map and a few basic variables (`PATH`,
   `HOME`, `LANG`, `TMPDIR`; on Windows also `SYSTEMROOT`, `USERPROFILE`, `APPDATA`,
-  `TEMP`, `TMP`, `PATHEXT`). This is hygiene, not a sandbox: native plugin code
+  `TEMP`, `TMP`, `PATHEXT`). A project gives a plugin values for its
+  `permissions.env` variables in `plugin_env` of `graphrt.yaml` (see
+  [cli](cli.md#project-config-graphrtyaml)). This is hygiene, not a sandbox: native plugin code
   runs with the privileges of the graphrt process and can read anything the
   process can.
 - Plugin node kinds never replace built-in nodes or another plugin's nodes, and
