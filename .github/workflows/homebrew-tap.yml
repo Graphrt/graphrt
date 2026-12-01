@@ -8,8 +8,10 @@ name: Homebrew tap
 #
 #   gh workflow run homebrew-tap.yml -f tag=vX.Y.Z
 #
-# Pushes with the deploy key in the secret HOMEBREW_TAP_DEPLOY_KEY (an ed25519
-# private key whose public key is a write deploy key of the tap).
+# Pushes as a GitHub App of the Graphrt org (Contents read and write, installed
+# only on homebrew-graphrt): secrets HOMEBREW_TAP_APP_ID and
+# HOMEBREW_TAP_APP_PRIVATE_KEY. Without them the job is skipped with a notice
+# (a warning, and a failure when run by hand). See CONTRIBUTING.md, Releasing.
 on:
   workflow_call:
     inputs:
@@ -20,7 +22,9 @@ on:
         type: boolean
         default: false
     secrets:
-      HOMEBREW_TAP_DEPLOY_KEY:
+      HOMEBREW_TAP_APP_ID:
+        required: false
+      HOMEBREW_TAP_APP_PRIVATE_KEY:
         required: false
   workflow_dispatch:
     inputs:
@@ -41,51 +45,90 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Check the app secrets
+        id: app
+        env:
+          APP_ID: ${{ secrets.HOMEBREW_TAP_APP_ID }}
+          APP_KEY: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          SOFT_FAIL: ${{ inputs.soft-fail == true }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          msg="the secrets HOMEBREW_TAP_APP_ID and HOMEBREW_TAP_APP_PRIVATE_KEY are not set, the Homebrew tap is not updated (CONTRIBUTING.md, Releasing)"
+          # The summary step warns in a release run, a run by hand fails.
+          echo "$msg"
+          if [ "$SOFT_FAIL" != "true" ]; then
+            echo "::error title=Homebrew tap skipped::$msg"
+            exit 1
+          fi
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        if: steps.app.outputs.configured == 'true'
+        continue-on-error: ${{ inputs.soft-fail == true }}
+        with:
+          app-id: ${{ secrets.HOMEBREW_TAP_APP_ID }}
+          private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          owner: Graphrt
+          repositories: homebrew-graphrt
+          permission-contents: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outcome == 'success'
         with:
           persist-credentials: false
           sparse-checkout: packaging/homebrew
       - name: Publish the formula
         id: publish
+        if: steps.token.outcome == 'success'
         continue-on-error: ${{ inputs.soft-fail == true }}
         env:
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
           GRAPHRT_REPO: ${{ github.repository }}
-          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          TAP_TOKEN: ${{ steps.token.outputs.token }}
+          APP_SLUG: ${{ steps.token.outputs.app-slug }}
         run: |
           set -euo pipefail
-          if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::the secret HOMEBREW_TAP_DEPLOY_KEY is not set"
-            exit 1
+          # Commits are authored by the app's bot user.
+          bot="${APP_SLUG}[bot]"
+          if bot_id="$(GH_TOKEN="$TAP_TOKEN" gh api "users/$bot" --jq .id)"; then
+            export GIT_AUTHOR_NAME="$bot" GIT_AUTHOR_EMAIL="${bot_id}+${bot}@users.noreply.github.com"
           fi
-          ssh_dir="$RUNNER_TEMP/tap-ssh"
-          mkdir -m 700 "$ssh_dir"
-          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
-          # github.com's published ed25519 host key (api.github.com/meta).
-          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh_dir/known_hosts"
-          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          # The token goes to git as an HTTP header from the environment, never in a URL or on disk.
+          basic="$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 -w0)"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          export TAP_REMOTE=https://github.com/Graphrt/homebrew-graphrt.git
           status=0
           packaging/homebrew/update-tap.sh "$TAG" | tee "$RUNNER_TEMP/tap.log" || status=$?
-          rm -rf "$ssh_dir"
           grep -E '^tap-(result|version)=' "$RUNNER_TEMP/tap.log" >> "$GITHUB_OUTPUT" || true
           exit "$status"
       - name: Summary
         if: always()
         env:
           TAG: ${{ inputs.tag }}
+          CONFIGURED: ${{ steps.app.outputs.configured }}
+          TOKEN_OUTCOME: ${{ steps.token.outcome }}
           OUTCOME: ${{ steps.publish.outcome }}
           RESULT: ${{ steps.publish.outputs.tap-result }}
           VERSION: ${{ steps.publish.outputs.tap-version }}
         run: |
-          case "$OUTCOME:$RESULT" in
-            success:updated) line="Homebrew tap: Formula/graphrt.rb now installs graphrt $VERSION." ;;
-            success:unchanged) line="Homebrew tap: already at graphrt $VERSION, nothing to push." ;;
-            success:skipped) line="Homebrew tap: not changed for $TAG (prerelease, or the tap has the newer ${VERSION:-version}). See the job log." ;;
+          retry="gh workflow run homebrew-tap.yml -f tag=$TAG"
+          case "$CONFIGURED:$TOKEN_OUTCOME:$OUTCOME:$RESULT" in
+            *:success:success:updated) line="Homebrew tap: Formula/graphrt.rb now installs graphrt $VERSION." ;;
+            *:success:success:unchanged) line="Homebrew tap: already at graphrt $VERSION, nothing to push." ;;
+            *:success:success:skipped) line="Homebrew tap: not changed for $TAG (prerelease, or the tap has the newer ${VERSION:-version}). See the job log." ;;
+            false:*) line="Homebrew tap SKIPPED for $TAG: the app secrets HOMEBREW_TAP_APP_ID and HOMEBREW_TAP_APP_PRIVATE_KEY are not set. The release itself is fine. Set them, then run: $retry" ;;
+            *:failure:*) line="Homebrew tap NOT updated for $TAG: no app token (is the app installed on Graphrt/homebrew-graphrt?). The release itself is fine. Fix it, then run: $retry" ;;
             *)
-              line="Homebrew tap NOT updated for $TAG (step $OUTCOME). The release itself is fine. Fix the cause and run: gh workflow run homebrew-tap.yml -f tag=$TAG"
-              echo "::warning title=Homebrew tap not updated::$line"
+              line="Homebrew tap NOT updated for $TAG (publish step ${OUTCOME:-not run}). The release itself is fine. Fix the cause, then run: $retry"
               ;;
+          esac
+          case "$line" in
+            "Homebrew tap: "*) ;;
+            *) echo "::warning title=Homebrew tap not updated::$line" ;;
           esac
           echo "$line"
           echo "### $line" >> "$GITHUB_STEP_SUMMARY"

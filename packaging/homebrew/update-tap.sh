@@ -6,12 +6,12 @@
 # Downloads SHA256SUMS of the GitHub Release, downloads the four macOS and
 # Linux archives the formula points at and checks them against it, renders
 # Formula/graphrt.rb with render-formula.sh, and commits it to the main branch
-# of the tap. Git authenticates as the caller does (the release workflow sets
-# GIT_SSH_COMMAND to the tap's deploy key).
+# of the tap. Git authenticates as the caller does (the release workflow
+# passes a GitHub App token as an HTTP header).
 #
 # Environment:
 #   GRAPHRT_REPO  release repository (default Graphrt/graphrt)
-#   TAP_REMOTE    tap clone URL (default git@github.com:Graphrt/homebrew-graphrt.git)
+#   TAP_REMOTE    tap clone URL (default https://github.com/Graphrt/homebrew-graphrt.git)
 #   TAP_BRANCH    tap branch (default main)
 #   DRY_RUN=1     do everything but the push
 #
@@ -22,7 +22,7 @@ set -euo pipefail
 
 tag="${1:?usage: update-tap.sh vX.Y.Z}"
 repo="${GRAPHRT_REPO:-Graphrt/graphrt}"
-remote="${TAP_REMOTE:-git@github.com:Graphrt/homebrew-graphrt.git}"
+remote="${TAP_REMOTE:-https://github.com/Graphrt/homebrew-graphrt.git}"
 branch="${TAP_BRANCH:-main}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
