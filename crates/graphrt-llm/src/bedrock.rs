@@ -247,6 +247,10 @@ impl BedrockModel {
 }
 
 impl ChatModel for BedrockModel {
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        Some(crate::params::ParamDialect::Bedrock)
+    }
+
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
             let body = build_body(&request)?;

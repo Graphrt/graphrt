@@ -133,6 +133,10 @@ impl AnthropicModel {
 }
 
 impl ChatModel for AnthropicModel {
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        Some(crate::params::ParamDialect::Anthropic)
+    }
+
     fn default_max_tokens(&self) -> Option<u32> {
         Some(DEFAULT_MAX_TOKENS)
     }

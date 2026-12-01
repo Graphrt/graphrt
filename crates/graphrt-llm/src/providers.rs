@@ -954,6 +954,10 @@ impl ChatModel for Configured {
     fn default_max_tokens(&self) -> Option<u32> {
         self.defaults.max_tokens.or_else(|| self.inner.default_max_tokens())
     }
+
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        self.inner.param_dialect()
+    }
 }
 
 #[cfg(all(test, feature = "openai"))]

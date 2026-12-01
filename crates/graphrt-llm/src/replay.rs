@@ -257,6 +257,10 @@ impl ChatModel for ReplayModel {
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(self.serve(request))
     }
+
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        self.upstream.as_ref().and_then(|upstream| upstream.param_dialect())
+    }
 }
 
 /// Read a cassette and stream its deltas one by one.

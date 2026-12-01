@@ -15,6 +15,9 @@
 //!   its history.
 //! - Structured output: an `llm` node with a JSON schema gets its object from Claude.
 //! - Cost: the run is charged at Claude's price, not OpenAI's.
+//! - OpenAI-only parameters: an `llm` node with `presence_penalty`, `frequency_penalty` and
+//!   `logit_bias` still gets its answer from Claude (they are not sent to it), with the common
+//!   parameters applied.
 
 #![cfg(all(feature = "openai", feature = "bedrock", feature = "mock"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
@@ -193,6 +196,8 @@ struct Outcome {
     out: Result<Json, String>,
     failovers: Vec<Json>,
     tools: Vec<String>,
+    /// The `warnings` of the steps, as one string.
+    warnings: String,
 }
 
 async fn run(graph: Arc<Graph>, models: ModelRegistry, input: RunInput) -> Outcome {
@@ -218,12 +223,19 @@ async fn run(graph: Arc<Graph>, models: ModelRegistry, input: RunInput) -> Outco
             _ => None,
         })
         .collect();
+    let warnings = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::NodeSucceeded { metadata, .. } => metadata.get("warnings").map(|w| w.to_json().to_string()),
+            _ => None,
+        })
+        .collect();
     let out = match events.last() {
         Some(Event::RunSucceeded { outputs, .. }) => Ok(outputs["out"].to_json()),
         Some(Event::RunFailed { error, .. }) => Err(error.clone()),
         other => Err(format!("{other:?}")),
     };
-    Outcome { out, failovers, tools }
+    Outcome { out, failovers, tools, warnings }
 }
 
 fn says_12_march(text: &str) -> bool {
@@ -294,6 +306,34 @@ async fn live_structured_output_comes_from_claude() {
     assert!(object["shipped_month"].as_str().unwrap().to_lowercase().starts_with("mar"), "{object}");
     assert_eq!(outcome.failovers.len(), 1);
     assert_eq!(outcome.failovers[0]["provider"], "bedrock");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live: needs OPENAI_API_KEY and AWS Bedrock credentials"]
+async fn live_openai_only_parameters_do_not_stop_the_failover_to_claude() {
+    let (base, _) = flaky_openai(0).await;
+    let model = json!({"provider": "openai", "name": "gpt-4o-mini",
+        "completion_params": {"temperature": 0, "max_tokens": 40, "stop": ["ZZZ"],
+                              "presence_penalty": 0.5, "frequency_penalty": 0.3, "logit_bias": {"50256": -100}},
+        "fallbacks": [{"provider": "bedrock", "name": claude()}]});
+    let llm = json!({"id": "llm", "type": "llm", "model": model,
+        "prompt_template": [{"role": "user", "text": "{{#sys.query#}}"}]});
+    let query = "Reply with the single word: pong";
+    let outcome = run(graph(llm, "text"), models(&base), RunInput::new().sys("query", query)).await;
+    println!(
+        "OpenAI-only parameters via {}: {:?}\n  failovers: {:?}\n  warnings: {}",
+        claude(),
+        outcome.out,
+        outcome.failovers,
+        outcome.warnings
+    );
+    let text = outcome.out.unwrap();
+    assert!(text.as_str().unwrap().to_lowercase().contains("pong"), "{text}");
+    assert_eq!(outcome.failovers.len(), 1);
+    assert_eq!(outcome.failovers[0]["provider"], "bedrock");
+    for key in ["presence_penalty", "frequency_penalty", "logit_bias"] {
+        assert!(outcome.warnings.contains(&format!("`{key}`")), "{}", outcome.warnings);
+    }
 }
 
 /// A node that outputs what the run spent of its cost budget so far (`spent`, micro units).
