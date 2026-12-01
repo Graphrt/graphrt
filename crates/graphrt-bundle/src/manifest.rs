@@ -104,6 +104,7 @@ pub struct Requires {
 
 /// A plugin shipped in the bundle (under `plugins/<name>/`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PluginRef {
     pub name: String,
     #[serde(default)]

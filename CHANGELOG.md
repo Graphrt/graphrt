@@ -9,13 +9,16 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
-## [0.8.1] - 2026-12-01
+## [0.9.0] - 2026-12-01
 
-0.8.1 is 0.8.0 plus the changes below, with no breaking change. A new
-`text-check` node checks written text against rules, and `revise` asks an
-`llm` node again with the issues its answer still has. The numbers check can
-also check that every figure stands next to the right entity, process plugins
-in Python bring their own pinned Python environment (with a `-python` image for
+0.9.0 is 0.8.0 plus the changes below. It was prepared as 0.8.1, which was
+never released: three public Rust structs gained fields, which breaks struct
+literals, so the version is a minor one (see **Changed** and
+`docs/upgrading.md`). Workflow files, bundles and the CLI need no change. A new
+`text-check` node checks written text against rules, and `revise` asks an `llm`
+node again with the issues its answer still has. The numbers check can also
+check that every figure stands next to the right entity, process plugins in
+Python bring their own pinned Python environment (with a `-python` image for
 direct deploys), and direct deploys name the graphrt image each online version
 runs. Gemini now takes tool calls of another model after a failover and tool
 names it refused before.
@@ -84,6 +87,13 @@ names it refused before.
 
 ### Changed
 
+- **Breaking (Rust API)**: `graphrt_llm::nodes::grounding::GroundingConfig`
+  has the public field `attribution`, and `graphrt_bundle::CompatReport` and
+  `graphrt_bundle::PluginRef` have `provisioned_plugins` and `environment`.
+  These structs and `NumbersConfig` are now `#[non_exhaustive]`, so later
+  fields do not break code again: outside their crate they come from
+  deserializing, `Bundle::check` or `Default`, not from a struct literal.
+  `docs/upgrading.md` lists what to use for each.
 - `llm` node: each `unsupported` item of `grounding.check: numbers` now has a
   `reason` (`value`, or `attribution` with `grounding.attribution`).
 
@@ -3352,7 +3362,8 @@ laptop, a server, a container, the edge or a phone.
   credentials, plugins, WebAssembly runtime, document extraction and retrieval,
   with regression tests for every finding.
 
-[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Graphrt/graphrt/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Graphrt/graphrt/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Graphrt/graphrt/compare/v0.6.5...v0.7.0
 [0.6.5]: https://github.com/Graphrt/graphrt/compare/v0.6.4...v0.6.5

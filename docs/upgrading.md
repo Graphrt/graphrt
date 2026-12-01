@@ -4,8 +4,8 @@ This page lists what changes for you when you move from Graphrt 0.6 to 1.0:
 the breaking changes, with what to do about each, and the data Graphrt keeps
 on disk, with its format version and how it moves to 1.0.
 
-The breaking changes and the store version marks below already ship in 0.7.0
-and 0.8.0 (each heading names the version), so moving to 0.8.0 applies them.
+The breaking changes and the store version marks below already ship in 0.7.0,
+0.8.0 and 0.9.0 (each heading names the version), so moving to 0.9.0 applies them.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -161,6 +161,22 @@ workflow need no change.
 `run_dir` (the workflow's folder and the folder the run started in, `None`
 when the host does not know). Struct literals, for example in plugin tests,
 need `workflow_dir: None, run_dir: None`.
+
+### Rust: grounding config, bundle report and plugin entries cannot be built with a literal (0.9.0)
+
+These public structs gained fields in 0.9.0 and are now `#[non_exhaustive]`,
+so later fields no longer break your code. Outside their crate they cannot be
+built with a struct literal, `..Default::default()` included. Reading their
+fields works as before.
+
+| Type | New field | Instead of a literal |
+| --- | --- | --- |
+| `graphrt_llm::nodes::grounding::GroundingConfig` | `attribution` | Deserialize it from the `grounding` block of a workflow |
+| `graphrt_llm::nodes::grounding::NumbersConfig` | none | `NumbersConfig::default()`, or deserialize it |
+| `graphrt_bundle::CompatReport` | `provisioned_plugins` | `Bundle::check`, or `CompatReport::default()` and set the fields |
+| `graphrt_bundle::PluginRef` | `environment` | Read it from the bundle manifest (the bundle builder writes it) |
+
+Workflow files, bundles and their manifests need no change.
 
 ## Stores and their formats
 
