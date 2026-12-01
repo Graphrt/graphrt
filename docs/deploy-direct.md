@@ -651,13 +651,13 @@ and an OpenAI key as a `--secret`:
   CLI release on real Fly.io, from Desktop 0.1.8 (CLI 0.6.0) to Desktop 0.2.1
   (CLI 0.6.4).
 
-What the real API does that the first fake did not, and graphrt now handles:
+What the real API does that the first test double did not, and graphrt now handles:
 updating a stopped Machine leaves it stopped (graphrt starts it), a Machine
 shows its previous config in state `replacing` for a few seconds after an
 update (graphrt waits until the update is applied), and an organization at
 its Machine limit refuses a new Machine (graphrt removes the oldest standby
-versions). The fake Machines API of the tests (`graphrt-provider-fly`, feature
-`fake`) now behaves the same way.
+versions). The Machines API test double (`graphrt-provider-fly`, a test-only
+Cargo feature) now behaves the same way.
 
 Not checked: which operations an app deploy token
 (`fly tokens create deploy -a <app>`) allows. The table in

@@ -296,7 +296,7 @@ same holds for a node timeout followed by a retry.
 | A crafted snapshot resumes a child the agent does not list | The agent checks its list on resume too. | |
 | A caller of the server reaches a workflow it was not given | A workflow listed as a subagent is reachable by everyone who may call the parent. The owner lists only what those callers may run. Serve links only workflows named by an allowlist, transitively. | Serve link test. |
 | Approval keys of the parent approve inside a child | A child's pause is keyed by its frame (`lead.mailer[0]/assistant`). A bare node id never reaches a child. | Plain key test. |
-| A node fakes the pause kind of child runs to hide its pause | The engine passes a pause on without a reason only for a node whose child really paused in this run. | Spoofed pause test. |
+| A node misreports the pause kind of child runs to hide its pause | The engine passes a pause on without a reason only for a node whose child really paused in this run. | Spoofed pause test. |
 | Injected text in a child's answer steers the parent | The answer is a tool result: bounded, masked, and data to the model like any tool result. A handoff is opt in per entry. | Covered by the tool result tests. |
 | A retry repeats a payment or a message | Checkpoints, the unknown outcome rule, idempotency key per call. A child call cut while it ran is not repeated unless its workflow is listed in `retry_safe_tools`. | Timeout tests above. |
 | A run spends without bound | Token and cost limits charged per turn across the tree. | Budget tests above. |

@@ -754,7 +754,7 @@ anything from the index:
 - an index with no `.minisig` next to it, or one that is not a minisign
   signature (an error page, a file over 4 KiB)
 - a signature made with any other key, including a key the publisher of a
-  fake index made for it
+  forged index made for it
 - an index that was changed after it was signed, even by one byte, and a
   signature copied from another index
 - a tarball whose sha256 differs from the one in the verified index
