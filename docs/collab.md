@@ -1,10 +1,10 @@
 # Collaboration server
 
-`graphrt collab` lets a team build agents together: everyone in a workspace
-opens the same agent in Graphrt Desktop, sees who else is there, and sees
-their edits to the graph, the prompts and the layout as they happen. Edits
-made offline merge when the laptop is back online. Graphrt runs a hosted
-server, and a company can run the same server on its own machines.
+`graphrt collab` lets a team build agents together in Graphrt Desktop. Everyone
+in a workspace opens the same agent and sees who else is there. Their edits to
+the graph, the prompts and the layout show up as they happen. Edits made offline
+merge when the laptop is back online. Graphrt runs a hosted server, and a
+company can run the same server on its own machines.
 
 Single player use does not change: without a server, Graphrt Desktop works
 offline with no account, as before.

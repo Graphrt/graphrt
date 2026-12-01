@@ -1,8 +1,8 @@
-# Talking to a served agent on Telegram and WhatsApp
+# Served agents on Telegram and WhatsApp
 
-`graphrt serve` can put a workflow on a messaging channel. A customer writes on
-Telegram or WhatsApp, the workflow runs, and the answer goes back on the same
-channel. Every customer has a conversation of their own, kept by the server.
+`graphrt serve` can put a workflow on Telegram or WhatsApp. A customer writes,
+the workflow runs, and the answer goes back on the same channel. Every customer
+has a conversation of their own, kept by the server.
 
 Nothing here needs a hosted service besides the channel itself, and all of it
 is off until you ask for it.

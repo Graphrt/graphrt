@@ -1,9 +1,9 @@
 # Chatbot: Flutter / React Native + Supabase
 
-A multi-user AI chatbot for a mobile app, with **no secret in the app**: users
-sign in with Supabase Auth, the app sends each message with the user's own
-access token to `graphrt serve`, and an agent answers from that user's data
-only, streaming tokens as they are generated.
+A multi-user AI chatbot for a mobile app, with **no secret in the app**. Users
+sign in with Supabase Auth, and an agent answers from each user's own data only.
+The app sends each message with the user's own access token to `graphrt serve`,
+which streams tokens as they are generated.
 
 | Part | Where |
 | --- | --- |

@@ -1,9 +1,10 @@
-# Files and images: research, design and threat model
+# Files and images: design and threat model
 
 This page records why the file and image capabilities look the way they do:
-what was already in the runtime, how other runtimes and model APIs handle
-files and images, the options that were compared, the decisions, and the
-threats each decision has to hold against. The user guide is
+the research, the options that were compared, the decisions and the threat
+model. It covers what was already in the runtime, how other runtimes and model
+APIs handle files and images, and the threats each decision has to hold
+against. The user guide is
 [files-and-images.md](files-and-images.md).
 
 Researched and decided 2026-11-26. External facts were read from the vendors'

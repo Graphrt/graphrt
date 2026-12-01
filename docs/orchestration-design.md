@@ -1,8 +1,9 @@
-# Agents that call workflows, budgets and checkpoints: design
+# Orchestration, budgets, checkpoints: design
 
 This page records how a Graphrt agent hands work to other workflows, how a
-run is bounded in tokens and cost, and how the agent loop survives a retry, a
-timeout or a preempted run without repeating what it already did. It is the
+run is bounded in tokens and cost, and how the agent loop resumes after a
+failure. After a retry, a timeout or a preempted run, the loop does not repeat
+what it already did. It is the
 second half of the work described in [memory-design.md](memory-design.md)
 (stages 4 and 5).
 

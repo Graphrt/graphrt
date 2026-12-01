@@ -1,8 +1,8 @@
 # Compatibility
 
-Graphrt is several pieces released from several repositories. This page says
-which versions work together today, what changes at 1.0, and which surfaces
-are stable.
+Graphrt is several pieces from several repositories. This page says which
+versions work together today, what changes at 1.0, and which surfaces are
+stable.
 
 ## Versions today
 

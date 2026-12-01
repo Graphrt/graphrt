@@ -1,6 +1,9 @@
 # Admin console
 
-For teams and companies that run `graphrt serve` on their own servers (on
+The admin console adds OpenID Connect sign in, roles, an audit log, secrets and
+an agent registry to `graphrt serve` running on your own servers.
+
+It is for teams and companies that run `graphrt serve` on their own servers (on
 premises, in a VPC, air gapped). `graphrt serve --console console.yaml` adds:
 
 - **Sign in with OpenID Connect**: Entra ID, Google Workspace, Okta, Keycloak

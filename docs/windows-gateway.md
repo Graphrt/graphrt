@@ -1,9 +1,9 @@
 # Gateway on Windows (design)
 
-`graphrt gateway` and its `local-process` provider were written against Unix:
-agents listen on Unix sockets, are stopped with `SIGTERM`/`SIGKILL` to their
-process group, and the short socket directory is checked with `uid`/mode
-bits. This note describes the Windows counterparts. **Linux and macOS behave
+`graphrt gateway` and its `local-process` provider were written against Unix,
+and this note describes the Windows counterparts. On Unix, agents listen on Unix
+sockets, are stopped with `SIGTERM`/`SIGKILL` to their process group, and the
+short socket directory is checked with `uid`/mode bits. **Linux and macOS behave
 exactly as before**: every change below is either Windows-only (`cfg(windows)`)
 or an addition that Unix code paths do not use.
 

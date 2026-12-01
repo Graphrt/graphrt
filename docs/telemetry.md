@@ -1,6 +1,6 @@
 # Usage telemetry
 
-The `graphrt` binary can send one small anonymous usage report a day, so the
+The `graphrt` binary can send one anonymous usage report a day, so the
 project can see how many installations are active each week and how much they
 are used. It is **off by default** and stays off until you opt in.
 

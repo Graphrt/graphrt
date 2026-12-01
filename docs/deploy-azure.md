@@ -1,4 +1,4 @@
-# Azure: Container Apps provider and Entra ID auth
+# Azure Container Apps provider and Entra ID
 
 The `graphrt-provider-azure` crate is the Azure family of the graphrt gateway
 providers (see the gateway plan: one always-on gateway, stateless agents that

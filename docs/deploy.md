@@ -1,7 +1,7 @@
 # Deploying graphrt
 
 graphrt ships as one static binary. The same binary runs workflows from the
-command line (`graphrt run`) or serves them over HTTP with Server-Sent Events
+command line (`graphrt run`) or serves them over HTTP with SSE
 (`graphrt serve`). There is no database, interpreter or sidecar to deploy.
 
 ## Container image

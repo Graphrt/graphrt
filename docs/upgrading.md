@@ -1,8 +1,8 @@
 # Upgrading to 1.0
 
 This page lists what changes for you when you move from Graphrt 0.6 to 1.0:
-the breaking changes, with what to do about each, and the data Graphrt keeps
-on disk, with its format version and how it moves to 1.0.
+the breaking changes, with what to do about each. It also lists the data
+Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
 0.8.0 and 0.9.0 (each heading names the version), so moving to 0.9.0 applies them.

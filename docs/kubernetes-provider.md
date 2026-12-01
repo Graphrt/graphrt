@@ -1,8 +1,8 @@
 # Kubernetes provider (gateway)
 
 The `graphrt-provider-k8s` crate is the Kubernetes backend of the graphrt
-gateway: it scales the agents of a deployment between zero and N replicas,
-picks which replica goes away on scale-in, and reports which replicas are
+gateway: it scales the agents of a deployment between zero and N replicas.
+It picks which replica goes away on scale-in and reports which replicas are
 ready. It works with any conformant cluster: self-hosted, kind, k3d/k3s, GKE,
 EKS and AKS. Only cluster authentication differs between them.
 

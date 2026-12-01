@@ -1,4 +1,4 @@
-# Direct deploys to Fly.io (`graphrt deploy --direct`)
+# Direct deploys to Fly.io
 
 > Status: preview, may change in a minor release ([stability.md](stability.md)): the
 > flags and the JSON Lines contract of direct deploys.
