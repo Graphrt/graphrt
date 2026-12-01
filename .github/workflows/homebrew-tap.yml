@@ -2,8 +2,10 @@ name: Homebrew tap
 
 # Publishes Formula/graphrt.rb of a release to the tap Graphrt/homebrew-graphrt
 # (`brew install graphrt/graphrt/graphrt`) with packaging/homebrew/update-tap.sh.
-# release.yml calls it after the GitHub Release is out, with `soft-fail` so a
-# tap failure leaves the release green and shows as a warning in its summary.
+# release.yml calls it once the macOS archives are uploaded to the GitHub Release
+# (they follow the release), with `soft-fail` so a tap failure leaves the release
+# green and shows as a warning in its summary. A release without its macOS
+# archives yet is not an error: the formula waits for them (`waiting`).
 # Run it by hand to publish the formula of an existing release again:
 #
 #   gh workflow run homebrew-tap.yml -f tag=vX.Y.Z
@@ -120,6 +122,7 @@ jobs:
             *:success:success:updated) line="Homebrew tap: Formula/graphrt.rb now installs graphrt $VERSION." ;;
             *:success:success:unchanged) line="Homebrew tap: already at graphrt $VERSION, nothing to push." ;;
             *:success:success:skipped) line="Homebrew tap: not changed for $TAG (prerelease, or the tap has the newer ${VERSION:-version}). See the job log." ;;
+            *:success:success:waiting) line="Homebrew tap: waiting for the macOS archives of $TAG. The release workflow updates the tap once they are uploaded, or run: $retry" ;;
             false:*) line="Homebrew tap SKIPPED for $TAG: the app secrets HOMEBREW_TAP_APP_ID and HOMEBREW_TAP_APP_PRIVATE_KEY are not set. The release itself is fine. Set them, then run: $retry" ;;
             *:failure:*) line="Homebrew tap NOT updated for $TAG: no app token (is the app installed on Graphrt/homebrew-graphrt?). The release itself is fine. Fix it, then run: $retry" ;;
             *)

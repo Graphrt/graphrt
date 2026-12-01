@@ -1,8 +1,9 @@
 name: Cross-platform tests
 
 # The workspace test suite on Windows and macOS (Linux runs in ci.yml).
-# The release workflow calls this with `linux: true`, so every tagged binary is
-# built only after the tests passed on the OS it targets.
+# The release workflow calls this with `linux: true` and `skip-macos: true`, so
+# every Linux and Windows binary is built only after the tests passed on the OS
+# it targets. It tests macOS in a job of its own before the darwin archives.
 #
 # No workflow level path filter: a pull request that changes only prose still gets
 # these checks, reported as skipped by the `changes` job (.github/path-filters.yml).
@@ -10,7 +11,7 @@ name: Cross-platform tests
 #
 # macOS is optional for a pull request: its runners are slow to start and made every
 # pull request wait. `test (macOS)` runs on pushes to main, every night, on manual
-# runs, in the release workflow and on a pull request with the `macos` label (set it
+# runs and on a pull request with the `macos` label (set it
 # when the change touches code that is specific to Apple systems). It never runs in
 # the merge queue and `cross-platform-ok` does not need it: a macOS failure on main
 # shows as a failed run there and does not block a merge. Windows stays required.
@@ -39,6 +40,10 @@ on:
         description: "Runner of the macOS job (default: macos-15-intel for a pull request, macos-latest otherwise)"
         type: string
         default: ""
+      skip-macos:
+        description: "Leave the macOS job out (the release workflow tests macOS in its own macOS jobs, which do not hold the release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -140,7 +145,7 @@ jobs:
     name: test (macOS)
     needs: changes
     if: >-
-      needs.changes.outputs.code == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos'))
+      inputs.skip-macos != true && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos'))
     # A labelled pull request runs on Intel (macos-15-intel): the arm64 pool is short
     # of capacity and left PR jobs queued for an hour. main, nightly and manual runs
     # and the release workflow keep arm64 (macos-latest), unless the caller names
