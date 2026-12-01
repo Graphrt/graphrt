@@ -173,7 +173,8 @@ impl ChatModel for GeminiModel {
                 }
                 match send_request(builder, classify).await {
                     Ok(response) => {
-                        let stream = sse_stream(response, GeminiDecoder::default());
+                        let decoder = GeminiDecoder { renamed: renamed_tools(&request), ..GeminiDecoder::default() };
+                        let stream = sse_stream(response, decoder);
                         if warnings.is_empty() {
                             return Ok(stream);
                         }
@@ -294,6 +295,33 @@ fn function_response(text: &str) -> Json {
 /// without one.
 const FOREIGN_CALL_SIGNATURE: &str = "skip_thought_signature_validator";
 
+/// The name a tool is declared to Gemini as. Gemini takes function names that start with a
+/// letter or `_` and hold letters, digits, `_`, `.`, `:` and `-` (at most 128); others (a
+/// helper workflow named by an id that starts with a digit, a `provider/tool` name) get a `_`
+/// in front and `_` for each other character. [`GeminiDecoder`] maps the name back.
+fn declared_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-');
+    let starts_well = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    if starts_well && name.len() <= 128 && name.chars().all(allowed) {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let mut declared = String::from(if starts_well { "" } else { "_" });
+    declared.extend(name.chars().map(|c| if allowed(c) { c } else { '_' }));
+    declared.truncate(128);
+    std::borrow::Cow::Owned(declared)
+}
+
+/// Declared name -> the tool's own name, for the tools of `req` whose names change.
+fn renamed_tools(req: &ChatRequest) -> HashMap<String, String> {
+    req.tools
+        .iter()
+        .filter_map(|t| match declared_name(&t.name) {
+            std::borrow::Cow::Owned(declared) => Some((declared, t.name.clone())),
+            std::borrow::Cow::Borrowed(_) => None,
+        })
+        .collect()
+}
+
 /// Prefix of tool-call ids synthesized by the decoder when Gemini sends none.
 const SYNTHETIC_ID_PREFIX: &str = "gemini_call_";
 
@@ -370,7 +398,7 @@ pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<S
                 let mut parts = content_parts(&m.content)?;
                 for (index, c) in m.tool_calls.iter().enumerate() {
                     let args = c.arguments_json().map_err(|e| LlmError::Config(e.to_string()))?;
-                    let mut call = json!({"name": c.name, "args": args});
+                    let mut call = json!({"name": declared_name(&c.name), "args": args});
                     if let (Some(id), Some(obj)) = (provider_call_id(&c.id), call.as_object_mut()) {
                         obj.insert("id".into(), json!(id));
                     }
@@ -395,7 +423,7 @@ pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<S
                 let name = call_names.get(id).copied().ok_or_else(|| {
                     LlmError::Config(format!("tool result `{id}` does not answer any earlier tool call"))
                 })?;
-                let mut response = json!({"name": name, "response": function_response(&m.text())});
+                let mut response = json!({"name": declared_name(name), "response": function_response(&m.text())});
                 let images: Vec<ContentPart> = m.images().cloned().collect();
                 if let Some(obj) = response.as_object_mut() {
                     if let Some(id) = provider_call_id(id) {
@@ -428,7 +456,7 @@ pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<S
     if !req.tools.is_empty() {
         let mut declarations: Vec<Json> = Vec::with_capacity(req.tools.len());
         for t in &req.tools {
-            let mut decl = json!({"name": t.name, "description": t.description});
+            let mut decl = json!({"name": declared_name(&t.name), "description": t.description});
             let has_params = t.parameters.get("properties").and_then(Json::as_object).is_some_and(|p| !p.is_empty());
             if has_params {
                 let converted = to_gemini_schema(&t.parameters)
@@ -454,7 +482,7 @@ pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<S
             ToolChoice::Auto => json!({"mode": "AUTO"}),
             ToolChoice::None => json!({"mode": "NONE"}),
             ToolChoice::Required => json!({"mode": "ANY"}),
-            ToolChoice::Tool(name) => json!({"mode": "ANY", "allowedFunctionNames": [name]}),
+            ToolChoice::Tool(name) => json!({"mode": "ANY", "allowedFunctionNames": [declared_name(name)]}),
         };
         body.insert("toolConfig".into(), json!({"functionCallingConfig": config}));
     }
@@ -762,6 +790,8 @@ pub(crate) struct GeminiDecoder {
     /// Model parts kept for replay (text merged; signed parts verbatim).
     parts: Vec<Json>,
     signed: bool,
+    /// Tools declared under another name ([`declared_name`]): declared -> own name.
+    renamed: HashMap<String, String>,
 }
 
 impl GeminiDecoder {
@@ -825,8 +855,8 @@ impl SseDecoder for GeminiDecoder {
                         .get("name")
                         .and_then(Json::as_str)
                         .filter(|n| !n.is_empty())
-                        .ok_or_else(|| LlmError::Decode("Gemini returned a functionCall without a name".into()))?
-                        .to_owned();
+                        .ok_or_else(|| LlmError::Decode("Gemini returned a functionCall without a name".into()))?;
+                    let name = self.renamed.get(name).cloned().unwrap_or_else(|| name.to_owned());
                     let id = call
                         .get("id")
                         .and_then(Json::as_str)
@@ -901,6 +931,43 @@ mod tests {
             }
             Err(_) => Ok((deltas, false)),
         }
+    }
+
+    #[test]
+    fn tool_names_gemini_refuses_are_declared_otherwise_and_mapped_back() {
+        assert_eq!(declared_name("weather"), "weather");
+        assert_eq!(declared_name("3f2a9c1e-77aa"), "_3f2a9c1e-77aa");
+        assert_eq!(declared_name("crm/create order"), "crm_create_order");
+        let helper = "3f2a9c1e-77aa-4b1e-9d1f-0c3b2a1d4e5f";
+        let mut assistant = Message::assistant("");
+        assistant.tool_calls = vec![ToolCall { id: "c1".into(), name: helper.into(), arguments: "{}".into() }];
+        let req = ChatRequest::new("gemini-3.8-flash", vec![Message::user("x"), assistant, Message::tool("c1", "ok")])
+            .with_tools(vec![ToolSpec {
+                name: helper.into(),
+                description: "a helper".into(),
+                parameters: json!({"type": "object"}),
+                effects: Vec::new(),
+            }])
+            .with_tool_choice(ToolChoice::Tool(helper.into()));
+        let body = build_body(&req).unwrap();
+        let declared = format!("_{helper}");
+        assert_eq!(body["tools"][0]["functionDeclarations"][0]["name"], declared);
+        assert_eq!(body["contents"][1]["parts"][0]["functionCall"]["name"], declared);
+        assert_eq!(body["contents"][2]["parts"][0]["functionResponse"]["name"], declared);
+        assert_eq!(body["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"][0], declared);
+        let mut decoder = GeminiDecoder { renamed: renamed_tools(&req), ..GeminiDecoder::default() };
+        let chunk = format!(
+            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"functionCall\":{{\"name\":\"{declared}\",\"args\":{{}}}}}}]}},\"finishReason\":\"STOP\"}}]}}\n\n"
+        );
+        let mut parser = crate::sse::SseParser::new();
+        let mut deltas = Vec::new();
+        for event in parser.push(chunk.as_bytes()).unwrap() {
+            deltas.extend(decoder.decode(event).unwrap().deltas);
+        }
+        assert!(
+            deltas.iter().any(|d| matches!(d, ChatDelta::ToolCall { name: Some(n), .. } if n == helper)),
+            "{deltas:?}"
+        );
     }
 
     #[test]
