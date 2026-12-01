@@ -390,6 +390,15 @@ pub trait ChatModel: Send + Sync + fmt::Debug {
     fn default_max_tokens(&self) -> Option<u32> {
         None
     }
+
+    /// The API whose provider-specific parameters ([`ChatRequest::extra`])
+    /// this model takes. A call that fails over to a model of another dialect
+    /// sends it only the parameters that API has an equivalent for (see
+    /// [`crate::params`]). `None` (the default) when not known: the model then
+    /// gets `extra` unchanged.
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        None
+    }
 }
 
 /// A fully collected response.

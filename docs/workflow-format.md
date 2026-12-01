@@ -1310,6 +1310,14 @@ model:
   `completion_params`). The call is charged at the price of the model that
   answered; under a cost budget the output limit is fitted to the dearest of
   the models, and a fallback without a price is left out.
+- `temperature`, `top_p`, `max_tokens` and `stop` reach every fallback under
+  its provider's own names. Other `completion_params` belong to one API: a
+  fallback of another API (OpenAI -> Bedrock, Gemini or Anthropic, for
+  example) gets only those it has an equivalent for (`seed` for Gemini,
+  `top_k` as Gemini `topK`, `top_k` and `thinking` for Claude on Bedrock) and
+  the step's `warnings` name the ones it was not sent, such as
+  `presence_penalty`, `frequency_penalty` or `logit_bias`. The primary model
+  and fallbacks of the same API (OpenAI -> Azure OpenAI) get them all.
 - `model_failover` progress names the model that answered and why each one
   before it was left (`{provider, model, failed: [{provider, model, reason}]}`),
   or the fallbacks that could not be used (`{skipped: [...]}`, e.g. a

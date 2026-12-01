@@ -149,6 +149,10 @@ impl GeminiModel {
 }
 
 impl ChatModel for GeminiModel {
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        Some(crate::params::ParamDialect::Gemini)
+    }
+
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
             let (body, warnings) = build_body_with_warnings(&request)?;

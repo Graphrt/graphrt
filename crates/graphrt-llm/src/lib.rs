@@ -44,6 +44,7 @@ pub mod memory_graph;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod nodes;
+pub mod params;
 pub mod providers;
 pub mod registry;
 /// Record / replay provider for deterministic runs (feature `replay`).

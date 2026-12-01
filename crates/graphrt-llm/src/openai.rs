@@ -242,6 +242,10 @@ impl OpenAiModel {
 }
 
 impl ChatModel for OpenAiModel {
+    fn param_dialect(&self) -> Option<crate::params::ParamDialect> {
+        Some(crate::params::ParamDialect::OpenAi)
+    }
+
     fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
             let body = build_body(&request, &self.config)?;

@@ -30,6 +30,9 @@
 //!   why each one before it was left (error texts are the providers' own,
 //!   already scrubbed of credentials). Nodes charge the response at the price
 //!   of the model that answered and report it as `model_failover` progress.
+//! - **Parameters**: a fallback of another API than the primary's gets only
+//!   the provider-specific parameters it has an equivalent for. The others are
+//!   dropped with a [`ChatDelta::Warning`] naming them (see [`crate::params`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -215,6 +218,7 @@ impl ChatModel for FailoverModel {
         Box::pin(async move {
             let mut failed: Vec<FailedModel> = Vec::new();
             let last = self.candidates.len().saturating_sub(1);
+            let primary_dialect = self.candidates.first().and_then(|c| c.chat.param_dialect());
             for (index, candidate) in self.candidates.iter().enumerate() {
                 let has_next = index < last;
                 if has_next && !self.breakers.allows(&candidate.breaker_key, Instant::now()) {
@@ -227,6 +231,17 @@ impl ChatModel for FailoverModel {
                 }
                 let mut attempt = request.clone();
                 attempt.model.clone_from(&candidate.model);
+                let dropped = if index == 0 {
+                    Vec::new()
+                } else {
+                    crate::params::adapt_request(
+                        &mut attempt,
+                        primary_dialect,
+                        candidate.chat.param_dialect(),
+                        &candidate.provider,
+                        &candidate.model,
+                    )
+                };
                 match self.start(candidate, attempt, has_next).await {
                     Ok((before, rest)) => {
                         self.breakers.record_success(&candidate.breaker_key);
@@ -237,7 +252,8 @@ impl ChatModel for FailoverModel {
                                 failed: std::mem::take(&mut failed),
                             })
                         });
-                        let head = report.into_iter().chain(before).map(Ok);
+                        let warnings = dropped.into_iter().map(ChatDelta::Warning);
+                        let head = report.into_iter().chain(warnings).chain(before).map(Ok);
                         return Ok(Box::pin(futures::stream::iter(head).chain(rest)) as ChatStream);
                     }
                     Err(error) => {
