@@ -26,6 +26,14 @@ use crate::protocol::{Control, Frame, Person, color_of};
 /// Refused messages a session may send before it is closed.
 const MAX_STRIKES: u32 = 20;
 
+/// How often the server pings an open session. Proxies in front (Cloudflare,
+/// load balancers) close WebSockets that stay quiet too long, and the ping
+/// also finds sessions whose app went away without closing.
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(30);
+
+/// A session that sends nothing (not even the pong of a ping) this long is closed.
+pub(crate) const SILENT_FOR: Duration = Duration::from_secs(90);
+
 /// Everything a session needs, checked before the upgrade.
 #[derive(Debug)]
 pub(crate) struct Session {
@@ -84,10 +92,14 @@ pub(crate) async fn run(server: Arc<Server>, socket: WebSocket, session: Session
     let mut bucket = Bucket::full(rule);
     let mut strikes = 0u32;
     let mut close_reason: Option<String> = None;
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heard = tokio::time::Instant::now();
     while open {
         let until_expiry = Duration::from_secs(expires_secs.saturating_sub(now_ms() / 1000));
         tokio::select! {
             incoming = stream.next() => {
+                heard = tokio::time::Instant::now();
                 let bytes = match incoming {
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -144,6 +156,13 @@ pub(crate) async fn run(server: Arc<Server>, socket: WebSocket, session: Session
                 }
                 None => break,
             },
+            _ = ping.tick() => {
+                if heard.elapsed() >= SILENT_FOR {
+                    close_reason = Some("the app stopped answering".into());
+                    break;
+                }
+                if sink.send(Message::Ping(Default::default())).await.is_err() { break }
+            }
             () = tokio::time::sleep(until_expiry) => {
                 close_reason = Some("the access token expired".into());
                 break;

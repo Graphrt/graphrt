@@ -119,6 +119,70 @@ pub struct AuthConfig {
     /// Without it the server keeps a generated key in `data_dir`.
     #[serde(default = "default_signing_key_env")]
     pub signing_key_env: String,
+    /// Web apps that sign people in through this server (e.g. Graphrt Studio),
+    /// besides apps on a loopback address. Each is a confidential client: its
+    /// redirect URIs match exactly, and its server sends the client secret
+    /// when it trades the sign in code.
+    #[serde(default)]
+    pub web_clients: Vec<WebClientConfig>,
+}
+
+/// A web app that signs people in through this server: a confidential client
+/// (OAuth 2.0, RFC 6749 section 2.1) with registered redirect URIs.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebClientConfig {
+    /// A short id the app sends as `client_id` when it trades the code (a to z, 0 to 9, `-`).
+    pub id: String,
+    /// The addresses the server may send the browser back to, matched exactly,
+    /// e.g. `https://team.studio.graphrt.com/auth/callback`.
+    pub redirect_uris: Vec<String>,
+    /// The SHA-256 (hex) of the client secret. The secret itself stays with
+    /// the app: `printf %s "$SECRET" | sha256sum`.
+    pub secret_sha256: String,
+}
+
+impl WebClientConfig {
+    fn check(&self) -> Result<(), String> {
+        let id = &self.id;
+        if !is_short_id(id) {
+            return Err(format!("auth.web_clients: the id `{id}` is 1 to 32 of a to z, 0 to 9 and -"));
+        }
+        if self.redirect_uris.is_empty() {
+            return Err(format!("auth.web_clients.{id} needs at least one of `redirect_uris`"));
+        }
+        for uri in &self.redirect_uris {
+            check_web_redirect(uri).map_err(|why| format!("auth.web_clients.{id}: {why}"))?;
+        }
+        let hash = self.secret_sha256.trim();
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("auth.web_clients.{id}: `secret_sha256` is the 64 hex digits of a SHA-256"));
+        }
+        Ok(())
+    }
+}
+
+/// A web redirect URI: an absolute `https://` address (plain http only to a
+/// loopback host), without credentials or a fragment (RFC 6749 section 3.1.2).
+fn check_web_redirect(uri: &str) -> Result<(), String> {
+    let refused = || Err(format!("the redirect URI `{uri}` must be an https:// address without user, # or spaces"));
+    let Some((scheme, rest)) = uri.split_once("://") else { return refused() };
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || uri.contains('#') || uri.contains(char::is_whitespace) {
+        return refused();
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(name, _port)| name);
+    let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    match scheme {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => refused(),
+    }
+}
+
+/// 1 to 32 of a to z, 0 to 9 and `-`.
+fn is_short_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 }
 
 impl Default for AuthConfig {
@@ -131,6 +195,7 @@ impl Default for AuthConfig {
             access_token_minutes: default_access_minutes(),
             refresh_token_days: default_refresh_days(),
             signing_key_env: default_signing_key_env(),
+            web_clients: Vec::new(),
         }
     }
 }
@@ -228,9 +293,7 @@ impl ProviderConfig {
 
     fn check(&self) -> Result<(), String> {
         let id = &self.id;
-        let id_ok =
-            !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-        if !id_ok {
+        if !is_short_id(id) {
             return Err(format!("auth.providers: the id `{id}` is 1 to 32 of a to z, 0 to 9 and -"));
         }
         if self.issuer.trim().is_empty() {
@@ -288,6 +351,32 @@ pub struct Limits {
     /// Minutes between automatic versions of a project being edited. Default: 10.
     #[serde(default = "default_version_minutes")]
     pub version_every_minutes: u64,
+    /// Other quotas for some workspaces, by workspace id: a team on a bigger
+    /// plan of a hosted server, e.g. `{ws_abc: {members_per_workspace: 50}}`.
+    #[serde(default)]
+    pub by_workspace: BTreeMap<String, WorkspaceLimits>,
+}
+
+/// The quotas of one workspace that differ from `limits`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceLimits {
+    #[serde(default)]
+    pub projects_per_workspace: Option<usize>,
+    #[serde(default)]
+    pub members_per_workspace: Option<usize>,
+}
+
+impl Limits {
+    /// Projects workspace `ws` may hold.
+    pub fn projects_in(&self, ws: &str) -> usize {
+        self.by_workspace.get(ws).and_then(|w| w.projects_per_workspace).unwrap_or(self.projects_per_workspace)
+    }
+
+    /// Members workspace `ws` may have.
+    pub fn members_in(&self, ws: &str) -> usize {
+        self.by_workspace.get(ws).and_then(|w| w.members_per_workspace).unwrap_or(self.members_per_workspace)
+    }
 }
 
 impl Default for Limits {
@@ -303,6 +392,7 @@ impl Default for Limits {
             requests_per_minute: default_requests_per_minute(),
             auto_versions: default_versions(),
             version_every_minutes: default_version_minutes(),
+            by_workspace: BTreeMap::new(),
         }
     }
 }
@@ -423,6 +513,12 @@ impl CollabConfig {
                 return invalid(format!("auth.providers: the id `{}` is used twice", provider.id));
             }
         }
+        for (at, client) in self.auth.web_clients.iter().enumerate() {
+            client.check().or_else(invalid)?;
+            if self.auth.web_clients.iter().take(at).any(|earlier| earlier.id == client.id) {
+                return invalid(format!("auth.web_clients: the id `{}` is used twice", client.id));
+            }
+        }
         let limits = &self.limits;
         if limits.max_message_bytes < 1024 || limits.max_message_bytes > 16 * 1024 * 1024 {
             return invalid("limits.max_message_bytes is 1 KiB to 16 MiB".into());
@@ -432,6 +528,9 @@ impl CollabConfig {
         }
         if limits.messages_per_second == 0 || limits.requests_per_minute == 0 {
             return invalid("limits.messages_per_second and limits.requests_per_minute are above 0".into());
+        }
+        if limits.by_workspace.keys().any(|ws| ws.trim().is_empty()) {
+            return invalid("limits.by_workspace: a workspace id is empty".into());
         }
         for origin in &self.allowed_origins {
             if !(origin.starts_with("https://") || origin.starts_with("http://")) || origin.ends_with('/') {
@@ -551,5 +650,47 @@ mod tests {
         );
         let named = config(&format!("{base}    - {{id: a, name: Acme, issuer: 'https://a.example', client_id: c}}\n"));
         assert_eq!(named.unwrap().auth.all_providers()[0].display_name(), "Acme");
+    }
+
+    #[test]
+    fn web_clients_are_checked() {
+        let hash = "a".repeat(64);
+        let base = "public_url: https://x.example\ndata_dir: /tmp/x\nauth:\n  web_clients:\n";
+        let studio = format!(
+            "    - {{id: studio, redirect_uris: ['https://team.studio.example.com/auth/callback'], secret_sha256: {hash}}}\n"
+        );
+        let c = config(&format!("{base}{studio}")).unwrap();
+        assert_eq!(c.auth.web_clients[0].redirect_uris, ["https://team.studio.example.com/auth/callback"]);
+        // The same id twice, no redirect URI, plain http off loopback, a fragment, credentials, a bad hash.
+        assert!(config(&format!("{base}{studio}{studio}")).is_err());
+        let bad = [
+            format!("{{id: s, redirect_uris: [], secret_sha256: {hash}}}"),
+            format!("{{id: s, redirect_uris: ['http://studio.example.com/cb'], secret_sha256: {hash}}}"),
+            format!("{{id: s, redirect_uris: ['https://studio.example.com/cb#x'], secret_sha256: {hash}}}"),
+            format!("{{id: s, redirect_uris: ['https://u@studio.example.com/cb'], secret_sha256: {hash}}}"),
+            format!("{{id: s, redirect_uris: ['studio.example.com/cb'], secret_sha256: {hash}}}"),
+            "{id: s, redirect_uris: ['https://studio.example.com/cb'], secret_sha256: abc}".to_owned(),
+            format!("{{id: S, redirect_uris: ['https://studio.example.com/cb'], secret_sha256: {hash}}}"),
+        ];
+        for client in bad {
+            assert!(config(&format!("{base}    - {client}\n")).is_err(), "{client}");
+        }
+        let local = format!("{{id: s, redirect_uris: ['http://127.0.0.1:5173/cb'], secret_sha256: {hash}}}");
+        assert!(config(&format!("{base}    - {local}\n")).is_ok());
+    }
+
+    #[test]
+    fn workspace_limits_override_the_plan() {
+        let c = config(
+            "public_url: https://x.example\ndata_dir: /tmp/x\nlimits:\n  members_per_workspace: 5\n  by_workspace:\n    ws_team: {members_per_workspace: 50}\n",
+        )
+        .unwrap();
+        assert_eq!(c.limits.members_in("ws_team"), 50);
+        assert_eq!(c.limits.members_in("ws_other"), 5);
+        assert_eq!(c.limits.projects_in("ws_team"), 200);
+        assert!(
+            config("public_url: https://x.example\ndata_dir: /tmp/x\nlimits: {by_workspace: {ws_a: {members: 5}}}\n")
+                .is_err()
+        );
     }
 }

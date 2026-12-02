@@ -139,8 +139,10 @@ fn actor(account: &Account, role: Option<Role>) -> Actor {
     }
 }
 
-/// The router of the server. Mount it at the root. A path prefix of the
-/// public URL is handled here.
+/// The router of the server. Mount it at the root (`Router::merge` in an app
+/// that serves it next to its own routes): a path prefix of the public URL,
+/// e.g. `/collab`, is handled here. Such an app also calls
+/// [`start_housekeeping`] once, and [`Server::shutdown`] when it stops.
 pub fn router(server: &Arc<Server>) -> Router {
     let api = Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -221,6 +223,13 @@ pub async fn serve_on(
     result.map_err(|error| ServerError::Io(error.to_string()))
 }
 
+/// Start the background work [`serve_on`] runs (expired sign ins, audit
+/// retention), for an app that mounts [`router`] in its own server. It stops
+/// when the last handle on `server` is dropped.
+pub fn start_housekeeping(server: &Arc<Server>) {
+    spawn_housekeeping(server);
+}
+
 fn spawn_housekeeping(server: &Arc<Server>) {
     let weak = Arc::downgrade(server);
     tokio::spawn(async move {
@@ -266,10 +275,14 @@ fn client_ip(server: &Server, request: &Request) -> String {
     {
         return last.trim().to_owned();
     }
-    request
-        .extensions()
+    // `PeerAddr` when served here, a plain `SocketAddr` when an app mounts the router.
+    let extensions = request.extensions();
+    extensions
         .get::<ConnectInfo<PeerAddr>>()
         .map(|ConnectInfo(PeerAddr(addr))| addr.ip().to_string())
+        .or_else(|| {
+            extensions.get::<ConnectInfo<std::net::SocketAddr>>().map(|ConnectInfo(addr)| addr.ip().to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -344,14 +357,18 @@ struct LoginQuery {
     code_challenge: String,
     #[serde(default)]
     code_challenge_method: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "device_name")]
     device: Option<String>,
+    /// A web client's id (`auth.web_clients`): when given, `redirect_uri` must be one of its own.
+    #[serde(default)]
+    client_id: Option<String>,
     /// The id of the provider (`/v1/info` lists them). Default: the first one.
     #[serde(default)]
     provider: Option<String>,
 }
 
-/// Start a sign in with an identity provider, for an app listening on a loopback address.
+/// Start a sign in with an identity provider, for an app listening on a
+/// loopback address or a web app registered in `auth.web_clients`.
 async fn login(State(server): State<Arc<Server>>, Query(query): Query<LoginQuery>) -> ApiResult {
     if server.providers.is_empty() {
         return Err(
@@ -368,8 +385,17 @@ async fn login(State(server): State<Arc<Server>>, Query(query): Query<LoginQuery
     };
     let provider =
         &server.providers.get(index).ok_or_else(|| ServerError::NotFound("no such provider".into()))?.provider;
-    if !is_loopback_redirect(&query.redirect_uri) {
-        return Err(ServerError::BadRequest("redirect_uri must be an http loopback address of the app".into()).into());
+    let web_client = server.web_client_of(&query.redirect_uri).map(|client| client.id.clone());
+    if let Some(wanted) = query.client_id.as_deref().filter(|id| !id.is_empty())
+        && web_client.as_deref() != Some(wanted)
+    {
+        return Err(ServerError::BadRequest(format!("redirect_uri is not registered for the client `{wanted}`")).into());
+    }
+    if web_client.is_none() && !is_loopback_redirect(&query.redirect_uri) {
+        return Err(ServerError::BadRequest(
+            "redirect_uri must be an http loopback address of the app, or a web address the server registered".into(),
+        )
+        .into());
     }
     if query.code_challenge_method.as_deref().unwrap_or("S256") != "S256"
         || !(43..=128).contains(&query.code_challenge.len())
@@ -393,6 +419,7 @@ async fn login(State(server): State<Arc<Server>>, Query(query): Query<LoginQuery
             client_state: query.state,
             client_challenge: query.code_challenge,
             device: query.device.unwrap_or_default(),
+            web_client,
             expires_ms: 0,
         },
     )?;
@@ -499,6 +526,7 @@ async fn callback(State(server): State<Arc<Server>>, Query(query): Query<Callbac
             redirect_uri: pending.redirect_uri.clone(),
             challenge: pending.client_challenge.clone(),
             device: pending.device.clone(),
+            web_client: pending.web_client.clone(),
             expires_ms: 0,
         },
     );
@@ -528,8 +556,19 @@ fn form_encode(value: &str) -> String {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "grant_type", rename_all = "snake_case")]
 enum TokenRequest {
-    AuthorizationCode { code: String, code_verifier: String, redirect_uri: String },
-    RefreshToken { refresh_token: String },
+    AuthorizationCode {
+        code: String,
+        code_verifier: String,
+        redirect_uri: String,
+        /// A web client's id and secret (`client_secret_post`).
+        #[serde(default)]
+        client_id: Option<String>,
+        #[serde(default)]
+        client_secret: Option<String>,
+    },
+    RefreshToken {
+        refresh_token: String,
+    },
 }
 
 fn tokens(server: &Server, account: &Account, refresh: &str) -> ApiResult {
@@ -551,7 +590,7 @@ async fn token(State(server): State<Arc<Server>>, request: Request) -> ApiResult
     }
     let Json(body) = Json::<TokenRequest>::from_request_body(request).await?;
     match body {
-        TokenRequest::AuthorizationCode { code, code_verifier, redirect_uri } => {
+        TokenRequest::AuthorizationCode { code, code_verifier, redirect_uri, client_id, client_secret } => {
             let entry = server
                 .codes
                 .lock()
@@ -565,6 +604,14 @@ async fn token(State(server): State<Arc<Server>>, request: Request) -> ApiResult
                 || !super::util::constant_time_eq(challenge.as_bytes(), entry.challenge.as_bytes())
             {
                 return Err(ServerError::Unauthorized("the code verifier or redirect_uri does not match".into()).into());
+            }
+            if let Some(expected) = &entry.web_client
+                && !server.web_client_authenticates(expected, client_id.as_deref(), client_secret.as_deref())
+            {
+                server.record(
+                    Event::ok(Actor::system(), "auth.client").outcome("denied").details(json!({ "client": expected })),
+                );
+                return Err(ServerError::Unauthorized("the client id or client secret does not match".into()).into());
             }
             let refresh = server.accounts.sign_in(&entry.account, &entry.device)?;
             let account = server
@@ -684,7 +731,8 @@ async fn redeem_invite(State(server): State<Arc<Server>>, request: Request) -> A
     let headers = request.headers().clone();
     let Json(body) = Json::<RedeemRequest>::from_request_body(request).await?;
     let code = extract_code(&body.code).to_owned();
-    let max_members = server.config.limits.members_per_workspace;
+    let max_members = super::workspaces::Workspaces::invite_target(&code)
+        .map_or(server.config.limits.members_per_workspace, |ws| server.config.limits.members_in(ws));
     let signed_in = match bearer(&headers) {
         Some(token) => Some(server.caller_of(token)?),
         None => None,
@@ -916,13 +964,7 @@ async fn set_member(
     if !member.workspace.members.contains_key(&account) {
         return Err(ServerError::NotFound("not a member: invite them".into()).into());
     }
-    server.workspaces.set_role(
-        &ws,
-        &account,
-        body.role,
-        &caller.account.id,
-        server.config.limits.members_per_workspace,
-    )?;
+    server.workspaces.set_role(&ws, &account, body.role, &caller.account.id, server.config.limits.members_in(&ws))?;
     member.files.record(
         Event::ok(actor(&caller.account, Some(member.role)), "member.role")
             .target(account.clone())
@@ -1032,12 +1074,8 @@ async fn create_project(
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Operator, "project.create")?;
-    let project = server.workspaces.add_project(
-        &ws,
-        &body.name,
-        &caller.account.id,
-        server.config.limits.projects_per_workspace,
-    )?;
+    let project =
+        server.workspaces.add_project(&ws, &body.name, &caller.account.id, server.config.limits.projects_in(&ws))?;
     if let Some(content) = body.content {
         let room = server.rooms.get_or_open(&ws, &project, member.files.project_dir(&project))?;
         let result = room.replace_json(&content, &caller.account.name);

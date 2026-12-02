@@ -260,7 +260,8 @@ fragment, which browsers never send to a server or a proxy log.
 | Sign up | anyone the identity provider signs in (optionally narrowed by `auth.roles`) | only people `auth.roles` lets in (domains, groups, owners) |
 | Workspaces | any account, up to `limits.workspaces_per_account` | people the roles make operator or owner, and workspace owners |
 | Identity provider | Graphrt's (owner decision) | the company's (Entra ID, Google Workspace, Okta, Keycloak) or invite codes only |
-| Quotas | per account and per workspace (`limits`) | defaults suit a team |
+| Quotas | per account and per workspace (`limits`), a bigger plan per workspace (`limits.by_workspace`) | defaults suit a team |
+| Web apps (Graphrt Studio) | each team's Studio registered in `auth.web_clients`, exact redirect URI and its own secret | the company's Studio, or the collaboration server mounted inside it |
 
 Isolation between tenants: every route resolves the workspace from the
 path, checks membership against the account in the token, and only then

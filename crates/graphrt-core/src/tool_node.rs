@@ -230,13 +230,15 @@ impl ToolNode {
         let (arguments, masked_args) = self.resolve_args(&ctx.pool);
         let missing = self.missing_variables(&ctx.pool);
         #[cfg(feature = "tool-context")]
-        let context = self.call_context(&ctx, runtime.accepts_secrets())?;
+        let owned_context = self.call_context(&ctx, runtime.accepts_secrets())?;
+        #[cfg(feature = "tool-context")]
+        let context = &owned_context;
         // Arguments already carry rendered secrets here: the node config is written by the
         // workflow author, not a model.
         #[cfg(not(feature = "tool-context"))]
         let context = ToolCallContext::empty();
         let output =
-            runtime.call(&self.tool, arguments, &context).await.map_err(|e| NodeError::new("tool", e.to_string()))?;
+            runtime.call(&self.tool, arguments, context).await.map_err(|e| NodeError::new("tool", e.to_string()))?;
         // A call the run's budget does not afford stops the run, as a model call
         // would, even with `ignore_tool_errors`.
         #[cfg(feature = "tool-error-types")]

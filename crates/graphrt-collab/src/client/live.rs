@@ -21,6 +21,14 @@ use super::{ClientError, ClientResult};
 use crate::ProjectDoc;
 use crate::protocol::{Control, Frame, Person, Presence, SUBPROTOCOL};
 
+/// How often the client pings the server, so proxies in between (Cloudflare,
+/// load balancers) keep a quiet session open.
+const PING_EVERY: Duration = Duration::from_secs(30);
+
+/// Nothing from the server (not even the pong of a ping) this long: the
+/// connection is gone, reconnect.
+const SILENT_FOR: Duration = Duration::from_secs(90);
+
 /// Gives a fresh workspace scoped access token (from a refresh token, usually).
 pub type TokenSource = Arc<dyn Fn() -> BoxFuture<'static, ClientResult<String>> + Send + Sync>;
 
@@ -247,6 +255,9 @@ async fn session(
     let mut synced = false;
     let mut renew = tokio::time::interval(options.renew_every);
     renew.tick().await;
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heard = tokio::time::Instant::now();
     let presence_frame = |clock: u32, state: &Value| {
         Frame::Awareness(vec![Presence { client_id: my_id, clock, state: state.to_string() }])
     };
@@ -257,6 +268,7 @@ async fn session(
     loop {
         tokio::select! {
             incoming = stream.next() => {
+                heard = tokio::time::Instant::now();
                 let bytes = match incoming {
                     Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Close(frame))) => {
@@ -350,6 +362,14 @@ async fn session(
                     let _ = sink.send(send(Frame::Control(Control::SaveVersion { label }))).await;
                 }
             },
+            _ = ping.tick() => {
+                if heard.elapsed() >= SILENT_FOR {
+                    return Ended::Reason("the server stopped answering".into(), connected);
+                }
+                if sink.send(Message::Ping(Default::default())).await.is_err() {
+                    return Ended::Reason("the connection closed".into(), connected);
+                }
+            }
             _ = renew.tick() => {
                 match (options.token)().await {
                     Ok(token) => {

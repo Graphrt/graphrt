@@ -19,6 +19,12 @@ auth:
   invite_accounts: true
   access_token_minutes: 10
   refresh_token_days: 30
+  # Graphrt Studio of each team: exact redirect URIs, the secret's SHA-256
+  # (the secret is in AWS Secrets Manager graphrt-studio/<team>/collab-client-secret).
+  web_clients:
+    - id: insignia-studio
+      redirect_uris: [https://insignia.studio.graphrt.com/auth/callback]
+      secret_sha256: 0a079307b37300994eb4cbff14ae166d1875f051500c651e511f5f695f6f33de
 limits:                                      # the free plan
   workspaces_per_account: 2
   projects_per_workspace: 10

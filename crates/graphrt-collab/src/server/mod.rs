@@ -91,6 +91,8 @@ pub(crate) struct PendingLogin {
     pub client_state: String,
     pub client_challenge: String,
     pub device: String,
+    /// The web client of `redirect_uri` (`auth.web_clients`), `None` for a loopback app.
+    pub web_client: Option<String>,
     pub expires_ms: u64,
 }
 
@@ -101,6 +103,8 @@ pub(crate) struct AuthCode {
     pub redirect_uri: String,
     pub challenge: String,
     pub device: String,
+    /// The web client that must authenticate to trade the code.
+    pub web_client: Option<String>,
     pub expires_ms: u64,
 }
 
@@ -291,6 +295,25 @@ impl Server {
     pub fn shutdown(&self) {
         self.rooms.checkpoint_all();
         self.workspaces.flush();
+    }
+
+    /// The web client that registered `redirect_uri` (exact match).
+    pub(crate) fn web_client_of(&self, redirect_uri: &str) -> Option<&config::WebClientConfig> {
+        self.config.auth.web_clients.iter().find(|client| client.redirect_uris.iter().any(|uri| uri == redirect_uri))
+    }
+
+    /// Whether `id` and `secret` are the credentials of the web client `expected`.
+    pub(crate) fn web_client_authenticates(&self, expected: &str, id: Option<&str>, secret: Option<&str>) -> bool {
+        let (Some(id), Some(secret)) = (id, secret) else { return false };
+        let Some(client) = self.config.auth.web_clients.iter().find(|client| client.id == expected) else {
+            return false;
+        };
+        let hash = util::sha256_hex(secret.as_bytes());
+        // Both checks run, so the time does not tell which one failed.
+        let id_ok = util::constant_time_eq(id.as_bytes(), expected.as_bytes());
+        let secret_ok =
+            util::constant_time_eq(hash.as_bytes(), client.secret_sha256.trim().to_ascii_lowercase().as_bytes());
+        id_ok & secret_ok
     }
 
     /// Forget expired sign ins and codes.

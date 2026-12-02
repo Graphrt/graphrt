@@ -175,7 +175,8 @@ impl Api {
         Ok(info)
     }
 
-    /// Where to send the browser to sign in, for an app listening on `redirect_uri` (loopback).
+    /// Where to send the browser to sign in, for an app listening on
+    /// `redirect_uri` (loopback), or a web app whose `redirect_uri` the server registered.
     ///
     /// @throws ClientError::Address - When the address cannot be built.
     /// `provider` is the id of one of [`SignIn::providers`], `None` for the server's first.
@@ -209,6 +210,28 @@ impl Api {
             "code": code,
             "code_verifier": pkce.verifier,
             "redirect_uri": redirect_uri,
+        });
+        self.send_as(self.http.post(format!("{}/v1/auth/token", self.base)).json(&body)).await
+    }
+
+    /// Trade the code of a finished sign in of a web app (a confidential
+    /// client in `auth.web_clients`) for tokens: its server sends the client
+    /// id and secret along with the PKCE verifier.
+    pub async fn exchange_web_code(
+        &self,
+        code: &str,
+        pkce: &Pkce,
+        redirect_uri: &str,
+        client_id: &str,
+        client_secret: &str,
+    ) -> ClientResult<Tokens> {
+        let body = json!({
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": pkce.verifier,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "client_secret": client_secret,
         });
         self.send_as(self.http.post(format!("{}/v1/auth/token", self.base)).json(&body)).await
     }

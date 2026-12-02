@@ -84,6 +84,7 @@ auth:
   access_token_minutes: 10
   refresh_token_days: 30
   signing_key_env: GRAPHRT_COLLAB_SIGNING_KEY
+  web_clients: []                       # web apps that sign people in here, e.g. Graphrt Studio (below)
 
 limits:
   workspaces_per_account: 5             # hosted
@@ -96,6 +97,8 @@ limits:
   requests_per_minute: 300              # per account, or per address signed out
   auto_versions: 100
   version_every_minutes: 10
+  by_workspace:                         # other quotas for some workspaces (a bigger plan)
+    ws_0123456789abcdef: { projects_per_workspace: 200, members_per_workspace: 100 }
 
 audit: { retention_days: 365 }
 secrets: { key_env: GRAPHRT_COLLAB_SECRETS_KEY }   # or key_file
@@ -162,6 +165,39 @@ the token says `email_verified: false`. For a provider that does not say
 `email_verified`, `email_verified_claim: <claim>` keeps an email only when
 that claim is `true`. Without a verified email the person still signs in, but
 invites sent to an email address and `allowed_domains` do not match them.
+
+**From a web app.** A web app such as Graphrt Studio signs people in through
+the server too: it sends the browser to `GET /v1/auth/login` with its own
+`redirect_uri`, and its server trades the code. Such an app is a
+confidential client registered in the config:
+
+```yaml
+auth:
+  web_clients:
+    - id: acme-studio                   # a to z, 0 to 9, -: the app's client_id
+      redirect_uris: [https://acme.studio.graphrt.com/auth/callback]
+      secret_sha256: <the 64 hex digits of the secret's SHA-256>
+```
+
+- `redirect_uris` match exactly (no patterns): `https://`, or `http://` to a
+  loopback host for development. Every other address is refused, as before.
+- The client secret stays with the app (its server's environment). The
+  config holds its SHA-256: `printf %s "$SECRET" | sha256sum`. Make the
+  secret with `graphrt collab key`.
+- The app still sends a PKCE challenge (S256), and may send `client_id`
+  (the redirect URI must then be one of that client's) and `device_name`
+  (the name of the sign in in `/v1/me`).
+- The provider sends the browser back to `<public_url>/v1/auth/callback` as
+  for Desktop, so nothing changes at the provider. The server then sends it
+  to the app's redirect URI with `code` (one use, 60 seconds) and `state`.
+- The app's server trades the code with `POST /v1/auth/token`:
+  `{"grant_type": "authorization_code", "code", "code_verifier", "redirect_uri", "client_id", "client_secret"}`.
+  Without the client's id and secret the code is refused (and used up). The
+  answer, refresh and sign out are the same as for Desktop. In Rust:
+  `Api::login_url` and `Api::exchange_web_code` of the `client` feature.
+
+One server can register the web apps of many teams (a hosted server), each
+with its own secret, so the secret of one cannot take the codes of another.
 
 **With invite codes only.** Without a provider (or with `invite_accounts: true`),
 an invite link alone makes an account with the name the person types. This
@@ -253,7 +289,10 @@ invite codes for people without it, and the free plan's quotas:
 | `requests_per_minute` | 120 | 300 |
 | `auto_versions` (per project) | 30 | 100 |
 
-They are config, so a plan change is a config change and a restart. A
+They are config, so a plan change is a config change and a restart.
+`limits.by_workspace` gives one workspace other `projects_per_workspace` and
+`members_per_workspace` (a team on a bigger plan), by its id (`ws_...`, in
+`GET /v1/workspaces`). A
 person over a quota gets an error that names the limit.
 
 `deploy/collab/hosted/` has the setup of the hosted server (Docker Compose
@@ -319,8 +358,8 @@ except the first group.
 | `GET /healthz`, `GET /readyz` | anyone | probes |
 | `GET /v1/info` | anyone | server, version, mode, sign in methods (what Desktop's "Check connection" reads) |
 | `GET /join` | anyone | the page an invite link opens |
-| `GET /v1/auth/login` | apps | start a sign in (`redirect_uri` loopback, `state`, `code_challenge` S256) |
-| `POST /v1/auth/token` | apps | `authorization_code` (code, code_verifier, redirect_uri) or `refresh_token` |
+| `GET /v1/auth/login` | apps | start a sign in (`redirect_uri` loopback or of a web client, `state`, `code_challenge` S256, optional `provider`, `client_id`, `device_name`) |
+| `POST /v1/auth/token` | apps | `authorization_code` (code, code_verifier, redirect_uri, and `client_id`, `client_secret` for a web client) or `refresh_token` |
 | `POST /v1/auth/logout` | apps | end a sign in (`refresh_token`) |
 | `POST /v1/invites/preview` | anyone | what an invite is for |
 | `POST /v1/invites/redeem` | anyone | join (signed in, or a new account where allowed) |
@@ -346,6 +385,20 @@ WebSocket with subprotocol `graphrt-collab.v1`, plus Graphrt control messages
 (Yjs custom message 100). Browsers pass the token as the subprotocol
 `bearer.<token>`. A Rust app uses the `client` feature of `graphrt-collab`
 (`Api`, `LiveProject`, `LoopbackLogin`).
+
+Both sides ping an open sync session every 30 seconds, so a proxy in front
+(Cloudflare, a load balancer) does not close a quiet one. A session that
+hears nothing for 90 seconds (not even the answer to a ping) is closed: the
+server frees it, the app reconnects and merges.
+
+**Inside another server.** An app with its own axum server can serve the
+collaboration server next to its routes, in one process and on one port:
+`server::http::router(&server)` merged into the app's router (a path in
+`public_url`, e.g. `https://studio.example.com/collab`, becomes the prefix of
+every route), `server::http::start_housekeeping(&server)` once at start, and
+`Server::shutdown()` when the app stops. Serve the app with
+`into_make_service_with_connect_info::<SocketAddr>()` so rate limits see the
+client address.
 
 ## Operations
 
