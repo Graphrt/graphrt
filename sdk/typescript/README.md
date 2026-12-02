@@ -36,5 +36,10 @@ Pair it with a `graphrt-plugin.json` manifest; see `docs/plugins.md`.
   `{ text, images: [{ media_type: "image/png", data: pngBuffer }] }` (or
   `data_base64`, or `{ url: "https://..." }`); at most 4, png/jpeg/webp/gif,
   5 MiB each. Hosts without image support get the text plus a note instead.
+- Files (manifest `permissions.files: [read, write]`): `await readFile(req.config.image)`
+  gives a Buffer, and a node returns a file with
+  `fileOut({ path: req.outputPath("cut.png"), mime: "image/png" })` (process
+  plugins write into `req.outputDir`) or `fileOut({ data, name: "cut.png" })`.
+  See [Files](../../docs/plugins.md#files).
 
 Tests: `npm test` (Node's built-in runner).

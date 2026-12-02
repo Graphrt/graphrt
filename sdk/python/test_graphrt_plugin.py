@@ -1,5 +1,6 @@
 """Tests for tool result images: python3 -m unittest discover -s sdk/python"""
 
+import base64
 import json
 import os
 import subprocess
@@ -10,13 +11,13 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from graphrt_plugin import MAX_TOOL_IMAGE_BYTES, Plugin, PluginError, ToolContext, tool_result  # noqa: E402
+from graphrt_plugin import MAX_TOOL_IMAGE_BYTES, Plugin, PluginError, ToolContext, file_out, tool_result  # noqa: E402
 
 PLUGIN = textwrap.dedent(
     """
     import sys
     sys.path.insert(0, {sdk_dir!r})
-    from graphrt_plugin import Plugin
+    from graphrt_plugin import Plugin, file_out, read_file
 
     plugin = Plugin("screen")
 
@@ -41,6 +42,15 @@ PLUGIN = textwrap.dedent(
     @plugin.node("where.dirs")
     async def where(ctx, req):
         return {{"outputs": {{"workflow_dir": req.workflow_dir, "run_dir": req.run_dir}}}}
+
+    @plugin.node("files.upper")
+    async def upper(ctx, req):
+        text = read_file(req.config["doc"]).decode().upper()
+        if req.output_dir:
+            with open(req.output_path("../up.txt"), "w") as f:
+                f.write(text)
+            return {{"outputs": {{"file": file_out(req.output_path("up.txt"), mime="text/plain")}}}}
+        return {{"outputs": {{"file": file_out(data=text.encode(), name="up.txt")}}}}
 
     plugin.run()
     """
@@ -125,6 +135,7 @@ class ToolEffectsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             plugin.tool("wipe", effects=["delete"])(lambda args: None)
 
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -167,3 +178,46 @@ class RunRequestTest(unittest.TestCase):
         )
         self.assertEqual(replies["a"]["result"]["outputs"], {"workflow_dir": "/shop/workflows", "run_dir": "/shop"})
         self.assertEqual(replies["b"]["result"]["outputs"], {"workflow_dir": None, "run_dir": None})
+
+
+class NodeFilesTest(unittest.TestCase):
+    def test_files_are_read_and_returned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "doc.txt")
+            with open(source, "w") as f:
+                f.write("hello")
+            out = os.path.join(tmp, "out")
+            os.mkdir(out)
+
+            def run(rid, doc, **extra):
+                params = {"request_id": rid, "kind": "files.upper", "node_id": "n", "attempt": 1,
+                          "config": {"doc": doc}, **extra}
+                return {"id": rid, "method": "node.run", "params": params}
+
+            by_path = {"$file": True, "name": "doc.txt", "path": source}
+            inline = {"$file": True, "name": "doc.txt", "data_base64": base64.b64encode(b"inline").decode()}
+            replies = exchange(
+                [
+                    {"id": "i", "method": "initialize", "params": {}},
+                    run("a", by_path, output_dir=out),
+                    run("b", inline),
+                    run("c", {"$file": True, "name": "doc.txt", "reference": "workspace:doc.txt"}),
+                ]
+            )
+            spec = replies["a"]["result"]["outputs"]["file"]["$file_out"]
+            self.assertEqual(spec, {"path": os.path.join(out, "up.txt"), "mime": "text/plain"})
+            with open(spec["path"]) as f:
+                self.assertEqual(f.read(), "HELLO")
+            spec = replies["b"]["result"]["outputs"]["file"]["$file_out"]
+            self.assertEqual(base64.b64decode(spec["data_base64"]), b"INLINE")
+            self.assertEqual(spec["name"], "up.txt")
+            error = replies["c"]["error"]
+            self.assertEqual(error["data"]["kind"], "invalid_input")
+            self.assertIn("files: [read]", error["message"])
+
+    def test_file_out_takes_one_source(self):
+        with self.assertRaises(PluginError):
+            file_out()
+        with self.assertRaises(PluginError):
+            file_out("a.png", data=b"x")
+        self.assertEqual(file_out(data=b"hi"), {"$file_out": {"data_base64": "aGk="}})

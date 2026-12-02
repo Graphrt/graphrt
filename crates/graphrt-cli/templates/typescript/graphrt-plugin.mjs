@@ -3,6 +3,8 @@
 // The plugin speaks newline-delimited JSON-RPC 2.0 over stdin/stdout.
 // Never write to stdout yourself (console.log); use ctx.log() or console.error().
 
+import { readFile as readFileBytes } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
 export const PROTOCOL_VERSION = 1;
@@ -42,6 +44,68 @@ export const MAX_TOOL_IMAGE_BYTES = 5 * 1024 * 1024;
 export const TOOL_IMAGE_MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * Feature a host lists in `initialize` when `node.run` carries file bytes and
+ * keeps returned files (plugins with `permissions.files`).
+ */
+export const NODE_FILES_FEATURE = "node_files";
+/** Key of a file a node returns: `{"$file_out": {...}}` (see `fileOut`). */
+export const FILE_OUT_KEY = "$file_out";
+
+/**
+ * Bytes of a file value in a node's config. The host sends them to plugins
+ * with `permissions.files: [read]`: a read only `path` for process plugins,
+ * `data_base64` for the others.
+ * @param {unknown} value
+ * @returns {Promise<Buffer>}
+ */
+export async function readFile(value) {
+  if (value === null || typeof value !== "object" || value.$file !== true) {
+    throw new PluginError("expected a file value", { kind: "invalid_input" });
+  }
+  if (typeof value.path === "string") return readFileBytes(value.path);
+  if (typeof value.data_base64 === "string") {
+    if (value.data_base64.length % 4 === 1 || !BASE64_RE.test(value.data_base64)) {
+      throw new PluginError("the file's `data_base64` is not valid base64", { kind: "invalid_input" });
+    }
+    return Buffer.from(value.data_base64, "base64");
+  }
+  throw new PluginError(
+    `the host sent file \`${value.name}\` without its bytes: add \`files: [read]\` to \`permissions\` in the manifest (graphrt 0.11 or later)`,
+    { kind: "invalid_input" },
+  );
+}
+
+/**
+ * A file to return in `outputs`: the host stores it and puts a file value in
+ * its place. Give `path` (a file in `req.outputDir`, process plugins) or
+ * `data` (a Buffer / Uint8Array, any plugin). Needs `permissions.files: [write]`.
+ * @param {{path?: string, data?: Uint8Array, name?: string, mime?: string}} file
+ */
+export function fileOut({ path, data, name, mime } = {}) {
+  if ((path === undefined) === (data === undefined)) {
+    throw new PluginError("fileOut takes exactly one of `path` and `data`", { kind: "invalid_output" });
+  }
+  const spec = {};
+  if (path !== undefined) spec.path = path;
+  else spec.data_base64 = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+  if (name !== undefined) spec.name = name;
+  if (mime !== undefined) spec.mime = mime;
+  return { [FILE_OUT_KEY]: spec };
+}
+
+/** Path in `outputDir` for a file named `name` (its last component). */
+function outputPath(outputDir, name) {
+  if (!outputDir) {
+    throw new PluginError(
+      "the host gave this request no output directory: add `files: [write]` to `permissions` in the manifest " +
+        "(process plugins only, others return `fileOut({ data })`)",
+      { kind: "invalid_config" },
+    );
+  }
+  return join(outputDir, basename(String(name).replace(/\\/g, "/")) || "file");
+}
 
 /** One `images` entry as sent on the wire: `{media_type, data_base64}` or `{url}`. */
 function encodeImage(image, index) {
@@ -320,7 +384,9 @@ export class Plugin {
       resume,
       workflowDir: typeof params.workflow_dir === "string" ? params.workflow_dir : null,
       runDir: typeof params.run_dir === "string" ? params.run_dir : null,
+      outputDir: typeof params.output_dir === "string" ? params.output_dir : null,
     };
+    req.outputPath = (name) => outputPath(req.outputDir, name);
     const ctx = new RunContext(this, requestId);
     const entry = { ctx, cancelled: false };
     this._running.set(requestId, entry);

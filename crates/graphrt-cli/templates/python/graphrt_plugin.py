@@ -34,6 +34,7 @@ import base64
 import binascii
 import inspect
 import json
+import os
 import re
 import sys
 import threading
@@ -57,6 +58,10 @@ __all__ = [
     "MAX_TOOL_IMAGE_BYTES",
     "TOOL_IMAGE_MEDIA_TYPES",
     "TOOL_EFFECTS",
+    "NODE_FILES_FEATURE",
+    "FILE_OUT_KEY",
+    "read_file",
+    "file_out",
 ]
 
 #: What a tool call may do besides answering (``effects`` of a tool).
@@ -73,6 +78,11 @@ TOOL_CONTEXT_FEATURE = "tool_context"
 MAX_TOOL_IMAGES = 4
 MAX_TOOL_IMAGE_BYTES = 5 * 1024 * 1024
 TOOL_IMAGE_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
+# Feature a host lists in `initialize` when `node.run` carries file bytes and
+# keeps returned files (plugins with `permissions.files`).
+NODE_FILES_FEATURE = "node_files"
+# Key of a file a node returns: ``{"$file_out": {...}}`` (see :func:`file_out`).
+FILE_OUT_KEY = "$file_out"
 
 _ID_RE = re.compile(rb'"id"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+)')
 
@@ -129,6 +139,67 @@ class RunRequest:
     #: not know (a served workflow) or is an older one.
     workflow_dir: Optional[str] = None
     run_dir: Optional[str] = None
+    #: Directory of this request where a process plugin with
+    #: ``permissions.files: [write]`` writes the files it returns. Removed by the
+    #: host after the request. ``None`` for other plugins and older hosts.
+    output_dir: Optional[str] = None
+
+    def output_path(self, name: str) -> str:
+        """Path in :attr:`output_dir` for a file named ``name`` (its last component)."""
+        if not self.output_dir:
+            raise PluginError(
+                "the host gave this request no output directory: add `files: [write]` to `permissions` "
+                "in the manifest (process plugins only, others return `file_out(data=...)`)",
+                kind="invalid_config",
+            )
+        base = os.path.basename(name.replace("\\", "/")) or "file"
+        return os.path.join(self.output_dir, base)
+
+
+def read_file(value: Any) -> bytes:
+    """Bytes of a file value in a node's config.
+
+    The host sends them to plugins with ``permissions.files: [read]``: a read
+    only ``path`` for process plugins, ``data_base64`` for the others.
+    """
+    if not isinstance(value, dict) or value.get("$file") is not True:
+        raise PluginError("expected a file value", kind="invalid_input")
+    path = value.get("path")
+    if isinstance(path, str):
+        with open(path, "rb") as handle:
+            return handle.read()
+    data = value.get("data_base64")
+    if isinstance(data, str):
+        try:
+            return base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raise PluginError("the file's `data_base64` is not valid base64", kind="invalid_input") from None
+    raise PluginError(
+        f"the host sent file `{value.get('name')}` without its bytes: add `files: [read]` to `permissions` "
+        "in the manifest (graphrt 0.11 or later)",
+        kind="invalid_input",
+    )
+
+
+def file_out(path: Optional[str] = None, *, data: Optional[bytes] = None, name: Optional[str] = None,
+             mime: Optional[str] = None) -> Dict[str, Any]:
+    """A file to return in ``outputs``; the host stores it and puts a file value in its place.
+
+    Give ``path`` (a file in :attr:`RunRequest.output_dir`, process plugins) or
+    ``data`` (bytes, any plugin). Needs ``permissions.files: [write]``.
+    """
+    if (path is None) == (data is None):
+        raise PluginError("file_out takes exactly one of `path` and `data`", kind="invalid_output")
+    spec: Dict[str, Any] = {}
+    if path is not None:
+        spec["path"] = path
+    else:
+        spec["data_base64"] = base64.b64encode(bytes(data or b"")).decode("ascii")
+    if name is not None:
+        spec["name"] = name
+    if mime is not None:
+        spec["mime"] = mime
+    return {FILE_OUT_KEY: spec}
 
 
 def pause(kind: str, data: Any = None, state: Any = None) -> Dict[str, Any]:
@@ -466,6 +537,7 @@ class Plugin:
             idempotency_key=str(params.get("idempotency_key") or ""),
             workflow_dir=params.get("workflow_dir") if isinstance(params.get("workflow_dir"), str) else None,
             run_dir=params.get("run_dir") if isinstance(params.get("run_dir"), str) else None,
+            output_dir=params.get("output_dir") if isinstance(params.get("output_dir"), str) else None,
         )
         ctx = RunContext(self, rid)
         self._contexts[rid] = ctx

@@ -32,6 +32,8 @@ mod discover;
 #[cfg(feature = "environments")]
 pub mod environment;
 mod error;
+#[cfg(feature = "files")]
+mod files;
 mod host;
 #[cfg(feature = "http")]
 mod http;
@@ -58,11 +60,15 @@ pub use discover::{install_from_git, install_from_git_subdir};
 #[cfg(feature = "environments")]
 pub use environment::{Environment, EnvironmentProvider, LockfileKind};
 pub use error::{CallError, PluginError};
+#[cfg(feature = "files")]
+pub use files::{FILE_OUT_KEY, MAX_FILES_PER_REQUEST, MAX_INLINE_FILE_BYTES, PluginFileStore};
 pub use host::{LoadedPlugin, PluginHost, PluginInfo, PluginLoader};
 #[cfg(feature = "http")]
 pub use http::HttpTransport;
 #[cfg(feature = "mcp-presets")]
 pub use manifest::McpRuntime;
+#[cfg(feature = "files")]
+pub use manifest::{DEFAULT_MAX_FILE_BYTES, FileAccess, MAX_FILE_BYTES_CEILING};
 pub use manifest::{
     HttpRuntime, Limits, LoadedManifest, MANIFEST_FILES, PROTOCOL_VERSION, Permissions, PluginManifest, ProcessRuntime,
     Runtime, TriggerDescriptor, WasmRuntime, is_valid_name, manifest_in,

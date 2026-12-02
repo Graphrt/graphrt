@@ -38,7 +38,41 @@ export interface RunRequest {
   workflowDir: string | null;
   /** Folder the run was started in (`graphrt run`), `null` when unknown. */
   runDir: string | null;
+  /**
+   * Directory of this request where a process plugin with
+   * `permissions.files: [write]` writes the files it returns (removed by the
+   * host afterwards). `null` for other plugins and older hosts.
+   */
+  outputDir: string | null;
+  /** Path in `outputDir` for a file named `name`; throws without an output directory. */
+  outputPath(name: string): string;
 }
+
+/** A file value in a node's config, as sent to plugins with `permissions.files: [read]`. */
+export interface FileValue {
+  $file: true;
+  name: string;
+  kind?: string;
+  mime_type?: string | null;
+  size?: number;
+  extension?: string | null;
+  /** Read only copy (process plugins). */
+  path?: string;
+  /** The bytes (HTTP and WebAssembly plugins). */
+  data_base64?: string;
+}
+
+/** A file a node returns; the host stores it and puts a file value in its place. */
+export interface FileOut {
+  $file_out: { path?: string; data_base64?: string; name?: string; mime?: string };
+}
+
+export declare const NODE_FILES_FEATURE: "node_files";
+export declare const FILE_OUT_KEY: "$file_out";
+/** Bytes of a file value in a node's config. */
+export declare function readFile(value: unknown): Promise<Buffer>;
+/** A file to return in `outputs`: exactly one of `path` and `data`. */
+export declare function fileOut(file: { path?: string; data?: Uint8Array; name?: string; mime?: string }): FileOut;
 
 export interface RunResult {
   outputs: Record<string, unknown>;

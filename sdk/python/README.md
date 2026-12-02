@@ -49,5 +49,11 @@ plugin. Pair it with a `graphrt-plugin.json` manifest; see `docs/plugins.md`.
   (or `"data_base64"`, or `{"url": "https://..."}`); at most 4,
   png/jpeg/webp/gif, 5 MiB each. Hosts without image support get the text
   plus a note instead.
+- Files (manifest `permissions.files: [read, write]`): `read_file(req.config["image"])`
+  gives the bytes of a file value in the config, and a node returns a file with
+  `file_out(req.output_path("cut.png"), mime="image/png")` (process plugins
+  write into `req.output_dir`) or `file_out(data=png_bytes, name="cut.png")`.
+  The host keeps it in its workspace and passes a file value on. See
+  [Files](../../docs/plugins.md#files).
 
 Tests: `python3 -m unittest discover -s sdk/python`.

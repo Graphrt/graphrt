@@ -81,8 +81,14 @@ pub trait Transport: Send + Sync + fmt::Debug {
 
 /// Optional protocol features this host supports, announced in `initialize`
 /// (`tool_images`: `tool.call` results may carry `images`; `tool_context`:
-/// `tool.call` requests may carry a `context` with per-call secrets).
+/// `tool.call` requests may carry a `context` with per-call secrets;
+/// `node_files`: `node.run` sends file values as bytes and keeps returned
+/// `$file_out` files, for plugins with `permissions.files`).
+#[cfg(not(feature = "files"))]
 pub const HOST_FEATURES: &[&str] = &["tool_images", "tool_context"];
+/// See the build without the `files` feature.
+#[cfg(feature = "files")]
+pub const HOST_FEATURES: &[&str] = &["tool_images", "tool_context", "node_files"];
 
 /// Parameters of `initialize`. `max_message_bytes` tells the plugin how large a
 /// line the host may send, so SDKs size their read buffers to match.
@@ -244,6 +250,7 @@ mod tests {
     fn initialize_announces_features() {
         let params = initialize_params(1024);
         assert_eq!(params["max_message_bytes"], 1024);
-        assert_eq!(params["features"], serde_json::json!(["tool_images", "tool_context"]));
+        assert_eq!(params["features"], serde_json::json!(HOST_FEATURES));
+        assert_eq!(HOST_FEATURES.get(..2), Some(&["tool_images", "tool_context"][..]));
     }
 }
