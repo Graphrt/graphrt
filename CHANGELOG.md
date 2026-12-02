@@ -9,6 +9,45 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-02
+
+0.10.1 makes model failover work across providers. A fallback of another API
+than the primary's no longer gets parameters only the primary's API knows
+(OpenAI's `presence_penalty` made Claude on Bedrock refuse the request), and
+Claude 4.1 and later no longer fail when `temperature` and `top_p` are both
+set. Releases also stop waiting for macOS runners.
+
+### Changed
+
+- Releases no longer wait for macOS runners: the GitHub Release, the images,
+  crates and npm go out once the Linux and Windows jobs pass. The darwin
+  archives and the Swift package follow on the same GitHub Release when the
+  macOS jobs finish, with `SHA256SUMS` written again, and the release notes say
+  so until then. The Homebrew tap waits for the darwin archives instead of
+  failing.
+
+### Fixed
+
+- Claude 4.1 and later (Haiku 4.5, Sonnet 4.5 and 4.6, Opus 4.1 and later)
+  refuse `temperature` and `top_p` in one request. With both set, the
+  `anthropic` and `bedrock` providers now send these models the temperature
+  only, and the step's `warnings` name `top_p`. Before, the request failed
+  with "`temperature` and `top_p` cannot both be specified for this model",
+  as the primary model and as a `model.fallbacks` entry. Earlier Claude
+  models and other models still get both.
+- `model.fallbacks`: a fallback of another API than the primary's no longer
+  gets the primary's provider-specific `completion_params`. OpenAI's
+  `presence_penalty`, `frequency_penalty`, `logit_bias` and the like were sent
+  to Bedrock (`additionalModelRequestFields`), Gemini or Anthropic, which
+  refused them, so the failover itself failed. Such a fallback now gets only
+  the parameters its API has an equivalent for (`seed` for Gemini, `top_k`
+  and `thinking` between Anthropic, Gemini and Claude on Bedrock), and the
+  step's `warnings` name the ones left out, without their values. The common
+  parameters (`temperature`, `top_p`, `max_tokens`, `stop`) still reach every
+  fallback, and the primary model and fallbacks of the same API are unchanged.
+  `ChatModel::param_dialect` (default `None`) tells which API a custom model
+  speaks.
+
 ## [0.10.0] - 2026-12-02
 
 0.10.0 adds checks of values and numbers for reports. A new `rule-check` node
