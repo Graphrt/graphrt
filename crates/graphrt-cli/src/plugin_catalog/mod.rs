@@ -5,6 +5,11 @@
 //! an `index.json` (see [`index`]) listing every published plugin with its
 //! tarball URL, sha256 and status labels. Installing by name:
 //!
+//! The marketplace (plugins.graphrt.com, see [`marketplace`]) is read first:
+//! every published version, verified against its signed head. When it cannot
+//! be reached, the static index below is used. With `--index` or
+//! `$GRAPHRT_PLUGIN_INDEX` only the static index is.
+//!
 //! 1. reads the index (`--index`, `$GRAPHRT_PLUGIN_INDEX` or [`DEFAULT_INDEX_URL`])
 //!    and its minisign signature (`<index>.minisig`), checks the signature
 //!    against the trusted catalog key before the index is parsed (see `trust`),
@@ -27,6 +32,8 @@ pub(crate) mod fetch;
 #[cfg(feature = "plugins")]
 mod freshness;
 pub mod index;
+#[cfg(feature = "plugins")]
+pub mod marketplace;
 #[cfg(all(feature = "plugins", feature = "skills"))]
 pub mod skills;
 #[cfg(feature = "plugins")]
@@ -73,6 +80,7 @@ mod installer {
         Artifact, CatalogEntry, CatalogIndex, PluginSpec, host_platform_key, parse_index, printable, search_entries,
         select_entry,
     };
+    use super::marketplace::{CatalogChoice, Marketplace, OpenError};
     use super::trust::{IndexTrust, TrustOptions};
     use crate::error::CliError;
 
@@ -90,6 +98,8 @@ mod installer {
         pub spec: PluginSpec,
         /// `--index`, if given.
         pub index: Option<&'a str>,
+        /// `--marketplace`, if given.
+        pub marketplace: Option<&'a str>,
         /// `--index-key` and `--allow-unsigned-index`.
         pub trust: TrustOptions<'a>,
         /// `--yes`: install experimental and high-ToS-risk plugins without stopping.
@@ -107,12 +117,57 @@ mod installer {
         install_root: &Path,
         out: &mut impl Write,
     ) -> Result<graphrt_plugin::LoadedManifest, CliError> {
+        if let Some(marketplace) = open_marketplace(request.marketplace, request.index, request.trust)? {
+            let entry = marketplace.entry(&request.spec.name, request.spec.version.as_deref())?;
+            return install_entry(&entry, &marketplace.location(), request.assume_yes, install_root, out);
+        }
         let index_location = resolve_index_location(request.index)?;
         let catalog = load_index(&index_location, request.trust)?;
         let entry = select_entry(&catalog, &request.spec).map_err(|error| CliError::usage(error.to_string()))?;
+        install_entry(entry, &index_location, request.assume_yes, install_root, out)
+    }
+
+    /// The marketplace to read, verified, or `None` for the static index (it
+    /// was not chosen, or the default one is unavailable: a note on stderr).
+    fn open_marketplace(
+        marketplace_flag: Option<&str>,
+        index_flag: Option<&str>,
+        trust: TrustOptions<'_>,
+    ) -> Result<Option<Marketplace>, CliError> {
+        let CatalogChoice::Marketplace { base_url, explicit } =
+            super::marketplace::choose(marketplace_flag, index_flag)
+        else {
+            return Ok(None);
+        };
+        let trust = IndexTrust::resolve(trust, &Location::Https(base_url.clone()))?;
+        let Some(keys) = trust.keys() else {
+            return Err(CliError::usage("a marketplace is always signed; `--allow-unsigned-index` needs `--index`"));
+        };
+        match Marketplace::open(&base_url, keys.clone()) {
+            Ok(marketplace) => Ok(Some(marketplace)),
+            Err(OpenError::Unavailable(reason)) if !explicit => {
+                eprintln!(
+                    "note: the plugin marketplace is not available ({}); using the static catalog index",
+                    printable(&reason)
+                );
+                Ok(None)
+            }
+            Err(OpenError::Unavailable(reason)) => Err(CliError::failed(printable(&format!("{base_url}: {reason}")))),
+            Err(OpenError::Refused(error)) => Err(error),
+        }
+    }
+
+    /// Labels, confirmation, download and install of one verified entry.
+    fn install_entry(
+        entry: &CatalogEntry,
+        index_location: &Location,
+        assume_yes: bool,
+        install_root: &Path,
+        out: &mut impl Write,
+    ) -> Result<graphrt_plugin::LoadedManifest, CliError> {
         print_labels(entry, out)?;
-        require_confirmation(entry, request.assume_yes)?;
-        let tarball = download_verified_tarball(entry, &index_location)?;
+        require_confirmation(entry, assume_yes)?;
+        let tarball = download_verified_tarball(entry, index_location)?;
         let scratch = ScratchDir::create()?;
         let label = format!("{} {}", entry.name, entry.version);
         extract_tar_gz(&tarball, scratch.path(), EXTRACT_LIMITS).map_err(|error| tarball_failure(&label, error))?;
@@ -135,11 +190,22 @@ mod installer {
     pub fn search_catalog(
         query: Option<&str>,
         index_flag: Option<&str>,
+        marketplace_flag: Option<&str>,
         trust: TrustOptions<'_>,
         out: &mut impl Write,
     ) -> Result<(), CliError> {
-        let catalog = load_index(&resolve_index_location(index_flag)?, trust)?;
-        let matches = search_entries(&catalog, query);
+        let from_marketplace = match open_marketplace(marketplace_flag, index_flag, trust)? {
+            Some(marketplace) => Some(marketplace.search(query)?),
+            None => None,
+        };
+        let catalog;
+        let matches: Vec<&CatalogEntry> = match &from_marketplace {
+            Some(entries) => entries.iter().collect(),
+            None => {
+                catalog = load_index(&resolve_index_location(index_flag)?, trust)?;
+                search_entries(&catalog, query)
+            }
+        };
         let write_error = |error: std::io::Error| CliError::failed(error.to_string());
         if matches.is_empty() {
             let message = match query {

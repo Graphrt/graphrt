@@ -11,13 +11,24 @@ use crate::extensions::{Extensions, PluginOptions, PluginSummary};
 pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
     match args.command {
         PluginCommand::List { json, plugins } => list(&plugins.options(), json),
-        PluginCommand::Install { source, rev, subdir, dir, index, index_key, allow_unsigned_index, yes } => {
+        PluginCommand::Install {
+            source,
+            rev,
+            subdir,
+            dir,
+            index,
+            marketplace,
+            index_key,
+            allow_unsigned_index,
+            yes,
+        } => {
             let request = InstallSource {
                 source: &source,
                 rev: rev.as_deref(),
                 subdir: subdir.as_deref(),
                 catalog: CatalogSource {
                     index: index.as_deref(),
+                    marketplace: marketplace.as_deref(),
                     index_key: index_key.as_deref(),
                     allow_unsigned_index,
                 },
@@ -25,9 +36,13 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             };
             install(&request, dir)
         }
-        PluginCommand::Search { query, index, index_key, allow_unsigned_index } => {
-            let catalog =
-                CatalogSource { index: index.as_deref(), index_key: index_key.as_deref(), allow_unsigned_index };
+        PluginCommand::Search { query, index, marketplace, index_key, allow_unsigned_index } => {
+            let catalog = CatalogSource {
+                index: index.as_deref(),
+                marketplace: marketplace.as_deref(),
+                index_key: index_key.as_deref(),
+                allow_unsigned_index,
+            };
             search(query.as_deref(), catalog)
         }
         PluginCommand::Remove { name, dir } => remove(&name, dir),
@@ -154,6 +169,8 @@ struct InstallSource<'a> {
 struct CatalogSource<'a> {
     /// `--index`.
     index: Option<&'a str>,
+    /// `--marketplace`.
+    marketplace: Option<&'a str>,
     /// `--index-key`.
     index_key: Option<&'a str>,
     /// `--allow-unsigned-index`.
@@ -266,6 +283,7 @@ fn install_catalog(
     let catalog_request = crate::plugin_catalog::CatalogInstall {
         spec,
         index: request.catalog.index,
+        marketplace: request.catalog.marketplace,
         trust: request.catalog.trust(),
         assume_yes: request.assume_yes,
     };
@@ -283,7 +301,13 @@ fn install_catalog(
 
 #[cfg(feature = "plugins")]
 fn search(query: Option<&str>, catalog: CatalogSource<'_>) -> Result<u8, CliError> {
-    crate::plugin_catalog::search_catalog(query, catalog.index, catalog.trust(), &mut std::io::stdout().lock())?;
+    crate::plugin_catalog::search_catalog(
+        query,
+        catalog.index,
+        catalog.marketplace,
+        catalog.trust(),
+        &mut std::io::stdout().lock(),
+    )?;
     Ok(EXIT_OK)
 }
 

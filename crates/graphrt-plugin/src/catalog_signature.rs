@@ -26,6 +26,9 @@ use minisign_verify::{Error as MinisignError, PublicKey, Signature};
 pub const TRUSTED_CATALOG_PUBLIC_KEYS: &[&str] = &[
     // CB1AEE339F05C2BD: graphrt-plugins catalog key (2026).
     "RWS9wgWfM+4ayykVUw9LH3DOjwa+g/JFaREz3FWd/U8GJaa6q4WrNd9c",
+    // 2379D7AFFD403D09: offline backup key, kept by the owner and used only to
+    // rotate after a compromise of the catalog key (marketplace plan, D5).
+    "RWQJPUD9r9d5I0fJ4OPxXeRysuSDTA6M8oyTrWyRBTIUdRBLZ5a3tkVN",
 ];
 
 /// Suffix of a signature file next to the file it signs.

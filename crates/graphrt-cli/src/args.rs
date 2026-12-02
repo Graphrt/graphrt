@@ -819,6 +819,12 @@ pub enum PluginCommand {
         /// path [default: $GRAPHRT_PLUGIN_INDEX, else the graphrt-plugins catalog release].
         #[arg(long, value_name = "URL|PATH")]
         index: Option<String>,
+        /// Plugin marketplace for plugin names (every published version,
+        /// signed): an https:// URL [default: $GRAPHRT_MARKETPLACE, else
+        /// https://plugins.graphrt.com unless `--index` is given; `off` turns
+        /// it off]. When the default one cannot be reached the static index is used.
+        #[arg(long, value_name = "URL")]
+        marketplace: Option<String>,
         /// Minisign public key the catalog index must be signed with, instead
         /// of the built-in graphrt-plugins catalog key: the base64 key or the
         /// path of a .pub file [default: $GRAPHRT_PLUGIN_INDEX_KEY].
@@ -847,6 +853,10 @@ pub enum PluginCommand {
         /// [default: $GRAPHRT_PLUGIN_INDEX, else the graphrt-plugins catalog release].
         #[arg(long, value_name = "URL|PATH")]
         index: Option<String>,
+        /// Plugin marketplace: an https:// URL [default: $GRAPHRT_MARKETPLACE,
+        /// else https://plugins.graphrt.com unless `--index` is given].
+        #[arg(long, value_name = "URL")]
+        marketplace: Option<String>,
         /// Minisign public key the catalog index must be signed with, instead
         /// of the built-in graphrt-plugins catalog key: the base64 key or the
         /// path of a .pub file [default: $GRAPHRT_PLUGIN_INDEX_KEY].

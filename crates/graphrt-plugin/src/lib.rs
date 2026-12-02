@@ -38,6 +38,8 @@ mod host;
 #[cfg(feature = "http")]
 mod http;
 mod manifest;
+#[cfg(feature = "catalog-signature")]
+pub mod marketplace;
 #[cfg(feature = "mcp-presets")]
 pub mod mcp_preset;
 mod node;
