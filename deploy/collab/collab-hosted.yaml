@@ -26,6 +26,9 @@ auth:
       redirect_uris: [https://insignia.studio.graphrt.com/auth/callback]
       return_urls: [https://insignia.studio.graphrt.com/]
       secret_sha256: 0a079307b37300994eb4cbff14ae166d1875f051500c651e511f5f695f6f33de
+    - id: core-studio
+      redirect_uris: [https://core.studio.graphrt.com/auth/callback]
+      secret_sha256: fa8e7c27efc791450b60bc07375f1097ae1ed84df44c381ff3d9e656e2f825ed
 limits:                                      # the free plan
   workspaces_per_account: 2
   projects_per_workspace: 10
