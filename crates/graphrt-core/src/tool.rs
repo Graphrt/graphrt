@@ -95,6 +95,10 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Images shown to the model next to `text` (see [`check_images`] for limits).
     pub images: Vec<ToolImage>,
+    /// What the call cost, in millionths of the price unit of the providers
+    /// file (a priced image generation). The calling node charges it to the
+    /// run's budget and reports it in its `usage`.
+    pub cost_micros: u64,
 }
 
 impl ToolOutput {
@@ -300,9 +304,14 @@ pub struct ToolCallContext {
     /// from an `agent` node), different for every other call, so a tool can
     /// make its effect happen once even when the call is made again. Not a secret.
     pub idempotency_key: Option<String>,
+    /// What the run may still spend, in the micro units of
+    /// [`ToolOutput::cost_micros`], when it has a cost budget. A tool with a
+    /// price refuses a call the run cannot afford before making it. Not a secret.
+    pub remaining_cost_micros: Option<u64>,
 }
 
-static EMPTY_TOOL_CALL_CONTEXT: ToolCallContext = ToolCallContext { secrets: BTreeMap::new(), idempotency_key: None };
+static EMPTY_TOOL_CALL_CONTEXT: ToolCallContext =
+    ToolCallContext { secrets: BTreeMap::new(), idempotency_key: None, remaining_cost_micros: None };
 
 impl ToolCallContext {
     /// A shared empty context, for callers that have nothing to pass.
@@ -326,6 +335,7 @@ impl fmt::Debug for ToolCallContext {
         f.debug_struct("ToolCallContext")
             .field("secrets", &self.secrets.keys().collect::<Vec<_>>())
             .field("idempotency_key", &self.idempotency_key)
+            .field("remaining_cost_micros", &self.remaining_cost_micros)
             .finish()
     }
 }

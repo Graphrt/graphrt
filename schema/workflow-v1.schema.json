@@ -6728,6 +6728,12 @@
         "ignore_tool_errors": {
           "type": "boolean",
           "default": false
+        },
+        "tool_context": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "required": [

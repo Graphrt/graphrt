@@ -565,7 +565,7 @@ mod tests {
             },
             ChatDelta::ToolCall { index: 0, id: None, name: None, arguments: "\"rust\"}".into() },
             ChatDelta::ToolCall { index: 1, id: None, name: None, arguments: "\"x\"}".into() },
-            ChatDelta::Usage(Usage { prompt_tokens: 3, completion_tokens: 4, total_tokens: 0 }),
+            ChatDelta::Usage(Usage { prompt_tokens: 3, completion_tokens: 4, total_tokens: 0, cost_micros: 0 }),
             ChatDelta::Finish(FinishReason::ToolCalls),
         ];
         let r = collect(stream(deltas), |_| {}).await.unwrap();

@@ -9,14 +9,14 @@ mod server;
 use std::time::Duration;
 
 use graphrt_core::file::base64_encode;
-use graphrt_image::{GeminiImages, GenerateRequest, ImageError, ImageGenerator};
+use graphrt_image::{GeminiImages, GenerateRequest, ImageError, ImageGenerator, ReferenceImage};
 use server::{ok_json, serve};
 
 const KEY: &str = "AIza-test-very-secret-key";
 const MODEL: &str = "gemini-3.1-flash-image";
 
 fn request(prompt: &str, size: Option<&str>) -> GenerateRequest {
-    GenerateRequest { prompt: prompt.to_owned(), size: size.map(str::to_owned) }
+    GenerateRequest { prompt: prompt.to_owned(), size: size.map(str::to_owned), images: Vec::new() }
 }
 
 fn answer(parts: &str) -> String {
@@ -150,4 +150,38 @@ async fn bad_requests_never_leave_and_slow_servers_time_out() {
     let slow = GeminiImages::new(base_url, KEY, MODEL).with_timeout(Duration::from_millis(100));
     let refused = slow.generate(&request("x", None)).await.unwrap_err();
     assert!(refused.to_string().contains("no answer within"), "{refused}");
+}
+
+#[tokio::test]
+async fn reference_images_go_first_as_inline_parts() {
+    let image = b"\x89PNG\r\n\x1a\nnot-really-pixels";
+    let parts = format!(r#"{{"inlineData":{{"mimeType":"image/png","data":"{}"}}}}"#, base64_encode(image));
+    let (base_url, seen) = serve(vec![answer(&parts)]).await;
+    let mut asked = request("the person in the first photo wearing the shoes of the second", None);
+    asked.images = vec![
+        ReferenceImage { media_type: "image/jpeg".into(), bytes: b"jpeg-bytes".to_vec() },
+        ReferenceImage { media_type: "image/png".into(), bytes: b"png-bytes".to_vec() },
+    ];
+    let generated = GeminiImages::new(base_url, KEY, MODEL).generate(&asked).await.unwrap();
+    assert_eq!(generated.bytes, image);
+    let sent = seen.lock().unwrap()[0].clone();
+    let body: serde_json::Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body["contents"][0]["parts"],
+        serde_json::json!([
+            { "inlineData": { "mimeType": "image/jpeg", "data": base64_encode(b"jpeg-bytes") } },
+            { "inlineData": { "mimeType": "image/png", "data": base64_encode(b"png-bytes") } },
+            { "text": "the person in the first photo wearing the shoes of the second" }
+        ])
+    );
+
+    // Too many, or an empty one, never leave.
+    let (base_url, seen) = serve(Vec::new()).await;
+    let one = ReferenceImage { media_type: "image/png".into(), bytes: b"png".to_vec() };
+    asked.images = vec![one.clone(); GenerateRequest::MAX_REFERENCE_IMAGES + 1];
+    let generator = GeminiImages::new(base_url, KEY, MODEL);
+    assert!(matches!(generator.generate(&asked).await, Err(ImageError::Invalid(_))));
+    asked.images = vec![ReferenceImage { bytes: Vec::new(), ..one }];
+    assert!(matches!(generator.generate(&asked).await, Err(ImageError::Invalid(_))));
+    assert!(seen.lock().unwrap().is_empty());
 }

@@ -60,7 +60,7 @@ pub fn tool_output(result: CallToolResult) -> ToolOutput {
         None if has_binary => serde_json::to_value(&result.content).map(Value::from_json).unwrap_or(Value::Null),
         None => Value::Null,
     };
-    ToolOutput { text: texts.join("\n"), data, is_error: result.is_error.unwrap_or(false), images }
+    ToolOutput { text: texts.join("\n"), data, is_error: result.is_error.unwrap_or(false), images, cost_micros: 0 }
 }
 
 #[cfg(test)]

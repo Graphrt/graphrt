@@ -78,7 +78,7 @@ export interface RunResult {
   outputs: Record<string, unknown>;
   branch?: string | null;
   writes?: Array<{ selector: string[] | string; value: unknown }>;
-  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost_micros?: number };
   metadata?: Record<string, unknown>;
 }
 

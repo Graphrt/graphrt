@@ -312,6 +312,7 @@ impl WasmNode {
                 prompt_tokens: u.prompt_tokens,
                 completion_tokens: u.completion_tokens,
                 total_tokens: u.total_tokens.max(u.prompt_tokens.saturating_add(u.completion_tokens)),
+                cost_micros: 0,
             });
         }
         for (key, value) in response.metadata.unwrap_or_default() {

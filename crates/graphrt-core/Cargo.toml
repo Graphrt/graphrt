@@ -18,6 +18,11 @@ default = ["yaml", "jinja", "tokio", "tool-files"]
 # structured result (`tool::collect_files`). Builds without native file tools leave
 # it out: plugins and MCP servers cannot return file values, so the output stays empty.
 tool-files = []
+# `tool_context` of the `tool` node (per-run values beside the arguments, for
+# providers that accept them) and tools with a price (the budget a tool is told
+# is left, the cost it reports charged as the node's usage). Builds with the
+# workspace tools or plugins; left out of the gateway.
+tool-context = []
 # Load workflow documents from YAML (pure Rust, wasm-friendly).
 yaml = ["dep:serde-saphyr"]
 # Jinja2-compatible template-transform node (sandboxed minijinja with fuel limits).

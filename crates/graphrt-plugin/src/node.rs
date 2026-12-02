@@ -426,6 +426,7 @@ impl ToolRuntime for PluginTools {
                 data: Value::from_json(msg.data),
                 is_error: msg.is_error,
                 images: msg.images,
+                cost_micros: 0,
             })
         })
     }

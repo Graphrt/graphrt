@@ -366,7 +366,7 @@ mod tests {
         let upstream = Arc::new(MockModel::new(vec![vec![
             ChatDelta::Text("Hel".into()),
             ChatDelta::Text("lo".into()),
-            ChatDelta::Usage(Usage { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }),
+            ChatDelta::Usage(Usage { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5, cost_micros: 0 }),
             ChatDelta::Finish(FinishReason::Stop),
         ]]));
         let recorder = ReplayModel::new(&dir, ReplayMode::Record, Some(upstream.clone())).unwrap();

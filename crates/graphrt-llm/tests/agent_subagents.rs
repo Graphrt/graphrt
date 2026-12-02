@@ -966,7 +966,12 @@ async fn children_spend_the_parents_token_budget_and_the_whole_run_stops_at_it()
     let sized = |mut deltas: Vec<graphrt_llm::ChatDelta>| {
         for delta in &mut deltas {
             if let graphrt_llm::ChatDelta::Usage(usage) = delta {
-                *usage = graphrt_core::event::Usage { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 };
+                *usage = graphrt_core::event::Usage {
+                    prompt_tokens: 100,
+                    completion_tokens: 100,
+                    total_tokens: 200,
+                    cost_micros: 0,
+                };
             }
         }
         deltas

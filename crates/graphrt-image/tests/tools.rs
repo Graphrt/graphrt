@@ -5,15 +5,16 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use graphrt_core::tool::{ToolCallContext, ToolImage, ToolOutput, ToolRuntime, check_images};
 use graphrt_core::value::{FileKind, Value};
 use graphrt_files::{Workspace, WorkspaceLimits, WorkspacePath};
 use graphrt_image::{
-    GenerateRequest, GeneratedImage, ImageError, ImageFormat, ImageGenerator, ImageLimits, ImageTools, PROVIDER, probe,
+    GenerateRequest, GeneratedImage, ImageError, ImageFormat, ImageGenerator, ImageLimits, ImagePrices, ImageTools,
+    PROVIDER, probe,
 };
 use serde_json::json;
 use support::{SECRET, black_png, contains, jpeg, jpeg_with_metadata, png, png_with_metadata};
@@ -39,17 +40,19 @@ async fn workspace_with(files: &[(&str, Vec<u8>)]) -> Workspace {
 struct Scripted {
     answer: Result<Vec<u8>, String>,
     calls: AtomicUsize,
+    requests: Mutex<Vec<GenerateRequest>>,
 }
 
 impl Scripted {
     fn returning(bytes: Vec<u8>) -> Arc<Self> {
-        Arc::new(Self { answer: Ok(bytes), calls: AtomicUsize::new(0) })
+        Arc::new(Self { answer: Ok(bytes), calls: AtomicUsize::new(0), requests: Mutex::default() })
     }
 }
 
 impl ImageGenerator for Scripted {
     fn generate<'a>(&'a self, request: &'a GenerateRequest) -> BoxFuture<'a, Result<GeneratedImage, ImageError>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        self.requests.lock().unwrap().push(request.clone());
         assert!(!request.prompt.is_empty());
         let answer = self.answer.clone().map(|bytes| GeneratedImage { bytes }).map_err(ImageError::Generation);
         Box::pin(futures::future::ready(answer))
@@ -245,7 +248,11 @@ async fn generated_images_are_checked_like_uploads() {
         assert!(refused.is_error && refused.text.contains("not a usable image"), "{}", refused.text);
         assert!(workspace.list(None, 10).await.unwrap().entries.is_empty());
     }
-    let failing = Arc::new(Scripted { answer: Err("HTTP 429: slow down".to_owned()), calls: AtomicUsize::new(0) });
+    let failing = Arc::new(Scripted {
+        answer: Err("HTTP 429: slow down".to_owned()),
+        calls: AtomicUsize::new(0),
+        requests: Mutex::default(),
+    });
     let tools = ImageTools::new(Workspace::in_memory(WorkspaceLimits::default())).with_generator(failing);
     assert!(call(&tools, "generate", json!({"prompt": "x"})).await.text.contains("HTTP 429"));
 }
@@ -288,4 +295,113 @@ async fn limits_of_the_operator_apply_to_every_tool() {
     assert!(call(&tools, "thumbnail", json!({"path": "photo.jpg"})).await.is_error);
     // `info` still answers: it only reads the header.
     assert!(!call(&tools, "info", json!({"path": "photo.jpg"})).await.is_error);
+}
+
+fn scope(name: &str) -> ToolCallContext {
+    let mut context = ToolCallContext::default();
+    context.secrets.insert("scope".to_owned(), name.to_owned());
+    context
+}
+
+#[tokio::test]
+async fn reference_images_go_through_the_gate_and_stay_in_the_users_directory() {
+    let root = Workspace::in_memory(WorkspaceLimits::default());
+    let alice = root.scoped("alice");
+    alice.write(&path("me.jpg"), jpeg_with_metadata(2_400, 1_800, 1), false).await.unwrap();
+    let stored = alice.write(&path("shoes.png"), png(64, 64), false).await.unwrap();
+    let shoes = alice.file_value(&stored);
+    root.scoped("bob").write(&path("bob.png"), png(64, 64), false).await.unwrap();
+    alice.write(&path("notes.txt"), b"not an image".to_vec(), false).await.unwrap();
+    let generator = Scripted::returning(png(256, 256));
+    let tools = ImageTools::new(root.clone()).with_generator(Arc::clone(&generator) as Arc<dyn ImageGenerator>);
+    let tools = tools.scoped_by_context();
+
+    // A path and a file value, as a `tool` node sends them from `sys.files`.
+    let shoes_json = Value::from(shoes).to_json_exposed();
+    let arguments = json!({"prompt": "the person wearing these shoes", "images": ["me.jpg", shoes_json]});
+    let made = tools.call("generate", arguments, &scope("alice")).await.unwrap();
+    assert!(!made.is_error, "{}", made.text);
+    let sent = generator.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(sent.images.len(), 2);
+    // Prepared like a `vision` input: real type, no metadata, downscaled.
+    assert_eq!(sent.images[0].media_type, "image/jpeg");
+    let info = probe(&sent.images[0].bytes).unwrap();
+    assert_eq!((info.width, info.height, info.has_metadata), (1_568, 1_176, false));
+    assert!(!contains(&sent.images[0].bytes, SECRET.as_bytes()));
+    assert_eq!(sent.images[1].media_type, "image/png");
+
+    // One file instead of a list is a list of one.
+    let one = tools.call("generate", json!({"prompt": "x", "images": "me.jpg"}), &scope("alice")).await.unwrap();
+    assert!(!one.is_error, "{}", one.text);
+    assert_eq!(generator.requests.lock().unwrap().pop().unwrap().images.len(), 1);
+
+    // Another user's file, a forged reference, a file that is not an image, too many images:
+    // refused before the generator is called.
+    let before = generator.calls.load(Ordering::Relaxed);
+    let bob_file = json!({"$file": true, "name": "bob.png", "reference": "workspace:bob.png"});
+    let refusals = [
+        (json!(["bob.png"]), "does not exist"),
+        (json!([bob_file]), "not a file of this workspace"),
+        (json!([{"$file": true, "name": "x", "url": "https://example.com/x.png"}]), "not a file of this workspace"),
+        (json!(["notes.txt"]), "unsupported image"),
+        (json!([42]), "path of an image or a file"),
+        (json!(["me.jpg", "me.jpg", "me.jpg", "me.jpg", "me.jpg"]), "at most 4"),
+    ];
+    for (images, why) in refusals {
+        let arguments = json!({"prompt": "x", "images": images});
+        let refused = tools.call("generate", arguments, &scope("alice")).await.unwrap();
+        assert!(refused.is_error && refused.text.contains(why), "{images}: {}", refused.text);
+    }
+    assert_eq!(generator.calls.load(Ordering::Relaxed), before);
+    let bob = tools.call("generate", json!({"prompt": "x", "images": ["bob.png"]}), &scope("bob")).await.unwrap();
+    assert!(!bob.is_error, "{}", bob.text);
+}
+
+#[tokio::test]
+async fn a_priced_image_reports_its_cost_and_the_budget_is_checked_first() {
+    let workspace = Workspace::in_memory(WorkspaceLimits::default());
+    let generator = Scripted::returning(png(64, 64));
+    let prices = ImagePrices { default_micros: Some(67_000), by_size: vec![("1024x1024".to_owned(), 40_000)] };
+    let tools = ImageTools::new(workspace.clone())
+        .with_generator(Arc::clone(&generator) as Arc<dyn ImageGenerator>)
+        .with_prices(prices);
+    let budget = |left: u64| ToolCallContext { remaining_cost_micros: Some(left), ..ToolCallContext::default() };
+
+    let made = tools.call("generate", json!({"prompt": "x"}), ToolCallContext::empty()).await.unwrap();
+    assert_eq!((made.is_error, made.cost_micros), (false, 67_000), "{}", made.text);
+    let sized = json!({"prompt": "x", "size": "1024x1024"});
+    let made = tools.call("generate", sized.clone(), &budget(40_000)).await.unwrap();
+    assert_eq!((made.is_error, made.cost_micros), (false, 40_000), "{}", made.text);
+
+    // What the run cannot afford is refused before the provider is paid.
+    let before = generator.calls.load(Ordering::Relaxed);
+    let refused = tools.call("generate", sized, &budget(39_999)).await.unwrap();
+    assert!(refused.is_error && refused.text.contains("does not afford"), "{}", refused.text);
+    assert_eq!(refused.cost_micros, 0);
+    // Without a price, a run with a cost budget gets no image (its cost would be unknown).
+    let unpriced = ImageTools::new(workspace).with_generator(Arc::clone(&generator) as Arc<dyn ImageGenerator>);
+    let refused = unpriced.call("generate", json!({"prompt": "x"}), &budget(1_000_000)).await.unwrap();
+    assert!(refused.is_error && refused.text.contains("per_image"), "{}", refused.text);
+    assert_eq!(generator.calls.load(Ordering::Relaxed), before);
+    let free = unpriced.call("generate", json!({"prompt": "x"}), ToolCallContext::empty()).await.unwrap();
+    assert_eq!((free.is_error, free.cost_micros), (false, 0), "{}", free.text);
+}
+
+#[tokio::test]
+async fn a_file_named_for_another_format_holds_that_format() {
+    let workspace = Workspace::in_memory(WorkspaceLimits::default());
+    let tools = ImageTools::new(workspace.clone()).with_generator(Scripted::returning(jpeg_with_metadata(320, 240, 1)));
+    let made = call(&tools, "generate", json!({"prompt": "x", "output": "out/look.png"})).await;
+    assert!(made.text.starts_with("Generated: out/look.png (image/png, 320x240 pixels, "), "{}", made.text);
+    let stored = workspace.read_all(&path("out/look.png"), u64::MAX).await.unwrap();
+    assert_eq!(probe(&stored).unwrap().format, ImageFormat::Png);
+    assert_eq!(made.data.get_path(&["mime_type"]), Some(Value::from("image/png")));
+    assert!(!contains(&stored, SECRET.as_bytes()));
+    // The same format, or a name without one, keeps the bytes as they came (without metadata).
+    let made = call(&tools, "generate", json!({"prompt": "x", "output": "out/look.jpg"})).await;
+    assert!(made.text.contains("image/jpeg"), "{}", made.text);
+    let made = call(&tools, "generate", json!({"prompt": "x", "output": "out/look"})).await;
+    assert!(made.text.contains("image/jpeg"), "{}", made.text);
+    let made = call(&tools, "generate", json!({"prompt": "x"})).await;
+    assert!(made.text.starts_with("Generated: generated/image-1.jpg (image/jpeg"), "{}", made.text);
 }

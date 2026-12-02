@@ -69,6 +69,8 @@ struct Echo {
     delay_ms: u64,
     chunks: Vec<String>,
     usage: u64,
+    /// Cost reported with the usage, in micro units.
+    cost: u64,
     writes: Vec<(Selector, Value)>,
 }
 impl Node for Echo {
@@ -81,8 +83,13 @@ impl Node for Echo {
                 ctx.chunk("out", c.clone());
             }
             let mut out = NodeOutput::new().with("out", self.template.resolve(&ctx.pool));
-            if self.usage > 0 {
-                out = out.usage(Usage { prompt_tokens: self.usage, completion_tokens: 0, total_tokens: self.usage });
+            if self.usage > 0 || self.cost > 0 {
+                out = out.usage(Usage {
+                    prompt_tokens: self.usage,
+                    completion_tokens: 0,
+                    total_tokens: self.usage,
+                    cost_micros: self.cost,
+                });
             }
             out.writes = self.writes.clone();
             Ok(out.into())
@@ -176,6 +183,8 @@ impl Node for Spoofer {
 struct Turner {
     turns: u64,
     per_turn: u64,
+    /// Cost charged per turn, in micro units.
+    per_turn_cost: u64,
     fail_at: u64,
     hang_at: u64,
     failed: std::sync::atomic::AtomicBool,
@@ -195,9 +204,14 @@ impl Node for Turner {
             // A resume goes on from the turn it paused at, as a checkpoint does.
             let resumed = ctx.resume.as_ref().and_then(|r| r.state["turn"].as_u64());
             let from = resumed.or_else(|| ctx.checkpointed().and_then(|c| c["turn"].as_u64())).unwrap_or(0);
-            let per = Usage { prompt_tokens: self.per_turn, completion_tokens: 0, total_tokens: self.per_turn };
+            let per = Usage {
+                prompt_tokens: self.per_turn,
+                completion_tokens: 0,
+                total_tokens: self.per_turn,
+                cost_micros: 0,
+            };
             for turn in from + 1..=self.turns {
-                ctx.charge(&per, 0)?;
+                ctx.charge(&per, self.per_turn_cost)?;
                 ctx.checkpoint(json!({"turn": turn}));
                 let fails =
                     if self.fail_always { self.fail_at > 0 && turn >= self.fail_at } else { turn == self.fail_at };
@@ -220,7 +234,7 @@ impl Node for Turner {
             let total = if self.report_last { (self.turns - from) * self.per_turn } else { self.turns * self.per_turn };
             Ok(NodeOutput::new()
                 .with("from", Value::Int(i64::try_from(from).unwrap_or(0)))
-                .usage(Usage { prompt_tokens: total, completion_tokens: 0, total_tokens: total })
+                .usage(Usage { prompt_tokens: total, completion_tokens: 0, total_tokens: total, cost_micros: 0 })
                 .into())
         })
     }
@@ -359,6 +373,7 @@ fn registry() -> Registry {
             delay_ms: cfg_u64(d, "delay_ms"),
             chunks: d.config.get("chunks").and_then(|c| serde_json::from_value(c.clone()).ok()).unwrap_or_default(),
             usage: cfg_u64(d, "usage"),
+            cost: cfg_u64(d, "cost"),
             writes,
         }))
     });
@@ -378,6 +393,7 @@ fn registry() -> Registry {
         Ok(Arc::new(Turner {
             turns: cfg_u64(d, "turns"),
             per_turn: cfg_u64(d, "per_turn"),
+            per_turn_cost: cfg_u64(d, "per_turn_cost"),
             fail_at: cfg_u64(d, "fail_at"),
             hang_at: cfg_u64(d, "hang_at"),
             failed: std::sync::atomic::AtomicBool::new(false),
@@ -1580,6 +1596,48 @@ async fn the_token_budget_counts_turns_and_node_usage_once_and_stops_the_run() {
     let events = collect(&tight, RunInput::new()).await;
     assert_eq!(failure(&events).0, "limit_exceeded");
     assert!(!events.iter().any(|e| matches!(e, Event::NodeStarted { node_id, .. } if node_id.as_ref() == "after")));
+}
+
+#[cfg(feature = "budgets")]
+#[tokio::test]
+async fn the_cost_of_every_node_is_reported_and_held_by_the_cost_budget() {
+    // 3 turns that cost 10 each, charged by the node, and 5 for `after` (a tool with a price).
+    let g = build(
+        vec![
+            node("start", "src", json!({})),
+            node("t", "turner", json!({"turns": 3, "per_turn": 1, "per_turn_cost": 10})),
+            node("after", "echo", json!({"template": "x", "cost": 5})),
+            node("end", "end", json!({"name": "from", "value": "{{#t.from#}}"})),
+        ],
+        vec![edge("start", "t"), edge("t", "after"), edge("after", "end")],
+    );
+    let fits = Engine::new(Arc::clone(&g)).with_limits(Limits { max_cost_micros: Some(35), ..Limits::default() });
+    let events = collect(&fits, RunInput::new()).await;
+    let node_cost = |id: &str| {
+        events.iter().find_map(|event| match event {
+            Event::NodeSucceeded { node_id, usage, .. } if node_id.as_ref() == id => usage.map(|u| u.cost_micros),
+            _ => None,
+        })
+    };
+    assert_eq!((node_cost("t"), node_cost("after")), (Some(30), Some(5)));
+    match terminal(&events) {
+        Event::RunSucceeded { usage, .. } => assert_eq!((usage.total_tokens, usage.cost_micros), (3, 35)),
+        other => panic!("unexpected {other:?}"),
+    }
+    // In JSON only when something was priced.
+    let json = serde_json::to_value(Usage { cost_micros: 35, ..Usage::default() }).unwrap();
+    assert_eq!(json["cost_micros"], 35);
+    assert!(serde_json::to_value(Usage::default()).unwrap().get("cost_micros").is_none());
+    // A node that reports a cost is charged it like tokens: past the limit the run stops.
+    let short = Engine::new(g).with_limits(Limits { max_cost_micros: Some(34), ..Limits::default() });
+    let events = collect(&short, RunInput::new()).await;
+    let (kind, message) = failure(&events);
+    assert_eq!(kind, "limit_exceeded");
+    assert!(message.contains("cost budget of 34"), "{message}");
+    match terminal(&events) {
+        Event::RunFailed { usage, .. } => assert_eq!(usage.cost_micros, 35),
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 #[cfg(feature = "budgets")]

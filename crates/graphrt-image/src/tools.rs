@@ -7,7 +7,7 @@
 //! | `resize` | Writes a smaller copy that fits a width and a height. |
 //! | `convert` | Writes a copy in another format (PNG, JPEG, WebP, GIF). |
 //! | `thumbnail` | Writes a small preview. |
-//! | `generate` | Creates an image from a prompt (only with an [`ImageGenerator`]). |
+//! | `generate` | Creates an image from a prompt and optional reference images (only with an [`ImageGenerator`]). |
 //!
 //! Every image read goes through the header check and the limits of
 //! [`ImageLimits`], and every image written was encoded by this crate, so it
@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::{ImageError, ImageLimits};
-use crate::generate::{GenerateRequest, ImageGenerator};
+use crate::generate::{GenerateRequest, ImageGenerator, ReferenceImage};
 use crate::metadata::strip_metadata;
 use crate::prepare::prepare_for_model;
 use crate::probe::{ImageFormat, probe};
@@ -52,6 +52,32 @@ impl Default for ImageToolsConfig {
     }
 }
 
+/// What one generated image costs, in the micro units of the run's cost
+/// budget (millionths of the price unit of the providers file).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImagePrices {
+    /// The price of a size that is not listed, and of a call without a size.
+    pub default_micros: Option<u64>,
+    /// Prices by size, as `WIDTHxHEIGHT` (`1024x1024`).
+    pub by_size: Vec<(String, u64)>,
+}
+
+impl ImagePrices {
+    /// One price for every size.
+    pub fn flat(micros: u64) -> Self {
+        Self { default_micros: Some(micros), by_size: Vec::new() }
+    }
+
+    /// The price of an image of `size`, `None` when it has none.
+    pub fn for_size(&self, size: Option<&str>) -> Option<u64> {
+        let listed = size.and_then(|size| {
+            let size = size.trim();
+            self.by_size.iter().find(|(listed, _)| listed == size).map(|(_, micros)| *micros)
+        });
+        listed.or(self.default_micros)
+    }
+}
+
 /// The `image` tools over one [`Workspace`].
 #[derive(Debug)]
 pub struct ImageTools {
@@ -59,6 +85,7 @@ pub struct ImageTools {
     limits: Arc<ImageLimits>,
     config: ImageToolsConfig,
     generator: Option<Arc<dyn ImageGenerator>>,
+    prices: Option<ImagePrices>,
 }
 
 impl ImageTools {
@@ -69,6 +96,7 @@ impl ImageTools {
             limits: Arc::new(ImageLimits::default()),
             config: ImageToolsConfig::default(),
             generator: None,
+            prices: None,
         }
     }
 
@@ -85,6 +113,15 @@ impl ImageTools {
     /// Offer the `generate` tool, backed by `generator`.
     pub fn with_generator(mut self, generator: Arc<dyn ImageGenerator>) -> Self {
         self.generator = Some(generator);
+        self
+    }
+
+    /// Price `generate`: each image is reported as the cost of the call, and a
+    /// run with a cost budget is refused an image it cannot afford before the
+    /// generator is called. Without prices, a run with a cost budget is
+    /// refused every image (its cost would be unknown).
+    pub fn with_prices(mut self, prices: ImagePrices) -> Self {
+        self.prices = Some(prices);
         self
     }
 
@@ -171,12 +208,17 @@ impl ImageTools {
             if self.generator.is_some() {
                 specs.push(spec(
                     "generate",
-                    "Create a new image from a description and save it in the workspace.",
+                    "Create a new image from a description and save it in the workspace. Give `images` to work from existing images (edit a photo, keep a person or a product).",
                     json!({
                         "type": "object", "additionalProperties": false, "required": ["prompt"],
                         "properties": {
-                            "prompt": { "type": "string", "description": "What the image should show." },
+                            "prompt": { "type": "string", "description": "What the image should show, and what to take from the reference images." },
                             "size": { "type": "string", "description": "WIDTHxHEIGHT, for example 1024x1024." },
+                            "images": {
+                                "type": "array", "maxItems": GenerateRequest::MAX_REFERENCE_IMAGES,
+                                "items": { "type": ["string", "object"] },
+                                "description": "Reference images: paths of images in the workspace (or file values)."
+                            },
                             "output": { "type": "string", "description": "Path of the new file, for example `generated/logo.png`." },
                             "overwrite": overwrite
                         }
@@ -192,6 +234,7 @@ impl ImageTools {
         name: &str,
         arguments: serde_json::Value,
         workspace: &Workspace,
+        context: &ToolCallContext,
     ) -> Result<ToolOutput, String> {
         match name {
             "info" => self.info(workspace, parse(arguments)?).await,
@@ -199,7 +242,7 @@ impl ImageTools {
             "resize" => self.resize(workspace, parse(arguments)?).await,
             "convert" => self.convert(workspace, parse(arguments)?).await,
             "thumbnail" => self.thumbnail(workspace, parse(arguments)?).await,
-            "generate" => self.generate(workspace, parse(arguments)?).await,
+            "generate" => self.generate(workspace, parse(arguments)?, context.remaining_cost_micros).await,
             _ => Err(format!("unknown tool `{name}`")),
         }
     }
@@ -334,12 +377,31 @@ impl ImageTools {
         Ok(ToolOutput { text, data: image_data(workspace, &stored, width, height), ..ToolOutput::default() })
     }
 
-    async fn generate(&self, workspace: &Workspace, args: GenerateArgs) -> Result<ToolOutput, String> {
+    /// `remaining_cost_micros`: what the run's cost budget leaves, when it has one.
+    async fn generate(
+        &self,
+        workspace: &Workspace,
+        args: GenerateArgs,
+        remaining_cost_micros: Option<u64>,
+    ) -> Result<ToolOutput, String> {
         let Some(generator) = &self.generator else {
             return Err("no image generator is configured".to_owned());
         };
-        let request = GenerateRequest { prompt: args.prompt, size: args.size };
+        let references = match args.images {
+            serde_json::Value::Null => Vec::new(),
+            serde_json::Value::Array(items) => items,
+            one => vec![one],
+        };
+        if references.len() > GenerateRequest::MAX_REFERENCE_IMAGES {
+            return Err(format!(
+                "{} reference images, at most {} are accepted",
+                references.len(),
+                GenerateRequest::MAX_REFERENCE_IMAGES
+            ));
+        }
+        let mut request = GenerateRequest { prompt: args.prompt, size: args.size, images: Vec::new() };
         request.validate().map_err(|e| e.to_string())?;
+        let cost = self.affordable(request.size.as_deref(), remaining_cost_micros)?;
         // Know where the file goes before paying for a generation.
         let explicit = args.output.as_deref().map(parse_path).transpose()?;
         if let Some(target) = &explicit
@@ -348,33 +410,87 @@ impl ImageTools {
         {
             return Err(format!("`{target}` already exists: choose another `output` or set `overwrite`"));
         }
+        for reference in &references {
+            request.images.push(self.reference(workspace, reference).await?);
+        }
         let generated = generator.generate(&request).await.map_err(|e| e.to_string())?;
         // What came back is untrusted: it must be a real image within the limits,
-        // and it is stored without whatever metadata the provider attached.
+        // and it is stored without whatever metadata the provider attached. A
+        // file named for another format (`.png` for a JPEG answer) is encoded again.
+        let wanted = explicit.as_ref().and_then(|target| format_of_output(Some(target.as_str())));
         let limits = Arc::clone(&self.limits);
         let checked = crate::blocking(move || {
             limits.check_bytes(u64::try_from(generated.bytes.len()).unwrap_or(u64::MAX))?;
             let info = probe(&generated.bytes)?;
             limits.check_dimensions(info.width, info.height)?;
-            Ok::<_, ImageError>((strip_metadata(&generated.bytes)?, info))
+            match wanted.filter(|format| *format != info.format) {
+                Some(format) => {
+                    let change = Transform { format: Some(format), ..Transform::default() };
+                    let processed = transform(&generated.bytes, &limits, change)?;
+                    Ok::<_, ImageError>((processed.bytes, processed.format, processed.width, processed.height))
+                }
+                None => Ok((strip_metadata(&generated.bytes)?, info.format, info.width, info.height)),
+            }
         })
         .await?
         .map_err(|e| format!("the generator returned something that is not a usable image: {e}"))?;
-        let (bytes, info) = checked;
+        let (bytes, format, width, height) = checked;
         let target = match explicit {
             Some(target) => target,
-            None => free_generated_name(workspace, info.format).await?,
+            None => free_generated_name(workspace, format).await?,
         };
         let stored =
             workspace.write(&target, bytes, args.overwrite.unwrap_or(false)).await.map_err(|e| e.to_string())?;
         let text = format!(
-            "Generated: {target} ({}, {}x{} pixels, {} bytes). Use `view` to look at it.",
-            info.format.mime(),
-            info.width,
-            info.height,
+            "Generated: {target} ({}, {width}x{height} pixels, {} bytes). Use `view` to look at it.",
+            format.mime(),
             stored.entry.size
         );
-        Ok(ToolOutput { text, data: image_data(workspace, &stored, info.width, info.height), ..ToolOutput::default() })
+        Ok(ToolOutput {
+            text,
+            data: image_data(workspace, &stored, width, height),
+            cost_micros: cost.unwrap_or(0),
+            ..ToolOutput::default()
+        })
+    }
+
+    /// The price of an image of `size`, checked against what the run's cost
+    /// budget leaves (`remaining`, when it has one).
+    fn affordable(&self, size: Option<&str>, remaining: Option<u64>) -> Result<Option<u64>, String> {
+        let cost = self.prices.as_ref().and_then(|prices| prices.for_size(size));
+        match (remaining, cost) {
+            (None, cost) => Ok(cost),
+            (Some(_), None) => Err(
+                "the run has a cost budget and image generation has no price for this size: set `per_image` in the \
+                 `prices` of the providers file"
+                    .to_owned(),
+            ),
+            (Some(left), Some(cost)) if cost > left => Err(format!(
+                "the run's cost budget does not afford another image: it costs {cost} micro units and {left} are left"
+            )),
+            (Some(_), cost) => Ok(cost),
+        }
+    }
+
+    /// A reference image: a path in this view of the workspace, or a file
+    /// value of it (a file of another user's directory is not found), read
+    /// and prepared like a `vision` input.
+    async fn reference(&self, workspace: &Workspace, item: &serde_json::Value) -> Result<ReferenceImage, String> {
+        let path = match item {
+            serde_json::Value::String(path) => parse_path(path)?,
+            serde_json::Value::Object(file) => {
+                let name = file.get("name").and_then(serde_json::Value::as_str).unwrap_or("file");
+                let reference = file.get("reference").and_then(serde_json::Value::as_str);
+                reference.and_then(|reference| workspace.path_of_reference(reference)).ok_or_else(|| {
+                    format!("reference image `{name}` is not a file of this workspace: upload it or give its path")
+                })?
+            }
+            _ => return Err("each entry of `images` is the path of an image or a file".to_owned()),
+        };
+        let bytes = self.load(workspace, &path).await?;
+        let limits = Arc::clone(&self.limits);
+        let prepared = crate::blocking(move || prepare_for_model(bytes, &limits)).await?.map_err(explain(&path))?;
+        Ok(ReferenceImage { media_type: prepared.format.mime().to_owned(), bytes: prepared.bytes })
     }
 }
 
@@ -394,7 +510,7 @@ impl ToolRuntime for ImageTools {
                 return Err(ToolError { tool: name.to_owned(), message: "unknown tool".to_owned() });
             }
             let result = match self.view_for(context) {
-                Ok(workspace) => self.dispatch(name, arguments, &workspace).await,
+                Ok(workspace) => self.dispatch(name, arguments, &workspace, context).await,
                 Err(reason) => Err(reason),
             };
             Ok(result.unwrap_or_else(ToolOutput::error))
@@ -457,6 +573,9 @@ struct GenerateArgs {
     prompt: String,
     #[serde(default)]
     size: Option<String>,
+    /// A list of paths or files, or one of them (a `file` input of a workflow).
+    #[serde(default)]
+    images: serde_json::Value,
     #[serde(default)]
     output: Option<String>,
     #[serde(default)]

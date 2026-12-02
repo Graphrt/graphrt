@@ -746,6 +746,7 @@ mod tests {
                 prompt_tokens: 500,
                 completion_tokens: 20,
                 total_tokens: 520,
+                cost_micros: 0,
             }),
             ChatDelta::Finish(crate::types::FinishReason::Stop),
         ]);
@@ -1354,7 +1355,12 @@ mod tests {
     fn scored(text: &str) -> Vec<ChatDelta> {
         vec![
             ChatDelta::Text(text.into()),
-            ChatDelta::Usage(graphrt_core::event::Usage { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }),
+            ChatDelta::Usage(graphrt_core::event::Usage {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+                cost_micros: 0,
+            }),
             ChatDelta::Finish(crate::types::FinishReason::Stop),
         ]
     }

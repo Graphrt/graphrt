@@ -580,7 +580,7 @@ mod tests {
             r.tool_calls,
             vec![ToolCall { id: "tu_1".into(), name: "get".into(), arguments: "{\"a\":2}".into() }]
         );
-        assert_eq!(r.usage, Usage { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 });
+        assert_eq!(r.usage, Usage { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost_micros: 0 });
         assert_eq!(r.finish_reason, Some(FinishReason::ToolCalls));
         assert_eq!(r.provider_state, Some(json!([{"type": "thinking", "thinking": "hmm", "signature": "sig"}])));
         // The provider state is replayed into the next request.

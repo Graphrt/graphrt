@@ -209,6 +209,19 @@ prices:
 A price for a provider the host does not have is not used, and the host says
 so at start. A top level price wins over the `prices` of an entry.
 
+An image model of `--image-model` is priced per image instead of per token,
+under the same provider and model name:
+
+```yaml
+prices:
+  gemini:
+    gemini-3.1-flash-image: { per_image: 0.067 }
+  openai:
+    gpt-image-2: { per_image: { 1024x1024: 0.04, default: 0.06 } }
+```
+
+See [files-and-images.md](files-and-images.md#prices-and-the-cost-budget).
+
 ### A bundle's providers file
 
 A bundle's providers file brings prices only. The host configures every

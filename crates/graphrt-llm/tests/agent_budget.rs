@@ -30,6 +30,8 @@ use serde_json::{Value as Json, json};
 struct Recorder {
     calls: Mutex<Vec<(String, Option<String>)>>,
     slow_calls: AtomicUsize,
+    /// What the run's cost budget left, as each call of `paid` saw it.
+    remaining: Mutex<Vec<Option<u64>>>,
 }
 
 impl ToolRuntime for Recorder {
@@ -40,7 +42,7 @@ impl ToolRuntime for Recorder {
             parameters: json!({"type": "object"}),
             effects: Vec::new(),
         };
-        Box::pin(async move { Ok(vec![spec("send"), spec("lookup"), spec("slow")]) })
+        Box::pin(async move { Ok(vec![spec("send"), spec("lookup"), spec("slow"), spec("paid")]) })
     }
 
     fn call<'a>(
@@ -53,6 +55,10 @@ impl ToolRuntime for Recorder {
             self.calls.lock().unwrap().push((name.to_owned(), context.idempotency_key.clone()));
             if name == "slow" && self.slow_calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 futures::future::pending::<()>().await;
+            }
+            if name == "paid" {
+                self.remaining.lock().unwrap().push(context.remaining_cost_micros);
+                return Ok(ToolOutput { cost_micros: 2_500, ..ToolOutput::text("paid done") });
             }
             Ok(ToolOutput::text(format!("{name} done")))
         })
@@ -134,6 +140,7 @@ fn with_usage(mut deltas: Vec<graphrt_llm::ChatDelta>, prompt: u64, completion: 
                 prompt_tokens: prompt,
                 completion_tokens: completion,
                 total_tokens: prompt + completion,
+                cost_micros: 0,
             };
         }
     }
@@ -291,6 +298,27 @@ async fn the_cost_follows_the_prices_and_the_counters_survive_an_approval() {
     assert_eq!(outputs(&events)["stopped"], "budget");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_priced_tool_is_charged_and_learns_what_the_budget_leaves() {
+    let s = setup(vec![tool_turn("c1", "paid"), text_turn("done")]);
+    // 4 000 micro units a turn, 2 500 for the tool.
+    let mut prices = ModelRegistry::new();
+    prices.set_price("mock", "m", Price::new(10.0, 30.0).unwrap());
+    let limits = Limits { max_cost_micros: Some(20_000), ..Limits::default() };
+    let engine = engine(&s, graph(json!({"tools": ["box/paid"]})), limits, Some(prices));
+    let events = run(&engine, query("go")).await;
+    assert_eq!(*s.tools.remaining.lock().unwrap(), [Some(16_000)]);
+    let agent_cost = events.iter().find_map(|event| match event {
+        Event::NodeSucceeded { node_id, usage, .. } if node_id.as_ref() == "agent" => usage.map(|u| u.cost_micros),
+        _ => None,
+    });
+    assert_eq!(agent_cost, Some(10_500));
+    match events.last() {
+        Some(Event::RunSucceeded { usage, .. }) => assert_eq!(usage.cost_micros, 10_500),
+        other => panic!("expected success, got {other:?}"),
+    }
+}
+
 fn engine_for_cost(s: &Setup, limits: Limits, prices: ModelRegistry) -> Engine {
     engine(s, graph(json!({})), limits, Some(prices))
 }
@@ -323,6 +351,17 @@ async fn an_llm_node_is_charged_its_cost_and_a_failed_call_is_paid_for() {
         "{:?}",
         events.last()
     );
+    // The call is paid for all the same, and the run says what it cost.
+    assert!(matches!(events.last(), Some(Event::RunFailed { usage, .. }) if usage.cost_micros == 4_000));
+    // Without a cost limit the cost is reported too, by the node and by the run.
+    let s = setup(vec![text_turn("a poem")]);
+    let events = run(&engine(&s, llm_graph(), Limits::default(), Some(prices.clone())), query("write")).await;
+    let node_cost = events.iter().find_map(|event| match event {
+        Event::NodeSucceeded { usage: Some(usage), .. } if usage.total_tokens > 0 => Some(usage.cost_micros),
+        _ => None,
+    });
+    assert_eq!(node_cost, Some(4_000));
+    assert!(matches!(events.last(), Some(Event::RunSucceeded { usage, .. }) if usage.cost_micros == 4_000));
     // A model without a price under a cost budget is refused before it is called:
     // its cost could not be counted.
     let s = setup(vec![MockModel::text("a poem")]);
@@ -400,7 +439,8 @@ fn prices_are_checked() {
     }
     // A provider that reports only a total is priced as input.
     let price = Price::new(1_000.0, 3_000.0).unwrap();
-    let total_only = graphrt_core::event::Usage { prompt_tokens: 0, completion_tokens: 0, total_tokens: 2 };
+    let total_only =
+        graphrt_core::event::Usage { prompt_tokens: 0, completion_tokens: 0, total_tokens: 2, cost_micros: 0 };
     assert_eq!(price.cost_micros(&total_only), 2_000);
 }
 

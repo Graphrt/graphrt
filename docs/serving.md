@@ -243,6 +243,22 @@ For synchronous calls (blocking or streaming), the run is aborted when the
 client disconnects before it finishes. Async runs are never tied to a
 connection.
 
+### What a run cost
+
+`usage` of a run (the blocking result, the terminal event, the run record of
+`GET /v1/runs/{id}`) and of each node (`node_succeeded`) carries
+`cost_micros` next to the token counts when something was priced: model
+calls with `prices` in the providers file, and tools with a price such as
+`image/generate` with `per_image`. The unit is a millionth of the price unit
+of the providers file, the unit of `limits.max_cost_micros`:
+
+```json
+"usage": { "prompt_tokens": 1650, "completion_tokens": 800, "total_tokens": 2450, "cost_micros": 71240 }
+```
+
+A run that failed reports what it spent before it stopped, also a call its
+budget cut. Without prices, `cost_micros` is absent (zero).
+
 ### Per-user credentials from headers
 
 A chat or mobile app often holds a credential of the signed-in user (a Supabase

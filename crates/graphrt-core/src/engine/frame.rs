@@ -1066,13 +1066,13 @@ impl Frame {
             if gn.role != NodeRole::Container {
                 self.run.add_usage(&new);
                 // A node that tracks its turns charged every response itself.
-                // Any other is charged its tokens now. A charge past a limit
+                // Any other is charged its tokens and cost now. A charge past a limit
                 // stops the run (the budget's callback), so the frame ends at
                 // its next step: the result of this node is kept.
                 #[cfg(feature = "budgets")]
                 if !gn.node.tracks_turns() {
                     // An error here was reported already: the budget stopped the run with it.
-                    let _limit_reached = self.run.budget.charge(usage, 0).is_err();
+                    let _limit_reached = self.run.budget.charge(usage, usage.cost_micros).is_err();
                 }
             }
         }
