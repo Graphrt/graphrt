@@ -5,8 +5,8 @@ the breaking changes, with what to do about each. It also lists the data
 Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
-0.8.0, 0.9.0 and 0.10.0 (each heading names the version), so moving to 0.10.0
-applies them.
+0.8.0, 0.9.0, 0.10.0 and 0.11.0 (each heading names the version), so moving to
+0.11.0 applies them.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -193,6 +193,26 @@ project configs and the CLI need no change.
 | `graphrt_cli::args::PluginArgs` | `env` | `env: Default::default()` |
 | `graphrt_cli::extensions::PluginOptions` | `env` | `env: Default::default()` |
 | `graphrt_cli::plugin_catalog::index::CatalogEntry` | `platforms` | `platforms: None` |
+
+### Rust: core, image, plugin and knowledge structs have new fields (0.11.0)
+
+The run's cost in usage (`cost_micros`), reference images for
+`image/generate`, file values for plugin nodes (`permissions.files`) and
+datasets per user (`scope: user`) added public fields to nine structs. Struct
+literals of them need the new field. Workflow files, bundles, plugin manifests, knowledge
+configs and the CLI need no change.
+
+| Type | New field | In a literal |
+| --- | --- | --- |
+| `graphrt_core::event::Usage` | `cost_micros` | `..Default::default()` |
+| `graphrt_core::tool::ToolOutput` | `cost_micros` | `..Default::default()` |
+| `graphrt_core::tool::ToolCallContext` | `remaining_cost_micros` | `..Default::default()` |
+| `graphrt_image::GenerateRequest` | `images` | `images: Vec::new()`, or `..Default::default()` |
+| `graphrt_plugin_sdk::RunRequest` | `output_dir` | `output_dir: None` |
+| `graphrt_plugin::Permissions` (feature `files`) | `files` | `files: Vec::new()`, or `..Default::default()` |
+| `graphrt_plugin::Limits` (feature `files`) | `max_file_bytes` | `..Default::default()` (32 MiB) |
+| `graphrt_rag::DatasetConfig` | `scope` | `scope: DatasetScope::Shared`, or `..Default::default()` |
+| `graphrt_rag::DatasetDetails` | `scope` | `scope: DatasetScope::Shared` |
 
 ## Stores and their formats
 
