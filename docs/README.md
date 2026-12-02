@@ -17,6 +17,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 - [TypeSafe System One (Jev)](typesafe.md): the fast classification model
 - [Files and images](files-and-images.md): agent workspaces, the `files` tools, limits, one workspace per user, vision input, the `image` tools, image generation
 - [Images in tool results](tool-images.md)
+- [Skills for coding agents](agent-skills.md): teach the coding agent you work with to write workflows, plugins and agents, one command to install, every example checked in CI
 
 ## Evaluating
 

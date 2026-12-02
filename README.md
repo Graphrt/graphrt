@@ -92,6 +92,14 @@ curl -N -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json'
   http://localhost:8080/v1/workflows/hello/runs
 ```
 
+Building with a coding agent? Install the Graphrt skills for it, so it writes
+workflows, plugins and agents that validate
+([docs/agent-skills.md](docs/agent-skills.md)):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Graphrt/graphrt/main/skills/install.sh | sh
+```
+
 ## A workflow
 
 ```yaml
