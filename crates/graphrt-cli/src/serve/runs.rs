@@ -51,7 +51,13 @@ impl ListQuery {
     }
 }
 
-pub(super) async fn list_runs(State(state): State<Arc<AppState>>, RawQuery(raw): RawQuery) -> Response {
+/// `GET /v1/runs`: every run for the API key, the runs a verified user
+/// started for their token, each cut down as `GET /v1/runs/{run_id}` cuts it.
+pub(super) async fn list_runs(
+    State(state): State<Arc<AppState>>,
+    RawQuery(raw): RawQuery,
+    user: Option<axum::Extension<super::auth::AuthenticatedUser>>,
+) -> Response {
     let query = match ListQuery::from_query(raw.as_deref()) {
         Ok(query) => query,
         Err(refused) => return refused,
@@ -61,10 +67,13 @@ pub(super) async fn list_runs(State(state): State<Arc<AppState>>, RawQuery(raw):
         Some((_, parsed)) => parsed,
         None => None,
     };
-    let filter = RunFilter { workflow: query.workflow, status, limit: query.limit, cursor: query.cursor };
+    let verified_user = user.map(|axum::Extension(user)| user.0);
+    let scope = state.event_scope(verified_user.is_some());
+    let filter =
+        RunFilter { workflow: query.workflow, status, limit: query.limit, cursor: query.cursor, verified_user };
     match state.store.list(filter).await {
         Ok(page) => {
-            let runs: Vec<serde_json::Value> = page.runs.iter().map(|r| record_json(&state, r)).collect();
+            let runs: Vec<serde_json::Value> = page.runs.iter().map(|r| scoped_record(&state, r, scope)).collect();
             Json(serde_json::json!({ "runs": runs, "next_cursor": page.next_cursor })).into_response()
         }
         Err(e) => store_error(&e),
@@ -77,15 +86,7 @@ pub(super) async fn get_run(
     user: Option<axum::Extension<super::auth::AuthenticatedUser>>,
 ) -> Response {
     match state.store.get(&run_id).await {
-        Ok(Some(record)) => {
-            let json = record_json(&state, &record);
-            // A user reads their own run as they saw it run (`--user-events`).
-            match state.event_scope(user.is_some()) {
-                super::delivery::EventScope::Full => Json(json).into_response(),
-                #[cfg(feature = "jwt")]
-                super::delivery::EventScope::Answer => Json(crate::user_auth::events::record(json)).into_response(),
-            }
-        }
+        Ok(Some(record)) => Json(scoped_record(&state, &record, state.event_scope(user.is_some()))).into_response(),
         Ok(None) => error_response(StatusCode::NOT_FOUND, "unknown run"),
         Err(e) => store_error(&e),
     }
@@ -99,6 +100,17 @@ pub(super) async fn delete_run(State(state): State<Arc<AppState>>, UrlPath(run_i
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => error_response(StatusCode::NOT_FOUND, "unknown run"),
         Err(e) => store_error(&e),
+    }
+}
+
+/// [`record_json`] as `scope` shows it: a user reads their own run as they
+/// saw it run (`--user-events`).
+fn scoped_record(state: &AppState, record: &RunRecord, scope: super::delivery::EventScope) -> serde_json::Value {
+    let json = record_json(state, record);
+    match scope {
+        super::delivery::EventScope::Full => json,
+        #[cfg(feature = "jwt")]
+        super::delivery::EventScope::Answer => crate::user_auth::events::record(json),
     }
 }
 

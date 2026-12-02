@@ -597,10 +597,55 @@ impl KnowledgeBase {
         self.managed_store(dataset_id)?.list_documents(dataset_id, limit, after).await
     }
 
+    /// The store of a store-backed dataset and the dataset id `user` reads in
+    /// it (see [`KnowledgeBase::partition`]).
+    fn store_as(&self, dataset_id: &str, user: Option<&str>) -> Result<(Arc<dyn VectorStore>, String), RagError> {
+        let entry = self.entry(dataset_id)?;
+        let partition = Self::partition(&entry, user)?;
+        let (store, _) = entry.store.ok_or_else(|| {
+            RagError::Unsupported(format!("dataset `{dataset_id}` is served by an external retriever"))
+        })?;
+        Ok((store, partition))
+    }
+
+    /// [`KnowledgeBase::list_documents`] for `user`: of a `user` dataset only
+    /// the user's documents, of a `shared` one every document (`user` is then
+    /// ignored). Disabled documents are listed too (`enabled: false`).
+    ///
+    /// @throws `RagError::NotFound` for an unknown dataset, `RagError::Unsupported`
+    /// for one served by an external retriever or a store that cannot list,
+    /// `RagError::Input` for a `user` dataset without a user.
+    pub async fn list_documents_as(
+        &self,
+        dataset_id: &str,
+        limit: usize,
+        after: Option<&str>,
+        user: Option<&str>,
+    ) -> Result<Vec<DocumentSummary>, RagError> {
+        let limit = limit.clamp(1, MAX_DOCUMENT_PAGE);
+        let (store, partition) = self.store_as(dataset_id, user)?;
+        store.list_documents(&partition, limit, after).await
+    }
+
+    /// [`KnowledgeBase::document_chunks`] for `user` (see
+    /// [`KnowledgeBase::list_documents_as`]). Empty when the document does not
+    /// exist, or belongs to another user.
+    pub async fn document_chunks_as(
+        &self,
+        dataset_id: &str,
+        document_id: &str,
+        user: Option<&str>,
+    ) -> Result<Vec<StoredChunk>, RagError> {
+        let (store, partition) = self.store_as(dataset_id, user)?;
+        let mut chunks = store.document_chunks(&partition, document_id).await?;
+        sort_by_chunk_index(&mut chunks);
+        Ok(chunks)
+    }
+
     /// Chunks of one document in chunk order (vectors included).
     pub async fn document_chunks(&self, dataset_id: &str, document_id: &str) -> Result<Vec<StoredChunk>, RagError> {
         let mut chunks = self.managed_store(dataset_id)?.document_chunks(dataset_id, document_id).await?;
-        chunks.sort_by_key(|c| c.metadata.get("chunk_index").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX));
+        sort_by_chunk_index(&mut chunks);
         Ok(chunks)
     }
 
@@ -722,6 +767,10 @@ impl KnowledgeBase {
             .max_by(|a, b| top_score(&a.1).total_cmp(&top_score(&b.1)));
         Ok(best.map(|(_, hits)| finalize(hits, request.score_threshold, request.top_k)).unwrap_or_default())
     }
+}
+
+fn sort_by_chunk_index(chunks: &mut [StoredChunk]) {
+    chunks.sort_by_key(|c| c.metadata.get("chunk_index").and_then(serde_json::Value::as_u64).unwrap_or(u64::MAX));
 }
 
 /// Runtime dataset ids appear in URLs and file names: 1-64 ASCII letters,

@@ -192,6 +192,7 @@ async fn list(State(state): State<Arc<AppState>>, RawQuery(raw): RawQuery) -> Re
         status: Some(RunStatus::Paused),
         limit: limit.clamp(1, MAX_PAGE),
         cursor: params.string("cursor"),
+        verified_user: None,
     };
     match state.store().list(filter).await {
         Ok(page) => {

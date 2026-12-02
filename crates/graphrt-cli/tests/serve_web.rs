@@ -311,8 +311,19 @@ async fn a_user_reads_and_follows_their_own_run_and_nobody_elses() {
     let (status, body) = call(&app, "POST", &format!("{run}/abort"), As::User(&alice), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "no active run with this id");
-    // Lists and deletes stay with the key.
-    assert_eq!(call(&app, "GET", "/v1/runs", As::User(&alice), None).await.0, StatusCode::UNAUTHORIZED);
+    // A user lists their own runs, cut down like one run; deletes stay with the key.
+    let (status, list) = call(&app, "GET", "/v1/runs?workflow=chat", As::User(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let runs = list["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{list}");
+    assert_eq!(format!("/v1/runs/{}", runs[0]["run_id"].as_str().unwrap()), run);
+    assert_eq!(runs[0]["answer"], "turn 1: hello after ");
+    for hidden in ["user_id", "fingerprint", "metadata", "inputs", "error"] {
+        assert!(runs[0].get(hidden).is_none(), "`{hidden}` reached the user: {list}");
+    }
+    let (status, list) = call(&app, "GET", "/v1/runs", As::User(&bob), None).await;
+    assert_eq!((status, list["runs"].as_array().map(Vec::len)), (StatusCode::OK, Some(0)), "{list}");
+    assert_eq!(call(&app, "GET", "/v1/runs", As::Nobody, None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(call(&app, "DELETE", &run, As::User(&alice), None).await.0, StatusCode::UNAUTHORIZED);
 }
 
@@ -326,10 +337,14 @@ async fn a_run_started_with_the_key_is_not_a_users_even_when_it_names_them() {
     assert_eq!(status, StatusCode::OK, "{result}");
     let run = format!("/v1/runs/{}", result["run_id"].as_str().unwrap());
     assert_eq!(call(&app, "GET", &run, As::User(&alice), None).await.0, StatusCode::NOT_FOUND);
+    let (status, list) = call(&app, "GET", "/v1/runs", As::User(&alice), None).await;
+    assert_eq!((status, list["runs"].as_array().map(Vec::len)), (StatusCode::OK, Some(0)), "not in her list: {list}");
     // The key reads every run in full.
     let (status, record) = call(&app, "GET", &run, As::Key, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(record["user_id"], "alice");
+    let (_, list) = call(&app, "GET", "/v1/runs", As::Key, None).await;
+    assert_eq!(list["runs"][0]["user_id"], "alice", "{list}");
 }
 
 #[tokio::test]

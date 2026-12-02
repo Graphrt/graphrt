@@ -564,6 +564,8 @@ It also has `resume`, `resumeStream`, `resumeAsync`, `feedback`, `getRun`,
 `token` is sent as `Authorization: Bearer` (the API key, or a guest token).
 `userToken` is an end-user JWT, sent in `userTokenHeader` (default
 `X-User-Authorization`). Both can be functions, asked before every request.
+With `userToken`, `listRuns` returns that user's own runs (a history screen
+in an app), and the API key still lists every run.
 
 Do not ship the API key in a page that other people load: it reads and resumes
 every run. Use guests or user tokens there.

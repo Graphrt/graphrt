@@ -440,9 +440,11 @@ export class GraphrtClient {
   }
 
   /**
-   * Stored runs, newest first. Needs the API key.
+   * Stored runs, newest first. The API key (or a device token) lists every run,
+   * a verified user token (`userToken`) the runs that user started, each cut
+   * down as {@link GraphrtClient.getRun} returns it to the user.
    *
-   * @throws GraphrtError - When the server refuses the request.
+   * @throws GraphrtError - `401` without the API key or a valid user token.
    */
   listRuns(query: ListRunsQuery & CallOptions = {}): Promise<RunPage> {
     const { signal, ...params } = query;

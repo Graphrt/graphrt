@@ -1,7 +1,7 @@
 //! Bearer authentication of the API: the API key (`--api-key-env`) and, with
 //! `--verify-jwt` or chat guests, user tokens on the routes users may call:
-//! run starts, feedback, their own runs ([`authorize_run`]) and their own
-//! conversations. With `--devices`, a device token reads runs and resolves
+//! run starts, feedback, their own runs ([`authorize_run`], the list with
+//! [`authorize_run_list`]) and their own conversations. With `--devices`, a device token reads runs and resolves
 //! approvals ([`Operator`]).
 
 use std::sync::Arc;
@@ -290,12 +290,31 @@ pub(super) async fn authorize_run(
     }
 }
 
-/// Authorize `GET /v1/runs`: the API key, or a device token that reads runs.
-#[cfg(feature = "devices")]
-pub(super) async fn authorize_reader(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
-    match state.authenticate_operator(request.headers(), Some(crate::devices::Scope::RunsRead)) {
-        Ok(_) => next.run(request).await,
+/// Authorize `GET /v1/runs`: the API key or a paired device that reads runs
+/// (every run), or a verified user, who lists the runs they started (see
+/// `RunFilter::verified_user`).
+#[cfg(feature = "jwt")]
+pub(super) async fn authorize_run_list(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+    #[cfg(feature = "devices")]
+    if crate::devices::is_device_token(bearer(request.headers())) {
+        return match state.authenticate_operator(request.headers(), Some(crate::devices::Scope::RunsRead)) {
+            Ok(_) => next.run(request).await,
+            Err(refused) => refused,
+        };
+    }
+    match state.authenticate_user_or_key_unmetered(request.headers()).await {
         Err(refused) => refused,
+        Ok(Caller::ApiKey) => next.run(request).await,
+        Ok(Caller::User(subject)) => {
+            // A chat guest reads the run it is in, and lists nothing.
+            #[cfg(feature = "web-chat")]
+            if super::guests::is_guest_subject(&subject) {
+                return error_response(StatusCode::UNAUTHORIZED, "missing or invalid bearer token");
+            }
+            let mut request = request;
+            request.extensions_mut().insert(AuthenticatedUser(subject));
+            next.run(request).await
+        }
     }
 }
 

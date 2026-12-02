@@ -36,6 +36,20 @@ graph:
     - { source: hello, target: echo }
     - { source: echo, target: end }
 `,
+  // Started with a verified user token (the \`user_jwt\` input a test server can map).
+  mine: `version: "1"
+name: mine
+graph:
+  nodes:
+    - id: start
+      type: start
+      variables:
+        - { variable: user_jwt, type: secret, required: false }
+        - { variable: note, type: text-input, required: false }
+    - { id: done, type: answer, answer: "noted {{#start.note#}}" }
+  edges:
+    - { source: start, target: done }
+`,
   // Keeps a conversation: the message is sys.query, the answer shows the history.
   memo: `version: "1"
 name: memo

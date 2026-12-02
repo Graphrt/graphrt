@@ -1387,8 +1387,8 @@ datasets:
 - `knowledge-index` writes to, and deletes from, the partition of the run's
   user. Two users may use the same document id without touching each other's
   document.
-- `knowledge-retrieval` returns only the run's user's documents of a `user`
-  dataset. No metadata filter is needed, and one in the node still applies on
+- `knowledge-retrieval` returns, and `knowledge-list` lists, only the run's
+  user's documents of a `user` dataset. No metadata filter is needed, and one in the node still applies on
   top. Hits name the dataset (`wardrobe`), as for any dataset.
 - The user is `sys.user_id` with its source (`sys.user_source`): the verified
   subject of a token (`--verify-jwt`), an id the API key holder named in
@@ -1405,6 +1405,58 @@ datasets:
 The management API (`/v1/knowledge`) does not list or change the documents of
 a `user` dataset (409). `POST /v1/knowledge/retrieve` searches them for the
 `user` named in the body (see [serving](serving.md#knowledge-base-api)).
+
+### `knowledge-list`
+
+Lists the documents of a knowledge dataset page by page, or reads one
+document by id, without a search query: a user's wardrobe, a catalog page of
+one category, the notes to show in an app.
+
+```yaml
+- id: wardrobe
+  type: knowledge-list
+  dataset_id: wardrobe
+  limit: 20                        # or a template, e.g. "{{#start.limit#}}"
+  after: "{{#start.cursor#}}"      # `next` of the previous page, empty for the first
+  metadata_filtering_conditions:
+    logical_operator: and
+    conditions:
+      - { name: category, comparison_operator: is, value: "{{#start.category#}}" }
+
+- id: item
+  type: knowledge-list
+  dataset_id: wardrobe
+  document_id: "{{#start.item_id#}}"   # one document instead of a page
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `dataset_id` | | A store-backed dataset of the knowledge config (a store that can list documents: `memory` or `sqlite`). |
+| `limit` | `20` | Documents per page, 1 to 100. A number, or a template that renders one (empty means the default). |
+| `after` | | Cursor, a template: the `next` output of the previous page. Empty starts at the first document. |
+| `document_id` | | Read this one document (a template) instead of a page. Not together with `limit` and `after`. |
+| `metadata_filtering_conditions` | | Only documents whose metadata matches, with the conditions and operators of `knowledge-retrieval`. String values are templates. |
+| `include_text` | `true` | Put each document's text back together from its chunks. `false` lists ids, titles and metadata only. |
+| `max_text_chars` | `20000` | Longest text of one document in the output (1 to 1000000). A longer text is cut and the document gets `truncated: true`. |
+
+Outputs:
+
+- `documents`: the page, in document id order, as `{document_id, title, text,
+  metadata}` objects. Metadata is the document's own (`knowledge-index`
+  `metadata`), without the keys the knowledge base sets on chunks.
+- `next`: the cursor of the next page, or `null` when nothing follows. Pass
+  it back as `after`.
+- `document`: with `document_id`, the document, or `null` when it does not
+  exist (or the filter does not match). `documents` then holds it alone.
+
+A `scope: user` dataset lists the run's user's documents only (see below),
+and a run without `sys.user_id` fails with `invalid_input`. A shared dataset
+is listed for every run. Disabled documents are left out. The text comes back
+from the stored chunks: the overlap between chunks is removed, and the
+whitespace cut between two chunks becomes one space or a blank line. A filter
+is applied while the node reads the dataset, so one execution reads at most
+2000 documents: a page with few matches in a large dataset can end early with
+a `next` that continues the scan. The node embeds nothing and costs nothing.
 
 ## Model providers
 

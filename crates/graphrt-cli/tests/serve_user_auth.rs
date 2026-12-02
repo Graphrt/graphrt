@@ -221,15 +221,18 @@ async fn without_a_token_the_api_key_rules_apply() {
 }
 
 #[tokio::test]
-async fn user_tokens_do_not_open_other_endpoints() {
+async fn user_tokens_open_their_run_list_and_no_other_endpoint() {
     let dir = TempDir::new("other");
     let app = app(&dir, 0).await;
     let token = token_for("user-123", SECRET, 3600);
-    for uri in ["/v1/runs", "/v1/workflows"] {
-        let req = Request::get(uri).header(HEADER, format!("Bearer {token}")).body(Body::empty()).unwrap();
-        let (status, _, text) = send(&app, req).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {text}");
-    }
+    let req = Request::get("/v1/workflows").header(HEADER, format!("Bearer {token}")).body(Body::empty()).unwrap();
+    let (status, _, text) = send(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
+    // The run list answers a user with their own runs: none yet.
+    let req = Request::get("/v1/runs").header(HEADER, format!("Bearer {token}")).body(Body::empty()).unwrap();
+    let (status, _, text) = send(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["runs"], serde_json::json!([]));
 }
 
 #[tokio::test]
