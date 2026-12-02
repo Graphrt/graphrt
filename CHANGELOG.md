@@ -9,6 +9,87 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
+0.12.0 lets web apps work with the collaboration server: a registered web app
+(such as Graphrt Studio) signs people in through it, can serve it inside its own
+server, and sync sessions stay open behind Cloudflare and load balancers thanks
+to keepalive pings. A hosted server can give some workspaces other quotas, a new
+`knowledge-list` node reads knowledge base documents, `GET /v1/runs` lists a
+verified user's own runs, and embedding and image costs count against the run's
+cost budget. Some public Rust structs gained fields (see **Changed** and
+`docs/upgrading.md`). Workflow files, bundles and the CLI need no change.
+
+### Added
+
+- `graphrt collab`: web apps sign people in through the server.
+  `auth.web_clients` registers a web app (e.g. Graphrt Studio) as a
+  confidential client: its `redirect_uris` match exactly, and its server trades
+  the code with `client_id` and `client_secret` (the config holds the secret's
+  SHA-256). `GET /v1/auth/login` also takes `client_id` and `device_name`. In
+  Rust: `client::Api::exchange_web_code`.
+- `graphrt collab`: an app with its own axum server can serve the
+  collaboration server inside it (`server::http::router` under the path of
+  `public_url`, `server::http::start_housekeeping`).
+- `graphrt collab`: `limits.by_workspace` gives some workspaces other project
+  and member quotas (a bigger plan on a hosted server).
+- `knowledge-index` and `knowledge-retrieval` count what embedding costs: the
+  `input_per_million` price of the embedding model in the providers file
+  (under the embedder's name in the knowledge config, or its new `provider`
+  key) prices the tokens the API reports, else four characters a token. The
+  cost is the node's `usage.cost_micros` and part of the run's, the tokens
+  its `embedding_tokens` metadata. Under a cost budget each call is checked
+  before it is made (`limit_exceeded`), and a paid embedder without a price
+  fails the node with `price_missing`. The `local` and `hash` embedders need
+  no price.
+- The `knowledge-list` node lists the documents of a knowledge dataset page by
+  page (`limit` up to 100, `after` cursor, `next` output) with an optional
+  metadata filter (`metadata_filtering_conditions`, templated values), or
+  reads one document with `document_id`. Each document comes back as
+  `{document_id, title, text, metadata}`, its text put back together from the
+  chunks. A `scope: user` dataset lists the run's user's documents only, and a
+  run without a user fails with `invalid_input`. Rust API:
+  `KnowledgeBase::list_documents_as` and `KnowledgeBase::document_chunks_as`.
+- `GET /v1/runs` accepts a verified user token (`--verify-jwt`): it lists only
+  the runs started with that user's token (`workflow`, `status`, `limit` and
+  `cursor` as before), each record filtered as `GET /v1/runs/{id}` filters it
+  for the user. The API key and device tokens still list every run, and chat
+  guests list nothing. The TypeScript client's `listRuns` works with
+  `userToken`.
+
+### Changed
+
+- `image/generate` refused by the run's cost budget no longer fails with
+  `tool_error`. An image the run cannot afford stops the run with
+  `limit_exceeded` (also with `ignore_tool_errors`, and in an `agent` node,
+  which no longer asks the model again), and an image without a price fails
+  with `price_missing`, the error types of a model call. An app can tell "not
+  enough credit" from a failed generation by the run's `error_type`.
+- Under a cost budget, a paid embedder (`openai`, `openai-compatible`,
+  `ollama`) without a price in the providers file now fails a knowledge node
+  with `price_missing`. Add its `input_per_million` (`0` for a free local
+  server) or run without a cost budget.
+- Rust API: `ToolOutput` gained `error_type` (feature `tool-error-types` of
+  `graphrt-core`, on with `graphrt-image` and `graphrt-llm/image-prices`) and
+  `ToolOutput::typed_error`. `RagError` gained `LimitExceeded` and
+  `PriceMissing`, and `Embedder` gained `is_paid`, `embed_documents_counted`
+  and `embed_query_counted` (with defaults). `ToolOutput` literals already
+  need `..Default::default()` since `cost_micros`.
+- Rust API of `graphrt-collab`: `AuthConfig` gained `web_clients` and `Limits`
+  gained `by_workspace`. Struct literals add them or use
+  `..Default::default()` (docs/upgrading.md).
+- Rust API, breaking: `graphrt_core::store::RunFilter` gained
+  `verified_user` (only runs started with that user's verified token, applied
+  by `page_of`, so every `RunStore` built on it filters by it). A struct
+  literal needs the field, or `..Default::default()`.
+
+### Fixed
+
+- `graphrt collab`: the server and `LiveProject` ping an open sync session
+  every 30 seconds, so a proxy in front (Cloudflare, a load balancer) no
+  longer closes a quiet one. A session silent for 90 seconds is closed and the
+  app reconnects.
+
 ## [0.11.0] - 2026-12-02
 
 0.11.0 is 0.10.0 plus the changes below. It was prepared as 0.10.1, which was

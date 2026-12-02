@@ -5,8 +5,8 @@ the breaking changes, with what to do about each. It also lists the data
 Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
-0.8.0, 0.9.0, 0.10.0 and 0.11.0 (each heading names the version), so moving to
-0.11.0 applies them.
+0.8.0, 0.9.0, 0.10.0, 0.11.0 and 0.12.0 (each heading names the version), so
+moving to 0.12.0 applies them.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -214,17 +214,20 @@ configs and the CLI need no change.
 | `graphrt_rag::DatasetConfig` | `scope` | `scope: DatasetScope::Shared`, or `..Default::default()` |
 | `graphrt_rag::DatasetDetails` | `scope` | `scope: DatasetScope::Shared` |
 
-### Rust: collaboration server config structs have new fields (0.12.0)
+### Rust: collaboration server config and run filter structs have new fields (0.12.0)
 
 Sign in from web apps (`auth.web_clients`) and quotas per workspace
 (`limits.by_workspace`) added public fields to two structs of
-`graphrt-collab` (feature `server`). Struct literals of them need the new
-field. Collaboration server config files and the CLI need no change.
+`graphrt-collab` (feature `server`), and runs listed for a verified user
+token added one to `RunFilter` of `graphrt-core`. Struct literals of them
+need the new field. Collaboration server config files, workflow files and the
+CLI need no change.
 
 | Type | New field | In a literal |
 | --- | --- | --- |
 | `graphrt_collab::server::config::AuthConfig` | `web_clients` | `web_clients: Vec::new()`, or `..Default::default()` |
 | `graphrt_collab::server::config::Limits` | `by_workspace` | `by_workspace: BTreeMap::new()`, or `..Default::default()` |
+| `graphrt_core::store::RunFilter` | `verified_user` | `verified_user: None`, or `..Default::default()` |
 
 ## Stores and their formats
 
