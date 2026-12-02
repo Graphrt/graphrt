@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chunker::ChunkerConfig;
 use crate::error::RagError;
-use crate::ingest::Ingestor;
+use crate::ingest::{Document, IngestReport, Ingestor};
 use crate::pipeline::{StoreRetriever, finalize, rerank};
 use crate::types::{
     DocumentSummary, Embedder, Hit, MAX_DOCUMENT_PAGE, Reranker, RetrievalRequest, Retriever, StoredChunk, VectorStore,
@@ -37,9 +37,38 @@ pub struct DatasetInfo {
     pub description: String,
 }
 
+/// Who a dataset's documents belong to.
+///
+/// A `user` dataset keeps every user's documents apart: each user has a
+/// partition of their own, writes go to the partition of the user a request
+/// names, searches see only that partition, and a request that names no user
+/// is refused. Documents of a `shared` dataset (the default) are visible to
+/// every request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatasetScope {
+    #[default]
+    Shared,
+    User,
+}
+
+impl DatasetScope {
+    pub fn is_shared(&self) -> bool {
+        *self == DatasetScope::Shared
+    }
+}
+
+/// Separates a `user` dataset's id from the user in the id its partition is
+/// stored under (`wardrobe|user/<sub>`). Ids of `user` datasets never hold it.
+const PARTITION_SEPARATOR: char = '|';
+
+/// Longest user id a partition accepts (a scoped id: `<source>/<id>`).
+const MAX_USER_CHARS: usize = 300;
+
 #[derive(Clone, Debug)]
 struct DatasetEntry {
     info: DatasetInfo,
+    scope: DatasetScope,
     retriever: Arc<dyn Retriever>,
     store: Option<(Arc<dyn VectorStore>, Arc<dyn Embedder>)>,
     /// How documents ingested into this dataset are chunked.
@@ -83,6 +112,8 @@ pub struct DatasetDetails {
     pub store: Option<String>,
     pub embedder: Option<String>,
     pub chunking: Option<ChunkerConfig>,
+    /// `shared` or `user` (see [`DatasetScope`]).
+    pub scope: DatasetScope,
 }
 
 /// Names of the stores, embedders and rerankers runtime datasets can use.
@@ -114,6 +145,10 @@ pub struct KnowledgeBase {
     resources: Arc<Resources>,
     /// Reranker applied across datasets in multi-dataset retrieval.
     reranker: Option<Arc<dyn Reranker>>,
+    /// Serializes the writes of [`KnowledgeBase::upsert_document_as`] and
+    /// [`KnowledgeBase::delete_document_as`], so two runs that write the same
+    /// document at once cannot leave chunks of both versions behind.
+    writes: Arc<futures::lock::Mutex<()>>,
 }
 
 impl KnowledgeBase {
@@ -169,6 +204,7 @@ impl KnowledgeBase {
         let retriever = StoreRetriever::new(store.clone(), embedder.clone()).with_reranker(reranker);
         let entry = DatasetEntry {
             info,
+            scope: DatasetScope::Shared,
             retriever: Arc::new(retriever),
             store: Some((store, embedder)),
             chunking,
@@ -189,6 +225,7 @@ impl KnowledgeBase {
     pub fn add_retriever(&mut self, info: DatasetInfo, retriever: Arc<dyn Retriever>) -> &mut Self {
         let entry = DatasetEntry {
             info,
+            scope: DatasetScope::Shared,
             retriever,
             store: None,
             chunking: ChunkerConfig::default(),
@@ -221,6 +258,7 @@ impl KnowledgeBase {
                 store: d.names.as_ref().map(|(store, _)| store.clone()),
                 embedder: d.names.as_ref().map(|(_, embedder)| embedder.clone()),
                 chunking: d.store.as_ref().map(|_| d.chunking.clone()),
+                scope: d.scope,
             })
             .collect()
     }
@@ -277,6 +315,7 @@ impl KnowledgeBase {
                 spec.id.clone(),
                 DatasetEntry {
                     info,
+                    scope: DatasetScope::Shared,
                     retriever: Arc::new(retriever),
                     store: Some((store, embedder)),
                     chunking,
@@ -321,11 +360,12 @@ impl KnowledgeBase {
         self.read().contains_key(dataset_id)
     }
 
-    /// An ingestor for a store-backed dataset (`None` for external retrievers or unknown ids),
-    /// using the dataset's chunking settings.
+    /// An ingestor for a store-backed dataset (`None` for external retrievers,
+    /// `user` datasets and unknown ids), using the dataset's chunking settings.
+    /// Documents of a `user` dataset are written with [`KnowledgeBase::upsert_document_as`].
     pub fn ingestor(&self, dataset_id: &str) -> Option<Ingestor> {
         let registry = self.read();
-        let entry = registry.get(dataset_id)?;
+        let entry = registry.get(dataset_id).filter(|entry| entry.scope.is_shared())?;
         let (store, embedder) = entry.store.as_ref()?;
         Some(Ingestor::new(store.clone(), embedder.clone()).chunker(entry.chunking.clone()))
     }
@@ -346,6 +386,103 @@ impl KnowledgeBase {
         Ok(self)
     }
 
+    /// Make a dataset `shared` or `user` (see [`DatasetScope`]).
+    ///
+    /// @throws `RagError::NotFound` for an unknown dataset, `RagError::Config`
+    /// for a `user` dataset served by an external retriever (it cannot keep
+    /// users apart) or whose id holds `|`.
+    pub fn set_scope(&mut self, dataset_id: &str, scope: DatasetScope) -> Result<&mut Self, RagError> {
+        {
+            let mut registry = self.write();
+            let entry = registry
+                .get_mut(dataset_id)
+                .ok_or_else(|| RagError::NotFound(format!("unknown dataset `{dataset_id}`")))?;
+            if scope == DatasetScope::User {
+                if entry.store.is_none() {
+                    return Err(RagError::Config(format!(
+                        "dataset `{dataset_id}`: `scope: user` needs a store-backed dataset, not a `retriever`"
+                    )));
+                }
+                if dataset_id.contains(PARTITION_SEPARATOR) {
+                    return Err(RagError::Config(format!(
+                        "dataset `{dataset_id}`: the id of a `scope: user` dataset must not contain `{PARTITION_SEPARATOR}`"
+                    )));
+                }
+            }
+            entry.scope = scope;
+        }
+        Ok(self)
+    }
+
+    /// The scope of a dataset (`None` for an unknown id).
+    pub fn scope(&self, dataset_id: &str) -> Option<DatasetScope> {
+        self.read().get(dataset_id).map(|d| d.scope)
+    }
+
+    /// Whether a dataset is a `user` dataset.
+    pub fn is_user_scoped(&self, dataset_id: &str) -> bool {
+        self.scope(dataset_id) == Some(DatasetScope::User)
+    }
+
+    /// The dataset id a request for `user` reads and writes in the store: the
+    /// id itself for a `shared` dataset, the user's partition for a `user` one.
+    ///
+    /// @throws `RagError::Input` for a `user` dataset when `user` is missing,
+    /// blank, longer than 300 characters or holds control characters.
+    fn partition(entry: &DatasetEntry, user: Option<&str>) -> Result<String, RagError> {
+        if entry.scope.is_shared() {
+            return Ok(entry.info.id.clone());
+        }
+        let id = &entry.info.id;
+        let user = user.filter(|u| !u.trim().is_empty()).ok_or_else(|| {
+            RagError::Input(format!(
+                "dataset `{id}` is per user (`scope: user`) and the request names no user (sys.user_id is empty)"
+            ))
+        })?;
+        if user.chars().count() > MAX_USER_CHARS || user.chars().any(char::is_control) {
+            return Err(RagError::Input(format!(
+                "dataset `{id}`: a user id must be 1 to {MAX_USER_CHARS} characters without control characters"
+            )));
+        }
+        Ok(format!("{id}{PARTITION_SEPARATOR}{user}"))
+    }
+
+    /// Add or replace a document for `user` (see [`DatasetScope`]): in the
+    /// user's partition of a `user` dataset, in the dataset itself for a
+    /// `shared` one (`user` is then ignored). Writes made this way run one at a time.
+    ///
+    /// @throws `RagError::NotFound` for an unknown dataset, `RagError::Unsupported`
+    /// for one served by an external retriever, `RagError::Input` for a `user`
+    /// dataset without a user, and ingestion errors.
+    pub async fn upsert_document_as(&self, doc: &Document, user: Option<&str>) -> Result<IngestReport, RagError> {
+        let entry = self.entry(&doc.dataset_id)?;
+        let partition = Self::partition(&entry, user)?;
+        let (store, embedder) = entry.store.ok_or_else(|| {
+            RagError::Unsupported(format!("dataset `{}` is served by an external retriever", doc.dataset_id))
+        })?;
+        let ingestor = Ingestor::new(store, embedder).chunker(entry.chunking);
+        let stored = Document { dataset_id: partition, ..doc.clone() };
+        let _turn = self.writes.lock().await;
+        ingestor.ingest(&stored).await
+    }
+
+    /// Remove a document of `user` (see [`KnowledgeBase::upsert_document_as`]).
+    /// Returns the number of chunks removed (0 when it did not exist).
+    pub async fn delete_document_as(
+        &self,
+        dataset_id: &str,
+        document_id: &str,
+        user: Option<&str>,
+    ) -> Result<usize, RagError> {
+        let entry = self.entry(dataset_id)?;
+        let partition = Self::partition(&entry, user)?;
+        let (store, _) = entry.store.ok_or_else(|| {
+            RagError::Unsupported(format!("dataset `{dataset_id}` is served by an external retriever"))
+        })?;
+        let _turn = self.writes.lock().await;
+        store.delete_document(&partition, document_id).await
+    }
+
     /// The chunking settings of a dataset.
     pub fn chunking(&self, dataset_id: &str) -> Option<ChunkerConfig> {
         self.read().get(dataset_id).map(|d| d.chunking.clone())
@@ -357,9 +494,10 @@ impl KnowledgeBase {
     }
 
     /// Whether documents can be added to, listed in and removed from this dataset
-    /// (store-backed datasets; `false` for external retrievers and unknown ids).
+    /// (store-backed `shared` datasets; `false` for external retrievers, `user`
+    /// datasets and unknown ids).
     pub fn is_managed(&self, dataset_id: &str) -> bool {
-        self.read().get(dataset_id).is_some_and(|d| d.store.is_some())
+        self.read().get(dataset_id).is_some_and(|d| d.store.is_some() && d.scope.is_shared())
     }
 
     /// The store of a store-backed dataset.
@@ -368,6 +506,11 @@ impl KnowledgeBase {
     /// for one served by an external retriever.
     fn managed_store(&self, dataset_id: &str) -> Result<Arc<dyn VectorStore>, RagError> {
         let entry = self.entry(dataset_id)?;
+        if !entry.scope.is_shared() {
+            return Err(RagError::Unsupported(format!(
+                "dataset `{dataset_id}` is per user (`scope: user`): its documents are written and read for a user"
+            )));
+        }
         entry
             .store
             .map(|(store, _)| store)
@@ -434,18 +577,31 @@ impl KnowledgeBase {
         &self,
         request: &RetrievalRequest,
         rerank_each: bool,
+        user: Option<&str>,
     ) -> Result<Vec<(String, Vec<Hit>)>, RagError> {
         let mut jobs = Vec::with_capacity(request.datasets.len());
         for id in &request.datasets {
-            let retriever = self.entry(id)?.retriever;
+            let entry = self.entry(id)?;
+            let partition = Self::partition(&entry, user)?;
+            let scoped = !entry.scope.is_shared();
+            let retriever = entry.retriever;
             let sub = RetrievalRequest {
-                datasets: vec![id.clone()],
+                datasets: vec![partition],
                 // Threshold and top-k are applied after merging.
                 score_threshold: None,
                 rerank: rerank_each,
                 ..request.clone()
             };
-            jobs.push(async move { retriever.retrieve(&sub).await.map(|hits| (id.clone(), hits)) });
+            jobs.push(async move {
+                let mut hits = retriever.retrieve(&sub).await?;
+                if scoped {
+                    // Hits name the dataset the request named, not the user's partition.
+                    for hit in &mut hits {
+                        hit.dataset_id.clone_from(id);
+                    }
+                }
+                Ok::<_, RagError>((id.clone(), hits))
+            });
         }
         futures::future::try_join_all(jobs).await
     }
@@ -456,10 +612,21 @@ impl KnowledgeBase {
     /// reranker, the merged list is reranked as a whole (making scores from
     /// different datasets comparable). Otherwise each dataset's own reranker, if
     /// any, is applied before merging.
+    ///
+    /// A `user` dataset needs a user: use [`KnowledgeBase::retrieve_as`].
     pub async fn retrieve(&self, request: &RetrievalRequest) -> Result<Vec<Hit>, RagError> {
+        self.retrieve_as(request, None).await
+    }
+
+    /// [`KnowledgeBase::retrieve`] for `user`: `user` datasets return only the
+    /// user's documents (see [`DatasetScope`]).
+    ///
+    /// @throws `RagError::Input` when a requested dataset is a `user` dataset
+    /// and `user` is `None` or blank.
+    pub async fn retrieve_as(&self, request: &RetrievalRequest, user: Option<&str>) -> Result<Vec<Hit>, RagError> {
         validate_request(request)?;
         let global_rerank = request.rerank && self.reranker.is_some() && request.datasets.len() > 1;
-        let per_dataset = self.query_each(request, request.rerank && !global_rerank).await?;
+        let per_dataset = self.query_each(request, request.rerank && !global_rerank, user).await?;
         let mut merged: Vec<Hit> = per_dataset.into_iter().flat_map(|(_, hits)| hits).collect();
         if global_rerank && let Some(reranker) = &self.reranker {
             merged = rerank(reranker.as_ref(), &request.query, merged).await?;
@@ -470,8 +637,17 @@ impl KnowledgeBase {
     /// Retrieve from the single best-matching dataset: every dataset is queried,
     /// and only the hits of the dataset whose top hit scores highest are kept.
     pub async fn retrieve_single(&self, request: &RetrievalRequest) -> Result<Vec<Hit>, RagError> {
+        self.retrieve_single_as(request, None).await
+    }
+
+    /// [`KnowledgeBase::retrieve_single`] for `user` (see [`KnowledgeBase::retrieve_as`]).
+    pub async fn retrieve_single_as(
+        &self,
+        request: &RetrievalRequest,
+        user: Option<&str>,
+    ) -> Result<Vec<Hit>, RagError> {
         validate_request(request)?;
-        let per_dataset = self.query_each(request, request.rerank).await?;
+        let per_dataset = self.query_each(request, request.rerank, user).await?;
         let best = per_dataset
             .into_iter()
             .filter(|(_, hits)| !hits.is_empty())
@@ -494,6 +670,22 @@ fn validate_dataset_id(id: &str) -> Result<(), RagError> {
             "invalid dataset id `{id}`: use 1-64 ASCII letters, digits, `-`, `_` or `.`, not starting with `.`"
         )))
     }
+}
+
+/// No dataset id may look like the partition of a `user` dataset
+/// (`<user dataset id>|...`), or a search of it would read that user's documents.
+fn check_partitions(kb: &KnowledgeBase) -> Result<(), RagError> {
+    let registry = kb.read();
+    for scoped in registry.values().filter(|d| !d.scope.is_shared()) {
+        let prefix = format!("{}{PARTITION_SEPARATOR}", scoped.info.id);
+        if let Some(clash) = registry.keys().find(|id| id.starts_with(&prefix)) {
+            return Err(RagError::Config(format!(
+                "dataset `{clash}`: ids starting with `{prefix}` are reserved for the users of `{}`",
+                scoped.info.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_chunking(dataset_id: &str, chunking: &ChunkerConfig) -> Result<(), RagError> {
@@ -593,6 +785,10 @@ pub struct DatasetConfig {
     /// for parent-child retrieval (store-backed datasets).
     #[serde(default)]
     pub chunking: Option<ChunkerConfig>,
+    /// `user` keeps each user's documents apart (store-backed datasets, see
+    /// [`DatasetScope`]). Default `shared`.
+    #[serde(default, skip_serializing_if = "DatasetScope::is_shared")]
+    pub scope: DatasetScope,
 }
 
 /// Resolves environment variable names to values (`std::env::var` in production).
@@ -649,6 +845,12 @@ impl KnowledgeConfig {
             }
             let info = DatasetInfo { id: ds.id.clone(), name: ds.name.clone(), description: ds.description.clone() };
             if let Some(raw) = &ds.retriever {
+                if !ds.scope.is_shared() {
+                    return Err(RagError::Config(format!(
+                        "dataset `{}`: `scope: user` needs a store-backed dataset, not a `retriever`",
+                        ds.id
+                    )));
+                }
                 kb.add_retriever(info, build_retriever(&ds.id, raw, env)?);
                 continue;
             }
@@ -672,7 +874,9 @@ impl KnowledgeConfig {
             validate_chunking(&ds.id, &chunking)?;
             let names = Some((store_key.to_owned(), embedder_key.to_owned()));
             kb.insert_store_dataset(info, store, embedder, lookup_reranker(&ds.reranker)?, chunking, names, None);
+            kb.set_scope(&ds.id, ds.scope)?;
         }
+        check_partitions(&kb)?;
         kb.resources = Arc::new(Resources {
             stores: stores.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
             embedders: embedders.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),

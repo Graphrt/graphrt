@@ -274,7 +274,11 @@ async fn ingest(knowledge: &KnowledgeService, dataset: &str, document: Document)
 /// Ingest while holding the queue permit.
 async fn ingest_locked(knowledge: &KnowledgeService, dataset: &str, document: Document) -> Response {
     let Some(ingestor) = knowledge.kb.ingestor(dataset) else {
-        let error = if knowledge.kb.contains(dataset) {
+        let error = if knowledge.kb.is_user_scoped(dataset) {
+            RagError::Unsupported(format!(
+                "dataset `{dataset}` is per user (`scope: user`): workflows write it for the run's user (knowledge-index node)"
+            ))
+        } else if knowledge.kb.contains(dataset) {
             RagError::Unsupported(format!("dataset `{dataset}` is served by an external retriever"))
         } else {
             RagError::NotFound(format!("unknown dataset `{dataset}`"))
@@ -370,6 +374,11 @@ pub struct RetrieveBody {
     weights: Option<HybridWeights>,
     #[serde(default)]
     rerank: bool,
+    /// The user whose documents `scope: user` datasets return: a scoped id
+    /// (`user/<sub>`, `channel/<id>`) as it is, any other id as one the key
+    /// holder names (`api/<id>`), as for runs.
+    #[serde(default)]
+    user: Option<String>,
 }
 
 /// Largest `top_k` accepted by `POST /v1/knowledge/retrieve`; larger values are lowered.
@@ -390,8 +399,9 @@ pub async fn retrieve(State(state): State<Arc<AppState>>, JsonBody(body): JsonBo
     if let Some(weights) = body.weights {
         request = request.weights(weights);
     }
+    let user = body.user.as_deref().map(graphrt_core::memory::owner_named_user);
     let started = std::time::Instant::now();
-    match knowledge.kb.retrieve(&request).await {
+    match knowledge.kb.retrieve_as(&request, user.as_deref()).await {
         Ok(hits) => Json(serde_json::json!({
             "hits": hits,
             "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),

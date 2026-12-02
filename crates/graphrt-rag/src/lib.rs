@@ -37,6 +37,7 @@ mod filter;
 mod hash;
 #[cfg(feature = "http")]
 mod http;
+mod index_node;
 mod ingest;
 mod kb;
 #[cfg(feature = "local-embed")]
@@ -47,6 +48,7 @@ mod pages;
 mod pipeline;
 #[cfg(feature = "qdrant")]
 mod qdrant;
+mod run_user;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 pub mod stopwords;
@@ -68,9 +70,11 @@ pub use http::{
     HttpReranker, HttpRerankerConfig, HttpRetriever, HttpRetrieverConfig, HttpSettings, OpenAiEmbedder,
     OpenAiEmbedderConfig, Secret,
 };
+pub use index_node::{INDEX_KIND, KnowledgeIndexNode, index_descriptor};
 pub use ingest::{CHAR_END_KEY, CHAR_START_KEY, Document, IngestReport, Ingestor};
 pub use kb::{
-    DatasetConfig, DatasetDetails, DatasetInfo, DatasetSpec, EnvLookup, KnowledgeBase, KnowledgeConfig, ResourceNames,
+    DatasetConfig, DatasetDetails, DatasetInfo, DatasetScope, DatasetSpec, EnvLookup, KnowledgeBase, KnowledgeConfig,
+    ResourceNames,
 };
 #[cfg(feature = "local-embed")]
 pub use local_embed::{DEFAULT_LOCAL_MODEL, LocalEmbedder, LocalEmbedderConfig, Pooling};

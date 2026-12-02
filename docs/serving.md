@@ -821,7 +821,7 @@ UI (datasets, documents, chunks, retrieval testing).
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /v1/knowledge/datasets` | `{datasets: [{id, name, description, managed, runtime, store, embedder, chunking}]}`. `managed` is false for datasets served by an external retriever (read-only); `runtime` is true for datasets created over the API; `chunking` is `{max_chars, overlap, markdown, parent_max_chars}` plus `separators`, `min_chars` and `split_pages` when they are set. |
+| `GET /v1/knowledge/datasets` | `{datasets: [{id, name, description, managed, runtime, store, embedder, chunking, scope}]}`. `managed` is false for datasets served by an external retriever (read-only) and for datasets per user (`scope: user`, written by workflows); `runtime` is true for datasets created over the API; `chunking` is `{max_chars, overlap, markdown, parent_max_chars}` plus `separators`, `min_chars` and `split_pages` when they are set. |
 | `GET /v1/knowledge/resources` | `{stores, embedders, rerankers}`: the names declared in the knowledge config that new datasets can use. |
 | `POST /v1/knowledge/datasets` | Create a dataset: `{id, name?, description?, store, embedder, reranker?, chunking?}` naming resources from the config (201). Ids are 1–64 ASCII letters, digits, `-`, `_` or `.`. |
 | `DELETE /v1/knowledge/datasets/{dataset}` | Delete a dataset created over the API together with its documents: `{dataset, deleted_chunks}`. Datasets declared in the config answer 409 (edit the config instead). |
@@ -831,7 +831,7 @@ UI (datasets, documents, chunks, retrieval testing).
 | `GET /v1/knowledge/datasets/{dataset}/documents/{document}` | The document's chunks in order: `{document_id, chunks: [{id, title, text, characters, metadata}]}` (vectors are never sent). |
 | `PATCH /v1/knowledge/datasets/{dataset}/documents/{document}` | `{enabled: false}` disables a document: it is kept (and stays disabled when re-uploaded) but no search returns it; `{enabled: true}` restores it. Listings show `enabled`. |
 | `DELETE /v1/knowledge/datasets/{dataset}/documents/{document}` | `{deleted_chunks}`; 404 when the document does not exist. |
-| `POST /v1/knowledge/retrieve` | Retrieval testing: `{query, datasets, top_k?, score_threshold?, filter?, weights?, rerank?}` returns `{hits, elapsed_ms}`, exactly as the node would retrieve. |
+| `POST /v1/knowledge/retrieve` | Retrieval testing: `{query, datasets, top_k?, score_threshold?, filter?, weights?, rerank?, user?}` returns `{hits, elapsed_ms}`, exactly as the node would retrieve. `user` names whose documents a `scope: user` dataset returns: `user/<sub>` or `channel/<id>` as it is, any other id as one the key holder named (`api/<id>`), as for runs. Without it such a dataset answers 400. |
 | `GET /v1/knowledge/sources` | The `sources:` of the config (web, API, Google Drive, Notion, SharePoint) with schedule, `next_sync_at`, `syncing` and the last sync `status`. See [knowledge connectors](knowledge-connectors.md). |
 | `POST /v1/knowledge/sources/{source}/sync[?wait=true]` | Sync a source now: 202 at once, or 200 with the outcome with `wait=true`; 409 while it syncs. |
 
@@ -871,6 +871,11 @@ operator's config. They are saved next to it (`kb.yaml` -> `kb.datasets.json`,
 written atomically) and recreated on the next start by every command that
 loads the knowledge config (`serve`, `run`, `kb`). Running workflows see a new
 dataset immediately.
+
+Workflows write documents with the `knowledge-index` node, and a dataset
+declared with `scope: user` keeps each user's documents apart: runs read and
+write only their own user's documents, and a run without `sys.user_id` is
+refused. See [datasets per user](workflow-format.md#datasets-per-user-scope-user).
 
 Adding a document with an existing id replaces it: unchanged chunks keep their
 vectors (nothing is re-embedded), changed ones are embedded, and chunks the new

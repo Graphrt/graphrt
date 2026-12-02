@@ -2865,9 +2865,170 @@
       },
       "additionalProperties": false
     },
+    "node:knowledge-index": {
+      "title": "Knowledge Index",
+      "description": "Add, replace or remove documents of a knowledge dataset. Datasets with `scope: user` are written for the run's user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "knowledge-index"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "dataset_id": {
+          "type": "string",
+          "description": "Dataset to write (a store-backed dataset of the knowledge config)."
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "upsert",
+            "delete"
+          ],
+          "default": "upsert"
+        },
+        "document": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "document_id"
+          ],
+          "properties": {
+            "document_id": {
+              "type": "string",
+              "description": "Document id (a template). An upsert replaces the document with this id."
+            },
+            "text": {
+              "type": "string",
+              "description": "Text to index (a template). Required for upsert."
+            },
+            "title": {
+              "type": "string",
+              "description": "Title (a template)."
+            },
+            "metadata": {
+              "description": "Metadata copied onto every chunk: an object whose string values are templates, or a template of an object.",
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        "documents_selector": {
+          "description": "Variable holding a document object or an array of them ({document_id, text, title, metadata}); for delete also document ids. Instead of `document`.",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "max_documents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        },
+        "max_text_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "default": 100000
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "dataset_id"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:knowledge-retrieval": {
       "title": "Knowledge Retrieval",
-      "description": "Search knowledge datasets (vector, keyword or hybrid, with optional reranking) and return matching chunks.",
+      "description": "Search knowledge datasets (vector, keyword or hybrid, with optional reranking) and return matching chunks. Datasets with `scope: user` return only the run's user's documents.",
       "type": "object",
       "properties": {
         "id": {
@@ -7117,6 +7278,7 @@
             "if-else",
             "iteration",
             "iteration-start",
+            "knowledge-index",
             "knowledge-retrieval",
             "list-operator",
             "llm",
@@ -7170,6 +7332,9 @@
         },
         {
           "$ref": "#/$defs/node:iteration-start"
+        },
+        {
+          "$ref": "#/$defs/node:knowledge-index"
         },
         {
           "$ref": "#/$defs/node:knowledge-retrieval"

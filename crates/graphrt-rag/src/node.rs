@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::filter::MetadataFilter;
 use crate::kb::KnowledgeBase;
+use crate::run_user::run_user;
 use crate::types::{Hit, HybridWeights, RetrievalRequest};
 
 /// Node kind.
@@ -197,6 +198,9 @@ impl KnowledgeRetrievalNode {
                 return Err(NodeError::fatal("invalid_input", format!("unknown dataset `{id}`")));
             }
         }
+        // `scope: user` datasets return only the run's user's documents, and
+        // refuse a run without a user (`KnowledgeBase::retrieve_as`).
+        let user = if self.datasets.iter().any(|id| kb.is_user_scoped(id)) { run_user(&ctx)? } else { None };
         // Content-capturing hosts (OpenTelemetry `retrieval` spans) also record the query.
         let reported_query = ctx.captures_content().then(|| query.clone());
         let request = RetrievalRequest::new(query, self.datasets.clone())
@@ -206,8 +210,8 @@ impl KnowledgeRetrievalNode {
             .weights(self.weights)
             .rerank(self.rerank);
         let hits = match self.mode {
-            Mode::Multiple => kb.retrieve(&request).await,
-            Mode::Single => kb.retrieve_single(&request).await,
+            Mode::Multiple => kb.retrieve_as(&request, user.as_deref()).await,
+            Mode::Single => kb.retrieve_single_as(&request, user.as_deref()).await,
         }
         .map_err(NodeError::from)?;
 
@@ -258,7 +262,7 @@ impl Node for KnowledgeRetrievalNode {
 /// Catalog entry for the node.
 pub fn descriptor() -> NodeDescriptor {
     NodeDescriptor::new(KIND, "Knowledge Retrieval", NodeCategory::Knowledge)
-        .describe("Search knowledge datasets (vector, keyword or hybrid, with optional reranking) and return matching chunks.")
+        .describe("Search knowledge datasets (vector, keyword or hybrid, with optional reranking) and return matching chunks. Datasets with `scope: user` return only the run's user's documents.")
         .icon("database")
         .source("graphrt-rag")
         .schema(serde_json::json!({
@@ -312,8 +316,9 @@ pub fn descriptor() -> NodeDescriptor {
         )
 }
 
-/// Register the `knowledge-retrieval` node.
+/// Register the `knowledge-retrieval` and `knowledge-index` nodes.
 pub fn register(registry: &mut Registry) {
+    crate::index_node::register_index(registry);
     registry.register_lazily_described(KIND, descriptor, |doc| {
         let node: Arc<dyn Node> = Arc::new(KnowledgeRetrievalNode::from_doc(doc)?);
         Ok(node)
