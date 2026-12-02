@@ -19,6 +19,16 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
   bytes for that name and version) and `select_version` (a pinned version, else
   the `stable` / `beta` pointer, never a yanked one unless asked for). No I/O:
   the CLI and Graphrt Desktop share the checks.
+- `graphrt plugin install <name>[@version]` and `graphrt plugin search` read
+  the plugin marketplace (plugins.graphrt.com) first: every published version
+  can be installed by `name@version`, and only documents that verify against
+  the signed head are used (its `seq` is kept in
+  `~/.graphrt/plugin-marketplace-state.json` and may never go back; a yanked
+  version is refused). When the marketplace cannot be reached, or its head
+  expired, the static signed index is used as before (a note on stderr). A
+  marketplace document that does not verify is an error, with no fallback.
+  `--marketplace <url>` / `$GRAPHRT_MARKETPLACE` name another one (`off` turns
+  it off), and `--index` / `$GRAPHRT_PLUGIN_INDEX` mean the static index only.
 - `graphrt-plugin`: `TRUSTED_CATALOG_PUBLIC_KEYS` also lists an offline backup
   key (`2379D7AFFD403D09`), so the catalog key can be rotated after a
   compromise without waiting for every user to update first.

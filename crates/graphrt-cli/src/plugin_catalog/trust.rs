@@ -77,6 +77,14 @@ impl IndexTrust {
         }
     }
 
+    /// The keys documents must be signed with; `None` for an unsigned local index.
+    pub fn keys(&self) -> Option<&CatalogKeys> {
+        match self {
+            Self::BuiltIn(keys) | Self::Custom { keys, .. } => Some(keys),
+            Self::Unsigned => None,
+        }
+    }
+
     /// Check `index_bytes`, read from `index_location`, before they are parsed.
     /// Returns what the signature proves, or `None` for an unsigned local index.
     ///
