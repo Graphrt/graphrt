@@ -140,6 +140,11 @@ pub struct WebClientConfig {
     /// The SHA-256 (hex) of the client secret. The secret itself stays with
     /// the app: `printf %s "$SECRET" | sha256sum`.
     pub secret_sha256: String,
+    /// Where the invite page (`/join?return_to=...`) may send people back to
+    /// the app once they joined, matched exactly, e.g.
+    /// `https://team.studio.graphrt.com/`. Any other `return_to` is refused.
+    #[serde(default)]
+    pub return_urls: Vec<String>,
 }
 
 impl WebClientConfig {
@@ -153,6 +158,9 @@ impl WebClientConfig {
         }
         for uri in &self.redirect_uris {
             check_web_redirect(uri).map_err(|why| format!("auth.web_clients.{id}: {why}"))?;
+        }
+        for url in &self.return_urls {
+            check_web_redirect(url).map_err(|why| format!("auth.web_clients.{id}.return_urls: {why}"))?;
         }
         let hash = self.secret_sha256.trim();
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -677,6 +685,18 @@ mod tests {
         }
         let local = format!("{{id: s, redirect_uris: ['http://127.0.0.1:5173/cb'], secret_sha256: {hash}}}");
         assert!(config(&format!("{base}    - {local}\n")).is_ok());
+        // Return addresses of the invite page follow the same rules.
+        let back = format!(
+            "{{id: s, redirect_uris: ['https://s.example.com/cb'], return_urls: ['https://s.example.com/'], secret_sha256: {hash}}}"
+        );
+        assert_eq!(
+            config(&format!("{base}    - {back}\n")).unwrap().auth.web_clients[0].return_urls,
+            ["https://s.example.com/"]
+        );
+        let open = format!(
+            "{{id: s, redirect_uris: ['https://s.example.com/cb'], return_urls: ['http://s.example.com/'], secret_sha256: {hash}}}"
+        );
+        assert!(config(&format!("{base}    - {open}\n")).is_err());
     }
 
     #[test]

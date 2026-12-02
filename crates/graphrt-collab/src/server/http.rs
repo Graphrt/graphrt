@@ -149,6 +149,7 @@ pub fn router(server: &Arc<Server>) -> Router {
         .route("/readyz", get(|| async { "ready" }))
         .route("/v1/info", get(info))
         .route("/join", get(join_page))
+        .route("/join.js", get(join_script))
         .route("/v1/auth/login", get(login))
         .route("/v1/auth/callback", get(callback))
         .route("/v1/auth/token", post(token))
@@ -310,27 +311,62 @@ async fn info(State(server): State<Arc<Server>>) -> ApiResult {
     }))
 }
 
-/// The page an invite link opens: how to join with the Desktop app. The code
+/// The page an invite link opens (`<public_url>/join#<code>`): it previews
+/// the invite, signs in with an identity provider and redeems the invite in
+/// the browser (`join/join.js`), or tells how to join with Desktop. The code
 /// stays in the URL fragment, which the browser never sends to a server.
-async fn join_page(State(server): State<Arc<Server>>) -> Response {
-    let server_url = html_escape(&server.public.join(""));
-    let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
-<title>Join a Graphrt team</title><style>body{{font:16px system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;line-height:1.5}}code{{background:#eee;padding:.1rem .3rem}}</style></head>\
-<body><h1>Join a Graphrt team</h1>\
-<p>You were invited to a team workspace on <code>{server_url}</code>.</p>\
-<ol><li>Open Graphrt Desktop.</li><li>Choose <b>Share</b>, then <b>Join a team</b>.</li><li>Paste this whole page address (the link you received).</li></ol>\
-<p lang=\"id\">Buka Graphrt Desktop, pilih <b>Bagikan</b> lalu <b>Gabung tim</b>, dan tempel alamat halaman ini.</p>\
-</body></html>"
-    );
-    let mut response = (StatusCode::OK, body).into_response();
+/// `?return_to=` must be one of the `return_urls` of a web client exactly:
+/// the page offers it as the way back to the app once joined.
+async fn join_page(State(server): State<Arc<Server>>, Query(query): Query<JoinQuery>) -> Response {
+    let return_to = query.return_to.unwrap_or_default();
+    if !return_to.is_empty() && !server.is_return_url(&return_to) {
+        let body = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Join a Graphrt team</title></head>\
+<body><h1>Join a Graphrt team</h1><p>This invite link names an app this server does not know (<code>return_to</code>). \
+Open the link you received without changes.</p></body></html>";
+        return html_page(StatusCode::BAD_REQUEST, body.to_owned());
+    }
+    let body = JOIN_PAGE
+        .replace("{api}", &html_escape(&server.public.join("")))
+        .replace("{page}", &html_escape(&server.join_page_url()))
+        .replace("{return_to}", &html_escape(&return_to))
+        .replace("{script}", &html_escape(&server.public.join("/join.js")))
+        .replace("{server_url}", &html_escape(&server.public.join("")));
+    html_page(StatusCode::OK, body)
+}
+
+#[derive(Debug, Deserialize)]
+struct JoinQuery {
+    #[serde(default)]
+    return_to: Option<String>,
+}
+
+const JOIN_PAGE: &str = include_str!("join/join.html");
+const JOIN_SCRIPT: &str = include_str!("join/join.js");
+
+async fn join_script() -> Response {
+    let mut response = (StatusCode::OK, JOIN_SCRIPT).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    response
+}
+
+/// An HTML page with a strict policy: scripts and requests only to this
+/// server, no frames, no referrer (the address holds the invite code).
+fn html_page(status: StatusCode, body: String) -> Response {
+    let mut response = (status, body).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+        HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
     );
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     response
 }
@@ -386,12 +422,14 @@ async fn login(State(server): State<Arc<Server>>, Query(query): Query<LoginQuery
     let provider =
         &server.providers.get(index).ok_or_else(|| ServerError::NotFound("no such provider".into()))?.provider;
     let web_client = server.web_client_of(&query.redirect_uri).map(|client| client.id.clone());
+    // The server's own invite page signs in like a loopback app (PKCE, no secret).
+    let own_page = query.redirect_uri == server.join_page_url();
     if let Some(wanted) = query.client_id.as_deref().filter(|id| !id.is_empty())
         && web_client.as_deref() != Some(wanted)
     {
         return Err(ServerError::BadRequest(format!("redirect_uri is not registered for the client `{wanted}`")).into());
     }
-    if web_client.is_none() && !is_loopback_redirect(&query.redirect_uri) {
+    if web_client.is_none() && !own_page && !is_loopback_redirect(&query.redirect_uri) {
         return Err(ServerError::BadRequest(
             "redirect_uri must be an http loopback address of the app, or a web address the server registered".into(),
         )

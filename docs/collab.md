@@ -177,6 +177,7 @@ auth:
     - id: acme-studio                   # a to z, 0 to 9, -: the app's client_id
       redirect_uris: [https://acme.studio.graphrt.com/auth/callback]
       secret_sha256: <the 64 hex digits of the secret's SHA-256>
+      return_urls: [https://acme.studio.graphrt.com/]   # optional, for the invite page
 ```
 
 - `redirect_uris` match exactly (no patterns): `https://`, or `http://` to a
@@ -209,6 +210,27 @@ graphrt collab invite --config collab.yaml --workspace "Acme" [--role owner] [--
 
 It works next to a running server. The link is `<public_url>/join#<code>`:
 the code is after `#`, so it never reaches a server log.
+
+**Joining in the browser.** The invite page itself can join, without Desktop.
+It shows the workspace, the role and the invited email, and a button for each
+identity provider. The person signs in, and the page redeems the invite with
+`POST /v1/invites/redeem` exactly as Desktop does, then signs the browser out
+again (`POST /v1/auth/logout`): the page keeps no sign in, the app signs in
+on its own. The code stays in the fragment and in the tab's session storage
+while the person signs in, and leaves the browser only in the bodies of the
+preview and redeem requests. An invite for an email address needs a sign in
+with that address, and an invite works once.
+
+- The page signs in like an app on a loopback address: its redirect URI is
+  `<public_url>/join` exactly, with PKCE and no client secret. Nothing else
+  needs registering, also not at the provider.
+- To send people back to a web app afterwards, link to
+  `<public_url>/join?return_to=<url>#<code>`. `<url>` must be one of the
+  `return_urls` of a web client in `auth.web_clients`, matched exactly
+  (`https://`, or `http://` to a loopback host). Any other `return_to` gets a
+  400 page, so the page is no open redirect.
+- On a server without an identity provider the page tells how to join with
+  Desktop (the invite makes an account there, `invite_accounts`).
 
 Sessions: a sign in lasts `refresh_token_days` without use. Access tokens last
 `access_token_minutes` and are renewed by the app. A refresh token rotates on
@@ -357,7 +379,8 @@ except the first group.
 | --- | --- | --- |
 | `GET /healthz`, `GET /readyz` | anyone | probes |
 | `GET /v1/info` | anyone | server, version, mode, sign in methods (what Desktop's "Check connection" reads) |
-| `GET /join` | anyone | the page an invite link opens |
+| `GET /join` | anyone | the page an invite link opens: joins in the browser (`return_to` optional, registered) |
+| `GET /join.js` | anyone | the script of that page |
 | `GET /v1/auth/login` | apps | start a sign in (`redirect_uri` loopback or of a web client, `state`, `code_challenge` S256, optional `provider`, `client_id`, `device_name`) |
 | `POST /v1/auth/token` | apps | `authorization_code` (code, code_verifier, redirect_uri, and `client_id`, `client_secret` for a web client) or `refresh_token` |
 | `POST /v1/auth/logout` | apps | end a sign in (`refresh_token`) |

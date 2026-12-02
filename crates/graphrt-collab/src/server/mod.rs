@@ -302,6 +302,18 @@ impl Server {
         self.config.auth.web_clients.iter().find(|client| client.redirect_uris.iter().any(|uri| uri == redirect_uri))
     }
 
+    /// Whether the invite page may send people back to `url`: exactly one of
+    /// the `return_urls` of a web client.
+    pub(crate) fn is_return_url(&self, url: &str) -> bool {
+        self.config.auth.web_clients.iter().any(|client| client.return_urls.iter().any(|known| known == url))
+    }
+
+    /// The invite page of this server (`<public_url>/join`), which signs in
+    /// in the browser like an app on a loopback address (PKCE, no secret).
+    pub(crate) fn join_page_url(&self) -> String {
+        self.public.join("/join")
+    }
+
     /// Whether `id` and `secret` are the credentials of the web client `expected`.
     pub(crate) fn web_client_authenticates(&self, expected: &str, id: Option<&str>, secret: Option<&str>) -> bool {
         let (Some(id), Some(secret)) = (id, secret) else { return false };
