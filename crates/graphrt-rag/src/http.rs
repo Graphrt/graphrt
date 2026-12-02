@@ -210,6 +210,17 @@ pub struct OpenAiEmbedder {
 #[derive(Deserialize)]
 struct EmbeddingResponse {
     data: Vec<EmbeddingItem>,
+    /// Sent by OpenAI, not by every compatible API (Gemini's leaves it out).
+    #[serde(default)]
+    usage: Option<EmbeddingTokens>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingTokens {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    total_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -228,7 +239,8 @@ impl OpenAiEmbedder {
         Ok(Self { config, client })
     }
 
-    async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, RagError> {
+    /// The vectors of `texts`, and the input tokens the API counted when it says.
+    async fn embed_batch(&self, texts: Vec<String>) -> Result<(Vec<Vec<f32>>, Option<u64>), RagError> {
         let expected = texts.len();
         let mut body = serde_json::json!({ "model": self.config.model, "input": texts, "encoding_format": "float" });
         if let (Some(dims), Some(obj)) = (self.config.dimensions, body.as_object_mut()) {
@@ -240,7 +252,27 @@ impl OpenAiEmbedder {
             return Err(RagError::Decode(format!("expected {expected} embeddings, got {}", response.data.len())));
         }
         response.data.sort_by_key(|item| item.index);
-        Ok(response.data.into_iter().map(|item| item.embedding).collect())
+        let tokens = response.usage.map(|usage| usage.prompt_tokens.max(usage.total_tokens)).filter(|t| *t > 0);
+        Ok((response.data.into_iter().map(|item| item.embedding).collect(), tokens))
+    }
+
+    async fn documents(&self, texts: &[String]) -> Result<(Vec<Vec<f32>>, Option<u64>), RagError> {
+        let mut out = Vec::with_capacity(texts.len());
+        let mut counted = Some(0_u64);
+        for batch in texts.chunks(self.config.batch_size.max(1)) {
+            let prefixed = batch.iter().map(|t| format!("{}{t}", self.config.document_prefix)).collect();
+            let (vectors, tokens) = self.embed_batch(prefixed).await?;
+            out.extend(vectors);
+            // Counted only when every batch was.
+            counted = counted.zip(tokens).map(|(sum, tokens)| sum.saturating_add(tokens));
+        }
+        Ok((out, counted.filter(|_| !texts.is_empty())))
+    }
+
+    async fn query(&self, text: &str) -> Result<(Vec<f32>, Option<u64>), RagError> {
+        let (mut vectors, tokens) = self.embed_batch(vec![format!("{}{text}", self.config.query_prefix)]).await?;
+        let vector = vectors.pop().ok_or_else(|| RagError::Decode("embedder returned no vector".into()))?;
+        Ok((vector, tokens))
     }
 }
 
@@ -254,21 +286,19 @@ impl Embedder for OpenAiEmbedder {
     }
 
     fn embed_documents<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, RagError>> {
-        Box::pin(async move {
-            let mut out = Vec::with_capacity(texts.len());
-            for batch in texts.chunks(self.config.batch_size.max(1)) {
-                let prefixed = batch.iter().map(|t| format!("{}{t}", self.config.document_prefix)).collect();
-                out.extend(self.embed_batch(prefixed).await?);
-            }
-            Ok(out)
-        })
+        Box::pin(async move { Ok(self.documents(texts).await?.0) })
     }
 
     fn embed_query<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Vec<f32>, RagError>> {
-        Box::pin(async move {
-            let mut vectors = self.embed_batch(vec![format!("{}{text}", self.config.query_prefix)]).await?;
-            vectors.pop().ok_or_else(|| RagError::Decode("embedder returned no vector".into()))
-        })
+        Box::pin(async move { Ok(self.query(text).await?.0) })
+    }
+
+    fn embed_documents_counted<'a>(&'a self, texts: &'a [String]) -> crate::types::CountedFuture<'a, Vec<Vec<f32>>> {
+        Box::pin(self.documents(texts))
+    }
+
+    fn embed_query_counted<'a>(&'a self, text: &'a str) -> crate::types::CountedFuture<'a, Vec<f32>> {
+        Box::pin(self.query(text))
     }
 }
 

@@ -157,11 +157,15 @@ impl RunBudget {
         saturating_add(&self.cost_micros, cost_micros);
     }
 
-    /// Stop the run when nothing is left of a limit, as a charge past it does.
+    /// Stop the run when nothing is left of a limit, as a charge past it does,
+    /// or when the budget already stopped it (a charge past a limit, a call
+    /// it refused).
     ///
     /// @throws NodeError - `limit_exceeded` (fatal) when the budget is spent.
     pub fn stop_if_spent(&self) -> Result<(), NodeError> {
-        let spent = self.remaining_tokens() == Some(0) || self.remaining_cost_micros() == Some(0);
+        let spent = self.exceeded.load(Ordering::Acquire)
+            || self.remaining_tokens() == Some(0)
+            || self.remaining_cost_micros() == Some(0);
         if !spent {
             return Ok(());
         }

@@ -377,11 +377,13 @@ async fn a_priced_image_reports_its_cost_and_the_budget_is_checked_first() {
     let before = generator.calls.load(Ordering::Relaxed);
     let refused = tools.call("generate", sized, &budget(39_999)).await.unwrap();
     assert!(refused.is_error && refused.text.contains("does not afford"), "{}", refused.text);
+    assert!(refused.is_limit_exceeded(), "a refusal the calling node tells from a failed generation");
     assert_eq!(refused.cost_micros, 0);
     // Without a price, a run with a cost budget gets no image (its cost would be unknown).
     let unpriced = ImageTools::new(workspace).with_generator(Arc::clone(&generator) as Arc<dyn ImageGenerator>);
     let refused = unpriced.call("generate", json!({"prompt": "x"}), &budget(1_000_000)).await.unwrap();
     assert!(refused.is_error && refused.text.contains("per_image"), "{}", refused.text);
+    assert_eq!(refused.error_type.as_deref(), Some("price_missing"));
     assert_eq!(generator.calls.load(Ordering::Relaxed), before);
     let free = unpriced.call("generate", json!({"prompt": "x"}), ToolCallContext::empty()).await.unwrap();
     assert_eq!((free.is_error, free.cost_micros), (false, 0), "{}", free.text);

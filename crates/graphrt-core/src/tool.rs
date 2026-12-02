@@ -99,6 +99,15 @@ pub struct ToolOutput {
     /// file (a priced image generation). The calling node charges it to the
     /// run's budget and reports it in its `usage`.
     pub cost_micros: u64,
+    /// Machine readable type of an error (`is_error`), when the tool names
+    /// one, as a node error's type: `limit_exceeded` when the run's cost
+    /// budget does not afford the call, `price_missing` when the run has a
+    /// cost budget and the call has no price. A `tool` node fails with it in
+    /// place of `tool_error`; `limit_exceeded` stops the run in a `tool` or an
+    /// `agent` node, as a model call the budget cannot afford does. `None`: a
+    /// plain tool error.
+    #[cfg(feature = "tool-error-types")]
+    pub error_type: Option<String>,
 }
 
 impl ToolOutput {
@@ -110,12 +119,28 @@ impl ToolOutput {
         Self { text: text.into(), is_error: true, ..Self::default() }
     }
 
+    /// An error of a machine readable type (see [`ToolOutput::error_type`]).
+    #[cfg(feature = "tool-error-types")]
+    pub fn typed_error(error_type: impl Into<String>, text: impl Into<String>) -> Self {
+        Self { error_type: Some(error_type.into()), ..Self::error(text) }
+    }
+
+    /// Whether the tool refused the call because the run's budget does not afford it.
+    #[cfg(feature = "tool-error-types")]
+    pub fn is_limit_exceeded(&self) -> bool {
+        self.is_error && self.error_type.as_deref() == Some(LIMIT_EXCEEDED)
+    }
+
     /// Attach an image.
     pub fn with_image(mut self, image: ToolImage) -> Self {
         self.images.push(image);
         self
     }
 }
+
+/// The [`ToolOutput::error_type`] of a call the run's budget does not afford.
+#[cfg(feature = "tool-error-types")]
+pub const LIMIT_EXCEEDED: &str = "limit_exceeded";
 
 /// Most images one tool result may carry.
 pub const MAX_TOOL_IMAGES: usize = 4;

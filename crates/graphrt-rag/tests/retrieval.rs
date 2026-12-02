@@ -350,6 +350,24 @@ mod http {
     }
 
     #[tokio::test]
+    async fn openai_embedder_reports_the_tokens_the_api_counted() {
+        let (url, _rx) = serve(vec![
+            (
+                "200 OK",
+                json!({"data": [{"index": 0, "embedding": [1.0]}], "usage": {"prompt_tokens": 7, "total_tokens": 7}})
+                    .to_string(),
+            ),
+            ("200 OK", json!({"data": [{"index": 0, "embedding": [1.0]}]}).to_string()),
+        ])
+        .await;
+        let embedder = OpenAiEmbedder::new(OpenAiEmbedderConfig::new(url, "m")).unwrap();
+        assert_eq!(embedder.embed_query_counted("x").await.unwrap(), (vec![1.0], Some(7)));
+        // An API that does not count them (Gemini's) leaves the estimate to the caller.
+        let texts = vec!["a".to_owned()];
+        assert_eq!(embedder.embed_documents_counted(&texts).await.unwrap(), (vec![vec![1.0]], None));
+    }
+
+    #[tokio::test]
     async fn embedder_maps_errors() {
         let (url, _rx) = serve(vec![
             ("401 Unauthorized", "{\"error\":\"bad key\"}".into()),

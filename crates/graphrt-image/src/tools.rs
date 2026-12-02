@@ -401,7 +401,10 @@ impl ImageTools {
         }
         let mut request = GenerateRequest { prompt: args.prompt, size: args.size, images: Vec::new() };
         request.validate().map_err(|e| e.to_string())?;
-        let cost = self.affordable(request.size.as_deref(), remaining_cost_micros)?;
+        let cost = match self.affordable(request.size.as_deref(), remaining_cost_micros) {
+            Ok(cost) => cost,
+            Err(refusal) => return Ok(refusal),
+        };
         // Know where the file goes before paying for a generation.
         let explicit = args.output.as_deref().map(parse_path).transpose()?;
         if let Some(target) = &explicit
@@ -455,18 +458,24 @@ impl ImageTools {
     }
 
     /// The price of an image of `size`, checked against what the run's cost
-    /// budget leaves (`remaining`, when it has one).
-    fn affordable(&self, size: Option<&str>, remaining: Option<u64>) -> Result<Option<u64>, String> {
+    /// budget leaves (`remaining`, when it has one). A refusal is a typed
+    /// error (`price_missing` or `limit_exceeded`, as for a model call), so the
+    /// calling node can tell it from a failed generation.
+    fn affordable(&self, size: Option<&str>, remaining: Option<u64>) -> Result<Option<u64>, ToolOutput> {
         let cost = self.prices.as_ref().and_then(|prices| prices.for_size(size));
         match (remaining, cost) {
             (None, cost) => Ok(cost),
-            (Some(_), None) => Err(
+            (Some(_), None) => Err(ToolOutput::typed_error(
+                "price_missing",
                 "the run has a cost budget and image generation has no price for this size: set `per_image` in the \
-                 `prices` of the providers file"
-                    .to_owned(),
-            ),
-            (Some(left), Some(cost)) if cost > left => Err(format!(
-                "the run's cost budget does not afford another image: it costs {cost} micro units and {left} are left"
+                 `prices` of the providers file",
+            )),
+            (Some(left), Some(cost)) if cost > left => Err(ToolOutput::typed_error(
+                graphrt_core::tool::LIMIT_EXCEEDED,
+                format!(
+                    "the run's cost budget does not afford another image: it costs {cost} micro units and {left} are \
+                     left"
+                ),
             )),
             (Some(_), cost) => Ok(cost),
         }

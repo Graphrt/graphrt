@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::filter::MetadataFilter;
 use crate::kb::KnowledgeBase;
+use crate::metering::{self, EmbeddingMeter};
 use crate::run_user::run_user;
 use crate::types::{Hit, HybridWeights, RetrievalRequest};
 
@@ -193,6 +194,9 @@ impl KnowledgeRetrievalNode {
             return Ok(NodeOutput::new().with("result", Value::array([])).meta("skipped", "empty query").into());
         }
         let kb = ctx.require_service::<KnowledgeBase>("knowledge base")?;
+        // What embedding the query costs is charged to the run's budget.
+        let meter = EmbeddingMeter::new(ctx.budget().and_then(graphrt_core::budget::RunBudget::remaining_cost_micros));
+        let kb = kb.metered(Arc::clone(&meter));
         for id in &self.datasets {
             if !kb.contains(id) {
                 return Err(NodeError::fatal("invalid_input", format!("unknown dataset `{id}`")));
@@ -213,7 +217,7 @@ impl KnowledgeRetrievalNode {
             Mode::Multiple => kb.retrieve_as(&request, user.as_deref()).await,
             Mode::Single => kb.retrieve_single_as(&request, user.as_deref()).await,
         }
-        .map_err(NodeError::from)?;
+        .map_err(|e| metering::node_error(&ctx, &meter, e))?;
 
         let count = hits.len();
         let result = Value::array(hits.into_iter().map(hit_value));
@@ -224,7 +228,7 @@ impl KnowledgeRetrievalNode {
         if let Some(query) = reported_query {
             output = output.meta("query", query);
         }
-        Ok(output.into())
+        Ok(metering::with_usage(output, &meter).into())
     }
 }
 

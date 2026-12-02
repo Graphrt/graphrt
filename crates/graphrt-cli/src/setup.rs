@@ -416,7 +416,13 @@ pub async fn services(
     if let Some(path) = &options.knowledge {
         #[cfg(feature = "rag")]
         {
-            services.insert(load_knowledge(path, &options.all_vars())?);
+            #[allow(unused_mut)]
+            let mut kb = load_knowledge(path, &options.all_vars())?;
+            #[cfg(feature = "llm")]
+            if let Some(models) = services.get::<graphrt_llm::ModelRegistry>() {
+                kb.set_embedding_prices(embedding_prices(models.clone()));
+            }
+            services.insert(kb);
         }
         #[cfg(not(feature = "rag"))]
         {
@@ -663,6 +669,15 @@ fn image_prices(options: &WorkspaceOptions, services: &Services) -> Option<graph
         let _ = (options, services);
         None
     }
+}
+
+/// Embedding prices from the providers file: the `input_per_million` of the
+/// embedding model under the embedder's provider.
+#[cfg(all(feature = "rag", feature = "llm"))]
+fn embedding_prices(models: graphrt_llm::ModelRegistry) -> graphrt_rag::EmbeddingPrices {
+    graphrt_rag::EmbeddingPrices::new(move |provider, model| {
+        models.price(provider, model).map(|price| price.input_per_million)
+    })
 }
 
 /// Add every provider of `extra` to `base`; a provider name used by both is an error.

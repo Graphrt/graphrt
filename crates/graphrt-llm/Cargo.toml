@@ -76,7 +76,7 @@ subagents = ["graphrt-core/subagents"]
 text-model = []
 # `per_image` in the prices of a providers file (`registry::ImagePrice`), for
 # hosts that price image generation. Left out of the slim builds.
-image-prices = []
+image-prices = ["graphrt-core/tool-error-types"]
 # Shared HTTP transport (reqwest + rustls with the ring crypto provider).
 http = ["dep:reqwest", "dep:rustls", "dep:tokio"]
 

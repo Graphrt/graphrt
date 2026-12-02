@@ -23,6 +23,10 @@ tool-files = []
 # is left, the cost it reports charged as the node's usage). Builds with the
 # workspace tools or plugins; left out of the gateway.
 tool-context = []
+# A machine readable type of a tool error (`ToolOutput::error_type`): a `tool`
+# node fails with it, and `limit_exceeded` (a priced tool the run's budget does
+# not afford) stops the run. Builds with priced tools; left out of the slim builds.
+tool-error-types = []
 # Load workflow documents from YAML (pure Rust, wasm-friendly).
 yaml = ["dep:serde-saphyr"]
 # Jinja2-compatible template-transform node (sandboxed minijinja with fuel limits).

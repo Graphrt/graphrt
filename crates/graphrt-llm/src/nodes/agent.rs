@@ -1750,6 +1750,13 @@ impl AgentNode {
             if output.cost_micros > 0 {
                 let _limit_reached = ctx.charge(&graphrt_core::event::Usage::default(), output.cost_micros).is_err();
             }
+            // A call the run's budget does not afford stops the run, as a model call would.
+            #[cfg(feature = "image-prices")]
+            if output.is_limit_exceeded()
+                && let Some(budget) = ctx.budget()
+            {
+                let _stopped = budget.refuse(output.text.clone());
+            }
             // The tool's own image count, including images the result drops.
             let offered_images = output.images.len();
             let result = self.visible_result(tools, call, output);

@@ -33,6 +33,7 @@ use serde::Deserialize;
 
 use crate::ingest::{Document, IngestReport};
 use crate::kb::KnowledgeBase;
+use crate::metering::{self, EmbeddingMeter};
 use crate::pages::{PAGE_KEY, PAGES_KEY};
 use crate::run_user::run_user;
 use crate::types::{Metadata, PER_CHUNK_KEYS};
@@ -186,6 +187,9 @@ impl KnowledgeIndexNode {
 
     async fn execute(&self, ctx: NodeContext) -> NodeResult {
         let kb = ctx.require_service::<KnowledgeBase>("knowledge base")?;
+        // What embedding the documents costs is charged to the run's budget.
+        let meter = EmbeddingMeter::new(ctx.budget().and_then(graphrt_core::budget::RunBudget::remaining_cost_micros));
+        let kb = kb.metered(Arc::clone(&meter));
         if !kb.contains(&self.dataset) {
             return Err(NodeError::fatal("invalid_input", format!("unknown dataset `{}`", self.dataset)));
         }
@@ -207,7 +211,7 @@ impl KnowledgeIndexNode {
         let mut ids = Vec::with_capacity(entries.len());
         for entry in entries {
             let failed = |e: crate::RagError| {
-                let error = NodeError::from(e);
+                let error = metering::node_error(&ctx, &meter, e);
                 let message = format!("document `{}`: {}", entry.document_id, error.message);
                 error.with_message(message)
             };
@@ -236,15 +240,15 @@ impl KnowledgeIndexNode {
         }
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
         let documents = count(ids.len());
-        Ok(NodeOutput::new()
+        let output = NodeOutput::new()
             .with("stored", count(total.stored))
             .with("skipped", count(total.skipped))
             .with("removed", count(total.removed))
             .with("document_ids", Value::array(ids))
             .meta("dataset", self.dataset.as_str())
             .meta("operation", self.operation.as_str())
-            .meta("documents", documents)
-            .into())
+            .meta("documents", documents);
+        Ok(metering::with_usage(output, &meter).into())
     }
 
     /// Check every document before anything is written.
