@@ -9,6 +9,20 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+### Added
+
+- `graphrt-plugin`: `marketplace` module (feature `catalog-signature`) with
+  the signed documents of the plugin marketplace (plugins.graphrt.com): types
+  for the `graphrt.head/1` head and `graphrt.release/1` release statements,
+  `verify_head` (signature, trusted comment, expiry, and a `seq` that may never
+  go back), `verify_statement` (signature, and the head must pin exactly those
+  bytes for that name and version) and `select_version` (a pinned version, else
+  the `stable` / `beta` pointer, never a yanked one unless asked for). No I/O:
+  the CLI and Graphrt Desktop share the checks.
+- `graphrt-plugin`: `TRUSTED_CATALOG_PUBLIC_KEYS` also lists an offline backup
+  key (`2379D7AFFD403D09`), so the catalog key can be rotated after a
+  compromise without waiting for every user to update first.
+
 ## [0.12.0] - 2026-12-02
 
 0.12.0 lets web apps work with the collaboration server: a registered web app
