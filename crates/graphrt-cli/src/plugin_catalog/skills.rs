@@ -4,6 +4,11 @@
 //! Skills are the `skills` list of the catalog's `index-v2.json`, next to the
 //! plugins (format: `docs/skills.md` of Graphrt/graphrt-plugins). Fetching one:
 //!
+//! The marketplace (plugins.graphrt.com) is read first, exactly as for
+//! plugins (see `marketplace`): a verified head, a statement the head pins, a
+//! yanked version refused, a deprecated skill warned about. When it cannot be
+//! reached, `index-v2.json` is used:
+//!
 //! 1. reads `index-v2.json` and its minisign signature and checks the
 //!    signature against the trusted catalog key **before the index is
 //!    parsed**. There is no unsigned mode for skills: an index that does not
@@ -31,8 +36,10 @@ use super::archive::{ExtractLimits, extract_tar_gz};
 use super::fetch::{FetchLimits, Location, fetch_bytes, parse_index_location, parse_tarball_location};
 use super::freshness::SignedIndex;
 use super::index::{PluginSpec, compare_versions, parse_plugin_spec, printable};
+use super::marketplace::{Listed, Marketplace, Request};
 use super::trust::{IndexTrust, TrustOptions};
 use crate::error::CliError;
+use graphrt_plugin::marketplace::{Channel, ReleaseKind};
 
 /// File name of the index that lists skills, next to the plugins' `index.json`.
 const SKILL_INDEX_FILE: &str = "index-v2.json";
@@ -167,6 +174,23 @@ pub fn fetch_catalog_skill(
     spec: &PluginSpec,
     source: SkillCatalogSource<'_>,
 ) -> Result<FetchedSkill, CatalogSkillError> {
+    if let Some(marketplace) = open_skill_marketplace(source).map_err(CatalogSkillError::Refused)? {
+        let ask = Request {
+            name: &spec.name,
+            version: spec.version.as_deref(),
+            channel: Channel::Stable,
+            allow_yanked: false,
+        };
+        let listed: Listed<SkillCatalogEntry> = marketplace.entry(ReleaseKind::Skill, &ask).map_err(|error| {
+            if error.code == crate::error::EXIT_INVALID {
+                CatalogSkillError::NotListed(error)
+            } else {
+                CatalogSkillError::Refused(error)
+            }
+        })?;
+        listed.warn(ReleaseKind::Skill);
+        return fetch_listed(listed.entry, &marketplace.location()).map_err(CatalogSkillError::Refused);
+    }
     let location = skill_index_location(source.index).map_err(CatalogSkillError::Refused)?;
     let index = load_verified_index(&location, source).map_err(CatalogSkillError::Refused)?;
     let entry = select(&index, spec).map_err(CatalogSkillError::NotListed)?.clone();
@@ -247,6 +271,15 @@ pub fn search_catalog_skills(
     source: SkillCatalogSource<'_>,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
+    if let Some(marketplace) = open_skill_marketplace(source)? {
+        let listed: Vec<Listed<SkillCatalogEntry>> = marketplace.search(ReleaseKind::Skill, query, Channel::Stable)?;
+        let entries: Vec<(&SkillCatalogEntry, Option<&str>)> = listed
+            .iter()
+            .filter(|listed| listed.entry.is_well_formed())
+            .map(|listed| (&listed.entry, listed.deprecated.as_deref()))
+            .collect();
+        return print_skills(query, &entries, out);
+    }
     let location = skill_index_location(source.index)?;
     let index = load_verified_index(&location, source)?;
     let needle = query.map(str::to_lowercase);
@@ -266,8 +299,18 @@ pub fn search_catalog_skills(
         }
     }
     latest.sort_by(|a, b| a.name.cmp(&b.name));
+    let entries: Vec<(&SkillCatalogEntry, Option<&str>)> = latest.into_iter().map(|entry| (entry, None)).collect();
+    print_skills(query, &entries, out)
+}
+
+/// The skill table of `skill search` (a deprecated skill says so instead of its description).
+fn print_skills(
+    query: Option<&str>,
+    entries: &[(&SkillCatalogEntry, Option<&str>)],
+    out: &mut impl Write,
+) -> Result<(), CliError> {
     let write_error = |error: std::io::Error| CliError::failed(error.to_string());
-    if latest.is_empty() {
+    if entries.is_empty() {
         let message = match query {
             Some(query) => format!("no catalog skills match `{query}`"),
             None => "the catalog lists no skills".to_owned(),
@@ -275,12 +318,25 @@ pub fn search_catalog_skills(
         return writeln!(out, "{message}").map_err(write_error);
     }
     writeln!(out, "{:28}  {:10}  DESCRIPTION", "NAME", "VERSION").map_err(write_error)?;
-    for entry in latest {
-        let first_line = printable(entry.description.lines().next().unwrap_or_default().trim());
+    for (entry, deprecated) in entries {
+        let first_line = match deprecated {
+            Some(reason) => printable(&format!("DEPRECATED: {reason}")),
+            None => printable(entry.description.lines().next().unwrap_or_default().trim()),
+        };
         let description = graphrt_skill::text::shorten(&first_line, DESCRIPTION_WIDTH);
         writeln!(out, "{:28}  {:10}  {description}", entry.name, entry.version).map_err(write_error)?;
     }
     Ok(())
+}
+
+/// The marketplace for skills (the same choice as for plugins: not with an
+/// index location, `$GRAPHRT_PLUGIN_INDEX` or `$GRAPHRT_MARKETPLACE=off`).
+fn open_skill_marketplace(source: SkillCatalogSource<'_>) -> Result<Option<Marketplace>, CliError> {
+    super::installer::open_marketplace(
+        None,
+        source.index,
+        TrustOptions { index_key: source.index_key, allow_unsigned: false },
+    )
 }
 
 /// The location of `index-v2.json`: the index location, with a plugin

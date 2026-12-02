@@ -18,6 +18,8 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             dir,
             index,
             marketplace,
+            channel,
+            allow_yanked,
             index_key,
             allow_unsigned_index,
             yes,
@@ -29,6 +31,8 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
                 catalog: CatalogSource {
                     index: index.as_deref(),
                     marketplace: marketplace.as_deref(),
+                    channel: channel.as_deref(),
+                    allow_yanked,
                     index_key: index_key.as_deref(),
                     allow_unsigned_index,
                 },
@@ -36,10 +40,12 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             };
             install(&request, dir)
         }
-        PluginCommand::Search { query, index, marketplace, index_key, allow_unsigned_index } => {
+        PluginCommand::Search { query, index, marketplace, channel, index_key, allow_unsigned_index } => {
             let catalog = CatalogSource {
                 index: index.as_deref(),
                 marketplace: marketplace.as_deref(),
+                channel: channel.as_deref(),
+                allow_yanked: false,
                 index_key: index_key.as_deref(),
                 allow_unsigned_index,
             };
@@ -171,6 +177,10 @@ struct CatalogSource<'a> {
     index: Option<&'a str>,
     /// `--marketplace`.
     marketplace: Option<&'a str>,
+    /// `--channel`.
+    channel: Option<&'a str>,
+    /// `--allow-yanked`.
+    allow_yanked: bool,
     /// `--index-key`.
     index_key: Option<&'a str>,
     /// `--allow-unsigned-index`.
@@ -284,6 +294,8 @@ fn install_catalog(
         spec,
         index: request.catalog.index,
         marketplace: request.catalog.marketplace,
+        channel: crate::plugin_catalog::marketplace::parse_channel(request.catalog.channel)?,
+        allow_yanked: request.catalog.allow_yanked,
         trust: request.catalog.trust(),
         assume_yes: request.assume_yes,
     };
@@ -305,6 +317,7 @@ fn search(query: Option<&str>, catalog: CatalogSource<'_>) -> Result<u8, CliErro
         query,
         catalog.index,
         catalog.marketplace,
+        crate::plugin_catalog::marketplace::parse_channel(catalog.channel)?,
         catalog.trust(),
         &mut std::io::stdout().lock(),
     )?;
