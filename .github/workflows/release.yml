@@ -139,7 +139,42 @@ jobs:
       - name: Build and package (agent and gateway)
         id: package
         shell: bash
-        run: scripts/package-release-binaries.sh "${{ matrix.target }}" "${{ matrix.zig }}"
+        # Inline, not a script of the repository: the job builds the tag's checkout,
+        # and a tag made before a script was added would not have it.
+        env:
+          TARGET: ${{ matrix.target }}
+          ZIG: ${{ matrix.zig }}
+        run: |
+          set -euo pipefail
+          ext=""
+          case "$TARGET" in *windows*) ext=".exe" ;; esac
+          mkdir -p dist
+          # archive-prefix:features (the agent first, then the gateway build).
+          specs=("${BIN}:$EXTRA_FEATURES" "${BIN}-gateway:$GATEWAY_FEATURES")
+          for spec in "${specs[@]}"; do
+            prefix=${spec%%:*}
+            features=${spec#*:}
+            if [ "$ZIG" = "true" ]; then
+              cargo zigbuild -p graphrt-cli --locked --profile "$PROFILE" --features "$features" --target "$TARGET"
+            else
+              cargo build -p graphrt-cli --locked --profile "$PROFILE" --features "$features" --target "$TARGET"
+            fi
+            name="${prefix}-${TARGET}"
+            mkdir -p "dist/$name"
+            cp "target/${TARGET}/${PROFILE}/${BIN}${ext}" "dist/$name/"
+            cp LICENSE README.md CHANGELOG.md "dist/$name/"
+            (
+              cd dist
+              case "$TARGET" in
+                *windows*) 7z a "$name.zip" "$name" >/dev/null ;;
+                *) tar -czf "$name.tar.gz" "$name" ;;
+              esac
+            )
+          done
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "agent=dist/${BIN}-${TARGET}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
+            echo "gateway=dist/${BIN}-gateway-${TARGET}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Smoke test the packaged binaries
         if: matrix.smoke
         shell: bash
@@ -204,7 +239,42 @@ jobs:
       - name: Build and package (agent and gateway)
         id: package
         shell: bash
-        run: scripts/package-release-binaries.sh "${{ matrix.target }}" false
+        # Inline, not a script of the repository: the job builds the tag's checkout,
+        # and a tag made before a script was added would not have it.
+        env:
+          TARGET: ${{ matrix.target }}
+          ZIG: false
+        run: |
+          set -euo pipefail
+          ext=""
+          case "$TARGET" in *windows*) ext=".exe" ;; esac
+          mkdir -p dist
+          # archive-prefix:features (the agent first, then the gateway build).
+          specs=("${BIN}:$EXTRA_FEATURES" "${BIN}-gateway:$GATEWAY_FEATURES")
+          for spec in "${specs[@]}"; do
+            prefix=${spec%%:*}
+            features=${spec#*:}
+            if [ "$ZIG" = "true" ]; then
+              cargo zigbuild -p graphrt-cli --locked --profile "$PROFILE" --features "$features" --target "$TARGET"
+            else
+              cargo build -p graphrt-cli --locked --profile "$PROFILE" --features "$features" --target "$TARGET"
+            fi
+            name="${prefix}-${TARGET}"
+            mkdir -p "dist/$name"
+            cp "target/${TARGET}/${PROFILE}/${BIN}${ext}" "dist/$name/"
+            cp LICENSE README.md CHANGELOG.md "dist/$name/"
+            (
+              cd dist
+              case "$TARGET" in
+                *windows*) 7z a "$name.zip" "$name" >/dev/null ;;
+                *) tar -czf "$name.tar.gz" "$name" ;;
+              esac
+            )
+          done
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "agent=dist/${BIN}-${TARGET}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
+            echo "gateway=dist/${BIN}-gateway-${TARGET}/${BIN}${ext}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Smoke test the packaged binaries
         # An Intel runner cannot execute the aarch64 binary it cross compiled.
         if: matrix.smoke && inputs.macos_runner != 'macos-15-intel'
