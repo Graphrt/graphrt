@@ -9,23 +9,81 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
-## [0.10.1] - 2026-12-02
+## [0.11.0] - 2026-12-02
 
-0.10.1 makes model failover work across providers. A fallback of another API
-than the primary's no longer gets parameters only the primary's API knows
-(OpenAI's `presence_penalty` made Claude on Bedrock refuse the request), and
-Claude 4.1 and later no longer fail when `temperature` and `top_p` are both
-set. Releases also stop waiting for macOS runners.
+0.11.0 is 0.10.0 plus the changes below. It was prepared as 0.10.1, which was
+never released: features landed before its tag, and their public Rust
+structs gained fields, which breaks struct literals, so the version is a minor
+one (see **Changed** and `docs/upgrading.md`). Workflow files, bundles and the
+CLI need no change. Model failover now works across providers: a fallback of
+another API no longer gets parameters only the primary's API knows, and Claude
+4.1 and later no longer fail when `temperature` and `top_p` are both set. A
+new `knowledge-index` node writes knowledge base documents, datasets can keep
+each user's documents apart, plugin nodes can take and return files,
+`image/generate` takes reference images, and runs report what they cost
+(`usage.cost_micros`). Releases also stop waiting for macOS runners.
 
+### Added
+
+- `knowledge-index` node: workflows add, replace and delete knowledge base
+  documents (`document` with templated `document_id`, `text`, `title` and
+  `metadata`, or many from `documents_selector`). It reports
+  `{stored, skipped, removed}` chunks, checks a whole batch before the first
+  write (`max_documents`, `max_text_chars`, metadata size, reserved keys, no
+  secrets or files) and never embeds unchanged text again.
+- `scope: user` on a dataset of the knowledge config keeps each user's
+  documents apart. `knowledge-index` writes and `knowledge-retrieval` reads
+  only the partition of the run's user (`sys.user_id` with its source), with
+  no metadata filter in the workflow, and a run without a user is refused.
+  `POST /v1/knowledge/retrieve` takes `user` for such datasets.
+  `KnowledgeBase::retrieve_as`, `upsert_document_as`, `delete_document_as`
+  and `set_scope` are the library side.
+- Plugins: `permissions.files: [read, write]` in a plugin manifest lets its
+  nodes work on files. With `read`, file values in a node's config arrive with
+  their bytes (a read only copy in a per request temporary directory for
+  process plugins, inline base64 up to 4 MiB for HTTP and WebAssembly
+  plugins), images after the same check as `vision` inputs. With `write`, a
+  node returns `{"$file_out": {"path" | "data_base64", "name", "mime"}}` and
+  the host keeps the file in the `--workspace` (in the run user's directory
+  with `--workspace-per-user`, type checked against the bytes) and puts a file
+  value in its place. `limits.max_file_bytes` (default 32 MiB) bounds each
+  file. The Python, TypeScript and Rust SDKs add `read_file` / `readFile`,
+  `file_out` / `fileOut` / `file_out_path` / `file_out_bytes` and the
+  request's `output_dir`. Hosts announce the `node_files` feature.
+- `image/generate` takes reference images: `images` lists up to 4 paths or
+  file values of the workspace (a photo to edit, a person or a garment to
+  keep). They pass the same gate as `vision` inputs and must be in the
+  caller's view of the workspace (the user's own directory with
+  `--workspace-per-user`). Gemini receives them as `inlineData` parts, the
+  OpenAI images API as an edit (`/images/edits`).
+- What a run cost is reported: `usage.cost_micros` of each node and of the
+  run, in the terminal event, the blocking result and the run record, for
+  priced model calls and priced tools.
+- `per_image` prices in the providers file for the model of `--image-model`
+  (one number, or a price per size with a `default`). Each image is charged to
+  the run's cost budget, and under a cost budget an image the run cannot
+  afford, or one without a price, is refused before the provider is called.
+- The `tool` node takes `tool_context` (per-run values beside the arguments,
+  as on the `agent` node), so a workflow can call the workspace tools of a
+  `--workspace-per-user` server with the user's scope.
 ### Changed
 
+- Rust: public structs of `graphrt-plugin-sdk`, `graphrt-plugin` and
+  `graphrt-rag` gained fields for plugin files and datasets per user
+  (`RunRequest.output_dir`, `Permissions.files` and `Limits.max_file_bytes`
+  with the `files` feature, `DatasetConfig.scope`, `DatasetDetails.scope`).
+  Struct literals of them need the new field (see `docs/upgrading.md`).
+  Workflow files, bundles, plugin manifests and the CLI need no change.
 - Releases no longer wait for macOS runners: the GitHub Release, the images,
   crates and npm go out once the Linux and Windows jobs pass. The darwin
   archives and the Swift package follow on the same GitHub Release when the
   macOS jobs finish, with `SHA256SUMS` written again, and the release notes say
   so until then. The Homebrew tap waits for the darwin archives instead of
   failing.
-
+- Rust API: `graphrt_core::event::Usage` gained `cost_micros`,
+  `ToolOutput` gained `cost_micros`, `ToolCallContext` gained
+  `remaining_cost_micros` and `graphrt_image::GenerateRequest` gained `images`.
+  Struct literals of these types need the new field or `..Default::default()`.
 ### Fixed
 
 - Claude 4.1 and later (Haiku 4.5, Sonnet 4.5 and 4.6, Opus 4.1 and later)
@@ -47,6 +105,10 @@ set. Releases also stop waiting for macOS runners.
   fallback, and the primary model and fallbacks of the same API are unchanged.
   `ChatModel::param_dialect` (default `None`) tells which API a custom model
   speaks.
+- `image/generate` with `output: x.png` stored the bytes the provider sent,
+  JPEG from Gemini, under the `.png` name. The image is now encoded in the
+  format its name asks for, and a generated name follows the format that came
+  back.
 
 ## [0.10.0] - 2026-12-02
 
@@ -3437,7 +3499,8 @@ laptop, a server, a container, the edge or a phone.
   credentials, plugins, WebAssembly runtime, document extraction and retrieval,
   with regression tests for every finding.
 
-[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Graphrt/graphrt/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Graphrt/graphrt/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Graphrt/graphrt/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Graphrt/graphrt/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Graphrt/graphrt/compare/v0.7.0...v0.8.0
