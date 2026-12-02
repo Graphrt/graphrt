@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 
-import { Plugin, PluginError, toolContext, toolResult } from "./index.mjs";
+import { mkdtemp, readFile as readText, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Plugin, PluginError, fileOut, readFile, toolContext, toolResult } from "./index.mjs";
 
 const PNG = Buffer.from("hello");
 
@@ -131,4 +135,47 @@ test("node requests carry the workflow and run folders, null when the host does 
   ]);
   assert.deepEqual(replies.find((r) => r.id === "a").result.outputs, { workflowDir: "/shop/workflows", runDir: "/shop" });
   assert.deepEqual(replies.find((r) => r.id === "b").result.outputs, { workflowDir: null, runDir: null });
+});
+
+test("files in the config are read and returned files are described", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "graphrt-sdk-"));
+  try {
+    const source = join(dir, "doc.txt");
+    await writeFile(source, "hello");
+    const plugin = new Plugin("files").node("files.upper", async (_ctx, req) => {
+      const text = (await readFile(req.config.doc)).toString().toUpperCase();
+      if (req.outputDir) {
+        await writeFile(req.outputPath("../up.txt"), text);
+        return { outputs: { file: fileOut({ path: req.outputPath("up.txt"), mime: "text/plain" }) } };
+      }
+      return { outputs: { file: fileOut({ data: Buffer.from(text), name: "up.txt" }) } };
+    });
+    const run = (id, doc, extra) => ({
+      id,
+      method: "node.run",
+      params: { request_id: id, kind: "files.upper", node_id: "n", attempt: 1, config: { doc }, ...extra },
+    });
+    const replies = await exchange(plugin, [
+      { id: "i", method: "initialize", params: {} },
+      run("a", { $file: true, name: "doc.txt", path: source }, { output_dir: dir }),
+      run("b", { $file: true, name: "doc.txt", data_base64: Buffer.from("inline").toString("base64") }, {}),
+      run("c", { $file: true, name: "doc.txt", reference: "workspace:doc.txt" }, {}),
+    ]);
+    const byPath = replies.find((r) => r.id === "a").result.outputs.file.$file_out;
+    assert.deepEqual(byPath, { path: join(dir, "up.txt"), mime: "text/plain" });
+    assert.equal(await readText(byPath.path, "utf8"), "HELLO");
+    const inline = replies.find((r) => r.id === "b").result.outputs.file.$file_out;
+    assert.equal(Buffer.from(inline.data_base64, "base64").toString(), "INLINE");
+    const error = replies.find((r) => r.id === "c").error;
+    assert.equal(error.data.kind, "invalid_input");
+    assert.match(error.message, /files: \[read\]/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("fileOut takes exactly one source", () => {
+  assert.throws(() => fileOut({}), PluginError);
+  assert.throws(() => fileOut({ path: "a.png", data: Buffer.from("x") }), PluginError);
+  assert.deepEqual(fileOut({ data: Buffer.from("hi") }), { $file_out: { data_base64: "aGk=" } });
 });

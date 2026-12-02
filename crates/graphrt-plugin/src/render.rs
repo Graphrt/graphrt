@@ -21,7 +21,7 @@ pub fn render_config(
     pool: &VariablePool,
     expose_secrets: bool,
 ) -> serde_json::Value {
-    serde_json::Value::Object(render_object(config, pool, expose_secrets))
+    render_with(config, pool, &mut Plain(expose_secrets))
 }
 
 /// Every selector referenced by `config`.
@@ -31,18 +31,43 @@ pub fn collect_selectors(config: &serde_json::Map<String, serde_json::Value>) ->
     out
 }
 
-fn to_json(value: &Value, expose_secrets: bool) -> serde_json::Value {
-    if expose_secrets { value.to_json_exposed() } else { value.to_json() }
+/// How a value taken from the pool is written into the rendered config.
+pub(crate) trait ToJson {
+    /// Whether text templates render secrets in plaintext.
+    fn exposes_secrets(&self) -> bool;
+    fn to_json(&mut self, value: &Value) -> serde_json::Value;
+}
+
+/// Values as their plain JSON, secrets masked unless the flag is set.
+struct Plain(bool);
+
+impl ToJson for Plain {
+    fn exposes_secrets(&self) -> bool {
+        self.0
+    }
+
+    fn to_json(&mut self, value: &Value) -> serde_json::Value {
+        if self.0 { value.to_json_exposed() } else { value.to_json() }
+    }
+}
+
+/// [`render_config`] with the conversion of pool values chosen by the caller.
+pub(crate) fn render_with(
+    config: &serde_json::Map<String, serde_json::Value>,
+    pool: &VariablePool,
+    convert: &mut impl ToJson,
+) -> serde_json::Value {
+    serde_json::Value::Object(render_object(config, pool, convert))
 }
 
 fn render_object(
     map: &serde_json::Map<String, serde_json::Value>,
     pool: &VariablePool,
-    expose: bool,
+    convert: &mut impl ToJson,
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::with_capacity(map.len());
     for (key, value) in map {
-        out.insert(key.clone(), render_value(value, pool, expose));
+        out.insert(key.clone(), render_value(value, pool, convert));
     }
     // Siblings are added after the walk so they never overwrite user keys.
     for (key, value) in map {
@@ -59,7 +84,7 @@ fn render_object(
         {
             let value_key = format!("{key}_value");
             if !out.contains_key(&value_key) {
-                let resolved = pool.get(&selector).map(|v| to_json(&v, expose)).unwrap_or(serde_json::Value::Null);
+                let resolved = pool.get(&selector).map(|v| convert.to_json(&v)).unwrap_or(serde_json::Value::Null);
                 out.insert(value_key, resolved);
             }
         }
@@ -67,7 +92,7 @@ fn render_object(
     out
 }
 
-fn render_value(value: &serde_json::Value, pool: &VariablePool, expose: bool) -> serde_json::Value {
+fn render_value(value: &serde_json::Value, pool: &VariablePool, convert: &mut impl ToJson) -> serde_json::Value {
     match value {
         serde_json::Value::String(s) if has_placeholder(s) => {
             let template = Template::parse(s);
@@ -75,16 +100,17 @@ fn render_value(value: &serde_json::Value, pool: &VariablePool, expose: bool) ->
                 return value.clone();
             }
             match template.parts() {
-                [graphrt_core::template::Part::Var(_)] => to_json(&template.resolve(pool), expose),
+                [graphrt_core::template::Part::Var(_)] => convert.to_json(&template.resolve(pool)),
                 _ => {
-                    let text = if expose { template.render_exposed(pool) } else { template.render(pool) };
+                    let text =
+                        if convert.exposes_secrets() { template.render_exposed(pool) } else { template.render(pool) };
                     serde_json::Value::String(text)
                 }
             }
         }
-        serde_json::Value::Object(map) => serde_json::Value::Object(render_object(map, pool, expose)),
+        serde_json::Value::Object(map) => serde_json::Value::Object(render_object(map, pool, convert)),
         serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(|v| render_value(v, pool, expose)).collect())
+            serde_json::Value::Array(items.iter().map(|v| render_value(v, pool, convert)).collect())
         }
         other => other.clone(),
     }

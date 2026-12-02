@@ -306,6 +306,13 @@
           "description": "Receive plaintext secrets. Granted only to trusted plugins (`--trust-plugin`); others get masked values.",
           "type": "boolean",
           "default": false
+        },
+        "files": {
+          "description": "File access of the plugin's nodes. `read`: file values in a node's config arrive with their bytes (a read only `path` for process plugins, `data_base64` otherwise). `write`: nodes may return `{\"$file_out\": {...}}` values the host keeps in its workspace.",
+          "type": "array",
+          "items": { "enum": ["read", "write"] },
+          "uniqueItems": true,
+          "default": []
         }
       }
     },
@@ -320,6 +327,13 @@
           "type": "integer",
           "minimum": 1024,
           "default": 16777216
+        },
+        "max_file_bytes": {
+          "description": "Largest file sent to or returned by a node of the plugin (`permissions.files`).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 536870912,
+          "default": 33554432
         }
       }
     },

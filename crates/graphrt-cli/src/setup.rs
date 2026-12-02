@@ -376,6 +376,13 @@ pub async fn services(
         // Before `--files-dir`, which would look for a `workspace:` reference on disk.
         let (served, resolver) = install_workspace(workspace, &options.all_vars(), &mut plugin_tools)?;
         files = files.then(resolver);
+        // Files plugin nodes return (`permissions.files: [write]`) are kept here too.
+        #[cfg(feature = "plugins")]
+        {
+            let store: Arc<dyn graphrt_plugin::PluginFileStore> =
+                Arc::new(crate::plugin_files::WorkspacePluginFiles::new(served.workspace.clone(), served.per_user));
+            services.insert(store);
+        }
         // `graphrt serve --workspace-api` serves the same workspace, so the quota counts once.
         services.insert(served);
     }

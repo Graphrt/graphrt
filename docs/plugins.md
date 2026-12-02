@@ -133,7 +133,8 @@ Messages are [JSON-RPC 2.0](https://www.jsonrpc.org/specification).
    `features` lists optional protocol features the host supports (absent on
    older hosts): `tool_images` means `tool.call` results may carry `images`;
    `tool_context` means `tool.call` requests may carry a `context` (see
-   [Tool call context](#tool-call-context)).
+   [Tool call context](#tool-call-context)); `node_files` means `node.run`
+   sends file bytes and keeps returned files (see [Files](#files)).
    A plugin that receives a longer line should skip it up to the newline and
    answer that request (id recovered from the line when possible) with an
    error such as `{"kind": "message_too_large"}`.
@@ -225,7 +226,102 @@ The run pauses with a snapshot; on resume the node receives `resume.state` and
 the host-supplied `resume.input`.
 
 Outputs are plain JSON. Objects are never turned into file values, whatever keys
-they contain.
+they contain, except the `$file_out` values of a plugin with
+`permissions.files: [write]` (see [Files](#files)).
+
+### Files
+
+A plugin that works on files (removing an image background, converting a
+document, reading a spreadsheet) asks for them in its manifest:
+
+```json
+"permissions": { "files": ["read", "write"] },
+"limits": { "max_file_bytes": 33554432 }
+```
+
+**read.** Every file value in the node's config (a lone placeholder such as
+`image: "{{#sys.files#}}"`, inside lists and objects too) reaches the plugin
+with its bytes, in place of the reference the host keeps:
+
+```json
+"config": {"image": {"$file": true, "name": "shirt.jpg", "kind": "image", "mime_type": "image/jpeg",
+  "size": 482113, "extension": "jpg", "path": "/tmp/graphrt-plugin-4121-7-1c9a33f0/in/0-shirt.jpg"}}
+```
+
+- A process plugin gets `path`: a read only copy in a directory of that
+  request (`0700`), removed when the request ends. HTTP and WebAssembly
+  plugins get `data_base64` instead, up to 4 MiB per file.
+- Images first go through the same check as `vision` inputs (real type,
+  bounded size and pixels, no EXIF or GPS metadata, downscaled to the vision
+  limit, HEIC encoded again as a common format with the `image-heic` build). `name`,
+  `mime_type` and `extension` describe the bytes that are sent. Images given
+  as `https://` URLs are fetched under the egress policy and sent as they are.
+- Files are read through the run's file resolver, so a workspace with one
+  directory per user gives the plugin that user's files only. Only real file
+  values are sent this way: an object that merely looks like one (a user
+  input with a `$file` key) stays plain JSON without bytes.
+- At most 16 files per request, each up to `limits.max_file_bytes`. A file
+  that cannot be read or is refused by the image check fails the node.
+
+Without `read`, file values are sent as before: their JSON with the host's
+reference and no bytes.
+
+**write.** A node returns a file by putting `{"$file_out": {...}}` anywhere
+in its `outputs`:
+
+```json
+{"outputs": {"cutout": {"$file_out": {"path": "/tmp/graphrt-plugin-4121-7-1c9a33f0/out/shirt.png", "name": "shirt.png", "mime": "image/png"}}}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `path` | Process plugins: a file in the request's `output_dir` (a `node.run` param, absolute). Relative paths are taken from there. After following links the file must still be a regular file inside that directory. |
+| `data_base64` | Any plugin: the bytes, base64. The whole result still has to fit `max_message_bytes`. |
+| `name` | Optional file name, default the file name of `path` (`file` for `data_base64`). |
+| `mime` | Optional media type. The host judges the type from the bytes and refuses a file that is not what `mime` says (`image/png` holding JPEG bytes). |
+
+Give exactly one of `path` and `data_base64`. The host stores each file in
+the workspace (`--workspace`) under `outputs/`, in the directory of the run's
+user (`sys.user_id`) when the workspace has one per user, with the
+workspace's own quotas and type rules (no programs or scripts), and puts the
+file value in place of the `$file_out` object. Later nodes use it like any
+other file (`vision`, `http-request` uploads, the end node, `GET
+/v1/files/content`). The node fails when the plugin has no `write`
+permission, there is no workspace, a per user workspace has no
+`sys.user_id`, or a file breaks the limits. `$file_out` in `writes`, `pause`
+data or tool results is not looked at.
+
+The SDKs read and return files:
+
+| SDK | Read | Return |
+| --- | --- | --- |
+| Python | `read_file(req.config["image"])` (bytes) | `file_out(req.output_path("cut.png"), mime="image/png")` or `file_out(data=png, name="cut.png")` |
+| TypeScript | `await readFile(req.config.image)` (Buffer) | `fileOut({ path: req.outputPath("cut.png"), mime: "image/png" })` or `fileOut({ data, name })` |
+| Rust | `read_file(&req.config["image"]).await?` | `file_out_path(req.output_path("cut.png")?, None, Some("image/png"))` or `file_out_bytes(&png, Some("cut.png"), None)` |
+
+```python
+from graphrt_plugin import Plugin, file_out, read_file
+
+plugin = Plugin("acme")
+
+@plugin.node("acme.grayscale")
+async def grayscale(ctx, req):
+    image = read_file(req.config["image"])
+    out = req.output_path("gray.png")
+    with open(out, "wb") as f:
+        f.write(to_gray_png(image))
+    return {"outputs": {"image": file_out(out, mime="image/png")}}
+```
+
+```yaml
+- id: gray
+  type: acme.grayscale
+  image: "{{#start.photo#}}"   # a file input; "{{#sys.files#}}" sends the run's files as a list
+```
+
+Hosts embedding `graphrt-plugin` enable its `files` feature and register an
+`Arc<dyn graphrt_plugin::PluginFileStore>` service (the CLI's keeps files in
+the `--workspace`).
 
 ### Notifications from the plugin
 

@@ -221,6 +221,7 @@ Unknown keys are errors.
 | `network` | boolean | `false` | Process and HTTP plugins: informational (they make network calls). WebAssembly plugins: grants the `graphrt::http` import through graphrt's egress policy ([wasm-plugins.md](wasm-plugins.md#outbound-http)); without it a module importing `http` does not load. |
 | `env` | array of strings | `[]` | Host environment variables passed to a process plugin. Lists `bearer_token_env` for HTTP plugins. |
 | `secrets` | boolean | `false` | Plaintext secrets in node config, resume input and `tool.call` `context` (an `agent` node's `tool_context`). Granted only to trusted plugins; others receive `******`. |
+| `files` | array of `read`, `write` | `[]` | File access of the plugin's nodes ([Files](plugins.md#files)). `read`: file values in a node's config arrive with their bytes (a read only copy for process plugins, inline base64 for HTTP and WebAssembly plugins), images after the host's image check. `write`: a node may return `{"$file_out": ...}` values, which the host keeps in its workspace and turns into file values. Builds without the `files` feature refuse the key. |
 
 ## `limits`
 
@@ -231,6 +232,7 @@ Unknown keys are errors. Omitted keys take their defaults.
 | `timeout_ms` | integer | `60000` | At least 1. Per request; after 3 consecutive timeouts a process plugin is killed and restarted on the next request. |
 | `max_concurrency` | integer | `16` | At least 1. Concurrent requests per plugin. |
 | `max_message_bytes` | integer | `16777216` (16 MiB) | At least 1024. Largest protocol message; sent to the plugin in `initialize`. |
+| `max_file_bytes` | integer | `33554432` (32 MiB) | 1 to 536870912 (512 MiB). Largest file sent to or returned by a node of the plugin ([Files](plugins.md#files)). |
 
 ## `checksums`
 

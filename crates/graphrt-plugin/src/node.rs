@@ -19,7 +19,9 @@ use crate::conn::NotifySink;
 use crate::error::CallError;
 use crate::manifest::PluginManifest;
 use crate::protocol::{RunResultMsg, ToolResultMsg};
-use crate::render::{collect_selectors, render_config};
+use crate::render::collect_selectors;
+#[cfg(not(feature = "files"))]
+use crate::render::render_config;
 use crate::transport::{Transport, with_timeout, with_timeout_diagnosed};
 
 /// State shared by every node and tool of one plugin.
@@ -30,6 +32,9 @@ pub(crate) struct PluginShared {
     pub expose_secrets: bool,
     pub semaphore: Arc<Semaphore>,
     pub tools: Vec<ToolSpec>,
+    /// What the plugin's nodes may do with files (`permissions.files`).
+    #[cfg(feature = "files")]
+    pub files: crate::files::FilePolicy,
 }
 
 impl fmt::Debug for PluginShared {
@@ -50,6 +55,8 @@ impl PluginShared {
             expose_secrets: manifest.permissions.secrets,
             semaphore: Arc::new(Semaphore::new(manifest.limits.max_concurrency)),
             tools: manifest.tools.clone(),
+            #[cfg(feature = "files")]
+            files: crate::files::FilePolicy::of(manifest),
         }
     }
 }
@@ -125,7 +132,14 @@ impl Node for PluginNode {
                 .await
                 .map_err(|_| NodeError::new("plugin_closed", format!("plugin `{plugin}` is shutting down")))?;
 
+            #[cfg(not(feature = "files"))]
             let config = render_config(&self.config, &ctx.pool, self.shared.expose_secrets);
+            // File values become paths or inline bytes; the request's directory
+            // lives until the result is read.
+            #[cfg(feature = "files")]
+            let crate::files::PreparedRequest { config, dir: files_dir } =
+                crate::files::prepare(self.shared.files, plugin, &self.config, &ctx, self.shared.expose_secrets)
+                    .await?;
             let id = self.shared.transport.next_id();
             // Resume input follows the same secret policy as the config.
             let expose = self.shared.expose_secrets;
@@ -151,6 +165,8 @@ impl Node for PluginNode {
                 "workflow_dir": sys_text(&ctx.pool, "workflow_dir"),
                 "run_dir": sys_text(&ctx.pool, "run_dir"),
             });
+            #[cfg(feature = "files")]
+            let params = crate::files::with_output_dir(params, files_dir.as_ref());
 
             let events = ctx.clone();
             let sink: NotifySink = Arc::new(move |n| match n.method.as_str() {
@@ -207,8 +223,25 @@ impl Node for PluginNode {
             let result = with_timeout_diagnosed(&ctx.clock, timeout, call, diagnose).await;
             guard.settled = true;
             track(self.shared.transport.as_ref(), &guard.id, &result);
+            #[cfg(not(feature = "files"))]
             let result = result.map_err(|e| e.into_node_error(plugin))?;
-            outcome_from(plugin, result, self.role, self.fixed_handles.as_deref())
+            #[cfg(feature = "files")]
+            let mut result = result.map_err(|e| e.into_node_error(plugin))?;
+            #[cfg(feature = "files")]
+            let file_outputs =
+                crate::files::take_output_files(self.shared.files, plugin, &ctx, files_dir.as_ref(), &mut result)
+                    .await?;
+            #[cfg(not(feature = "files"))]
+            let outcome = outcome_from(plugin, result, self.role, self.fixed_handles.as_deref());
+            #[cfg(feature = "files")]
+            let mut outcome = outcome_from(plugin, result, self.role, self.fixed_handles.as_deref());
+            #[cfg(feature = "files")]
+            if let (Some(outputs), Ok(NodeOutcome::Completed(out))) = (file_outputs, &mut outcome) {
+                for (key, value) in outputs {
+                    out.outputs.insert(key, value);
+                }
+            }
+            outcome
         })
     }
 }

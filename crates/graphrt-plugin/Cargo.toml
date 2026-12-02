@@ -37,6 +37,12 @@ environments = ["process"]
 # `catalog_signature`: check the minisign signature of a plugin catalog index
 # against trusted public keys (verification only, one crate without dependencies).
 catalog-signature = ["dep:minisign-verify"]
+# `permissions.files`: file values in a node's config reach the plugin (a read
+# only copy for process plugins, inline base64 for the others, images through
+# the host's image check), and files a plugin returns (`$file_out`) are kept by
+# a host `PluginFileStore`. Without it, `files` and `limits.max_file_bytes` are
+# unknown manifest fields.
+files = ["tokio/fs"]
 
 [dependencies]
 graphrt-core = { workspace = true, features = ["tokio"] }

@@ -36,6 +36,10 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
 
+mod files;
+
+pub use files::{FILE_OUT_KEY, NODE_FILES_FEATURE, file_out_bytes, file_out_path, read_file};
+
 /// Protocol version implemented by this SDK.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -71,6 +75,20 @@ pub struct RunRequest {
     pub workflow_dir: Option<String>,
     /// Folder the run was started in (`graphrt run`), `None` when unknown.
     pub run_dir: Option<String>,
+    /// Directory of this request where a process plugin with
+    /// `permissions.files: [write]` writes the files it returns (see
+    /// [`file_out_path`]). Removed by the host after the request. `None` for
+    /// other plugins and older hosts.
+    pub output_dir: Option<String>,
+}
+
+impl RunRequest {
+    /// Path in [`RunRequest::output_dir`] for a file named `name` (its last component).
+    ///
+    /// @throws PluginError (`invalid_config`) - The request has no output directory.
+    pub fn output_path(&self, name: &str) -> Result<std::path::PathBuf, PluginError> {
+        files::output_path(self.output_dir.as_deref(), name)
+    }
 }
 
 /// Resume data for a node that paused.
@@ -595,6 +613,7 @@ impl Plugin {
             resume,
             workflow_dir: params.get("workflow_dir").and_then(Value::as_str).map(str::to_owned),
             run_dir: params.get("run_dir").and_then(Value::as_str).map(str::to_owned),
+            output_dir: params.get("output_dir").and_then(Value::as_str).map(str::to_owned),
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let notify = Arc::new(Notify::new());

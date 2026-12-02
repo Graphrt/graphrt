@@ -29,6 +29,12 @@ pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Largest protocol message size a manifest may ask for: the host buffers a whole
 /// message in memory, so the cap must not be lifted without bound.
 pub const MAX_MESSAGE_BYTES_CEILING: usize = 256 * 1024 * 1024;
+/// Default for `limits.max_file_bytes`.
+#[cfg(feature = "files")]
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest accepted `limits.max_file_bytes`.
+#[cfg(feature = "files")]
+pub const MAX_FILE_BYTES_CEILING: u64 = 512 * 1024 * 1024;
 
 /// A parsed and validated plugin manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -424,6 +430,33 @@ pub struct Permissions {
     /// Send secret values in plaintext (otherwise masked).
     #[serde(default)]
     pub secrets: bool,
+    /// File access of the plugin's nodes: `read` gets the bytes of the file
+    /// values in a node's config, `write` may return files the host stores in
+    /// the workspace (see `docs/plugins.md#files`).
+    #[cfg(feature = "files")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileAccess>,
+}
+
+/// One entry of `permissions.files`.
+#[cfg(feature = "files")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAccess {
+    /// File values in a node's config reach the plugin as a read only file
+    /// (process plugins) or inline base64 (HTTP and WebAssembly plugins).
+    Read,
+    /// The plugin may return `{"$file_out": ...}` values, which the host
+    /// stores in the workspace and turns into file values.
+    Write,
+}
+
+#[cfg(feature = "files")]
+impl Permissions {
+    /// Whether `permissions.files` lists `access`.
+    pub fn allows_files(&self, access: FileAccess) -> bool {
+        self.files.contains(&access)
+    }
 }
 
 /// Resource limits for plugin requests.
@@ -436,6 +469,10 @@ pub struct Limits {
     pub max_concurrency: usize,
     #[serde(default = "default_message_bytes")]
     pub max_message_bytes: usize,
+    /// Largest file passed to or returned by a node of the plugin, in bytes.
+    #[cfg(feature = "files")]
+    #[serde(default = "default_file_bytes")]
+    pub max_file_bytes: u64,
 }
 
 fn default_timeout() -> u64 {
@@ -447,6 +484,10 @@ fn default_concurrency() -> usize {
 fn default_message_bytes() -> usize {
     DEFAULT_MAX_MESSAGE_BYTES
 }
+#[cfg(feature = "files")]
+fn default_file_bytes() -> u64 {
+    DEFAULT_MAX_FILE_BYTES
+}
 
 impl Default for Limits {
     fn default() -> Self {
@@ -454,6 +495,8 @@ impl Default for Limits {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_concurrency: DEFAULT_MAX_CONCURRENCY,
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            #[cfg(feature = "files")]
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
         }
     }
 }
@@ -525,6 +568,10 @@ impl PluginManifest {
         }
         if self.limits.max_message_bytes > MAX_MESSAGE_BYTES_CEILING {
             return bad(format!("limits.max_message_bytes must be at most {MAX_MESSAGE_BYTES_CEILING}"));
+        }
+        #[cfg(feature = "files")]
+        if self.limits.max_file_bytes == 0 || self.limits.max_file_bytes > MAX_FILE_BYTES_CEILING {
+            return bad(format!("limits.max_file_bytes must be between 1 and {MAX_FILE_BYTES_CEILING}"));
         }
         // Kinds and tool names are printed by `plugin install`, `list` and `info`:
         // a control character in one could drive the operator's terminal, so it
