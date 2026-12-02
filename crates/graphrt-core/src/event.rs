@@ -17,12 +17,21 @@ use crate::variables::Variables;
 /// `"iter[2]/loop[0]"`.
 pub type FrameId = std::sync::Arc<str>;
 
-/// Token usage reported by model-calling nodes.
+/// Token usage reported by model-calling nodes, and what it cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    /// Cost in millionths of the price unit of the providers file: model
+    /// calls with a price, and tools that report one (`image/generate` with a
+    /// `per_image` price). Zero, and left out of JSON, when nothing was priced.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cost_micros: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl Usage {
@@ -30,6 +39,7 @@ impl Usage {
         self.prompt_tokens = self.prompt_tokens.saturating_add(other.prompt_tokens);
         self.completion_tokens = self.completion_tokens.saturating_add(other.completion_tokens);
         self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
+        self.cost_micros = self.cost_micros.saturating_add(other.cost_micros);
     }
 
     /// Each count less `other`'s, not below zero.
@@ -39,6 +49,7 @@ impl Usage {
             prompt_tokens: self.prompt_tokens.saturating_sub(other.prompt_tokens),
             completion_tokens: self.completion_tokens.saturating_sub(other.completion_tokens),
             total_tokens: self.total_tokens.saturating_sub(other.total_tokens),
+            cost_micros: self.cost_micros.saturating_sub(other.cost_micros),
         }
     }
 
@@ -49,11 +60,12 @@ impl Usage {
             prompt_tokens: self.prompt_tokens.max(other.prompt_tokens),
             completion_tokens: self.completion_tokens.max(other.completion_tokens),
             total_tokens: self.total_tokens.max(other.total_tokens),
+            cost_micros: self.cost_micros.max(other.cost_micros),
         }
     }
 
     pub fn is_zero(&self) -> bool {
-        self.total_tokens == 0 && self.prompt_tokens == 0 && self.completion_tokens == 0
+        self.total_tokens == 0 && self.prompt_tokens == 0 && self.completion_tokens == 0 && self.cost_micros == 0
     }
 
     /// The tokens a budget charges: the total, or prompt and completion when

@@ -78,8 +78,114 @@ const MAX_CONTEXT_WINDOWS: usize = 256;
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Price {
+    // Optional when a price may be only `per_image` (an image model).
+    #[cfg_attr(feature = "image-prices", serde(default))]
     pub input_per_million: f64,
+    #[cfg_attr(feature = "image-prices", serde(default))]
     pub output_per_million: f64,
+    /// What one generated image costs (`image/generate`), when the model makes images.
+    #[cfg(feature = "image-prices")]
+    #[serde(default)]
+    pub per_image: Option<ImagePrice>,
+}
+
+/// Most sizes one `per_image` price lists.
+#[cfg(feature = "image-prices")]
+pub const MAX_IMAGE_PRICE_SIZES: usize = 8;
+
+/// The highest price of one image a providers file may give (a guard against
+/// a misplaced decimal point, not a market price).
+#[cfg(feature = "image-prices")]
+const MAX_PRICE_PER_IMAGE: f64 = 1.0e6;
+
+/// The `per_image` price of an image model, in the price unit of the
+/// providers file: one number for every size, or a price per size
+/// (`WIDTHxHEIGHT`, as the `size` of `image/generate`) with an optional
+/// `default` for the others.
+///
+/// ```yaml
+/// prices:
+///   gemini:
+///     gemini-3.1-flash-image: { per_image: 0.067 }
+///   openai:
+///     gpt-image-2: { per_image: { 1024x1024: 0.04, 1536x1024: 0.06, default: 0.06 } }
+/// ```
+///
+/// A size that is not listed and no `default` has no price.
+#[cfg(feature = "image-prices")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImagePrice {
+    /// The price of a size that is not listed (and of a call without a size).
+    pub default: Option<f64>,
+    /// `(width, height, price)`, the first `len` entries.
+    sizes: [(u32, u32, f64); MAX_IMAGE_PRICE_SIZES],
+    len: usize,
+}
+
+#[cfg(feature = "image-prices")]
+impl ImagePrice {
+    /// The price of an image of `size` (`WIDTHxHEIGHT`), `None` when it has none.
+    pub fn for_size(&self, size: Option<&str>) -> Option<f64> {
+        let listed = size.and_then(parse_size).and_then(|(width, height)| {
+            self.sizes().find(|(w, h, _)| *w == width && *h == height).map(|(_, _, price)| price)
+        });
+        listed.or(self.default)
+    }
+
+    /// The listed sizes and their prices.
+    pub fn sizes(&self) -> impl Iterator<Item = (u32, u32, f64)> + '_ {
+        self.sizes.iter().take(self.len).copied()
+    }
+
+    /// Every price is finite, not negative and not absurd.
+    pub fn is_valid(&self) -> bool {
+        let valid = |price: f64| price.is_finite() && (0.0..=MAX_PRICE_PER_IMAGE).contains(&price);
+        self.default.is_none_or(valid) && self.sizes().all(|(_, _, price)| valid(price))
+    }
+}
+
+/// `1024x1536` -> `(1024, 1536)`.
+#[cfg(feature = "image-prices")]
+fn parse_size(size: &str) -> Option<(u32, u32)> {
+    let (width, height) = size.trim().split_once('x')?;
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+// Through `serde_json::Value`, as the other hand written decoders of this crate.
+#[cfg(feature = "image-prices")]
+impl<'de> serde::Deserialize<'de> for ImagePrice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let invalid = |what: String| D::Error::custom(format!("`per_image`: {what}"));
+        let number = |value: &serde_json::Value, key: &str| {
+            value.as_f64().ok_or_else(|| invalid(format!("`{key}` must be a number")))
+        };
+        let mut price = Self::default();
+        match serde_json::Value::deserialize(deserializer)? {
+            value @ serde_json::Value::Number(_) => price.default = Some(number(&value, "per_image")?),
+            serde_json::Value::Object(map) => {
+                for (key, value) in &map {
+                    if key == "default" {
+                        price.default = Some(number(value, key)?);
+                        continue;
+                    }
+                    let (width, height) = parse_size(key)
+                        .ok_or_else(|| invalid(format!("`{key}` is not a size such as 1024x1024 or `default`")))?;
+                    let slot = price
+                        .sizes
+                        .get_mut(price.len)
+                        .ok_or_else(|| invalid(format!("at most {MAX_IMAGE_PRICE_SIZES} sizes")))?;
+                    *slot = (width, height, number(value, key)?);
+                    price.len += 1;
+                }
+            }
+            _ => return Err(invalid("a number, or a map of sizes to numbers".to_owned())),
+        }
+        if !price.is_valid() {
+            return Err(invalid(format!("a price is between 0 and {MAX_PRICE_PER_IMAGE}")));
+        }
+        Ok(price)
+    }
 }
 
 /// The highest price per million tokens a providers file may give (a guard
@@ -91,7 +197,12 @@ impl Price {
     ///
     /// @throws LlmError - `Config` for a negative, not finite or absurd price.
     pub fn new(input_per_million: f64, output_per_million: f64) -> Result<Self, LlmError> {
-        let price = Self { input_per_million, output_per_million };
+        let price = Self {
+            input_per_million,
+            output_per_million,
+            #[cfg(feature = "image-prices")]
+            per_image: None,
+        };
         if price.is_valid() {
             Ok(price)
         } else {

@@ -1010,6 +1010,10 @@
           },
           "total_tokens": {
             "type": "integer"
+          },
+          "cost_micros": {
+            "type": "integer",
+            "description": "Cost in millionths of the price unit of the providers file (priced model calls and tools). Absent when nothing was priced."
           }
         }
       },

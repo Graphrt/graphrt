@@ -374,7 +374,11 @@ pub async fn services(
     #[cfg(feature = "files")]
     if let Some(workspace) = &options.workspace {
         // Before `--files-dir`, which would look for a `workspace:` reference on disk.
-        let (served, resolver) = install_workspace(workspace, &options.all_vars(), &mut plugin_tools)?;
+        #[cfg(feature = "image")]
+        let image_prices = image_prices(workspace, &services);
+        #[cfg(not(feature = "image"))]
+        let image_prices = ();
+        let (served, resolver) = install_workspace(workspace, &options.all_vars(), image_prices, &mut plugin_tools)?;
         files = files.then(resolver);
         // Files plugin nodes return (`permissions.files: [write]`) are kept here too.
         #[cfg(feature = "plugins")]
@@ -457,6 +461,8 @@ pub async fn services(
 fn install_workspace(
     options: &WorkspaceOptions,
     vars: &[(String, String)],
+    #[cfg(feature = "image")] image_prices: Option<graphrt_image::ImagePrices>,
+    #[cfg(not(feature = "image"))] _image_prices: (),
     tools: &mut graphrt_core::tool::ToolRegistry,
 ) -> Result<(ServedWorkspace, Arc<dyn graphrt_core::file::FileResolver>), CliError> {
     use graphrt_files::{FileTools, PROVIDER, Workspace, WorkspaceLimits, WorkspaceResolver};
@@ -472,7 +478,7 @@ fn install_workspace(
         )));
     }
     #[cfg(feature = "image")]
-    install_image_tools(options, vars, &workspace, tools)?;
+    install_image_tools(options, vars, &workspace, image_prices, tools)?;
     #[cfg(not(feature = "image"))]
     let _ = vars;
     let served = ServedWorkspace { workspace: workspace.clone(), per_user: options.per_user };
@@ -570,6 +576,7 @@ fn install_image_tools(
     options: &WorkspaceOptions,
     vars: &[(String, String)],
     workspace: &graphrt_files::Workspace,
+    prices: Option<graphrt_image::ImagePrices>,
     tools: &mut graphrt_core::tool::ToolRegistry,
 ) -> Result<(), CliError> {
     use graphrt_image::{ImageTools, PROVIDER};
@@ -584,6 +591,9 @@ fn install_image_tools(
     let mut image_tools = ImageTools::new(workspace.clone());
     if let Some(model) = &options.image_model {
         image_tools = image_tools.with_generator(image_generator(model, vars)?);
+    }
+    if let Some(prices) = prices {
+        image_tools = image_tools.with_prices(prices);
     }
     if options.per_user {
         image_tools = image_tools.scoped_by_context();
@@ -603,12 +613,7 @@ fn image_generator(model: &str, vars: &[(String, String)]) -> Result<Arc<dyn gra
         let found = vars.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone());
         found.filter(|value| !value.is_empty())
     };
-    // Only the two known prefixes name a provider. Anything else is a model name
-    // of an OpenAI compatible server, which may hold a slash itself.
-    let (provider, name) = match model.split_once('/') {
-        Some((provider @ ("openai" | "gemini"), name)) => (provider, name),
-        _ => ("openai", model),
-    };
+    let (provider, name) = image_model_parts(model);
     if provider == "gemini" {
         let key = lookup("GEMINI_API_KEY").or_else(|| lookup("GOOGLE_API_KEY")).ok_or_else(|| {
             CliError::usage(
@@ -624,6 +629,40 @@ fn image_generator(model: &str, vars: &[(String, String)]) -> Result<Arc<dyn gra
         .ok_or_else(|| CliError::usage("`--image-model` needs `OPENAI_API_KEY` in the environment or the env file"))?;
     let base_url = lookup("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".to_owned());
     Ok(Arc::new(graphrt_image::OpenAiImages::new(base_url, key, name)))
+}
+
+/// The provider and the model name of `--image-model [PROVIDER/]NAME`. Only
+/// the two known prefixes name a provider. Anything else is a model name of an
+/// OpenAI compatible server, which may hold a slash itself.
+#[cfg(feature = "image")]
+fn image_model_parts(model: &str) -> (&str, &str) {
+    match model.split_once('/') {
+        Some((provider @ ("openai" | "gemini"), name)) => (provider, name),
+        _ => ("openai", model),
+    }
+}
+
+/// The `per_image` price of `--image-model` in the providers file (its
+/// `prices` under the provider and the model name), in micro units.
+#[cfg(feature = "image")]
+fn image_prices(options: &WorkspaceOptions, services: &Services) -> Option<graphrt_image::ImagePrices> {
+    #[cfg(feature = "llm")]
+    {
+        let (provider, name) = image_model_parts(options.image_model.as_deref()?);
+        let price = services.get::<graphrt_llm::ModelRegistry>()?.price(provider, name)?.per_image?;
+        // A price in the unit of the providers file is a million micro units.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let micros = |price: f64| (price * 1_000_000.0).round() as u64;
+        Some(graphrt_image::ImagePrices {
+            default_micros: price.default.map(micros),
+            by_size: price.sizes().map(|(width, height, price)| (format!("{width}x{height}"), micros(price))).collect(),
+        })
+    }
+    #[cfg(not(feature = "llm"))]
+    {
+        let _ = (options, services);
+        None
+    }
 }
 
 /// Add every provider of `extra` to `base`; a provider name used by both is an error.

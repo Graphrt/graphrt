@@ -686,10 +686,24 @@ tool_parameters:
   repo: { type: constant, value: acme/app }
   labels: { type: variable, value: [classify, labels] }
 ignore_tool_errors: false
+tool_context:                    # optional: per-run values sent beside the arguments
+  scope: "{{#sys.user_id#}}"
 ```
 
 Outputs `text`, `json`, `files` (the files a native tool returned in its
 result, for example `files/write`).
+
+`tool_context` works as on the `agent` node, for the one provider of the
+node: the values reach the tool without being part of the arguments, events
+or outputs, and only a provider that accepts them gets them (the workspace
+tools take the user's directory this way with `--workspace-per-user`). Any
+other provider fails the node with `tool_context_denied`.
+
+A tool with a price (`image/generate` with a `per_image` price, see
+[files-and-images.md](files-and-images.md#prices-and-the-cost-budget)) is told what
+the run's cost budget leaves and refuses a call it cannot afford before
+making it. What the call cost is charged to the budget and reported as
+`usage.cost_micros` of the node.
 
 ### `llm`
 

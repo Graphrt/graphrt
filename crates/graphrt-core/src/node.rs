@@ -645,7 +645,7 @@ impl NodeContext {
     pub fn charge(&self, usage: &crate::event::Usage, cost_micros: u64) -> Result<(), NodeError> {
         // Spent whatever the budget says: a node that fails still counts it in the run.
         if let Some(progress) = &self.progress {
-            progress.add_charged(usage);
+            progress.add_charged(&crate::event::Usage { cost_micros, ..*usage });
         }
         match &self.budget {
             Some(budget) => budget.charge(usage, cost_micros),
@@ -667,7 +667,7 @@ impl NodeContext {
     /// counted, and may pass the limit by this one answer instead of failing it.
     pub fn charge_final(&self, usage: &crate::event::Usage, cost_micros: u64) {
         if let Some(progress) = &self.progress {
-            progress.add_charged(usage);
+            progress.add_charged(&crate::event::Usage { cost_micros, ..*usage });
         }
         if let Some(budget) = &self.budget {
             budget.record(usage, cost_micros);

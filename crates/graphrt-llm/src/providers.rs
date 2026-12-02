@@ -1390,10 +1390,49 @@ mod guest_tests {
         assert!(models.price("openai", "a").is_some() && models.price("openai", "b").is_some());
     }
 
+    #[cfg(feature = "image-prices")]
+    #[test]
+    fn an_image_model_is_priced_per_image_and_by_size() {
+        let config = ProvidersConfig::from_json(
+            r#"{"providers":[],"prices":{"openai":{
+                "flat":{"per_image":0.067},
+                "sized":{"per_image":{"1024x1024":0.04,"1536x1024":0.06,"default":0.08}},
+                "listed":{"per_image":{"1024x1024":0.04}},
+                "both":{"input_per_million":5,"output_per_million":40,"per_image":0.1}}}}"#,
+        )
+        .unwrap();
+        let mut models = host();
+        assert!(models.place_prices(config.load(&vars()).unwrap().unplaced_prices, true).is_empty());
+        let per_image = |model: &str| models.price("openai", model).unwrap().per_image.unwrap();
+        assert_eq!(per_image("flat").for_size(Some("1024x1024")), Some(0.067));
+        assert_eq!(per_image("flat").for_size(None), Some(0.067));
+        let sized = per_image("sized");
+        assert_eq!(sized.for_size(Some("1536x1024")), Some(0.06));
+        assert_eq!(sized.for_size(Some(" 1024x1024 ")), Some(0.04));
+        assert_eq!(sized.for_size(Some("512x512")), Some(0.08));
+        assert_eq!(sized.sizes().count(), 2);
+        assert_eq!(per_image("listed").for_size(Some("512x512")), None, "no default: no price");
+        let both = models.price("openai", "both").unwrap();
+        assert_eq!((both.input_per_million, both.per_image.unwrap().for_size(None)), (5.0, Some(0.1)));
+        assert!(models.price("openai", "flat").unwrap().per_image.is_some_and(|p| p.default == Some(0.067)));
+
+        for bad in [
+            r#"{"per_image":-1}"#,
+            r#"{"per_image":"cheap"}"#,
+            r#"{"per_image":{"big":1}}"#,
+            r#"{"per_image":{"1024x1024":"x"}}"#,
+            r#"{"per_image":{"default":1e12}}"#,
+            r#"{"per_image":{"1x1":1,"2x2":1,"3x3":1,"4x4":1,"5x5":1,"6x6":1,"7x7":1,"8x8":1,"9x9":1}}"#,
+        ] {
+            let json = format!(r#"{{"prices":{{"openai":{{"m":{bad}}}}}}}"#);
+            assert!(ProvidersConfig::from_json(&json).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn top_level_prices_are_checked_however_the_config_is_made() {
         let mut config = ProvidersConfig::default();
-        let bad = Price { input_per_million: -1.0, output_per_million: 1.0 };
+        let bad = Price { input_per_million: -1.0, ..Price::new(0.0, 1.0).unwrap() };
         config.prices.entry("openai".to_owned()).or_default().insert("m".to_owned(), bad);
         assert!(config.load(&vars()).unwrap_err().to_string().contains("`m`"));
         let negative =

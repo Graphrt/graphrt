@@ -74,6 +74,9 @@ subagents = ["graphrt-core/subagents"]
 # `text_model::ChatTextModel`: a chat model as a `graphrt_core::text_model::TextModel`, for
 # work outside a run such as drafting a skill. No dependencies.
 text-model = []
+# `per_image` in the prices of a providers file (`registry::ImagePrice`), for
+# hosts that price image generation. Left out of the slim builds.
+image-prices = []
 # Shared HTTP transport (reqwest + rustls with the ring crypto provider).
 http = ["dep:reqwest", "dep:rustls", "dep:tokio"]
 

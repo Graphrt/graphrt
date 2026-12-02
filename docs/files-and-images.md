@@ -579,7 +579,7 @@ graphrt run examples/vision-agent.yaml --workspace ./workspace --image-tools \
 | `resize` | `path`, `max_width?`, `max_height?`, `format?`, `output?`, `overwrite?` | A smaller copy. The shape is kept, an image is never enlarged. |
 | `convert` | `path`, `format`, `output?`, `overwrite?` | A copy as `png`, `jpeg`, `webp` or `gif` |
 | `thumbnail` | `path`, `size?`, `output?`, `overwrite?` | A preview, 256 pixels on the long side by default |
-| `generate` | `prompt`, `size?`, `output?`, `overwrite?` | A new image. Only with `--image-model`. |
+| `generate` | `prompt`, `size?`, `images?`, `output?`, `overwrite?` | A new image, from the prompt and up to 4 reference images. Only with `--image-model`. |
 
 Files the tools write are encoded by Graphrt, so they carry no metadata. They
 are named next to the original (`photo-400x300.jpg`, `photo-thumb.jpg`)
@@ -630,6 +630,66 @@ Differences worth knowing:
 
 The generator is a trait, `ImageGenerator`, with one method. Embedders plug
 in another provider with `ImageTools::with_generator`.
+
+The stored file holds the format its name says: `output: look.png` with a
+provider that answers JPEG is encoded again as PNG. Without `output`, the
+name follows the format that came back (`generated/image-1.jpg`).
+
+#### Reference images
+
+`images` gives the generator images to work from: a photo to edit, a person,
+a garment or a product to keep. Each entry is the path of an image in the
+workspace or a file value of it (a `file` input, `sys.files` of a served
+run), at most 4:
+
+```yaml
+- id: render
+  type: tool
+  provider_id: image
+  tool_name: generate
+  tool_context:
+    scope: "{{#sys.user_id#}}"     # with --workspace-per-user
+  tool_parameters:
+    prompt: { type: mixed, value: "The person in the photo wearing: {{#advice.text#}}" }
+    images: { type: variable, value: [sys, files] }
+    size: { type: constant, value: "768x1024" }
+    output: { type: mixed, value: "looks/{{#sys.run_id#}}.png" }
+```
+
+A reference image goes through the same gate as a `vision` input: its type
+is checked from its bytes, its metadata (GPS position, device) is removed and
+it is downscaled to the model limit before it leaves. It must be a file of
+the same view of the workspace: with `--workspace-per-user`, the user's own
+directory (the reference of another user's file is not found). URLs and data
+URLs are not fetched: upload the image first. Gemini receives the images as
+`inlineData` parts before the prompt, the OpenAI images API as an edit
+(`POST .../images/edits`, multipart, `image[]`).
+
+#### Prices and the cost budget
+
+A `per_image` price in the providers file prices the model of
+`--image-model`, under its provider and model name:
+
+```yaml
+providers: []
+prices:
+  gemini:
+    gemini-3.1-flash-image: { per_image: 0.067 }
+  openai:
+    gpt-image-2: { per_image: { 1024x1024: 0.04, 1536x1024: 0.06, default: 0.06 } }
+```
+
+One number prices every size. A map prices sizes (`WIDTHxHEIGHT`, as the
+`size` argument) with `default` for the others and for calls without a size,
+at most 8 sizes. A model may have token prices and `per_image` together.
+
+With a price, each image is charged to the run's cost budget and reported as
+`usage.cost_micros` of the node and of the run (see
+[serving.md](serving.md#what-a-run-cost)). Under a cost budget
+(`--max-cost-per-run`, a request's `limits.max_cost_micros`) the price is
+checked before the provider is called: an image the run cannot afford is
+refused, and so is every image of a model without a price for that size,
+because its cost could not be counted. A failed generation costs nothing.
 
 ### Limits
 

@@ -12,11 +12,12 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 const json: z.ZodMiniType<Json> = z.json();
 const jsonObject = z.record(z.string(), json);
 
-/** Token counts of a run. */
+/** Token counts of a run, and its cost in millionths of the price unit when something was priced. */
 export const usageSchema = z.looseObject({
   prompt_tokens: z.optional(z.number()),
   completion_tokens: z.optional(z.number()),
   total_tokens: z.optional(z.number()),
+  cost_micros: z.optional(z.number()),
 });
 export type Usage = z.infer<typeof usageSchema>;
 

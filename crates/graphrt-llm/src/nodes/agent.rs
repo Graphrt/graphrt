@@ -1681,13 +1681,13 @@ impl AgentNode {
         };
         if self.config.parallel_tool_calls {
             Self::start_calls(ctx, state, &calls);
-            let outputs = futures::future::join_all(calls.iter().map(|c| call_tool(tools, c, &key))).await;
+            let outputs = futures::future::join_all(calls.iter().map(|c| call_tool(ctx, tools, c, &key))).await;
             self.finish_calls(ctx, state, tools, &calls, outputs);
         } else {
             // One after another: each result is kept as soon as it is in.
             for call in calls {
                 Self::start_calls(ctx, state, std::slice::from_ref(&call));
-                let output = call_tool(tools, &call, &key).await;
+                let output = call_tool(ctx, tools, &call, &key).await;
                 self.finish_calls(ctx, state, tools, std::slice::from_ref(&call), vec![output]);
             }
         }
@@ -1746,6 +1746,10 @@ impl AgentNode {
     ) {
         let capture = ctx.captures_content();
         for (call, output) in calls.iter().zip(outputs) {
+            // What a priced tool cost: a charge past the limit stops the run.
+            if output.cost_micros > 0 {
+                let _limit_reached = ctx.charge(&graphrt_core::event::Usage::default(), output.cost_micros).is_err();
+            }
             // The tool's own image count, including images the result drops.
             let offered_images = output.images.len();
             let result = self.visible_result(tools, call, output);
@@ -2025,6 +2029,7 @@ fn usage_since(now: &Usage, before: &Usage) -> Usage {
         prompt_tokens: now.prompt_tokens.saturating_sub(before.prompt_tokens),
         completion_tokens: now.completion_tokens.saturating_sub(before.completion_tokens),
         total_tokens: now.total_tokens.saturating_sub(before.total_tokens),
+        cost_micros: 0,
     }
 }
 
@@ -2261,7 +2266,8 @@ fn scrub_json(value: &mut Json, context: &ToolCallContext) {
 
 /// Run one call. `key` is the node execution's idempotency key with the turn:
 /// the call gets `<key>:<call id>`, the same for every attempt of the call.
-async fn call_tool(tools: &[BoundTool], call: &ToolCall, key: &str) -> ToolOutput {
+/// A priced tool learns what the run's cost budget leaves.
+async fn call_tool(ctx: &NodeContext, tools: &[BoundTool], call: &ToolCall, key: &str) -> ToolOutput {
     let Some(tool) = bound_tool(tools, call) else {
         return ToolOutput::error(format!("error: unknown tool `{}`", call.name));
     };
@@ -2271,6 +2277,7 @@ async fn call_tool(tools: &[BoundTool], call: &ToolCall, key: &str) -> ToolOutpu
     };
     let mut context = tool.context().clone();
     context.idempotency_key = Some(format!("{key}:{}", call.id));
+    context.remaining_cost_micros = ctx.budget().and_then(graphrt_core::budget::RunBudget::remaining_cost_micros);
     match tool.runtime.call(&tool.name, arguments, &context).await {
         Ok(output) => output,
         Err(e) => ToolOutput::error(format!("error: {e}")),
@@ -3743,7 +3750,12 @@ mod tests {
         s.model.push_error(too_long(20_000, 36_500));
         s.model.push(vec![
             crate::ChatDelta::Text("The user wants the pages read. Pages 1 to 3 were about lorem.".into()),
-            crate::ChatDelta::Usage(Usage { prompt_tokens: 900, completion_tokens: 30, total_tokens: 930 }),
+            crate::ChatDelta::Usage(Usage {
+                prompt_tokens: 900,
+                completion_tokens: 30,
+                total_tokens: 930,
+                cost_micros: 0,
+            }),
             crate::ChatDelta::Finish(FinishReason::Stop),
         ]);
         s.model.push(MockModel::text("done"));

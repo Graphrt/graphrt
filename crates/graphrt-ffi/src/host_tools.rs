@@ -259,7 +259,7 @@ fn output_of(result: HostToolResult) -> ToolOutput {
             Err(e) => return ToolOutput::error(format!("the tool returned data that is not JSON: {e}")),
         },
     };
-    ToolOutput { text: bounded(result.text), data, is_error: result.is_error, images: Vec::new() }
+    ToolOutput { text: bounded(result.text), data, is_error: result.is_error, images: Vec::new(), cost_micros: 0 }
 }
 
 impl ToolRuntime for HostTools {

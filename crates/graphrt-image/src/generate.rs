@@ -13,11 +13,34 @@ pub struct GenerateRequest {
     pub prompt: String,
     /// Size as `WIDTHxHEIGHT` (for example `1024x1024`), when the caller cares.
     pub size: Option<String>,
+    /// Images to work from (a photo to edit, a person or a product to keep),
+    /// at most [`GenerateRequest::MAX_REFERENCE_IMAGES`]. Empty: from the prompt alone.
+    pub images: Vec<ReferenceImage>,
+}
+
+/// An image a generation works from, already checked and prepared like a
+/// `vision` input (real type, no metadata, downscaled).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReferenceImage {
+    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`.
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for ReferenceImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReferenceImage")
+            .field("media_type", &self.media_type)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
 }
 
 impl GenerateRequest {
     /// Longest prompt accepted, in characters.
     pub const MAX_PROMPT_CHARS: usize = 4_000;
+    /// Most reference images in one request.
+    pub const MAX_REFERENCE_IMAGES: usize = 4;
 
     /// Check the request before it is sent anywhere.
     pub fn validate(&self) -> Result<(), ImageError> {
@@ -30,6 +53,16 @@ impl GenerateRequest {
                 "the prompt is longer than {} characters",
                 Self::MAX_PROMPT_CHARS
             )));
+        }
+        if self.images.len() > Self::MAX_REFERENCE_IMAGES {
+            return Err(ImageError::Invalid(format!(
+                "{} reference images, at most {} are accepted",
+                self.images.len(),
+                Self::MAX_REFERENCE_IMAGES
+            )));
+        }
+        if self.images.iter().any(|image| image.bytes.is_empty()) {
+            return Err(ImageError::Invalid("a reference image is empty".to_owned()));
         }
         if let Some(size) = &self.size {
             let valid = size.split_once('x').is_some_and(|(width, height)| {
@@ -60,9 +93,10 @@ impl fmt::Debug for GeneratedImage {
     }
 }
 
-/// A service that turns a prompt into an image.
+/// A service that turns a prompt, and optionally reference images, into an image.
 pub trait ImageGenerator: Send + Sync + fmt::Debug {
-    /// Generate one image.
+    /// Generate one image. A generator that cannot work from reference images
+    /// refuses a request that has some rather than ignoring them.
     fn generate<'a>(&'a self, request: &'a GenerateRequest) -> BoxFuture<'a, Result<GeneratedImage, ImageError>>;
 }
 
@@ -182,7 +216,8 @@ mod openai {
     use super::{GenerateRequest, GeneratedImage, ImageGenerator};
     use crate::error::ImageError;
 
-    /// [`ImageGenerator`] for the OpenAI images API (`POST {base_url}/images/generations`)
+    /// [`ImageGenerator`] for the OpenAI images API (`POST {base_url}/images/generations`,
+    /// and `POST {base_url}/images/edits` when the request has reference images)
     /// and the servers that implement it.
     ///
     /// The base URL and the key come from the operator, never from a workflow
@@ -220,12 +255,33 @@ mod openai {
 
         async fn request(&self, request: &GenerateRequest) -> Result<GeneratedImage, ImageError> {
             let failed = |message: String| ImageError::Generation(message);
-            let mut body = serde_json::json!({ "model": self.model, "prompt": request.prompt, "n": 1 });
-            if let (Some(size), Some(fields)) = (&request.size, body.as_object_mut()) {
-                fields.insert("size".to_owned(), serde_json::Value::String(size.clone()));
-            }
-            let url = format!("{}/images/generations", self.transport.base_url);
-            let call = self.transport.client()?.post(&url).bearer_auth(self.transport.api_key()).json(&body);
+            let client = self.transport.client()?;
+            let call = if request.images.is_empty() {
+                let mut body = serde_json::json!({ "model": self.model, "prompt": request.prompt, "n": 1 });
+                if let (Some(size), Some(fields)) = (&request.size, body.as_object_mut()) {
+                    fields.insert("size".to_owned(), serde_json::Value::String(size.clone()));
+                }
+                let url = format!("{}/images/generations", self.transport.base_url);
+                client.post(&url).bearer_auth(self.transport.api_key()).json(&body)
+            } else {
+                // An edit: the reference images go as files of a multipart form.
+                let mut form = Multipart::new(&request.images);
+                form.text("model", &self.model);
+                form.text("prompt", &request.prompt);
+                form.text("n", "1");
+                if let Some(size) = &request.size {
+                    form.text("size", size);
+                }
+                for (index, image) in request.images.iter().enumerate() {
+                    form.image("image[]", index, image);
+                }
+                let url = format!("{}/images/edits", self.transport.base_url);
+                client
+                    .post(&url)
+                    .bearer_auth(self.transport.api_key())
+                    .header(reqwest::header::CONTENT_TYPE, form.content_type())
+                    .body(form.finish())
+            };
             let json = self.transport.send(call).await?;
             let first = json.pointer("/data/0").ok_or_else(|| failed("the response holds no image".to_owned()))?;
             let Some(encoded) = first.get("b64_json").and_then(serde_json::Value::as_str) else {
@@ -237,6 +293,60 @@ mod openai {
             let bytes =
                 base64_decode(encoded).ok_or_else(|| failed("the image data is not valid base64".to_owned()))?;
             Ok(GeneratedImage { bytes })
+        }
+    }
+
+    /// A `multipart/form-data` body, written by hand: the reqwest feature for
+    /// it would add a dependency to every build with an HTTP client.
+    struct Multipart {
+        boundary: String,
+        body: Vec<u8>,
+    }
+
+    impl Multipart {
+        /// A form whose boundary appears in none of `images`.
+        fn new(images: &[super::ReferenceImage]) -> Self {
+            let mut attempt: u64 = 0;
+            let boundary = loop {
+                let candidate = format!("graphrt-form-7d2f9c41b8e0-{attempt}");
+                let clashes = images
+                    .iter()
+                    .any(|image| image.bytes.windows(candidate.len()).any(|window| window == candidate.as_bytes()));
+                if !clashes {
+                    break candidate;
+                }
+                attempt += 1;
+            };
+            Self { boundary, body: Vec::new() }
+        }
+
+        fn content_type(&self) -> String {
+            format!("multipart/form-data; boundary={}", self.boundary)
+        }
+
+        fn text(&mut self, name: &str, value: &str) {
+            let head = format!("--{}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n", self.boundary);
+            self.body.extend_from_slice(head.as_bytes());
+            self.body.extend_from_slice(value.as_bytes());
+            self.body.extend_from_slice(b"\r\n");
+        }
+
+        fn image(&mut self, name: &str, index: usize, image: &super::ReferenceImage) {
+            let extension = image.media_type.rsplit('/').next().unwrap_or("png");
+            let head = format!(
+                "--{}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"image-{}.{extension}\"\r\nContent-Type: {}\r\n\r\n",
+                self.boundary,
+                index + 1,
+                image.media_type
+            );
+            self.body.extend_from_slice(head.as_bytes());
+            self.body.extend_from_slice(&image.bytes);
+            self.body.extend_from_slice(b"\r\n");
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            self.body.extend_from_slice(format!("--{}--\r\n", self.boundary).as_bytes());
+            self.body
         }
     }
 
@@ -255,7 +365,7 @@ mod gemini {
     use std::time::Duration;
 
     use futures::future::BoxFuture;
-    use graphrt_core::file::base64_decode;
+    use graphrt_core::file::{base64_decode, base64_encode};
 
     use super::transport::Transport;
     use super::{GenerateRequest, GeneratedImage, ImageGenerator};
@@ -280,7 +390,8 @@ mod gemini {
     ];
 
     /// [`ImageGenerator`] for the image models of the Gemini API
-    /// (`POST {base_url}/models/{model}:generateContent`).
+    /// (`POST {base_url}/models/{model}:generateContent`). Reference images
+    /// travel as `inlineData` parts before the prompt.
     ///
     /// The base URL and the key come from the operator. The key travels in
     /// the `x-goog-api-key` header, never in the URL, and redirects are not
@@ -329,8 +440,17 @@ mod gemini {
             {
                 fields.insert("imageConfig".to_owned(), size);
             }
+            // The reference images first, then what to do with them.
+            let mut parts: Vec<serde_json::Value> = request
+                .images
+                .iter()
+                .map(|image| {
+                    serde_json::json!({ "inlineData": { "mimeType": image.media_type, "data": base64_encode(&image.bytes) } })
+                })
+                .collect();
+            parts.push(serde_json::json!({ "text": request.prompt }));
             let body = serde_json::json!({
-                "contents": [{ "parts": [{ "text": request.prompt }] }],
+                "contents": [{ "parts": parts }],
                 "generationConfig": config,
             });
             let url = format!("{}/models/{}:generateContent", self.transport.base_url, self.model);

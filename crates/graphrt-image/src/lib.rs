@@ -37,14 +37,14 @@ pub use error::{ImageError, ImageLimits};
 pub use generate::GeminiImages;
 #[cfg(feature = "generate-openai")]
 pub use generate::OpenAiImages;
-pub use generate::{GenerateRequest, GeneratedImage, ImageGenerator};
+pub use generate::{GenerateRequest, GeneratedImage, ImageGenerator, ReferenceImage};
 pub use metadata::strip_metadata;
 pub use prepare::{Change, ModelImage, VisionPreparer, prepare_for_model};
 pub use probe::{ImageFormat, ImageInfo, probe, sniff_format};
 #[cfg(feature = "process")]
 pub use process::{Processed, Transform, transform};
 #[cfg(feature = "tools")]
-pub use tools::{ImageTools, ImageToolsConfig, PROVIDER};
+pub use tools::{ImagePrices, ImageTools, ImageToolsConfig, PROVIDER};
 
 /// Run CPU-heavy work off the async workers: on Tokio's blocking pool when
 /// the `tokio` feature is on and a runtime is present, inline otherwise.

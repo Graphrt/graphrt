@@ -19,6 +19,19 @@
 //! (a lone `{{#a.b#}}` placeholder keeps its typed value), other values are
 //! constants.
 //!
+//! `tool_context` sends per-run values to the tool beside the arguments, for
+//! providers that accept them (the workspace tools take the user's directory
+//! this way with `--workspace-per-user`):
+//!
+//! ```yaml
+//!   tool_context:
+//!     scope: "{{#sys.user_id#}}"
+//! ```
+//!
+//! A tool with a price (`image/generate` with a `per_image` price) gets what
+//! the run's cost budget leaves and reports what the call cost: the node
+//! charges it to the budget and reports it as `usage.cost_micros`.
+//!
 //! Outputs: `text` (string), `json` (structured result, or `null`; when the text
 //! looks like JSON but does not parse, metadata `json_error` says why), `files`
 //! (array, currently always empty), `is_error` (bool) and `error` (the tool's error
@@ -65,6 +78,24 @@ pub fn descriptor() -> crate::catalog::NodeDescriptor {
             nested(serde_json::json!({ "type": { "const": "constant" }, "value": {} }), &["type"])
         ]
     });
+    #[allow(unused_mut)]
+    let mut properties = serde_json::json!({
+        "provider_id": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 },
+        "provider_name": { "type": "string", "minLength": 1 },
+        "tool_name": { "type": "string", "minLength": 1 },
+        "tool_parameters": { "type": "object", "additionalProperties": parameter },
+        "tool_configurations": { "type": "object" },
+        "arguments": { "type": "object" },
+        "ignore_tool_errors": { "type": "boolean", "default": false }
+    });
+    #[cfg(feature = "tool-context")]
+    if let Some(fields) = properties.as_object_mut() {
+        fields.insert(
+            "tool_context".to_owned(),
+            serde_json::json!({ "type": "object", "additionalProperties": { "type": "string" } }),
+        );
+    }
     NodeDescriptor::new(KIND, "Tool", NodeCategory::Integration)
         .describe(
             "Calls one tool from a registered tool provider (native tools, MCP servers, plugins). \
@@ -73,19 +104,7 @@ pub fn descriptor() -> crate::catalog::NodeDescriptor {
         )
         .icon("wrench")
         .source("builtin")
-        .schema(object(
-            serde_json::json!({
-                "provider_id": { "type": "string", "minLength": 1 },
-                "provider": { "type": "string", "minLength": 1 },
-                "provider_name": { "type": "string", "minLength": 1 },
-                "tool_name": { "type": "string", "minLength": 1 },
-                "tool_parameters": { "type": "object", "additionalProperties": parameter },
-                "tool_configurations": { "type": "object" },
-                "arguments": { "type": "object" },
-                "ignore_tool_errors": { "type": "boolean", "default": false }
-            }),
-            &["tool_name"],
-        ))
+        .schema(object(properties, &["tool_name"]))
         .output(OutputDescriptor::new("text", ValueType::String).describe("Text result"))
         .output(OutputDescriptor::new("json", ValueType::Any).describe("Structured result, or the text parsed as JSON"))
         .output(OutputDescriptor::new("files", ValueType::ArrayFile))
@@ -121,6 +140,10 @@ struct ToolNodeConfig {
     /// Shorthand: strings are templates, everything else a constant.
     #[serde(default)]
     arguments: IndexMap<String, Value>,
+    /// Per-run values for the tool (name -> template), never shown in events.
+    #[cfg(feature = "tool-context")]
+    #[serde(default)]
+    tool_context: IndexMap<String, Template>,
     /// When true, a tool-reported error becomes a normal output instead of a node failure.
     #[serde(default)]
     ignore_tool_errors: bool,
@@ -133,6 +156,8 @@ pub struct ToolNode {
     tool: String,
     /// Arguments in precedence order (later entries override earlier ones).
     args: Vec<(String, ArgSource)>,
+    #[cfg(feature = "tool-context")]
+    tool_context: IndexMap<String, Template>,
     ignore_tool_errors: bool,
 }
 
@@ -160,7 +185,14 @@ impl ToolNode {
         for (k, v) in cfg.tool_parameters {
             args.push((k, v));
         }
-        Ok(Self { provider: cfg.provider_id, tool: cfg.tool_name, args, ignore_tool_errors: cfg.ignore_tool_errors })
+        Ok(Self {
+            provider: cfg.provider_id,
+            tool: cfg.tool_name,
+            args,
+            #[cfg(feature = "tool-context")]
+            tool_context: cfg.tool_context,
+            ignore_tool_errors: cfg.ignore_tool_errors,
+        })
     }
 
     /// Resolve arguments. Returns `(plaintext arguments for the call, masked copy for observability)`.
@@ -197,12 +229,14 @@ impl ToolNode {
             .clone();
         let (arguments, masked_args) = self.resolve_args(&ctx.pool);
         let missing = self.missing_variables(&ctx.pool);
+        #[cfg(feature = "tool-context")]
+        let context = self.call_context(&ctx, runtime.accepts_secrets())?;
         // Arguments already carry rendered secrets here: the node config is written by the
-        // workflow author, not a model, so there is no separate context channel.
-        let output = runtime
-            .call(&self.tool, arguments, ToolCallContext::empty())
-            .await
-            .map_err(|e| NodeError::new("tool", e.to_string()))?;
+        // workflow author, not a model.
+        #[cfg(not(feature = "tool-context"))]
+        let context = ToolCallContext::empty();
+        let output =
+            runtime.call(&self.tool, arguments, &context).await.map_err(|e| NodeError::new("tool", e.to_string()))?;
         if output.is_error && !self.ignore_tool_errors {
             return Err(NodeError::fatal("tool_error", output.text));
         }
@@ -232,7 +266,44 @@ impl ToolNode {
         if !missing.is_empty() {
             result = result.meta("missing_arguments", Value::array(missing.into_iter().map(Value::from)));
         }
+        // The engine charges a node's reported usage to the run's budget when it completes.
+        #[cfg(feature = "tool-context")]
+        if output.cost_micros > 0 {
+            result.usage = Some(crate::event::Usage { cost_micros: output.cost_micros, ..Default::default() });
+        }
         Ok(result.into())
+    }
+
+    /// The per-call context: the rendered `tool_context`, and what the run's
+    /// cost budget leaves.
+    #[cfg(feature = "tool-context")]
+    ///
+    /// @throws NodeError - `tool_context_denied` (fatal) when the node sets a
+    ///   `tool_context` and the provider does not accept one.
+    fn call_context(&self, ctx: &NodeContext, accepts_secrets: bool) -> Result<ToolCallContext, NodeError> {
+        let mut context = ToolCallContext {
+            remaining_cost_micros: ctx.budget().and_then(crate::budget::RunBudget::remaining_cost_micros),
+            ..ToolCallContext::default()
+        };
+        if self.tool_context.is_empty() {
+            return Ok(context);
+        }
+        if !accepts_secrets {
+            return Err(NodeError::fatal(
+                "tool_context_denied",
+                format!("tool provider `{}` does not accept a tool context", self.provider),
+            ));
+        }
+        for (name, template) in &self.tool_context {
+            let value = template.render_exposed(&ctx.pool);
+            // A missing variable renders empty: leave the name out so the tool can refuse.
+            if value.is_empty() {
+                continue;
+            }
+            ctx.observe_secret(&value);
+            context.secrets.insert(name.clone(), value);
+        }
+        Ok(context)
     }
 
     /// Selectors of `variable` arguments that do not resolve (sent to the tool as `null`).
@@ -273,6 +344,10 @@ impl Node for ToolNode {
                 ArgSource::Variable { value } => out.push(value.clone()),
                 ArgSource::Constant { .. } => {}
             }
+        }
+        #[cfg(feature = "tool-context")]
+        for template in self.tool_context.values() {
+            out.extend(template.selectors().cloned());
         }
         out
     }
@@ -521,6 +596,73 @@ mod tests {
         assert!(!err.retryable);
         let err = node.run(NodeContext::for_test("t", pool())).await.unwrap_err();
         assert_eq!(err.kind, "missing_service");
+    }
+
+    /// Keeps the context of every call and answers with a cost.
+    #[cfg(feature = "tool-context")]
+    #[derive(Debug, Default)]
+    struct Priced {
+        accepts: bool,
+        cost_micros: u64,
+        contexts: Mutex<Vec<ToolCallContext>>,
+    }
+
+    #[cfg(feature = "tool-context")]
+    impl ToolRuntime for Priced {
+        fn list(&self) -> BoxFuture<'_, Result<Vec<ToolSpec>, ToolError>> {
+            Box::pin(futures::future::ready(Ok(Vec::new())))
+        }
+        fn call<'a>(
+            &'a self,
+            _name: &'a str,
+            _arguments: serde_json::Value,
+            context: &'a ToolCallContext,
+        ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
+            self.contexts.lock().unwrap().push(context.clone());
+            let output = ToolOutput { cost_micros: self.cost_micros, ..ToolOutput::text("made") };
+            Box::pin(futures::future::ready(Ok(output)))
+        }
+        fn accepts_secrets(&self) -> bool {
+            self.accepts
+        }
+    }
+
+    #[cfg(feature = "tool-context")]
+    #[tokio::test]
+    async fn tool_context_reaches_a_tool_that_accepts_it_and_never_the_events() {
+        let priced = Arc::new(Priced { accepts: true, ..Priced::default() });
+        let node = ToolNode::from_doc(&doc(serde_json::json!({
+            "provider_id": "mock", "tool_name": "x",
+            "tool_context": {"scope": "{{#env.TOKEN#}}", "region": "{{#start.city#}}", "empty": "{{#start.nope#}}"}
+        })))
+        .unwrap();
+        let out = completed(node.run(ctx_with(priced.clone())).await);
+        let context = priced.contexts.lock().unwrap().pop().unwrap();
+        assert_eq!(context.secret("scope"), Some("s3cret"));
+        assert_eq!(context.secret("region"), Some("Jakarta"));
+        assert_eq!(context.secret("empty"), None, "a value that does not resolve is left out");
+        assert_eq!(context.remaining_cost_micros, None, "no budget outside an engine");
+        assert!(!serde_json::to_string(&out.metadata).unwrap().contains("s3cret"));
+        assert!(out.usage.is_none(), "a free tool reports no usage");
+        assert_eq!(node.inputs().len(), 3);
+
+        // A provider that does not take a context is told so, not silently skipped.
+        let closed = Arc::new(Priced::default());
+        let err = node.run(ctx_with(closed.clone())).await.unwrap_err();
+        assert_eq!(err.kind, "tool_context_denied");
+        assert!(closed.contexts.lock().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "tool-context")]
+    #[tokio::test]
+    async fn a_priced_tool_learns_the_budget_left_and_reports_its_cost() {
+        let priced = Arc::new(Priced { cost_micros: 40_000, ..Priced::default() });
+        let node = ToolNode::from_doc(&doc(serde_json::json!({"provider_id": "mock", "tool_name": "x"}))).unwrap();
+        let budget = Arc::new(crate::budget::RunBudget::limited(None, Some(100_000)));
+        budget.charge(&crate::event::Usage::default(), 30_000).unwrap();
+        let out = completed(node.run(ctx_with(priced.clone()).with_budget(budget, None)).await);
+        assert_eq!(priced.contexts.lock().unwrap()[0].remaining_cost_micros, Some(70_000));
+        assert_eq!(out.usage.map(|usage| usage.cost_micros), Some(40_000));
     }
 
     #[test]

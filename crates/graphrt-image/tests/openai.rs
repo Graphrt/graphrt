@@ -9,13 +9,13 @@ mod server;
 use std::time::Duration;
 
 use graphrt_core::file::base64_encode;
-use graphrt_image::{GenerateRequest, ImageError, ImageGenerator, OpenAiImages};
+use graphrt_image::{GenerateRequest, ImageError, ImageGenerator, OpenAiImages, ReferenceImage};
 use server::{ok_json, serve};
 
 const KEY: &str = "sk-test-very-secret-key";
 
 fn request(prompt: &str) -> GenerateRequest {
-    GenerateRequest { prompt: prompt.to_owned(), size: Some("1024x1024".to_owned()) }
+    GenerateRequest { prompt: prompt.to_owned(), size: Some("1024x1024".to_owned()), images: Vec::new() }
 }
 
 #[tokio::test]
@@ -87,10 +87,10 @@ async fn bad_requests_never_leave_and_slow_servers_time_out() {
     let (base_url, seen) = serve(Vec::new()).await;
     let generator = OpenAiImages::new(base_url, KEY, "gpt-image-2");
     for bad in [
-        GenerateRequest { prompt: "  ".into(), size: None },
-        GenerateRequest { prompt: "x".into(), size: Some("big".into()) },
-        GenerateRequest { prompt: "x".into(), size: Some("1024x".into()) },
-        GenerateRequest { prompt: "x".repeat(4_001), size: None },
+        GenerateRequest { prompt: "  ".into(), size: None, images: Vec::new() },
+        GenerateRequest { prompt: "x".into(), size: Some("big".into()), images: Vec::new() },
+        GenerateRequest { prompt: "x".into(), size: Some("1024x".into()), images: Vec::new() },
+        GenerateRequest { prompt: "x".repeat(4_001), size: None, images: Vec::new() },
     ] {
         assert!(matches!(generator.generate(&bad).await, Err(ImageError::Invalid(_))), "{bad:?}");
     }
@@ -107,4 +107,46 @@ async fn bad_requests_never_leave_and_slow_servers_time_out() {
         OpenAiImages::new(format!("http://{address}/v1"), KEY, "gpt-image-2").with_timeout(Duration::from_millis(200));
     let refused = slow.generate(&request("x")).await.unwrap_err();
     assert!(refused.to_string().contains("no answer within"), "{refused}");
+}
+
+#[tokio::test]
+async fn reference_images_make_an_edit_with_a_multipart_form() {
+    let image = b"\x89PNG\r\n\x1a\nnot-really-pixels";
+    let body = format!(r#"{{"created":1,"data":[{{"b64_json":"{}"}}]}}"#, base64_encode(image));
+    let (base_url, seen) = serve(vec![ok_json(&body)]).await;
+    let mut asked = request("put the jacket on the person");
+    asked.images = vec![
+        ReferenceImage { media_type: "image/jpeg".into(), bytes: b"\xff\xd8person\xff\xd9".to_vec() },
+        ReferenceImage { media_type: "image/png".into(), bytes: b"\x89PNGjacket".to_vec() },
+    ];
+    let generated = OpenAiImages::new(base_url, KEY, "gpt-image-2").generate(&asked).await.unwrap();
+    assert_eq!(generated.bytes, image);
+
+    let sent = seen.lock().unwrap()[0].clone();
+    assert!(sent.starts_with("POST /v1/images/edits HTTP/1.1"), "{sent}");
+    let lower = sent.to_ascii_lowercase();
+    assert!(lower.contains(&format!("authorization: bearer {KEY}")));
+    let boundary = lower
+        .lines()
+        .find_map(|line| line.strip_prefix("content-type: multipart/form-data; boundary="))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let form = sent.split_once("\r\n\r\n").unwrap().1;
+    let field = |name: &str, value: &str| {
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+    };
+    for (name, value) in
+        [("model", "gpt-image-2"), ("prompt", "put the jacket on the person"), ("n", "1"), ("size", "1024x1024")]
+    {
+        assert!(form.contains(&field(name, value)), "{name}: {form}");
+    }
+    let person = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"image-1.jpeg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+    );
+    let jacket = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"image-2.png\"\r\nContent-Type: image/png\r\n\r\n\u{fffd}PNGjacket\r\n"
+    );
+    assert!(form.contains(&person) && form.contains(&jacket), "{form}");
+    assert!(form.ends_with(&format!("--{boundary}--\r\n")), "{form}");
 }

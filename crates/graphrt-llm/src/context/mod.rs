@@ -1517,7 +1517,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_summary_that_failed_after_an_answer_still_counts_its_tokens() {
-        let spent = Usage { prompt_tokens: 3_000, completion_tokens: 10, total_tokens: 3_010 };
+        let spent = Usage { prompt_tokens: 3_000, completion_tokens: 10, total_tokens: 3_010, cost_micros: 0 };
         let s = setup(vec![vec![
             ChatDelta::Text("partial".into()),
             ChatDelta::Usage(spent),
@@ -1796,7 +1796,12 @@ mod tests {
         let summary_response = |text: &str| {
             vec![
                 ChatDelta::Text(text.to_owned()),
-                ChatDelta::Usage(Usage { prompt_tokens: 700, completion_tokens: 40, total_tokens: 740 }),
+                ChatDelta::Usage(Usage {
+                    prompt_tokens: 700,
+                    completion_tokens: 40,
+                    total_tokens: 740,
+                    cost_micros: 0,
+                }),
                 ChatDelta::Finish(FinishReason::Stop),
             ]
         };
