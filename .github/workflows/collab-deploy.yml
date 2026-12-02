@@ -7,9 +7,12 @@ name: Collab deploy
 #
 #     gh workflow run collab-deploy.yml -f version=0.9.0
 #
-# Each deploy takes a backup of data_dir first, deploys with deploy.sh, then checks
-# /v1/info (the new version, Google sign in listed). If that check fails it deploys
-# the image that ran before and fails. The deploy files (compose, Caddy, collab.yaml)
+# Each deploy takes a backup of data_dir first and deploys with deploy.sh. deploy.sh
+# first lets the target image check the new collab.yaml (`graphrt collab check`):
+# a config it refuses fails the run with the live server untouched. After the swap
+# the run checks /v1/info (the new version, Google sign in listed). If the new
+# server fails, rollback.sh on the host puts back the image AND the config,
+# compose file and Caddy site that ran before, and the run fails. The deploy files
 # come from the ref the workflow runs on (main, or the release tag).
 #
 # SSH to the shared app host with a deploy-only key: secret APPS_HOST_SSH_KEY of the
@@ -88,9 +91,18 @@ jobs:
           echo "Running before: ${previous:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy
+        id: deploy
         env:
           IMAGE: ${{ steps.image.outputs.image }}
-        run: deploy/collab/hosted/deploy.sh "$IMAGE"
+        run: |
+          set -euo pipefail
+          status=0
+          deploy/collab/hosted/deploy.sh "$IMAGE" || status=$?
+          if [[ "$status" == 3 ]]; then
+            echo "::error::$IMAGE refuses deploy/collab/collab-hosted.yaml of this ref (graphrt collab check). Nothing changed on the host."
+            echo "Config refused by $IMAGE: nothing deployed, the live server is untouched" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Check /v1/info
         id: check
@@ -110,24 +122,17 @@ jobs:
           echo "::error::$INFO_URL does not report version $VERSION with Google sign in: ${info:-no answer}"
           exit 1
 
-      - name: Roll back to the previous image
-        if: failure() && steps.before.outputs.previous != '' && steps.before.outputs.previous != steps.image.outputs.image
-        env:
-          PREVIOUS: ${{ steps.before.outputs.previous }}
+      # Only after deploy.sh swapped files: the host's rollback.sh restores the
+      # previous image, collab.yaml, compose file and Caddy site together, and does
+      # nothing when deploy.sh stopped before the swap (e.g. the config check).
+      - name: Roll back to what ran before
+        if: failure() && (steps.deploy.outcome == 'failure' || steps.check.outcome == 'failure')
         run: |
           set -euo pipefail
-          echo "::warning::deploy failed, going back to $PREVIOUS"
-          [[ "$PREVIOUS" =~ ^[A-Za-z0-9./:@_-]+$ ]] || { echo "::error::unexpected previous image '$PREVIOUS'"; exit 1; }
-          # The previous image is still on the host (deploy.sh prunes dangling images only),
-          # so this works for a registry image and for one loaded by hand.
-          ssh "$DEPLOY_HOST" bash -s -- "$PREVIOUS" <<'REMOTE'
-          set -euo pipefail
-          cd /opt/graphrt-collab
-          sed -i "s|^IMAGE=.*|IMAGE=$1|" .env
-          docker compose up -d --remove-orphans
-          REMOTE
+          echo "::warning::deploy failed, putting back what ran before"
+          ssh "$DEPLOY_HOST" 'cd /opt/graphrt-collab && if [ -x rollback.sh ]; then ./rollback.sh; else echo "no rollback.sh: nothing was swapped"; fi' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
           curl -fsS --retry 10 --retry-all-errors "$INFO_URL"
-          echo "Rolled back to $PREVIOUS" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove the SSH key
         if: always()

@@ -13,6 +13,7 @@ record (Cloudflare, DNS only) to the host's static IP.
 | `/opt/graphrt-collab/data` | `data_dir` |
 | `/opt/graphrt-collab/collab.env` | the signing and secrets keys (made on the host), the Google client id and secret, mode 0600 |
 | `/opt/graphrt-collab/collab.yaml` | `collab-hosted.yaml` |
+| `/opt/graphrt-collab/rollback/`, `rollback.sh` ([rollback.sh](rollback.sh)) | the files and image that ran before the last deploy, and the script that puts them back |
 | `/opt/edge/sites/graphrt-collab.caddy` ([collab.caddy](collab.caddy)) | TLS, HSTS (two years, subdomains), 1 MB body limit; WebSockets pass through with no timeout |
 | `graphrt-collab-backup.timer` ([backup.sh](backup.sh)) | `data_dir` every day at 02:30 UTC to `/var/backups/graphrt-collab`, kept 14 days; Lightsail also snapshots the whole disk daily (7 kept) |
 
@@ -25,11 +26,27 @@ Deploys run in GitHub Actions ([`collab-deploy.yml`](../../../.github/workflows/
 | Every release (job `collab` of `release.yml`, after the images are pushed) | deploys `ghcr.io/graphrt/graphrt:<version>-collab` |
 | `gh workflow run collab-deploy.yml -f version=X.Y.Z` | deploys that released version: a redeploy, or a rollback to an earlier one |
 
-Each run backs up `data_dir` first (`systemctl start graphrt-collab-backup`), deploys
-with `deploy.sh`, then requires `/v1/info` to report the new version with the Google
-provider and HSTS. When that fails it puts the image that ran before back and fails.
+Each run backs up `data_dir` first (`systemctl start graphrt-collab-backup`) and
+deploys with `deploy.sh`:
+
+1. The new files go to `/opt/graphrt-collab/next/`, and the target image checks
+   the new `collab.yaml` there (`graphrt collab check`, the host's `collab.env`,
+   no network, a throwaway `data_dir`). A config the image refuses (a field it
+   does not know yet, a typo) fails the run with exit status 3 and the live
+   server untouched.
+2. Only then are the files swapped. What ran before (`collab.yaml`,
+   `compose.yaml`, `.env` with the image, the Caddy site) is kept in
+   `/opt/graphrt-collab/rollback/`.
+3. `/v1/info` must report the new version with the Google provider and HSTS.
+   When the server does not get there, `rollback.sh` on the host puts the
+   previous image and its config back together, and the run fails.
+
 The deploy files (compose, Caddy, `collab-hosted.yaml`) come from `main` (or the
-release tag). SSH uses a deploy-only key, secret `APPS_HOST_SSH_KEY` of the
+release tag). A deploy from `main` often keeps the running version (a new web
+client, say), so `collab-hosted.yaml` may only use fields that version knows.
+The workflow `collab-config.yml` checks every pull request that changes it with
+the image of the version live at collab.graphrt.com: add a field of a newer
+release once that release runs there. SSH uses a deploy-only key, secret `APPS_HOST_SSH_KEY` of the
 environment `collab` (main and `v*` tags only); it is `gha-deploy-graphrt-collab` in
 root's `authorized_keys` on the host (rotation: Graphrt/graphrt-landing-page
 `deploy/aws/ci/README.md`).
@@ -42,6 +59,12 @@ gh workflow run collab-deploy.yml -R Graphrt/graphrt -f version=<earlier version
 ```
 
 A data rollback is separate: `restore.sh apply` (below).
+
+Put back what ran before the last deploy by hand (the image and its config):
+
+```sh
+ssh root@collab.graphrt.com /opt/graphrt-collab/rollback.sh
+```
 
 By hand (break glass), from an operator machine with SSH access:
 

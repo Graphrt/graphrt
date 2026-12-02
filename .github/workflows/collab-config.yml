@@ -1,0 +1,48 @@
+name: Collab hosted config
+
+# deploy/collab/collab-hosted.yaml must work with the version that runs at
+# https://collab.graphrt.com now: a deploy from main (a new web client, say)
+# keeps that version, so the config may only use fields it knows. This checks
+# the config with the live version's image (`graphrt collab check`, no network,
+# a throwaway data_dir). A field of a newer release goes in once that release
+# runs there. collab-deploy.yml checks again with the image it deploys.
+on:
+  pull_request:
+    paths:
+      - deploy/collab/collab-hosted.yaml
+      - .github/workflows/collab-config.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-version:
+    name: hosted config works with the live version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check with the live image
+        run: |
+          set -euo pipefail
+          version="$(curl -fsS --retry 5 --retry-all-errors --max-time 10 https://collab.graphrt.com/v1/info | jq -r .version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::no version from collab.graphrt.com: '$version'"; exit 1; }
+          image="ghcr.io/graphrt/graphrt:${version}-collab"
+          docker pull -q "$image" > /dev/null
+          # Placeholder keys and provider values: only the config is checked.
+          env_file="$(mktemp)"
+          printf '%s\n' "GRAPHRT_COLLAB_SIGNING_KEY=$(openssl rand -hex 32)" "GRAPHRT_COLLAB_SECRETS_KEY=$(openssl rand -hex 32)" \
+            GRAPHRT_COLLAB_GOOGLE_CLIENT_ID=ci GRAPHRT_COLLAB_GOOGLE_CLIENT_SECRET=ci > "$env_file"
+          chmod 0644 deploy/collab/collab-hosted.yaml
+          if docker run --rm --network none --env-file "$env_file" --user 65532:65532 --read-only \
+            --tmpfs /data:uid=65532,gid=65532,mode=0700 \
+            -v "$PWD/deploy/collab/collab-hosted.yaml:/etc/graphrt/collab.yaml:ro" \
+            "$image" collab check --config /etc/graphrt/collab.yaml; then
+            echo "collab-hosted.yaml works with $version, the version at collab.graphrt.com" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::deploy/collab/collab-hosted.yaml is refused by $version, the version at collab.graphrt.com. Use only fields $version knows, and add newer ones once their release runs there."
+            exit 1
+          fi
