@@ -221,6 +221,7 @@
       "get": {
         "operationId": "listRuns",
         "summary": "Run records, newest first",
+        "description": "The API key (or a paired device token) lists every run. With `--verify-jwt`, a verified user token lists only the runs started with that user's token, each cut down as `GET /v1/runs/{run_id}` returns it to the user (`--user-events`); a run the API key started with a `user_id` label is not the user's.",
         "parameters": [
           {
             "name": "workflow",

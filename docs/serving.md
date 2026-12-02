@@ -383,11 +383,12 @@ links here.
 | --- | --- |
 | `POST /v1/workflows/{name}/runs` | Allowed for workflows whose start node declares the verified input. Others answer `403`, so internal workflows served next to the chat stay key-only |
 | `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events`, `POST /v1/runs/{id}/abort` | Allowed on the user's **own** runs (as for feedback below), filtered like their stream: the record has no error text, inputs, metadata or trace ids, and the events are the run-level ones plus the answer text. Other runs answer `404`, like unknown ones |
+| `GET /v1/runs?workflow=&status=&limit=&cursor=` | Lists only the runs started with a token of the same `sub` (`user_verified: true`), newest first, each record filtered as for one run. Runs the API key started with a `user_id` label are not listed. Chat guests list nothing (`401`) |
 | `POST /v1/runs/{id}/resume` | Only with `--user-resume`, and only the user's own runs (`403` without the flag). A `snapshot` in the body is refused. Off by default because a paused run can be an approval that someone else has to give |
 | `/v1/conversations` (with `--conversations`) | The user's own conversations only. See [web.md](web.md#conversations-kept-by-the-server) |
 | `POST /v1/runs/{id}/feedback` | Allowed only on the user's **own** runs: those started with a token of the same `sub` (the record has `user_verified: true`). Other runs answer `403`, including runs started with the API key whose body set `user_id`: that is a label, not proof of who the user is. The score's `user` is the token's `sub`, whatever the body says |
 | `/v1/files` (with `--workspace-api users`) | Allowed inside the directory of the token's `sub` only. `scope` cannot be sent, and files of other users answer `404`. See [the workspace over HTTP](files-and-images.md#who-may-call-it) |
-| Every other endpoint | API key only: run lists, scores, delete, nodes, validate, hooks, knowledge, skills and learning. Webhook deliveries take their signature or the API key |
+| Every other endpoint | API key only: scores, delete, nodes, validate, hooks, knowledge, skills and learning. Webhook deliveries take their signature or the API key |
 
 A third kind of credential, the device token of `--devices`, reads runs and
 resolves approvals and nothing else. Its rules are in
@@ -510,7 +511,7 @@ turn it on to build evaluation datasets from production runs.
 
 | Request | Response |
 | --- | --- |
-| `GET /v1/runs?workflow=&status=&limit=&cursor=` | `{runs, next_cursor}`, newest first (max 500 per page) |
+| `GET /v1/runs?workflow=&status=&limit=&cursor=` | `{runs, next_cursor}`, newest first (max 500 per page). A verified user token lists the user's own runs ([what a user token may do](#what-a-user-token-may-do)) |
 | `GET /v1/runs/{id}` | The run record, plus `active` and, for paused runs, `resume_inputs` |
 | `GET /v1/runs/{id}/events` | SSE replay of stored events, then a live tail while the run executes |
 | `GET /v1/runs/{id}/events?stream=false&from=N` | Stored events as a JSON array, starting at index `N` |
@@ -892,10 +893,10 @@ written atomically) and recreated on the next start by every command that
 loads the knowledge config (`serve`, `run`, `kb`). Running workflows see a new
 dataset immediately.
 
-Workflows write documents with the `knowledge-index` node, and a dataset
-declared with `scope: user` keeps each user's documents apart: runs read and
-write only their own user's documents, and a run without `sys.user_id` is
-refused. See [datasets per user](workflow-format.md#datasets-per-user-scope-user).
+Workflows write documents with the `knowledge-index` node and list them with
+`knowledge-list`, and a dataset declared with `scope: user` keeps each user's
+documents apart: runs read and write only their own user's documents, and a
+run without `sys.user_id` is refused. See [datasets per user](workflow-format.md#datasets-per-user-scope-user).
 
 Adding a document with an existing id replaces it: unchanged chunks keep their
 vectors (nothing is re-embedded), changed ones are embedded, and chunks the new

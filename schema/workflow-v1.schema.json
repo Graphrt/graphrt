@@ -3026,6 +3026,166 @@
       },
       "additionalProperties": false
     },
+    "node:knowledge-list": {
+      "title": "Knowledge List",
+      "description": "List the documents of a knowledge dataset page by page (optionally filtered by metadata), or read one by id. Datasets with `scope: user` list the run's user's documents only.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "knowledge-list"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "dataset_id": {
+          "type": "string",
+          "description": "Dataset to list (a store-backed dataset of the knowledge config)."
+        },
+        "document_id": {
+          "type": "string",
+          "description": "Read this one document instead of a page (a template)."
+        },
+        "limit": {
+          "description": "Documents per page (a number or a template of one).",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": 20
+        },
+        "after": {
+          "type": "string",
+          "description": "Cursor: the `next` output of the previous page (a template). Empty starts at the first document."
+        },
+        "metadata_filtering_conditions": {
+          "type": "object",
+          "description": "Only documents whose metadata matches. String values are templates.",
+          "properties": {
+            "logical_operator": {
+              "type": "string",
+              "enum": [
+                "and",
+                "or"
+              ]
+            },
+            "conditions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "comparison_operator"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "comparison_operator": {
+                    "type": "string"
+                  },
+                  "value": {}
+                }
+              }
+            }
+          }
+        },
+        "include_text": {
+          "type": "boolean",
+          "default": true,
+          "description": "Put each document's text back together from its chunks."
+        },
+        "max_text_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "default": 20000,
+          "description": "Longest text of one document; a longer one is cut and marked `truncated: true`."
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "dataset_id"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:knowledge-retrieval": {
       "title": "Knowledge Retrieval",
       "description": "Search knowledge datasets (vector, keyword or hybrid, with optional reranking) and return matching chunks. Datasets with `scope: user` return only the run's user's documents.",
@@ -7285,6 +7445,7 @@
             "iteration",
             "iteration-start",
             "knowledge-index",
+            "knowledge-list",
             "knowledge-retrieval",
             "list-operator",
             "llm",
@@ -7341,6 +7502,9 @@
         },
         {
           "$ref": "#/$defs/node:knowledge-index"
+        },
+        {
+          "$ref": "#/$defs/node:knowledge-list"
         },
         {
           "$ref": "#/$defs/node:knowledge-retrieval"

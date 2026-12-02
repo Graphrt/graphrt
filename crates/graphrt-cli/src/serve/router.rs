@@ -74,8 +74,8 @@ fn key_only_routes(state: &Arc<AppState>, max_upload_bytes: usize) -> Router<Arc
         .route("/v1/runs/{run_id}", delete(delete_run))
         .route("/v1/nodes", get(list_nodes))
         .route("/v1/validate", post(validate_workflow));
-    // With device tokens the run list authorizes itself (see `self_authenticating_routes`).
-    #[cfg(not(feature = "devices"))]
+    // With user tokens the run list authorizes itself (see `self_authenticating_routes`).
+    #[cfg(not(feature = "jwt"))]
     let api = api.route("/v1/runs", get(list_runs));
     #[cfg(feature = "rag")]
     let api = with_knowledge_routes(api, max_upload_bytes);
@@ -190,13 +190,14 @@ fn self_authenticating_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     // Webhook deliveries authenticate themselves (signature, else the bearer key).
     let hooks = Router::new().route("/v1/hooks/{hook}", post(crate::webhooks::receive));
     let routes = start.merge(run).merge(hooks);
-    // The run list: the API key, or a paired device that reads runs.
-    #[cfg(feature = "devices")]
+    // The run list: the API key or a paired device that reads runs (every
+    // run), or a verified user (the runs they started).
+    #[cfg(feature = "jwt")]
     let routes = routes.merge(
         Router::new()
             .route("/v1/runs", get(list_runs))
             // `route_layer`: a path that does not exist stays a `404`, whoever asks.
-            .route_layer(middleware::from_fn_with_state(Arc::clone(state), super::auth::authorize_reader)),
+            .route_layer(middleware::from_fn_with_state(Arc::clone(state), super::auth::authorize_run_list)),
     );
     // Device pairing takes the API key; a device asks about itself with its token.
     #[cfg(feature = "devices")]

@@ -320,9 +320,10 @@ pub fn descriptor() -> NodeDescriptor {
         )
 }
 
-/// Register the `knowledge-retrieval` and `knowledge-index` nodes.
+/// Register the `knowledge-retrieval`, `knowledge-index` and `knowledge-list` nodes.
 pub fn register(registry: &mut Registry) {
     crate::index_node::register_index(registry);
+    crate::list_node::register_list(registry);
     registry.register_lazily_described(KIND, descriptor, |doc| {
         let node: Arc<dyn Node> = Arc::new(KnowledgeRetrievalNode::from_doc(doc)?);
         Ok(node)

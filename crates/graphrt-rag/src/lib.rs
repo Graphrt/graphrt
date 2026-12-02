@@ -40,6 +40,7 @@ mod http;
 mod index_node;
 mod ingest;
 mod kb;
+mod list_node;
 #[cfg(feature = "local-embed")]
 mod local_embed;
 mod memory;
@@ -77,6 +78,7 @@ pub use kb::{
     DatasetConfig, DatasetDetails, DatasetInfo, DatasetScope, DatasetSpec, EnvLookup, KnowledgeBase, KnowledgeConfig,
     ResourceNames,
 };
+pub use list_node::{KnowledgeListNode, LIST_KIND, list_descriptor};
 #[cfg(feature = "local-embed")]
 pub use local_embed::{DEFAULT_LOCAL_MODEL, LocalEmbedder, LocalEmbedderConfig, Pooling};
 pub use memory::{MemoryStore, cosine, dot, tokenize};

@@ -248,6 +248,10 @@ pub struct RunFilter {
     pub limit: usize,
     /// Continue after this run id (the `next_cursor` of a previous page).
     pub cursor: Option<String>,
+    /// Only runs started with the verified token of this user (`user_verified`
+    /// and `user_id` of the record), as a user token lists its own runs. A
+    /// `user_id` an API key caller named does not match.
+    pub verified_user: Option<String>,
 }
 
 /// One page of [`RunStore::list`], newest first.
@@ -519,7 +523,9 @@ pub fn now_ms() -> u64 {
 /// Apply `filter` to records already sorted newest first (shared by implementations).
 pub fn page_of(mut sorted: Vec<RunRecord>, filter: &RunFilter, max_limit: usize) -> RunPage {
     sorted.retain(|r| {
-        filter.workflow.as_deref().is_none_or(|w| r.workflow == w) && filter.status.is_none_or(|s| r.status == s)
+        filter.workflow.as_deref().is_none_or(|w| r.workflow == w)
+            && filter.status.is_none_or(|s| r.status == s)
+            && filter.verified_user.as_deref().is_none_or(|u| r.user_verified && r.user_id.as_deref() == Some(u))
     });
     let start = match &filter.cursor {
         Some(cursor) => sorted.iter().position(|r| &r.run_id == cursor).map_or(sorted.len(), |i| i + 1),
@@ -582,6 +588,34 @@ mod tests {
         );
         assert_eq!(paused.runs.len(), 1);
         assert_eq!(paused.runs[0].run_id, "b");
+    }
+
+    #[test]
+    fn a_verified_user_lists_only_the_runs_of_their_token() {
+        let mut all = vec![
+            rec("a", "w1", 1, RunStatus::Succeeded),
+            rec("b", "w1", 2, RunStatus::Succeeded),
+            rec("c", "w2", 3, RunStatus::Succeeded),
+            rec("d", "w1", 4, RunStatus::Succeeded),
+        ];
+        let mut own = |run: usize, user: &str, verified: bool| {
+            all[run].user_id = Some(user.to_owned());
+            all[run].user_verified = verified;
+        };
+        own(0, "alice", true);
+        own(1, "bob", true);
+        own(2, "alice", true);
+        // A label the API key holder wrote: not Alice's run.
+        own(3, "alice", false);
+        sort_newest_first(&mut all);
+        let ids = |filter: RunFilter| {
+            page_of(all.clone(), &filter, 100).runs.into_iter().map(|r| r.run_id).collect::<Vec<_>>()
+        };
+        let alice = RunFilter { verified_user: Some("alice".into()), ..Default::default() };
+        assert_eq!(ids(alice.clone()), ["c", "a"]);
+        assert_eq!(ids(RunFilter { workflow: Some("w1".into()), ..alice }), ["a"]);
+        assert_eq!(ids(RunFilter { verified_user: Some("carol".into()), ..Default::default() }), Vec::<String>::new());
+        assert_eq!(ids(RunFilter::default()).len(), 4, "the key lists every run");
     }
 
     #[test]
