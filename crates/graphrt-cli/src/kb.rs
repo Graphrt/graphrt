@@ -23,7 +23,11 @@ pub async fn kb(args: KbArgs) -> Result<u8, CliError> {
         KbCommand::Ingest { dataset, replace, files } => {
             let ingestor = kb
                 .ingestor(&dataset)
-                .ok_or_else(|| CliError::usage(format!("dataset `{dataset}` is unknown or not store-backed")))?
+                .ok_or_else(|| {
+                    CliError::usage(format!(
+                        "dataset `{dataset}` is unknown, not store-backed or per user (`scope: user`)"
+                    ))
+                })?
                 .replace_existing(replace);
             let extractor = graphrt_rag::DocExtractor::new();
             let (mut stored, mut skipped) = (0usize, 0usize);

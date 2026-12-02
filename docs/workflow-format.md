@@ -1272,6 +1272,81 @@ variables: [{ variable: items, value_selector: [start, items] }]
 outputs: { total: { type: number } }
 ```
 
+### `knowledge-index`
+
+Adds, replaces or removes documents of a dataset of the knowledge base the
+host serves (`--knowledge`), the same one `knowledge-retrieval` searches. A
+document is chunked and embedded with the dataset's settings, so a document
+written by a run is searchable by the next step and the next run.
+
+```yaml
+- id: save
+  type: knowledge-index
+  dataset_id: wardrobe
+  operation: upsert              # default; or delete
+  document:
+    document_id: "{{#start.item_id#}}"
+    title: "{{#tag.structured_output.name#}}"
+    text: "{{#describe.text#}}"
+    metadata: { category: "{{#tag.structured_output.category#}}", color: red }
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `dataset_id` | | A store-backed dataset of the knowledge config. |
+| `operation` | `upsert` | `upsert` adds a document or replaces the one with the same id. `delete` removes it. |
+| `document` | | One document. `document_id`, `text` and `title` are templates. `metadata` is an object whose string values are templates (one placeholder keeps the value's type), or a template of an object. `text` is required for `upsert`. |
+| `documents_selector` | | Instead of `document`: a variable holding an object or an array of `{document_id, text, title?, metadata?}` objects (other fields are refused). For `delete`, document ids alone also do. |
+| `max_documents` | `100` | Most documents one execution writes (1 to 1000). |
+| `max_text_chars` | `100000` | Longest text of one document, in characters (1 to 1000000). |
+
+Outputs `stored` (chunks embedded and stored), `skipped` (chunks already
+stored with the same text, not embedded again), `removed` (chunks of the older
+version, or of the deleted documents) and `document_ids`.
+
+Every document is checked before the first write, so a batch with one bad
+document writes nothing: an id of 1 to 256 characters without control
+characters, no id twice, a text that is not blank, a title of at most 1000
+characters, metadata of at most 16 KiB and without the keys the knowledge base
+sets on chunks (`chunk_index`, `char_start`, `char_end`, `heading`, `page`,
+`pages`, `parent_index`, `_disabled`). Secrets and files are refused anywhere
+in a document. Unchanged text is never embedded again, so retrying a failed
+run (or running it twice) costs nothing extra. Writes of this node run one at
+a time per knowledge base.
+
+#### Datasets per user (`scope: user`)
+
+A dataset declared with `scope: user` in the knowledge config keeps every
+user's documents apart, like `--workspace-per-user` does for files:
+
+```yaml
+datasets:
+  - { id: wardrobe, store: local, embedder: gemini, scope: user }   # one partition per user
+  - { id: catalog, store: local, embedder: gemini }                 # shared (the default)
+```
+
+- `knowledge-index` writes to, and deletes from, the partition of the run's
+  user. Two users may use the same document id without touching each other's
+  document.
+- `knowledge-retrieval` returns only the run's user's documents of a `user`
+  dataset. No metadata filter is needed, and one in the node still applies on
+  top. Hits name the dataset (`wardrobe`), as for any dataset.
+- The user is `sys.user_id` with its source (`sys.user_source`): the verified
+  subject of a token (`--verify-jwt`), an id the API key holder named in
+  `sys`, or a channel customer. The same id from two sources is two users, as
+  in [memory](memory.md).
+- A run without `sys.user_id` that reads or writes a `user` dataset fails
+  with `invalid_input`, so a workflow cannot read everyone's documents by
+  accident. A `shared` dataset in the same node is read as before.
+- `scope: user` needs a store-backed dataset (not a `retriever`), and its id
+  cannot contain `|`.
+- Documents written before a dataset became `scope: user` belong to no user,
+  and no search returns them. Write them again for each user.
+
+The management API (`/v1/knowledge`) does not list or change the documents of
+a `user` dataset (409). `POST /v1/knowledge/retrieve` searches them for the
+`user` named in the body (see [serving](serving.md#knowledge-base-api)).
+
 ## Model providers
 
 Model-backed nodes name a provider (`model.provider`) and a model

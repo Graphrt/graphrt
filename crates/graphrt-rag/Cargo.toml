@@ -35,7 +35,7 @@ regex = ["dep:regex"]
 doc = ["dep:graphrt-doc"]
 
 [dependencies]
-graphrt-core.workspace = true
+graphrt-core = { workspace = true, features = ["memory"] }
 graphrt-doc = { workspace = true, optional = true, features = ["default"] }
 futures.workspace = true
 thiserror.workspace = true
