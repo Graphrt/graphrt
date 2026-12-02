@@ -34,7 +34,7 @@ generate-openai = ["dep:reqwest", "dep:rustls", "dep:serde_json", "dep:tokio", "
 generate-gemini = ["dep:reqwest", "dep:rustls", "dep:serde_json", "dep:tokio", "tokio/time"]
 
 [dependencies]
-graphrt-core.workspace = true
+graphrt-core = { workspace = true, features = ["tool-error-types"] }
 graphrt-files = { workspace = true, optional = true }
 futures.workspace = true
 thiserror.workspace = true

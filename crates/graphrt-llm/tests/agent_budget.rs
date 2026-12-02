@@ -42,7 +42,7 @@ impl ToolRuntime for Recorder {
             parameters: json!({"type": "object"}),
             effects: Vec::new(),
         };
-        Box::pin(async move { Ok(vec![spec("send"), spec("lookup"), spec("slow"), spec("paid")]) })
+        Box::pin(async move { Ok(vec![spec("send"), spec("lookup"), spec("slow"), spec("paid"), spec("refused")]) })
     }
 
     fn call<'a>(
@@ -59,6 +59,10 @@ impl ToolRuntime for Recorder {
             if name == "paid" {
                 self.remaining.lock().unwrap().push(context.remaining_cost_micros);
                 return Ok(ToolOutput { cost_micros: 2_500, ..ToolOutput::text("paid done") });
+            }
+            #[cfg(feature = "image-prices")]
+            if name == "refused" {
+                return Ok(ToolOutput::typed_error("limit_exceeded", "the run's cost budget does not afford it"));
             }
             Ok(ToolOutput::text(format!("{name} done")))
         })
@@ -317,6 +321,25 @@ async fn a_priced_tool_is_charged_and_learns_what_the_budget_leaves() {
         Some(Event::RunSucceeded { usage, .. }) => assert_eq!(usage.cost_micros, 10_500),
         other => panic!("expected success, got {other:?}"),
     }
+}
+
+#[cfg(feature = "image-prices")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_the_budget_does_not_afford_stops_the_run_with_limit_exceeded() {
+    let s = setup(vec![tool_turn("c1", "refused"), text_turn("never asked")]);
+    let mut prices = ModelRegistry::new();
+    prices.set_price("mock", "m", Price::new(10.0, 30.0).unwrap());
+    let limits = Limits { max_cost_micros: Some(20_000), ..Limits::default() };
+    let engine = engine(&s, graph(json!({"tools": ["box/refused"]})), limits, Some(prices));
+    let events = run(&engine, query("go")).await;
+    match events.last() {
+        Some(Event::RunFailed { error_type, error, .. }) => {
+            assert_eq!(error_type, "limit_exceeded");
+            assert!(error.contains("does not afford"), "{error}");
+        }
+        other => panic!("expected a run stopped by its budget, got {other:?}"),
+    }
+    assert_eq!(s.model.requests().len(), 1, "the model is not asked again after the refusal");
 }
 
 fn engine_for_cost(s: &Setup, limits: Limits, prices: ModelRegistry) -> Engine {

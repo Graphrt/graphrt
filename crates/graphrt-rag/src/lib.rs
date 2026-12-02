@@ -43,6 +43,7 @@ mod kb;
 #[cfg(feature = "local-embed")]
 mod local_embed;
 mod memory;
+mod metering;
 mod node;
 mod pages;
 mod pipeline;
@@ -79,6 +80,7 @@ pub use kb::{
 #[cfg(feature = "local-embed")]
 pub use local_embed::{DEFAULT_LOCAL_MODEL, LocalEmbedder, LocalEmbedderConfig, Pooling};
 pub use memory::{MemoryStore, cosine, dot, tokenize};
+pub use metering::{EmbeddingMeter, EmbeddingPriceFn, EmbeddingPrices, EmbeddingUsage};
 pub use node::{KIND, KnowledgeRetrievalNode, descriptor, register};
 pub use pages::{PAGE_KEY, PAGE_MARKER_END, PAGE_MARKER_START, PAGES_KEY, strip_page_markers};
 pub use pipeline::{StoreRetriever, finalize, merge_weighted, normalize_by_best, rerank};
@@ -88,7 +90,7 @@ pub use qdrant::{QdrantConfig, QdrantStore};
 pub use sqlite::SqliteStore;
 pub use stopwords::keyword_terms;
 pub use types::{
-    DEFAULT_DOCUMENT_PAGE, DISABLED_KEY, DocumentSummary, Embedder, Extractor, Hit, HybridWeights, KeywordQuery,
-    KeywordScoring, MAX_DOCUMENT_PAGE, Metadata, PlainTextExtractor, Reranker, RetrievalRequest, Retriever,
-    StoredChunk, VectorQuery, VectorStore, check_vector, content_hash, is_disabled,
+    CountedFuture, DEFAULT_DOCUMENT_PAGE, DISABLED_KEY, DocumentSummary, Embedder, Extractor, Hit, HybridWeights,
+    KeywordQuery, KeywordScoring, MAX_DOCUMENT_PAGE, Metadata, PlainTextExtractor, Reranker, RetrievalRequest,
+    Retriever, StoredChunk, VectorQuery, VectorStore, check_vector, content_hash, is_disabled,
 };

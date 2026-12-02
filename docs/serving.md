@@ -248,8 +248,9 @@ connection.
 `usage` of a run (the blocking result, the terminal event, the run record of
 `GET /v1/runs/{id}`) and of each node (`node_succeeded`) carries
 `cost_micros` next to the token counts when something was priced: model
-calls with `prices` in the providers file, and tools with a price such as
-`image/generate` with `per_image`. The unit is a millionth of the price unit
+calls with `prices` in the providers file, tools with a price such as
+`image/generate` with `per_image`, and the embedding of `knowledge-index` and
+`knowledge-retrieval` (`input_per_million` of the embedding model). The unit is a millionth of the price unit
 of the providers file, the unit of `limits.max_cost_micros`:
 
 ```json
@@ -257,7 +258,10 @@ of the providers file, the unit of `limits.max_cost_micros`:
 ```
 
 A run that failed reports what it spent before it stopped, also a call its
-budget cut. Without prices, `cost_micros` is absent (zero).
+budget cut. A run its cost budget stopped, a model call, an image or an
+embedding it could not afford, fails with `error_type: limit_exceeded`, and
+one that needed a price the providers file does not give with
+`price_missing`. Without prices, `cost_micros` is absent (zero).
 
 ### Per-user credentials from headers
 

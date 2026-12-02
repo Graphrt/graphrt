@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::chunker::ChunkerConfig;
 use crate::error::RagError;
 use crate::ingest::{Document, IngestReport, Ingestor};
+use crate::metering::{EmbeddingMeter, EmbeddingPrices, MeteredEmbedder};
 use crate::pipeline::{StoreRetriever, finalize, rerank};
 use crate::types::{
     DocumentSummary, Embedder, Hit, MAX_DOCUMENT_PAGE, Reranker, RetrievalRequest, Retriever, StoredChunk, VectorStore,
@@ -71,6 +72,8 @@ struct DatasetEntry {
     scope: DatasetScope,
     retriever: Arc<dyn Retriever>,
     store: Option<(Arc<dyn VectorStore>, Arc<dyn Embedder>)>,
+    /// The reranker of a store-backed dataset (also inside `retriever`).
+    reranker: Option<Arc<dyn Reranker>>,
     /// How documents ingested into this dataset are chunked.
     chunking: ChunkerConfig,
     /// Names of the config's store and embedder backing this dataset, when known.
@@ -130,6 +133,9 @@ struct Resources {
     stores: IndexMap<String, Arc<dyn VectorStore>>,
     embedders: IndexMap<String, Arc<dyn Embedder>>,
     rerankers: IndexMap<String, Arc<dyn Reranker>>,
+    /// The provider an embedder's price is found under in the providers file,
+    /// for embedders whose `provider` is not their name.
+    embedder_providers: IndexMap<String, String>,
 }
 
 type Registry = IndexMap<String, DatasetEntry>;
@@ -149,6 +155,10 @@ pub struct KnowledgeBase {
     /// [`KnowledgeBase::delete_document_as`], so two runs that write the same
     /// document at once cannot leave chunks of both versions behind.
     writes: Arc<futures::lock::Mutex<()>>,
+    /// Prices of embedding models (`input_per_million` of the providers file).
+    prices: Option<EmbeddingPrices>,
+    /// Counts what embedding costs in this clone's requests (see [`KnowledgeBase::metered`]).
+    meter: Option<Arc<EmbeddingMeter>>,
 }
 
 impl KnowledgeBase {
@@ -201,12 +211,13 @@ impl KnowledgeBase {
         names: Option<(String, String)>,
         runtime: Option<DatasetSpec>,
     ) {
-        let retriever = StoreRetriever::new(store.clone(), embedder.clone()).with_reranker(reranker);
+        let retriever = StoreRetriever::new(store.clone(), embedder.clone()).with_reranker(reranker.clone());
         let entry = DatasetEntry {
             info,
             scope: DatasetScope::Shared,
             retriever: Arc::new(retriever),
             store: Some((store, embedder)),
+            reranker,
             chunking,
             names,
             runtime,
@@ -228,6 +239,7 @@ impl KnowledgeBase {
             scope: DatasetScope::Shared,
             retriever,
             store: None,
+            reranker: None,
             chunking: ChunkerConfig::default(),
             names: None,
             runtime: None,
@@ -310,7 +322,7 @@ impl KnowledgeBase {
             if registry.contains_key(&spec.id) {
                 return Err(RagError::Input(format!("dataset `{}` already exists", spec.id)));
             }
-            let retriever = StoreRetriever::new(store.clone(), embedder.clone()).with_reranker(reranker);
+            let retriever = StoreRetriever::new(store.clone(), embedder.clone()).with_reranker(reranker.clone());
             registry.insert(
                 spec.id.clone(),
                 DatasetEntry {
@@ -318,6 +330,7 @@ impl KnowledgeBase {
                     scope: DatasetScope::Shared,
                     retriever: Arc::new(retriever),
                     store: Some((store, embedder)),
+                    reranker,
                     chunking,
                     names: Some((spec.store.clone(), spec.embedder.clone())),
                     runtime: Some(spec.clone()),
@@ -457,9 +470,10 @@ impl KnowledgeBase {
     pub async fn upsert_document_as(&self, doc: &Document, user: Option<&str>) -> Result<IngestReport, RagError> {
         let entry = self.entry(&doc.dataset_id)?;
         let partition = Self::partition(&entry, user)?;
-        let (store, embedder) = entry.store.ok_or_else(|| {
+        let (store, embedder) = entry.store.clone().ok_or_else(|| {
             RagError::Unsupported(format!("dataset `{}` is served by an external retriever", doc.dataset_id))
         })?;
+        let embedder = self.metered_embedder(&entry, embedder)?;
         let ingestor = Ingestor::new(store, embedder).chunker(entry.chunking);
         let stored = Document { dataset_id: partition, ..doc.clone() };
         let _turn = self.writes.lock().await;
@@ -486,6 +500,60 @@ impl KnowledgeBase {
     /// The chunking settings of a dataset.
     pub fn chunking(&self, dataset_id: &str) -> Option<ChunkerConfig> {
         self.read().get(dataset_id).map(|d| d.chunking.clone())
+    }
+
+    /// Price the embedding of store-backed datasets with `prices` (see
+    /// [`KnowledgeBase::metered`]). A dataset's embedder is priced under the
+    /// `provider` its knowledge config entry names (default: the embedder's
+    /// name) and its model.
+    pub fn set_embedding_prices(&mut self, prices: EmbeddingPrices) -> &mut Self {
+        self.prices = Some(prices);
+        self
+    }
+
+    /// A clone whose retrievals and writes count what embedding costs in
+    /// `meter`, at the prices of [`KnowledgeBase::set_embedding_prices`], and
+    /// refuse a call `meter`'s budget does not afford (`RagError::LimitExceeded`)
+    /// or a paid embedder without a price when it has a budget
+    /// (`RagError::PriceMissing`). Without prices nothing is counted.
+    #[must_use]
+    pub fn metered(&self, meter: Arc<EmbeddingMeter>) -> Self {
+        Self { meter: Some(meter), ..self.clone() }
+    }
+
+    /// `embedder` of `entry`, counted by this clone's meter at its price.
+    ///
+    /// @throws `RagError::PriceMissing` when the meter has a budget and the
+    /// paid embedder no price.
+    fn metered_embedder(
+        &self,
+        entry: &DatasetEntry,
+        embedder: Arc<dyn Embedder>,
+    ) -> Result<Arc<dyn Embedder>, RagError> {
+        let (Some(meter), Some(prices)) = (&self.meter, &self.prices) else { return Ok(embedder) };
+        let Some((_, name)) = entry.names.as_ref().filter(|_| embedder.is_paid()) else { return Ok(embedder) };
+        let provider = self.resources.embedder_providers.get(name).unwrap_or(name);
+        match prices.price(provider, embedder.model()) {
+            Some(per_million) => Ok(Arc::new(MeteredEmbedder::new(embedder, per_million, Arc::clone(meter)))),
+            None if meter.is_limited() => Err(RagError::PriceMissing(format!(
+                "the run has a cost budget and embedder `{name}` (`{provider}/{}`) has no price (`prices` of the \
+                 providers file): its cost could not be counted",
+                embedder.model()
+            ))),
+            None => Ok(embedder),
+        }
+    }
+
+    /// The retriever of `entry`, its embedding counted by this clone's meter.
+    fn metered_retriever(&self, entry: &DatasetEntry) -> Result<Arc<dyn Retriever>, RagError> {
+        let Some((store, embedder)) = entry.store.clone().filter(|_| self.meter.is_some()) else {
+            return Ok(Arc::clone(&entry.retriever));
+        };
+        let metered = self.metered_embedder(entry, Arc::clone(&embedder))?;
+        if Arc::ptr_eq(&metered, &embedder) {
+            return Ok(Arc::clone(&entry.retriever));
+        }
+        Ok(Arc::new(StoreRetriever::new(store, metered).with_reranker(entry.reranker.clone())))
     }
 
     /// A copy of a dataset's entry (cheap: shared handles), so no lock is held across awaits.
@@ -584,7 +652,7 @@ impl KnowledgeBase {
             let entry = self.entry(id)?;
             let partition = Self::partition(&entry, user)?;
             let scoped = !entry.scope.is_shared();
-            let retriever = entry.retriever;
+            let retriever = self.metered_retriever(&entry)?;
             let sub = RetrievalRequest {
                 datasets: vec![partition],
                 // Threshold and top-k are applied after merging.
@@ -720,7 +788,7 @@ fn top_score(hits: &[Hit]) -> f32 {
 /// embedders:
 ///   default: { type: openai, base_url: "http://localhost:11434/v1", model: nomic-embed-text }
 ///   inproc:  { type: local, model: sentence-transformers/all-MiniLM-L6-v2 }   # feature `local-embed`
-///   cloud:   { type: openai, model: text-embedding-3-small, api_key_env: OPENAI_API_KEY }
+///   cloud:   { type: openai, model: text-embedding-3-small, api_key_env: OPENAI_API_KEY, provider: openai }
 /// rerankers:
 ///   cohere: { type: http, base_url: "https://api.cohere.com/v2", model: rerank-v3.5, api_key_env: COHERE_API_KEY }
 /// stores:
@@ -735,6 +803,10 @@ fn top_score(hits: &[Hit]) -> f32 {
 ///
 /// Secrets are never written inline: every provider takes `api_key_env`, the
 /// name of an environment variable resolved when the configuration is built.
+///
+/// An embedder's optional `provider` names where the providers file prices its
+/// model (`prices.<provider>.<model>.input_per_million`, see
+/// [`KnowledgeBase::set_embedding_prices`]), default the embedder's name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KnowledgeConfig {
@@ -812,8 +884,13 @@ impl KnowledgeConfig {
     /// Build the knowledge base with a custom environment lookup.
     pub fn build_with_env(&self, env: EnvLookup<'_>) -> Result<KnowledgeBase, RagError> {
         let mut embedders: IndexMap<&str, Arc<dyn Embedder>> = IndexMap::new();
+        let mut embedder_providers = IndexMap::new();
         for (name, raw) in &self.embedders {
-            embedders.insert(name, build_embedder(name, raw, env)?);
+            let (raw, provider) = take_provider(name, raw)?;
+            if let Some(provider) = provider {
+                embedder_providers.insert(name.clone(), provider);
+            }
+            embedders.insert(name, build_embedder(name, &raw, env)?);
         }
         let mut rerankers: IndexMap<&str, Arc<dyn Reranker>> = IndexMap::new();
         for (name, raw) in &self.rerankers {
@@ -881,6 +958,7 @@ impl KnowledgeConfig {
             stores: stores.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
             embedders: embedders.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
             rerankers: rerankers.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+            embedder_providers,
         });
         Ok(kb)
     }
@@ -933,6 +1011,18 @@ fn with_secret(name: &str, raw: &serde_json::Value, env: EnvLookup<'_>) -> Resul
 #[cfg_attr(not(feature = "http"), allow(dead_code))]
 fn parse<T: serde::de::DeserializeOwned>(name: &str, value: serde_json::Value) -> Result<T, RagError> {
     serde_json::from_value(value).map_err(|e| RagError::Config(format!("`{name}`: {e}")))
+}
+
+/// An embedder entry without its `provider` (where the providers file prices
+/// it, default the entry's name), and that provider.
+fn take_provider(name: &str, raw: &serde_json::Value) -> Result<(serde_json::Value, Option<String>), RagError> {
+    let mut raw = raw.clone();
+    let provider = match raw.as_object_mut().and_then(|obj| obj.remove("provider")) {
+        None => None,
+        Some(serde_json::Value::String(provider)) if !provider.trim().is_empty() => Some(provider),
+        Some(_) => return Err(RagError::Config(format!("`{name}`: `provider` must be a provider name"))),
+    };
+    Ok((raw, provider))
 }
 
 fn build_embedder(name: &str, raw: &serde_json::Value, env: EnvLookup<'_>) -> Result<Arc<dyn Embedder>, RagError> {

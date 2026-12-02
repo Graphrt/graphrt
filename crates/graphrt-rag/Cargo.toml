@@ -54,7 +54,7 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 
 [dev-dependencies]
 futures = { workspace = true, features = ["executor"] }
-graphrt-core = { workspace = true, features = ["tokio"] }
+graphrt-core = { workspace = true, features = ["tokio", "budgets"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 
 [lints]

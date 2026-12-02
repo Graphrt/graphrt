@@ -67,6 +67,10 @@ impl Embedder for HashEmbedder {
         Some(self.dims)
     }
 
+    fn is_paid(&self) -> bool {
+        false
+    }
+
     fn embed_documents<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, RagError>> {
         let vectors = texts.iter().map(|t| self.embed_text(t)).collect();
         Box::pin(futures::future::ready(Ok(vectors)))

@@ -295,6 +295,10 @@ impl Embedder for LocalEmbedder {
         self.dimensions.get().copied()
     }
 
+    fn is_paid(&self) -> bool {
+        false
+    }
+
     fn embed_documents<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, RagError>> {
         let prefixed = texts.iter().map(|t| format!("{}{t}", self.config.document_prefix)).collect();
         Box::pin(self.embed_all(prefixed))

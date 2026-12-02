@@ -44,6 +44,12 @@ pub enum RagError {
     /// documents of an external retriever).
     #[error("not supported: {0}")]
     Unsupported(String),
+    /// The run's cost budget does not afford the embedding call.
+    #[error("{0}")]
+    LimitExceeded(String),
+    /// The run has a cost budget and the embedding model no price.
+    #[error("{0}")]
+    PriceMissing(String),
 }
 
 impl RagError {
@@ -71,6 +77,8 @@ impl RagError {
             RagError::Io(_) => "io",
             RagError::Model(_) => "model",
             RagError::Unsupported(_) => "unsupported",
+            RagError::LimitExceeded(_) => "limit_exceeded",
+            RagError::PriceMissing(_) => "price_missing",
         }
     }
 }

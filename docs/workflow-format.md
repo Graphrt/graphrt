@@ -705,6 +705,12 @@ the run's cost budget leaves and refuses a call it cannot afford before
 making it. What the call cost is charged to the budget and reported as
 `usage.cost_micros` of the node.
 
+A refusal has the same error type as a model call's. A call the run cannot
+afford stops the run with `limit_exceeded`, also with `ignore_tool_errors`
+and in an `agent` node, and a call without a price fails the node with
+`price_missing`. So an app can tell "not enough credit" from a failed tool
+(`tool_error`) by the run's `error_type` alone.
+
 ### `llm`
 
 ```yaml
@@ -1318,6 +1324,9 @@ Outputs `stored` (chunks embedded and stored), `skipped` (chunks already
 stored with the same text, not embedded again), `removed` (chunks of the older
 version, or of the deleted documents) and `document_ids`.
 
+What embedding costs is charged to the run's cost budget, as for model calls
+(see [What embedding costs](#what-embedding-costs) below).
+
 Every document is checked before the first write, so a batch with one bad
 document writes nothing: an id of 1 to 256 characters without control
 characters, no id twice, a text that is not blank, a title of at most 1000
@@ -1327,6 +1336,42 @@ sets on chunks (`chunk_index`, `char_start`, `char_end`, `heading`, `page`,
 in a document. Unchanged text is never embedded again, so retrying a failed
 run (or running it twice) costs nothing extra. Writes of this node run one at
 a time per knowledge base.
+
+#### What embedding costs
+
+`knowledge-index` and `knowledge-retrieval` price their embedding calls with
+the `input_per_million` price of the embedding model in the providers file,
+under the embedder's name in the knowledge config, or under its `provider`
+when it names one:
+
+```yaml
+# knowledge.yaml
+embedders:
+  gemini:
+    type: openai
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    model: gemini-embedding-001
+    api_key_env: GEMINI_API_KEY
+    provider: gemini                 # optional, default the embedder's name
+```
+
+```yaml
+# providers file
+prices:
+  gemini:
+    gemini-embedding-001: { input_per_million: 0.15 }
+```
+
+The tokens are the ones the API reports (OpenAI does), else four characters
+a token (Gemini's OpenAI compatible endpoint reports none). The cost is the
+node's `usage.cost_micros`, part of the run's, and the tokens are its
+`embedding_tokens` metadata. Under a cost budget, each call is checked before
+it is made: a call the run cannot afford stops the run with `limit_exceeded`
+(what was embedded before is counted), and an embedder without a price fails
+the node with `price_missing`, because its cost could not be counted. The
+in-process embedders (`local`, `hash`) cost nothing and need no price. A
+local `openai` compatible server (Ollama) needs a price of `0` under a cost
+budget.
 
 #### Datasets per user (`scope: user`)
 

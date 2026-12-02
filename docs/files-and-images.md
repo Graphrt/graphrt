@@ -690,6 +690,9 @@ With a price, each image is charged to the run's cost budget and reported as
 checked before the provider is called: an image the run cannot afford is
 refused, and so is every image of a model without a price for that size,
 because its cost could not be counted. A failed generation costs nothing.
+The refusals have the error types of a model call's: an image the run cannot
+afford stops the run with `limit_exceeded`, an image without a price fails
+with `price_missing` (not `tool_error`).
 
 ### Limits
 

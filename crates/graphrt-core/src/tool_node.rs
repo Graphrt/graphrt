@@ -237,8 +237,21 @@ impl ToolNode {
         let context = ToolCallContext::empty();
         let output =
             runtime.call(&self.tool, arguments, &context).await.map_err(|e| NodeError::new("tool", e.to_string()))?;
+        // A call the run's budget does not afford stops the run, as a model call
+        // would, even with `ignore_tool_errors`.
+        #[cfg(feature = "tool-error-types")]
+        if output.is_limit_exceeded() {
+            return Err(match ctx.budget() {
+                Some(budget) => budget.refuse(output.text),
+                None => NodeError::fatal(crate::tool::LIMIT_EXCEEDED, output.text),
+            });
+        }
         if output.is_error && !self.ignore_tool_errors {
-            return Err(NodeError::fatal("tool_error", output.text));
+            #[cfg(feature = "tool-error-types")]
+            let error_type = output.error_type.as_deref().unwrap_or("tool_error");
+            #[cfg(not(feature = "tool-error-types"))]
+            let error_type = "tool_error";
+            return Err(NodeError::fatal(error_type, output.text));
         }
         // Files a native tool returned in its structured result (plugins and MCP servers
         // cannot create file values).
@@ -604,6 +617,9 @@ mod tests {
     struct Priced {
         accepts: bool,
         cost_micros: u64,
+        /// Refuse every call with an error of this type.
+        #[cfg(feature = "tool-error-types")]
+        refusal: Option<&'static str>,
         contexts: Mutex<Vec<ToolCallContext>>,
     }
 
@@ -619,6 +635,10 @@ mod tests {
             context: &'a ToolCallContext,
         ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
             self.contexts.lock().unwrap().push(context.clone());
+            #[cfg(feature = "tool-error-types")]
+            if let Some(error_type) = self.refusal {
+                return Box::pin(futures::future::ready(Ok(ToolOutput::typed_error(error_type, "refused"))));
+            }
             let output = ToolOutput { cost_micros: self.cost_micros, ..ToolOutput::text("made") };
             Box::pin(futures::future::ready(Ok(output)))
         }
@@ -663,6 +683,40 @@ mod tests {
         let out = completed(node.run(ctx_with(priced.clone()).with_budget(budget, None)).await);
         assert_eq!(priced.contexts.lock().unwrap()[0].remaining_cost_micros, Some(70_000));
         assert_eq!(out.usage.map(|usage| usage.cost_micros), Some(40_000));
+    }
+
+    #[cfg(all(feature = "tool-context", feature = "tool-error-types"))]
+    #[tokio::test]
+    async fn a_typed_tool_error_fails_the_node_with_its_type() {
+        let node = ToolNode::from_doc(&doc(serde_json::json!({"provider_id": "mock", "tool_name": "x"}))).unwrap();
+        let pricing = Arc::new(Priced { refusal: Some("price_missing"), ..Priced::default() });
+        let err = node.run(ctx_with(pricing)).await.unwrap_err();
+        assert_eq!((err.kind.as_str(), err.message.as_str(), err.retryable), ("price_missing", "refused", false));
+
+        // A call the budget does not afford stops the run, even with `ignore_tool_errors`.
+        let ignoring = ToolNode::from_doc(&doc(serde_json::json!({
+            "provider_id": "mock", "tool_name": "x", "ignore_tool_errors": true
+        })))
+        .unwrap();
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&stopped);
+        let budget = Arc::new(crate::budget::RunBudget::new(
+            None,
+            Some(100),
+            (0, 0),
+            Box::new(move |_| flag.store(true, std::sync::atomic::Ordering::Release)),
+        ));
+        let refusing = Arc::new(Priced { refusal: Some("limit_exceeded"), ..Priced::default() });
+        let err = ignoring.run(ctx_with(refusing.clone()).with_budget(budget, None)).await.unwrap_err();
+        assert_eq!(err.kind, "limit_exceeded");
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire), "the run's budget stops the run");
+        let err = ignoring.run(ctx_with(refusing)).await.unwrap_err();
+        assert_eq!(err.kind, "limit_exceeded", "outside an engine too");
+
+        // Other typed errors are ignored like any tool error.
+        let pricing = Arc::new(Priced { refusal: Some("price_missing"), ..Priced::default() });
+        let out = completed(ignoring.run(ctx_with(pricing)).await);
+        assert_eq!(out.outputs["is_error"], Value::Bool(true));
     }
 
     #[test]

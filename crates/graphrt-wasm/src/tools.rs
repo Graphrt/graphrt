@@ -79,7 +79,7 @@ impl WasmTools {
             data: Value::from_json(scrub_json(response.data, context)),
             is_error: response.is_error,
             images: response.images,
-            cost_micros: 0,
+            ..ToolOutput::default()
         })
     }
 }

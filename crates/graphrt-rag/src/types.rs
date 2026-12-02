@@ -133,6 +133,10 @@ pub enum KeywordScoring {
     Coordinated,
 }
 
+/// An embedding call's vectors and the input tokens the provider counted
+/// (`None` when it does not report them).
+pub type CountedFuture<'a, T> = BoxFuture<'a, Result<(T, Option<u64>), RagError>>;
+
 /// Turns text into embedding vectors.
 pub trait Embedder: Send + Sync + fmt::Debug {
     /// Model identifier (used to detect mixing incompatible embeddings).
@@ -154,6 +158,24 @@ pub trait Embedder: Send + Sync + fmt::Debug {
             let mut vectors = self.embed_documents(&texts).await?;
             vectors.pop().ok_or_else(|| RagError::Decode("embedder returned no vector".into()))
         })
+    }
+
+    /// Whether a call costs money (a remote API). An in-process embedder
+    /// returns `false`: a run with a cost budget needs no price for it.
+    fn is_paid(&self) -> bool {
+        true
+    }
+
+    /// [`Embedder::embed_documents`], with the input tokens the provider
+    /// counted when it reports them (`None`: it does not, they are estimated).
+    fn embed_documents_counted<'a>(&'a self, texts: &'a [String]) -> CountedFuture<'a, Vec<Vec<f32>>> {
+        Box::pin(async move { Ok((self.embed_documents(texts).await?, None)) })
+    }
+
+    /// [`Embedder::embed_query`], with the input tokens the provider counted
+    /// when it reports them.
+    fn embed_query_counted<'a>(&'a self, text: &'a str) -> CountedFuture<'a, Vec<f32>> {
+        Box::pin(async move { Ok((self.embed_query(text).await?, None)) })
     }
 }
 
