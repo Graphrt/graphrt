@@ -65,6 +65,7 @@ describe("the admin console", () => {
       "confirm",
       "diagram",
       "memo",
+      "mine",
       "report",
       "shop",
       "slow",
