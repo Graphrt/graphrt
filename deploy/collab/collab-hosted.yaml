@@ -24,6 +24,7 @@ auth:
   web_clients:
     - id: insignia-studio
       redirect_uris: [https://insignia.studio.graphrt.com/auth/callback]
+      return_urls: [https://insignia.studio.graphrt.com/]
       secret_sha256: 0a079307b37300994eb4cbff14ae166d1875f051500c651e511f5f695f6f33de
 limits:                                      # the free plan
   workspaces_per_account: 2
