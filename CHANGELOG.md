@@ -9,6 +9,14 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-02
+
+Invites to a team on the collaboration server now work in the browser: the
+invite page signs in and joins, and can send people back to their web app
+(Graphrt Studio). `graphrt plugin install` and `graphrt plugin search` read the
+signed plugin marketplace, and coding agents get Graphrt skills with a one
+command installer.
+
 ### Added
 
 - `graphrt-plugin`: `marketplace` module (feature `catalog-signature`) with
@@ -32,6 +40,21 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 - `graphrt-plugin`: `TRUSTED_CATALOG_PUBLIC_KEYS` also lists an offline backup
   key (`2379D7AFFD403D09`), so the catalog key can be rotated after a
   compromise without waiting for every user to update first.
+- Skills for coding agents in `skills/`: an entry skill plus
+  `graphrt-workflows`, `graphrt-plugins`, `graphrt-agents` and
+  `graphrt-debugging`, installed with
+  `curl -fsSL https://raw.githubusercontent.com/Graphrt/graphrt/main/skills/install.sh | sh`
+  into `~/.claude/skills` and `~/.agents/skills` (or `--project DIR`). Every
+  example is validated or run against the binary in `cargo test`, see
+  [docs/agent-skills.md](docs/agent-skills.md).
+- `graphrt collab`: the invite page (`<public_url>/join#<code>`) joins in the
+  browser. It shows the workspace and role, signs in with the server's
+  identity provider and redeems the invite as Desktop does, then signs the
+  browser out again. The code stays in the URL fragment. With
+  `?return_to=<url>` it offers a way back to the app once joined: the address
+  must be one of the new `auth.web_clients[].return_urls`, matched exactly.
+  Desktop instructions stay on the page, and are the only way on a server
+  without an identity provider.
 
 ## [0.12.0] - 2026-12-02
 
