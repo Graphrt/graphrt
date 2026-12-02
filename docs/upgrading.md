@@ -214,6 +214,18 @@ configs and the CLI need no change.
 | `graphrt_rag::DatasetConfig` | `scope` | `scope: DatasetScope::Shared`, or `..Default::default()` |
 | `graphrt_rag::DatasetDetails` | `scope` | `scope: DatasetScope::Shared` |
 
+### Rust: collaboration server config structs have new fields (0.12.0)
+
+Sign in from web apps (`auth.web_clients`) and quotas per workspace
+(`limits.by_workspace`) added public fields to two structs of
+`graphrt-collab` (feature `server`). Struct literals of them need the new
+field. Collaboration server config files and the CLI need no change.
+
+| Type | New field | In a literal |
+| --- | --- | --- |
+| `graphrt_collab::server::config::AuthConfig` | `web_clients` | `web_clients: Vec::new()`, or `..Default::default()` |
+| `graphrt_collab::server::config::Limits` | `by_workspace` | `by_workspace: BTreeMap::new()`, or `..Default::default()` |
+
 ## Stores and their formats
 
 Every store Graphrt writes says which version of its format it holds. A build

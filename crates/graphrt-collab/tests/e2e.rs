@@ -461,3 +461,46 @@ async fn rejects_plain_http_and_reports_unreachable_servers() {
     let api = Api::new("http://127.0.0.1:9").unwrap();
     assert!(matches!(api.info().await, Err(ClientError::Unreachable(_))));
 }
+
+/// The server pings every open session (proxies such as Cloudflare close idle
+/// WebSockets), and a live project stays connected through the quiet time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_sessions_are_pinged_and_stay_open() {
+    use futures::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+    let (url, server, _stop) = start("ping").await;
+    let api = Api::new(&url).unwrap();
+    let (_, code) = server.bootstrap_invite("Quiet team", Role::Owner, None, 24).unwrap();
+    let (ana, workspace) = join(&api, &code, "Ana").await;
+    let ws = workspace["id"].as_str().unwrap().to_owned();
+    let created =
+        ana.api.post(&ana.access, &format!("/v1/workspaces/{ws}/projects"), &json!({ "name": "Quiet" })).await.unwrap();
+    let project = created["id"].as_str().unwrap().to_owned();
+
+    let (live_project, mut events) = live(&ana, &ws, &project, ProjectDoc::new());
+    wait_for(&mut events, "connected", |e| matches!(e, LiveEvent::Connected { .. })).await;
+
+    let (scoped, _) = ana.api.scoped_token(&ana.access, &ws).await.unwrap();
+    let mut request = api.sync_url(&ws, &project).into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {scoped}").parse().unwrap());
+    request.headers_mut().insert("sec-websocket-protocol", graphrt_collab::protocol::SUBPROTOCOL.parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let pinged = tokio::time::timeout(Duration::from_secs(45), async {
+        while let Some(message) = socket.next().await {
+            if matches!(message.unwrap(), Message::Ping(_)) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(pinged, Ok(true), "no ping from the server within 45 seconds");
+
+    // The live project saw no disconnect meanwhile.
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, LiveEvent::Disconnected { .. }), "{event:?}");
+    }
+    live_project.close();
+}
