@@ -7,6 +7,10 @@
 #   `docker build --build-arg FEATURES=collab -t graphrt-collab:<sha> .`), or a
 #   registry image such as ghcr.io/graphrt/graphrt:0.6.4-collab (pulled on the host).
 #
+# Exit status 3: the image refused the config, nothing changed on the host.
+# After a swap, /opt/graphrt-collab/rollback.sh puts the files and the image that
+# ran before back (collab-deploy.yml does that when the new server fails its check).
+#
 # collab.env is made on the host once (signing and secrets keys from openssl,
 # empty provider ids and secrets), never leaves it, and is kept on later
 # deploys. Fill the provider values with set-provider.sh.
@@ -26,11 +30,18 @@ if [[ "$image" != */* ]]; then
 fi
 
 echo "==> Applying (image $image)"
-$SSH_COMMAND "$DEPLOY_HOST" "install -d -m 0755 $remote /opt/edge/sites"
+# Everything that decides how the server starts goes to next/ first. The target
+# image checks the config there (`graphrt collab check`, with the host's
+# collab.env and a throwaway data_dir) before anything live changes: a config
+# the image refuses (e.g. a field it does not know yet) fails the deploy with
+# the running server untouched. Only then are the files swapped, and the
+# files and image that ran before are kept in rollback/ for rollback.sh.
+$SSH_COMMAND "$DEPLOY_HOST" "install -d -m 0755 $remote /opt/edge/sites && rm -rf $remote/next && install -d -m 0755 $remote/next"
 upload() { $SSH_COMMAND "$DEPLOY_HOST" "cat > $2" <"$1"; }
-upload "$root/deploy/collab/collab-hosted.yaml" "$remote/collab.yaml"
-upload "$here/compose.yaml" "$remote/compose.yaml"
-upload "$here/collab.caddy" /opt/edge/sites/graphrt-collab.caddy
+upload "$root/deploy/collab/collab-hosted.yaml" "$remote/next/collab.yaml"
+upload "$here/compose.yaml" "$remote/next/compose.yaml"
+upload "$here/collab.caddy" "$remote/next/graphrt-collab.caddy"
+upload "$here/rollback.sh" "$remote/next/rollback.sh"
 upload "$here/backup.sh" /usr/local/sbin/graphrt-collab-backup
 upload "$here/graphrt-collab-backup.service" /etc/systemd/system/graphrt-collab-backup.service
 upload "$here/graphrt-collab-backup.timer" /etc/systemd/system/graphrt-collab-backup.timer
@@ -38,6 +49,9 @@ $SSH_COMMAND "$DEPLOY_HOST" bash -s -- "$remote" "$image" "$config_hash" <<'REMO
 set -euo pipefail
 remote="$1"; image="$2"; config_hash="$3"
 cd "$remote"
+# The rollback state belongs to one deploy: a refused config below must never
+# roll back to what ran before an earlier, successful deploy.
+rm -rf rollback
 if [[ ! -f collab.env ]]; then
   # The keys never reach a command line or a log.
   (umask 077
@@ -47,8 +61,34 @@ if [[ ! -f collab.env ]]; then
 fi
 install -d -m 0700 -o 65532 -g 65532 data
 chmod 0755 /usr/local/sbin/graphrt-collab-backup
+if [[ "$image" == */* ]]; then docker pull -q "$image" >/dev/null; fi
+
+echo "==> Checking the config with $image"
+if ! docker run --rm --network none --env-file collab.env --user 65532:65532 --read-only \
+  --tmpfs /data:uid=65532,gid=65532,mode=0700 \
+  -v "$remote/next/collab.yaml:/etc/graphrt/collab.yaml:ro" \
+  "$image" collab check --config /etc/graphrt/collab.yaml; then
+  rm -rf next
+  echo "$image refuses the new collab.yaml: nothing was changed, the running server is untouched" >&2
+  exit 3
+fi
+
+# Keep what runs now, for rollback.sh.
+install -d -m 0700 rollback
+for file in collab.yaml compose.yaml .env; do
+  if [[ -f "$file" ]]; then cp -p "$file" "rollback/$file"; fi
+done
+if [[ -f /opt/edge/sites/graphrt-collab.caddy ]]; then
+  cp -p /opt/edge/sites/graphrt-collab.caddy rollback/graphrt-collab.caddy
+fi
+
+mv next/collab.yaml collab.yaml
+mv next/compose.yaml compose.yaml
+mv next/rollback.sh rollback.sh
+chmod 0755 rollback.sh
+mv next/graphrt-collab.caddy /opt/edge/sites/graphrt-collab.caddy
+rmdir next
 printf 'IMAGE=%s\nCONFIG_HASH=%s\n' "$image" "$config_hash" > .env
-[[ "$image" == */* ]] && docker compose pull -q
 docker compose up -d --remove-orphans
 systemctl daemon-reload
 systemctl enable --now graphrt-collab-backup.timer >/dev/null
