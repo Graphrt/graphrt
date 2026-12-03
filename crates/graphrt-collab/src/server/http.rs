@@ -320,12 +320,16 @@ async fn info(State(server): State<Arc<Server>>) -> ApiResult {
 async fn join_page(State(server): State<Arc<Server>>, Query(query): Query<JoinQuery>) -> Response {
     let return_to = query.return_to.unwrap_or_default();
     if !return_to.is_empty() && !server.is_return_url(&return_to) {
-        let body = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Join a Graphrt team</title></head>\
-<body><h1>Join a Graphrt team</h1><p>This invite link names an app this server does not know (<code>return_to</code>). \
-Open the link you received without changes.</p></body></html>";
-        return html_page(StatusCode::BAD_REQUEST, body.to_owned());
+        let body = JOIN_NOTICE.replace("{style}", JOIN_STYLE).replace("{logo}", JOIN_LOGO).replace(
+            "{message}",
+            "This invite link names an app this server does not know (<code>return_to</code>). \
+Open the link you received without changes.",
+        );
+        return html_page(StatusCode::BAD_REQUEST, body);
     }
     let body = JOIN_PAGE
+        .replace("{style}", JOIN_STYLE)
+        .replace("{logo}", JOIN_LOGO)
         .replace("{api}", &html_escape(&server.public.join("")))
         .replace("{page}", &html_escape(&server.join_page_url()))
         .replace("{return_to}", &html_escape(&return_to))
@@ -341,6 +345,11 @@ struct JoinQuery {
 }
 
 const JOIN_PAGE: &str = include_str!("join/join.html");
+const JOIN_NOTICE: &str = include_str!("join/notice.html");
+/// The look shared by every page of the invite flow, inlined (the policy allows no other style source).
+const JOIN_STYLE: &str = include_str!("join/join.css");
+/// The Graphrt mark, as in the landing page.
+const JOIN_LOGO: &str = include_str!("join/logo.svg");
 const JOIN_SCRIPT: &str = include_str!("join/join.js");
 
 async fn join_script() -> Response {

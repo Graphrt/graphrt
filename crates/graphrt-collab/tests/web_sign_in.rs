@@ -261,6 +261,15 @@ async fn the_invite_page_signs_in_and_redeems_in_the_browser() {
     assert!(html.contains(&format!("data-return-to=\"{RETURN_URL}\"")), "{html}");
     assert!(html.contains(&format!("data-page=\"{page}\"")), "{html}");
     assert!(html.contains(&format!("src=\"{public}/join.js\"")), "{html}");
+    // Styled inline (the policy allows no other style source), with the Graphrt mark and no outside asset.
+    assert!(
+        html.contains("<style>") && html.contains("prefers-color-scheme:dark") && html.contains("#2DD4BF"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<details id=\"desktop\">") && !html.contains("{style}") && !html.contains("{logo}"),
+        "{html}"
+    );
     let script = http().get(format!("{collab}/join.js")).send().await.unwrap();
     assert_eq!(script.status().as_u16(), 200);
     assert!(script.headers()["content-type"].to_str().unwrap().starts_with("text/javascript"));
@@ -277,7 +286,12 @@ async fn the_invite_page_signs_in_and_redeems_in_the_browser() {
         let url = reqwest::Url::parse_with_params(&format!("{collab}/join"), [("return_to", other)]).unwrap();
         let refused = http().get(url).send().await.unwrap();
         assert_eq!(refused.status().as_u16(), 400, "{other}");
-        assert!(!refused.text().await.unwrap().contains(other), "{other}");
+        let notice = refused.text().await.unwrap();
+        assert!(!notice.contains(other), "{other}");
+        assert!(
+            notice.contains("<style>") && notice.contains("<svg") && notice.contains("<code>return_to</code>"),
+            "{notice}"
+        );
     }
 
     // The page signs in like a loopback app: back to itself exactly, no client secret.

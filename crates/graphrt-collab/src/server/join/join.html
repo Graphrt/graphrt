@@ -2,26 +2,33 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Join a Graphrt team</title>
 <style>
-body{font:16px system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;line-height:1.5}
-code{background:#eee;padding:.1rem .3rem}
-button,.button{font:inherit;padding:.5rem 1rem;margin:.25rem .5rem .25rem 0;border:1px solid #333;border-radius:.4rem;background:#111;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
-.error{color:#b00020}
-[hidden]{display:none}
+{style}
 </style>
 </head>
 <body>
 <main id="join" data-api="{api}" data-page="{page}" data-return-to="{return_to}">
+<div class="brand">{logo}<span>Graphrt</span></div>
 <h1>Join a Graphrt team</h1>
-<p id="status">You were invited to a team workspace on <code>{server_url}</code>.</p>
+<p id="status" role="status">You were invited to a team workspace on <code>{server_url}</code>.</p>
+<dl class="invite" id="invite" hidden>
+<div><dt>Workspace</dt><dd id="invite-workspace"></dd></div>
+<div><dt>Your role</dt><dd><span class="badge" id="invite-role"></span></dd></div>
+<div class="email" id="invite-email-row" hidden><dt>Invited email</dt><dd id="invite-email"></dd></div>
+</dl>
+<p class="note" id="invite-note" hidden>Sign in with the invited email address, or the invite will not match.</p>
 <div id="actions"></div>
-<p id="error" class="error" hidden></p>
+<p id="error" class="error" role="alert" hidden></p>
 <details id="desktop">
 <summary>Join with Graphrt Desktop instead</summary>
+<div class="steps">
 <ol><li>Open Graphrt Desktop.</li><li>Choose <b>Share</b>, then <b>Join a team</b>.</li><li>Paste this whole page address (the link you received).</li></ol>
-<p lang="id">Buka Graphrt Desktop, pilih <b>Bagikan</b> lalu <b>Gabung tim</b>, dan tempel alamat halaman ini.</p>
+<button type="button" class="copy" id="copy" hidden>Copy page address</button>
+<p class="id" lang="id">Buka Graphrt Desktop, pilih <b>Bagikan</b> lalu <b>Gabung tim</b>, dan tempel alamat halaman ini.</p>
+</div>
 </details>
 </main>
 <script src="{script}"></script>
