@@ -51,6 +51,9 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             };
             search(query.as_deref(), catalog)
         }
+        PluginCommand::Publish { dir, publisher, publisher_name, marketplace, collab, status, sign_out } => {
+            publish(crate_publish_request(dir, publisher, publisher_name, marketplace, collab, status, sign_out))
+        }
         PluginCommand::Remove { name, dir } => remove(&name, dir),
         PluginCommand::Info { name, json, plugins } => info(&name, &plugins.options(), json),
         PluginCommand::New { name, lang, dir } => scaffold(&name, lang, dir),
@@ -482,4 +485,41 @@ fn scaffold(name: &str, lang: PluginLang, dir: Option<PathBuf>) -> Result<u8, Cl
     .map_err(io_err)?;
     writeln!(out, "install:   graphrt plugin install {}", target.display()).map_err(io_err)?;
     Ok(EXIT_OK)
+}
+
+#[cfg(feature = "plugin-publish")]
+#[allow(clippy::too_many_arguments)]
+fn crate_publish_request(
+    dir: Option<PathBuf>,
+    publisher: Option<String>,
+    publisher_name: Option<String>,
+    marketplace: Option<String>,
+    collab: Option<String>,
+    status: bool,
+    sign_out: bool,
+) -> crate::plugin_publish::PublishRequest {
+    crate::plugin_publish::PublishRequest { dir, publisher, publisher_name, marketplace, collab, status, sign_out }
+}
+
+#[cfg(feature = "plugin-publish")]
+fn publish(request: crate::plugin_publish::PublishRequest) -> Result<u8, CliError> {
+    crate::plugin_publish::publish(&request, &mut std::io::stdout().lock())
+}
+
+#[cfg(not(feature = "plugin-publish"))]
+#[allow(clippy::too_many_arguments)]
+fn crate_publish_request(
+    _dir: Option<PathBuf>,
+    _publisher: Option<String>,
+    _publisher_name: Option<String>,
+    _marketplace: Option<String>,
+    _collab: Option<String>,
+    _status: bool,
+    _sign_out: bool,
+) {
+}
+
+#[cfg(not(feature = "plugin-publish"))]
+fn publish(_request: ()) -> Result<u8, CliError> {
+    Err(CliError::usage("publishing to the plugin marketplace requires a build with the `plugin-publish` feature"))
 }

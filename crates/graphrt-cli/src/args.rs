@@ -879,6 +879,40 @@ pub enum PluginCommand {
         #[arg(long, conflicts_with = "index_key")]
         allow_unsigned_index: bool,
     },
+    /// Submit a plugin version to the plugin marketplace for review by Graphrt.
+    ///
+    /// Signs in with your graphrt collab account in the browser (kept for next
+    /// time), packs the folder (git-tracked files, without node_modules and
+    /// dotfiles) and uploads it. Graphrt reviews it in a pull request of
+    /// Graphrt/graphrt-plugins, builds it again from the reviewed source and
+    /// signs it; your first submission also claims the publisher name.
+    ///
+    /// Examples:
+    ///   graphrt plugin publish ./acme-crm --publisher acme --publisher-name "Acme Inc."
+    ///   graphrt plugin publish --status
+    #[command(verbatim_doc_comment)]
+    Publish {
+        /// The plugin folder (with graphrt-plugin.json).
+        dir: Option<PathBuf>,
+        /// Your publisher name, a slug like `acme` (2 to 39 of a-z, 0-9 and -).
+        #[arg(long, value_name = "SLUG")]
+        publisher: Option<String>,
+        /// The name people see for the publisher; needed with its first submission.
+        #[arg(long, value_name = "NAME")]
+        publisher_name: Option<String>,
+        /// The marketplace [default: $GRAPHRT_MARKETPLACE, else https://plugins.graphrt.com].
+        #[arg(long, value_name = "URL")]
+        marketplace: Option<String>,
+        /// The collab server to sign in with [default: https://collab.graphrt.com].
+        #[arg(long, value_name = "URL")]
+        collab: Option<String>,
+        /// List your publishers and submissions with their review status.
+        #[arg(long, conflicts_with_all = ["dir", "sign_out"])]
+        status: bool,
+        /// Forget the kept sign in.
+        #[arg(long, conflicts_with = "dir")]
+        sign_out: bool,
+    },
     /// Remove an installed plugin.
     Remove {
         /// Plugin name.

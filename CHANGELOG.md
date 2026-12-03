@@ -11,6 +11,21 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ### Added
 
+- `graphrt plugin publish <folder> --publisher <slug>` submits a plugin version
+  to the plugin marketplace (plugins.graphrt.com) for review by Graphrt. It
+  signs in with a graphrt collab account in the browser (kept in
+  `~/.graphrt/marketplace-session.json`, owner only; `--sign-out` forgets it),
+  packs the folder deterministically (git-tracked files, without `node_modules`
+  and dotfiles) and uploads it with its exact size and sha256. The first
+  submission claims the publisher name (`--publisher-name` is the name people
+  see). Graphrt reviews each version in a pull request of
+  Graphrt/graphrt-plugins, builds it again from the reviewed source and signs
+  it; the publisher signs nothing. `graphrt plugin publish --status` lists the
+  publishers and submissions with their review status. Feature
+  `plugin-publish` (default).
+
+### Added
+
 - `graphrt plugin install --channel beta` installs a plugin's marketplace
   pre-release (a plugin without a beta gets its stable version), and
   `graphrt plugin search --channel beta` lists them. The static index has only
