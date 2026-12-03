@@ -77,6 +77,7 @@ if [ "$uninstall" -eq 1 ]; then
 fi
 
 tmp=""
+template="" # where the AGENTS.md template can be read after this script ends
 cleanup() { if [ -n "$tmp" ]; then rm -rf "$tmp"; fi; }
 trap cleanup EXIT INT TERM
 
@@ -105,7 +106,10 @@ if [ -z "$from" ]; then
         [ -f "$dir/graphrt/SKILL.md" ] && from="$dir"
     done
     [ -n "$from" ] || die "the download of $ref has no skills/graphrt/SKILL.md"
+    # The download is deleted when the script ends, so point at the repository.
+    template="https://raw.githubusercontent.com/$REPO/$ref/skills/graphrt/assets/AGENTS.md"
 fi
+[ -n "$template" ] || template="$from/graphrt/assets/AGENTS.md"
 
 [ -f "$from/graphrt/SKILL.md" ] || die "$from has no graphrt/SKILL.md"
 
@@ -122,7 +126,7 @@ done
 
 if [ "$agents_md" -eq 1 ]; then
     if [ -e "$project/AGENTS.md" ]; then
-        say "kept the existing $project/AGENTS.md (template: $from/graphrt/assets/AGENTS.md)"
+        say "kept the existing $project/AGENTS.md (template: $template)"
     else
         cp "$from/graphrt/assets/AGENTS.md" "$project/AGENTS.md"
         say "wrote $project/AGENTS.md"

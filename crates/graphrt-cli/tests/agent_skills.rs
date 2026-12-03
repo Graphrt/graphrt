@@ -65,3 +65,67 @@ fn the_installer_copies_the_skills_for_each_agent() {
     assert!(project.join("AGENTS.md").is_file(), "uninstall keeps the project's AGENTS.md");
     let _ = std::fs::remove_dir_all(&project);
 }
+
+/// Run from a download (`curl | sh`), the installer deletes its temporary copy
+/// when it ends, so the message about a kept `AGENTS.md` names the raw URL of
+/// the template. From a checkout or `--from` the local path stays.
+#[cfg(unix)]
+#[test]
+fn the_installer_points_a_kept_agents_md_at_a_template_that_outlives_it() {
+    let root = std::env::temp_dir().join(format!("graphrt-agent-skills-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let project = root.join("project");
+    let bin = root.join("bin");
+    let lone = root.join("lone");
+    for dir in [&project, &bin, &lone] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(project.join("AGENTS.md"), "mine\n").unwrap();
+    // The installer alone, so it finds no skills next to itself and downloads.
+    let script = lone.join("install.sh");
+    std::fs::copy(repo().join("skills/install.sh"), &script).unwrap();
+    // A stand-in for curl that serves this checkout's skills as the tarball.
+    let curl = bin.join("curl");
+    std::fs::write(
+        &curl,
+        format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\n\
+             stage=$(mktemp -d) && mkdir \"$stage/graphrt-main\" && \
+             cp -R \"{}\" \"$stage/graphrt-main/skills\" && \
+             tar -czf \"$out\" -C \"$stage\" graphrt-main && rm -rf \"$stage\"\n",
+            repo().join("skills").display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let run = |script: &Path, extra: &[&str], with_fake_curl: bool| {
+        let mut command = Command::new("sh");
+        command.arg(script).arg("--project").arg(&project).arg("--agents-md").args(extra);
+        if with_fake_curl {
+            command.env("PATH", &path);
+        }
+        let output = command.output().expect("sh runs the installer");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+    };
+
+    let downloaded = run(&script, &["--ref", "v9.9.9"], true);
+    let url = "https://raw.githubusercontent.com/Graphrt/graphrt/v9.9.9/skills/graphrt/assets/AGENTS.md";
+    assert!(downloaded.contains(&format!("(template: {url})")), "{downloaded}");
+
+    let skills = repo().join("skills");
+    let checkout = run(&skills.join("install.sh"), &[], false);
+    let local = skills.join("graphrt/assets/AGENTS.md");
+    assert!(checkout.contains(&format!("(template: {})", local.display())), "{checkout}");
+    assert!(!checkout.contains("raw.githubusercontent.com"), "{checkout}");
+
+    let from = run(&script, &["--from", skills.to_str().unwrap()], false);
+    assert!(from.contains(&format!("(template: {})", local.display())), "{from}");
+
+    assert_eq!(std::fs::read_to_string(project.join("AGENTS.md")).unwrap(), "mine\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
