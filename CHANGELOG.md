@@ -9,6 +9,20 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+### Added
+
+- `graphrt plugin install --channel beta` installs a plugin's marketplace
+  pre-release (a plugin without a beta gets its stable version), and
+  `graphrt plugin search --channel beta` lists them. The static index has only
+  stable versions (a note says so when it is used instead).
+- `graphrt plugin install name@version --allow-yanked` installs a version the
+  marketplace yanked, with a warning that says why; without it a yanked
+  version is refused, and a channel never points at one.
+- Installing or searching a deprecated plugin or skill warns with the reason
+  (`DEPRECATED:` in search results).
+- `graphrt skill install` and `graphrt skill search` read the marketplace
+  first too, with the same checks and the static `index-v2.json` as fallback.
+
 ## [0.12.1] - 2026-12-02
 
 Invites to a team on the collaboration server now work in the browser: the

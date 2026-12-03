@@ -825,6 +825,15 @@ pub enum PluginCommand {
         /// it off]. When the default one cannot be reached the static index is used.
         #[arg(long, value_name = "URL")]
         marketplace: Option<String>,
+        /// Marketplace channel when no version is given: `stable`, or `beta`
+        /// for pre-releases (a plugin without a beta gets its stable version).
+        /// The static index has only stable versions.
+        #[arg(long, value_name = "CHANNEL")]
+        channel: Option<String>,
+        /// Install `name@version` even when the marketplace yanked that
+        /// version (a warning says why it was yanked).
+        #[arg(long)]
+        allow_yanked: bool,
         /// Minisign public key the catalog index must be signed with, instead
         /// of the built-in graphrt-plugins catalog key: the base64 key or the
         /// path of a .pub file [default: $GRAPHRT_PLUGIN_INDEX_KEY].
@@ -857,6 +866,9 @@ pub enum PluginCommand {
         /// else https://plugins.graphrt.com unless `--index` is given].
         #[arg(long, value_name = "URL")]
         marketplace: Option<String>,
+        /// Marketplace channel to list: `stable` or `beta`.
+        #[arg(long, value_name = "CHANNEL")]
+        channel: Option<String>,
         /// Minisign public key the catalog index must be signed with, instead
         /// of the built-in graphrt-plugins catalog key: the base64 key or the
         /// path of a .pub file [default: $GRAPHRT_PLUGIN_INDEX_KEY].

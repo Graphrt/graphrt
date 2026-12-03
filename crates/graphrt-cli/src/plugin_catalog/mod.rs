@@ -80,7 +80,9 @@ mod installer {
         Artifact, CatalogEntry, CatalogIndex, PluginSpec, host_platform_key, parse_index, printable, search_entries,
         select_entry,
     };
-    use super::marketplace::{CatalogChoice, Marketplace, OpenError};
+    use graphrt_plugin::marketplace::{Channel, ReleaseKind};
+
+    use super::marketplace::{CatalogChoice, Listed, Marketplace, OpenError, Request};
     use super::trust::{IndexTrust, TrustOptions};
     use crate::error::CliError;
 
@@ -100,6 +102,10 @@ mod installer {
         pub index: Option<&'a str>,
         /// `--marketplace`, if given.
         pub marketplace: Option<&'a str>,
+        /// `--channel` (the marketplace's `stable` or `beta`).
+        pub channel: Channel,
+        /// `--allow-yanked`: install a pinned yanked version (with a warning).
+        pub allow_yanked: bool,
         /// `--index-key` and `--allow-unsigned-index`.
         pub trust: TrustOptions<'a>,
         /// `--yes`: install experimental and high-ToS-risk plugins without stopping.
@@ -118,18 +124,33 @@ mod installer {
         out: &mut impl Write,
     ) -> Result<graphrt_plugin::LoadedManifest, CliError> {
         if let Some(marketplace) = open_marketplace(request.marketplace, request.index, request.trust)? {
-            let entry = marketplace.entry(&request.spec.name, request.spec.version.as_deref())?;
-            return install_entry(&entry, &marketplace.location(), request.assume_yes, install_root, out);
+            let ask = Request {
+                name: &request.spec.name,
+                version: request.spec.version.as_deref(),
+                channel: request.channel,
+                allow_yanked: request.allow_yanked,
+            };
+            let listed: Listed<CatalogEntry> = marketplace.entry(ReleaseKind::Plugin, &ask)?;
+            listed.warn(ReleaseKind::Plugin);
+            return install_entry(&listed.entry, &marketplace.location(), request.assume_yes, install_root, out);
         }
+        warn_static_channel(request.channel);
         let index_location = resolve_index_location(request.index)?;
         let catalog = load_index(&index_location, request.trust)?;
         let entry = select_entry(&catalog, &request.spec).map_err(|error| CliError::usage(error.to_string()))?;
         install_entry(entry, &index_location, request.assume_yes, install_root, out)
     }
 
+    /// The static index has no channels: a beta request gets its stable versions.
+    pub(crate) fn warn_static_channel(channel: Channel) {
+        if channel == Channel::Beta {
+            eprintln!("note: the static catalog index has no beta channel; using its stable versions");
+        }
+    }
+
     /// The marketplace to read, verified, or `None` for the static index (it
     /// was not chosen, or the default one is unavailable: a note on stderr).
-    fn open_marketplace(
+    pub(crate) fn open_marketplace(
         marketplace_flag: Option<&str>,
         index_flag: Option<&str>,
         trust: TrustOptions<'_>,
@@ -191,19 +212,22 @@ mod installer {
         query: Option<&str>,
         index_flag: Option<&str>,
         marketplace_flag: Option<&str>,
+        channel: Channel,
         trust: TrustOptions<'_>,
         out: &mut impl Write,
     ) -> Result<(), CliError> {
-        let from_marketplace = match open_marketplace(marketplace_flag, index_flag, trust)? {
-            Some(marketplace) => Some(marketplace.search(query)?),
-            None => None,
-        };
+        let from_marketplace: Option<Vec<Listed<CatalogEntry>>> =
+            match open_marketplace(marketplace_flag, index_flag, trust)? {
+                Some(marketplace) => Some(marketplace.search(ReleaseKind::Plugin, query, channel)?),
+                None => None,
+            };
         let catalog;
-        let matches: Vec<&CatalogEntry> = match &from_marketplace {
-            Some(entries) => entries.iter().collect(),
+        let matches: Vec<(&CatalogEntry, Option<&str>)> = match &from_marketplace {
+            Some(listed) => listed.iter().map(|listed| (&listed.entry, listed.deprecated.as_deref())).collect(),
             None => {
+                warn_static_channel(channel);
                 catalog = load_index(&resolve_index_location(index_flag)?, trust)?;
-                search_entries(&catalog, query)
+                search_entries(&catalog, query).into_iter().map(|entry| (entry, None)).collect()
             }
         };
         let write_error = |error: std::io::Error| CliError::failed(error.to_string());
@@ -215,8 +239,11 @@ mod installer {
             return writeln!(out, "{message}").map_err(write_error);
         }
         writeln!(out, "{:24}  {:10}  {:12}  DESCRIPTION", "NAME", "VERSION", "STATUS").map_err(write_error)?;
-        for entry in matches {
-            let description = entry.one_line_description(DESCRIPTION_WIDTH);
+        for (entry, deprecated) in matches {
+            let description = match deprecated {
+                Some(reason) => printable(&format!("DEPRECATED: {reason}")),
+                None => entry.one_line_description(DESCRIPTION_WIDTH),
+            };
             writeln!(out, "{:24}  {:10}  {:12}  {description}", entry.name, entry.version, entry.status_label())
                 .map_err(write_error)?;
         }

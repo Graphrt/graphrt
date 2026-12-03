@@ -32,10 +32,11 @@ use graphrt_plugin::marketplace::{
     Channel, DEFAULT_MARKETPLACE_URL, MAX_HEAD_BYTES, MAX_STATEMENT_BYTES, MarketplaceError, ReleaseKind, SignedHead,
     SignedStatement, VerifiedHead, now_unix_seconds, select_version, verify_head, verify_statement,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::fetch::{FetchLimits, Location, fetch_bytes, read_capped};
-use super::index::{CatalogEntry, printable};
+use super::index::printable;
 use crate::error::CliError;
 
 /// Environment variable naming the marketplace (`--marketplace` wins; `off` turns it off).
@@ -167,42 +168,53 @@ impl Marketplace {
         Location::Https(self.base_url.clone())
     }
 
-    /// The catalog entry of `name` at `requested` (else the `stable` pointer),
-    /// from a statement that verified against the head.
+    /// The catalog entry of `name` at `requested` (else the `channel` pointer),
+    /// from a statement that verified against the head, with a note when the
+    /// plugin is deprecated or the version yanked (`allow_yanked`).
     ///
     /// # Errors
-    /// Usage errors for an unknown name or version and a yanked version;
-    /// failures for a statement that cannot be fetched or does not verify.
-    pub fn entry(&self, name: &str, requested: Option<&str>) -> Result<CatalogEntry, CliError> {
-        let version = select_version(&self.head.head, ReleaseKind::Plugin, name, requested, Channel::Stable, false)
-            .map_err(|error| CliError::usage(format!("{}: {}", self.base_url, printable(&error.to_string()))))?;
-        let url = format!("{}/v1/plugins/{name}/{version}", self.base_url);
+    /// Usage errors for an unknown name or version and a yanked version
+    /// without `allow_yanked`; failures for a statement that cannot be fetched
+    /// or does not verify.
+    pub fn entry<T: DeserializeOwned>(&self, kind: ReleaseKind, request: &Request<'_>) -> Result<Listed<T>, CliError> {
+        let name = request.name;
+        let version =
+            select_version(&self.head.head, kind, name, request.version, request.channel, request.allow_yanked)
+                .map_err(|error| CliError::usage(format!("{}: {}", self.base_url, printable(&error.to_string()))))?;
+        let section = section_of(kind);
+        let url = format!("{}/v1/{section}/{name}/{version}", self.base_url);
         let bytes = fetch_bytes(&Location::Https(url.clone()), STATEMENT_LIMITS).map_err(CliError::failed)?;
         let item: StatementItem =
             serde_json::from_slice(&bytes).map_err(|error| CliError::failed(format!("{url}: {error}")))?;
-        let entry = self.verified_entry(item).map_err(|error| CliError::failed(format!("{url}: {error}")))?;
-        if entry.name != name || entry.version != version {
+        let listed = self.verified::<T>(kind, item).map_err(|error| CliError::failed(format!("{url}: {error}")))?;
+        if listed.name != name || listed.version != version {
             return Err(CliError::failed(format!(
                 "{url}: the signed statement is for {} {}",
-                printable(&entry.name),
-                printable(&entry.version)
+                printable(&listed.name),
+                printable(&listed.version)
             )));
         }
-        Ok(entry)
+        Ok(listed)
     }
 
-    /// The current `stable` entry of every plugin whose name or description
-    /// matches `query`, sorted by name. Entries that do not verify are left
-    /// out (with a warning); the server's order and filtering are not trusted
-    /// for anything but which ones to show.
+    /// The current entry of `channel` of every plugin or skill whose name or
+    /// description matches `query`, sorted by name. Entries that do not verify
+    /// are left out (with a warning), and so are yanked ones; the server's
+    /// order and filtering are not trusted for anything but which ones to show.
     ///
     /// # Errors
     /// Failures when a page cannot be fetched.
-    pub fn search(&self, query: Option<&str>) -> Result<Vec<CatalogEntry>, CliError> {
+    pub fn search<T: DeserializeOwned>(
+        &self,
+        kind: ReleaseKind,
+        query: Option<&str>,
+        channel: Channel,
+    ) -> Result<Vec<Listed<T>>, CliError> {
         let mut entries = BTreeMap::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {
-            let mut url = format!("{}/v1/plugins?limit={PAGE_SIZE}", self.base_url);
+            let mut url =
+                format!("{}/v1/{}?limit={PAGE_SIZE}&channel={}", self.base_url, section_of(kind), channel.as_str());
             if let Some(query) = query.filter(|query| !query.trim().is_empty()) {
                 url.push_str(&format!("&q={}", percent_encode(query.trim())));
             }
@@ -213,21 +225,16 @@ impl Marketplace {
             let page: ListPage =
                 serde_json::from_slice(&bytes).map_err(|error| CliError::failed(format!("{url}: {error}")))?;
             for item in page.items {
-                match self.verified_entry(item) {
-                    Ok(entry) => {
+                match self.verified::<T>(kind, item) {
+                    Ok(listed) => {
                         let current = self
                             .head
                             .head
-                            .entry(ReleaseKind::Plugin, &entry.name)
-                            .and_then(|head_entry| head_entry.pointer(Channel::Stable))
-                            .is_some_and(|pointer| pointer == entry.version);
-                        let yanked = self
-                            .head
-                            .head
-                            .entry(ReleaseKind::Plugin, &entry.name)
-                            .is_some_and(|head_entry| head_entry.yanked.contains_key(&entry.version));
-                        if current && !yanked {
-                            entries.insert(entry.name.clone(), entry);
+                            .entry(kind, &listed.name)
+                            .and_then(|head_entry| head_entry.pointer(channel))
+                            .is_some_and(|pointer| pointer == listed.version);
+                        if current && listed.yanked.is_none() {
+                            entries.insert(listed.name.clone(), listed);
                         }
                     }
                     Err(error) => eprintln!("warning: {}: skipping an entry: {}", self.base_url, printable(&error)),
@@ -241,14 +248,88 @@ impl Marketplace {
         Ok(entries.into_values().collect())
     }
 
-    fn verified_entry(&self, item: StatementItem) -> Result<CatalogEntry, String> {
+    fn verified<T: DeserializeOwned>(&self, kind: ReleaseKind, item: StatementItem) -> Result<Listed<T>, String> {
         let signed = SignedStatement { statement: item.statement, signature: item.signature };
         let verified = verify_statement(&self.keys, &self.head.head, &signed).map_err(|error| error.to_string())?;
-        if verified.statement.kind != ReleaseKind::Plugin {
-            return Err(format!("{} is not a plugin", verified.statement.name));
+        let statement = verified.statement;
+        if statement.kind != kind {
+            return Err(format!("{} is not a {}", statement.name, kind.as_str()));
         }
-        serde_json::from_value::<CatalogEntry>(verified.statement.entry)
-            .map_err(|error| format!("{}@{}: {error}", verified.statement.name, verified.statement.version))
+        let deprecated =
+            self.head.head.entry(kind, &statement.name).and_then(|entry| deprecation_text(entry.deprecated.as_ref()));
+        let entry = serde_json::from_value::<T>(statement.entry)
+            .map_err(|error| format!("{}@{}: {error}", statement.name, statement.version))?;
+        Ok(Listed { entry, name: statement.name, version: statement.version, yanked: verified.yanked, deprecated })
+    }
+}
+
+/// What `install` asks the marketplace for.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub name: &'a str,
+    /// `name@version`, if given.
+    pub version: Option<&'a str>,
+    /// `--channel` (stable unless given).
+    pub channel: Channel,
+    /// `--allow-yanked`: a pinned yanked version is installed with a warning.
+    pub allow_yanked: bool,
+}
+
+/// A verified entry and what the head says about it.
+#[derive(Clone, Debug)]
+pub struct Listed<T> {
+    pub entry: T,
+    pub name: String,
+    pub version: String,
+    /// Why this version was yanked.
+    pub yanked: Option<String>,
+    /// Why the plugin or skill is deprecated.
+    pub deprecated: Option<String>,
+}
+
+impl<T> Listed<T> {
+    /// Prints the yank and deprecation warnings to stderr.
+    pub fn warn(&self, kind: ReleaseKind) {
+        if let Some(reason) = &self.yanked {
+            eprintln!(
+                "warning: {} {}@{} was yanked: {}",
+                kind.as_str(),
+                printable(&self.name),
+                printable(&self.version),
+                printable(reason)
+            );
+        }
+        if let Some(reason) = &self.deprecated {
+            eprintln!("warning: {} {} is deprecated: {}", kind.as_str(), printable(&self.name), printable(reason));
+        }
+    }
+}
+
+fn section_of(kind: ReleaseKind) -> &'static str {
+    match kind {
+        ReleaseKind::Plugin => "plugins",
+        ReleaseKind::Skill => "skills",
+    }
+}
+
+/// `deprecated` is a reason string (or, from a newer publisher, an object with one).
+fn deprecation_text(deprecated: Option<&serde_json::Value>) -> Option<String> {
+    match deprecated? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(reason) => Some(reason.clone()),
+        other => Some(other.get("reason").and_then(serde_json::Value::as_str).unwrap_or("deprecated").to_owned()),
+    }
+}
+
+/// `--channel`: `stable` or `beta`.
+///
+/// # Errors
+/// A usage error for anything else.
+pub fn parse_channel(text: Option<&str>) -> Result<Channel, CliError> {
+    match text {
+        None => Ok(Channel::Stable),
+        Some(text) => Channel::parse(text)
+            .ok_or_else(|| CliError::usage(format!("unknown channel `{}` (stable, beta)", printable(text)))),
     }
 }
 
@@ -381,6 +462,22 @@ mod tests {
         for bad in ["http://plugins.graphrt.com", "https://", "file:///tmp", "plugins.graphrt.com"] {
             assert!(https_location(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn channels_parse_and_unknown_ones_are_usage_errors() {
+        assert_eq!(parse_channel(None).unwrap(), Channel::Stable);
+        assert_eq!(parse_channel(Some("beta")).unwrap(), Channel::Beta);
+        assert_eq!(parse_channel(Some("nightly")).unwrap_err().code, crate::error::EXIT_INVALID);
+    }
+
+    #[test]
+    fn deprecations_are_a_reason_or_an_object_with_one() {
+        assert_eq!(deprecation_text(None), None);
+        assert_eq!(deprecation_text(Some(&serde_json::Value::Null)), None);
+        assert_eq!(deprecation_text(Some(&serde_json::json!("use b"))).as_deref(), Some("use b"));
+        assert_eq!(deprecation_text(Some(&serde_json::json!({"reason": "gone"}))).as_deref(), Some("gone"));
+        assert_eq!(deprecation_text(Some(&serde_json::json!({}))).as_deref(), Some("deprecated"));
     }
 
     #[test]
