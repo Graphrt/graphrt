@@ -67,14 +67,17 @@ OPENROUTER_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder graphrt run noop.ya
 
 - `kind` is `openai` (any compatible API), `anthropic`, `gemini`,
   `bedrock` or `replay`. Keys are read from `api_key_env`, never from the
-  file. Every `api_key_env` must be set when the file loads (else the run
-  stops with `environment variable ... is not set`), unless the entry has
-  `api_key_optional: true`.
-- The check is eager. Every provider in the file is built when the file
-  loads, so one unset `api_key_env` stops the run with `provider openai:
-  environment variable OPENAI_API_KEY is not set`, even when `--model` points
-  every node at another provider. List only the providers the project uses,
-  set the key in `.env`, or mark a provider `api_key_optional: true`.
+  file.
+- The check is lazy. A provider is built when a model node, a fallback or
+  `--model` uses it, so an unset `api_key_env` of a provider nothing uses does
+  not stop the run, and the file may list providers for other environments.
+  A provider that is used and has no key fails the call with `provider
+  openai: environment variable OPENAI_API_KEY is not set`. A fallback fails
+  only when a call fails over to it. Set the key in `.env`, or mark a provider
+  `api_key_optional: true` when it needs none. Mistakes in the entry itself
+  (an unknown key, `region` on a non-Bedrock entry) are still errors when the
+  file loads. `graphrt validate` does not read the providers file, so it does
+  not report a missing key.
 - `aliases: [openai]` makes workflows written for `openai` run on this
   provider, and `models` maps model names.
 - `prices` (per million tokens, any currency) are needed for

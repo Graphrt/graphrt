@@ -584,8 +584,29 @@ impl ModelRegistry {
     }
 }
 
+/// Build a provider. One whose environment variables are not set still loads, as a
+/// stand-in that fails with the reason when a call reaches it: a provider nothing
+/// names never stops the run, and one that is used says which variable is missing.
+/// The entry is first checked as if the missing variables held a value, so a
+/// structural mistake (an unknown `auth`, `region` on a non-Bedrock entry, both key
+/// kinds) is an error at load whatever the environment holds.
 #[cfg(feature = "http")]
 fn build_provider(p: &ProviderConfig, vars: &[(String, String)]) -> Result<Arc<dyn ChatModel>, LlmError> {
+    let mut filled = vars.to_vec();
+    let mut unset = None;
+    while let Some((name, error)) = unset_variable(p, &filled) {
+        unset.get_or_insert(error);
+        filled.push((name, "unset".to_owned()));
+    }
+    let model = build_configured(p, &filled)?;
+    match unset {
+        Some(error) => Ok(Arc::new(Unavailable { error: error.to_string() })),
+        None => Ok(model),
+    }
+}
+
+#[cfg(feature = "http")]
+fn build_configured(p: &ProviderConfig, vars: &[(String, String)]) -> Result<Arc<dyn ChatModel>, LlmError> {
     let ctx = |what: &str| format!("provider `{}`: {what}", p.name);
     if p.name.trim().is_empty() {
         return Err(LlmError::Config("provider `name` must not be empty".into()));
@@ -796,6 +817,55 @@ fn bedrock_provider(
     _vars: &[(String, String)],
 ) -> Result<Arc<dyn ChatModel>, LlmError> {
     Err(LlmError::Config(format!("provider `{}`: the `bedrock` feature is disabled in this build", p.name)))
+}
+
+/// The error for the first environment variable the entry needs and `vars` lacks:
+/// its `api_key_env` (unless optional), `${VAR}` references in `base_url`, `headers`,
+/// `query` and `region`, and the Bedrock key variables.
+#[cfg(feature = "http")]
+fn unset_variable(p: &ProviderConfig, vars: &[(String, String)]) -> Option<(String, LlmError)> {
+    let ctx = |what: &str| format!("provider `{}`: {what}", p.name);
+    if let Some(var) = p.api_key_env.as_ref().filter(|_| !p.api_key_optional) {
+        if lookup(vars, var).is_none() {
+            return Some((var.clone(), LlmError::Config(ctx(&format!("environment variable `{var}` is not set")))));
+        }
+    }
+    let references = p.base_url.iter().chain(p.headers.values()).chain(p.query.values()).chain(p.region.iter());
+    for text in references {
+        if let Err(var) = interpolate(text, vars) {
+            if !var.ends_with("(unterminated `${`)") {
+                return Some((var.clone(), missing(&ctx, &var)));
+            }
+        }
+    }
+    let key_variables = [
+        (&p.access_key_id_env, "access_key_id_env"),
+        (&p.secret_access_key_env, "secret_access_key_env"),
+        (&p.session_token_env, "session_token_env"),
+    ];
+    for (name, field) in key_variables {
+        if let Some(name) = name.as_ref().filter(|name| lookup(vars, name).is_none()) {
+            let error = LlmError::Config(ctx(&format!("environment variable `{name}` ({field}) is not set")));
+            return Some((name.clone(), error));
+        }
+    }
+    None
+}
+
+/// A provider whose environment variables are not set. It is in the registry so
+/// that the file loads, and fails with the reason when a call reaches it.
+#[cfg(feature = "http")]
+#[derive(Debug)]
+struct Unavailable {
+    error: String,
+}
+
+#[cfg(feature = "http")]
+impl ChatModel for Unavailable {
+    fn chat(&self, _request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
+        let error = LlmError::Config(self.error.clone());
+        Box::pin(async move { Err(error) })
+    }
 }
 
 #[cfg(feature = "http")]
@@ -1040,9 +1110,19 @@ mod replay_tests {
         // Replay mode never builds the upstream, so its missing key is not an error.
         let registry = cfg.load(&[]).unwrap().models;
         assert!(registry.get("openai").is_ok() && registry.get("oai").is_ok());
-        // Recording builds it.
+        // Recording uses it: the file still loads, and the first call says which variable is unset.
         let vars = vec![("GRAPHRT_REPLAY_MODE".to_owned(), "record".to_owned())];
-        let err = cfg.load(&vars).unwrap_err().to_string();
+        let registry = cfg.load(&vars).unwrap().models;
+        let request = ChatRequest::new("m", Vec::new());
+        let model = registry.get("openai").unwrap();
+        let err = model.chat(request);
+        let err = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(err)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert!(err.contains("MISSING_KEY"), "{err}");
     }
 
@@ -1179,15 +1259,61 @@ mod tests {
         assert!(err.contains("`fast`") && err.contains("both"), "{err}");
     }
 
+    /// The error a call to `name` fails with.
+    #[cfg(feature = "openai")]
+    async fn call_error(registry: &ModelRegistry, name: &str) -> String {
+        let model = registry.get(name).unwrap();
+        let request = ChatRequest::new("m", Vec::new());
+        match model.chat(request).await {
+            Ok(_) => panic!("provider `{name}` should not answer"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn a_provider_with_a_missing_key_loads_and_fails_when_used_naming_the_variable() {
+        let cfg = ProvidersConfig::from_json(
+            r#"[{"name":"a","kind":"openai","api_key_env":"MISSING_KEY"},
+                {"name":"b","kind":"openai","headers":{"X":"${GONE}"}},
+                {"name":"ok","kind":"openai","base_url":"http://127.0.0.1:9/v1","api_key_env":"HAVE"}]"#,
+        )
+        .unwrap();
+        let vars = vec![("HAVE".to_owned(), "k".to_owned())];
+        let registry = ModelRegistry::from_config_with_vars(&cfg, &vars).unwrap();
+        let err = call_error(&registry, "a").await;
+        assert!(err.contains("MISSING_KEY") && err.contains("`a`") && err.contains("not set"), "{err}");
+        let err = call_error(&registry, "b").await;
+        assert!(err.contains("GONE") && err.contains("`b`"), "{err}");
+        // The provider with its variable is built, not the failing stand-in.
+        assert!(!call_error(&registry, "ok").await.contains("not set"));
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn only_the_entrys_own_variable_stands_in_for_its_key() {
+        // Another variable being set does not stand in for `MISSING_KEY`.
+        let cfg = ProvidersConfig::from_json(r#"[{"name":"a","kind":"openai","api_key_env":"MISSING_KEY"}]"#).unwrap();
+        let vars = vec![("HAVE".to_owned(), "k".to_owned())];
+        let registry = ModelRegistry::from_config_with_vars(&cfg, &vars).unwrap();
+        assert!(call_error(&registry, "a").await.contains("MISSING_KEY"));
+    }
+
     #[cfg(feature = "openai")]
     #[test]
-    fn missing_key_variable_names_the_variable() {
-        let cfg = ProvidersConfig::from_json(r#"[{"name":"a","kind":"openai","api_key_env":"MISSING_KEY"}]"#).unwrap();
-        let err = ModelRegistry::from_config_with_vars(&cfg, &[]).unwrap_err().to_string();
-        assert!(err.contains("MISSING_KEY") && err.contains("`a`"), "{err}");
-        let cfg = ProvidersConfig::from_json(r#"[{"name":"a","kind":"openai","headers":{"X":"${GONE}"}}]"#).unwrap();
-        let err = ModelRegistry::from_config_with_vars(&cfg, &[]).unwrap_err().to_string();
-        assert!(err.contains("GONE"), "{err}");
+    fn a_misconfigured_entry_still_fails_to_load() {
+        // Structure is checked when the file loads, whatever the environment holds.
+        let load = |json: &str| {
+            ModelRegistry::from_config_with_vars(&ProvidersConfig::from_json(json).unwrap(), &[])
+                .unwrap_err()
+                .to_string()
+        };
+        let err = load(r#"[{"name":"a","kind":"openai","api_key_env":"MISSING_KEY","region":"us-east-1"}]"#);
+        assert!(err.contains("`region`"), "{err}");
+        let err = load(r#"[{"name":"a","kind":"gemini","api_key_env":"MISSING_KEY","auth":"oauth"}]"#);
+        assert!(err.contains("oauth"), "{err}");
+        let err = load(r#"[{"name":" ","kind":"openai","api_key_env":"MISSING_KEY"}]"#);
+        assert!(err.contains("name"), "{err}");
     }
 
     #[cfg(all(feature = "mock", feature = "http"))]
@@ -1270,8 +1396,18 @@ mod tests {
         );
         assert!(bad(r#"[{"name":"x","kind":"gemini","api_key_env":"GKEY","auth":"oauth"}]"#).contains("auth"));
         assert!(bad(r#"[{"name":"x","kind":"openai","base_url":"http://x","region":"us-east-1"}]"#).contains("region"));
-        assert!(bad(r#"[{"name":"x","kind":"bedrock","region":"us-east-1","access_key_id_env":"NOPE","secret_access_key_env":"SK"}]"#)
-            .contains("NOPE"));
+        // A variable that is not set is an error when the provider is used, not when the file loads.
+        let cfg = ProvidersConfig::from_json(
+            r#"[{"name":"x","kind":"bedrock","region":"us-east-1","access_key_id_env":"NOPE","secret_access_key_env":"SK"}]"#,
+        )
+        .unwrap();
+        let reg = ModelRegistry::from_config_with_vars(&cfg, &vars).unwrap();
+        let model = reg.get("x").unwrap();
+        let err = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(model.chat(ChatRequest::new("m", Vec::new())));
+        assert!(err.err().is_some_and(|e| e.to_string().contains("NOPE")));
     }
 
     #[cfg(feature = "mock")]

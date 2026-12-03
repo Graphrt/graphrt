@@ -254,25 +254,37 @@ fn python_code_requires_explicit_opt_in() {
     assert_eq!(json["outputs"]["sq"], 49);
 }
 
+/// A provider is built when something uses it: a file that lists a provider whose
+/// key is unset still runs a workflow that does not use it, and a node (here
+/// `--model`) that does use it fails naming the variable.
 #[test]
 #[cfg(feature = "llm")]
-fn providers_file_errors_are_reported() {
+fn providers_file_with_an_unset_key_fails_only_where_the_provider_is_used() {
     let providers = temp_path("providers.yaml");
     std::fs::write(
         &providers,
-        "providers:\n  - name: x\n    kind: openai\n    api_key_env: GRAPHRT_TEST_MISSING_KEY\n",
+        "providers:\n  - name: x\n    kind: openai\n    base_url: http://127.0.0.1:9/v1\n    api_key_env: GRAPHRT_TEST_MISSING_KEY\n",
     )
     .expect("write providers");
+    let providers = providers.to_str().expect("utf8");
+    let out =
+        run(&["run", example("hello.yaml").to_str().expect("utf8"), "--input", "name=A", "--providers", providers]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("Hello, A."), "{}", stdout(&out));
+
     let out = run(&[
         "run",
-        example("hello.yaml").to_str().expect("utf8"),
+        example("chatbot.yaml").to_str().expect("utf8"),
         "--input",
-        "name=A",
+        "message=hi",
+        "--model",
+        "x/some-model",
         "--providers",
-        providers.to_str().expect("utf8"),
+        providers,
     ]);
-    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert!(stderr(&out).contains("GRAPHRT_TEST_MISSING_KEY"), "{}", stderr(&out));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let output = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(output.contains("GRAPHRT_TEST_MISSING_KEY"), "{output}");
 }
 
 #[test]
