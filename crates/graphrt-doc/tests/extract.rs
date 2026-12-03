@@ -224,6 +224,47 @@ fn pdf_form_xobject_chains_past_the_depth_limit_terminate() {
     assert!(!shown.contains(&"Form 200"), "{text:?}");
 }
 
+/// `levels` forms, each drawing the next `fan_out` times, the last one showing "Daun".
+/// Every level also shows its own number, so what survives is visible in the text.
+fn pdf_with_form_tree(levels: usize, fan_out: usize) -> Vec<u8> {
+    let contents: Vec<Vec<u8>> = (1..=levels)
+        .map(|i| {
+            let show = format!("BT /F1 12 Tf 1 0 0 1 72 720 Tm (Tingkat {i}) Tj ET ");
+            if i < levels { format!("{show}{}", format!("/X{} Do ", i + 1).repeat(fan_out)) } else { show }.into_bytes()
+        })
+        .collect();
+    let xobjects: Vec<String> =
+        (1..=levels).map(|i| if i < levels { format!("/X{} {} 0 R", i + 1, 6 + i) } else { String::new() }).collect();
+    let forms: Vec<(&str, &[u8])> = xobjects.iter().zip(&contents).map(|(x, c)| (x.as_str(), c.as_slice())).collect();
+    pdf_with_forms(b"/X1 Do", &forms)
+}
+
+#[test]
+fn pdf_form_xobject_dag_with_exponential_fan_out_finishes_quickly() {
+    // 15 levels (within the depth limit), each drawing the next 5 times: 5^14
+    // (6 billion) runs of the last form without a limit, hours of CPU.
+    let bytes = pdf_with_form_tree(15, 5);
+    let started = std::time::Instant::now();
+    let text = extract(&bytes, None, None, &Options::default()).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+    // Past the work budget every form runs once, where it is first drawn.
+    let expected: String = (1..=15).map(|i| format!("Tingkat {i}")).collect();
+    assert_eq!(lines(&text), [expected], "{text:?}");
+}
+
+#[test]
+fn pdf_form_xobject_repeats_within_the_work_budget_all_show() {
+    // A small form drawn 3 times on one page, and by two forms: ordinary
+    // documents do this and every drawing still shows its text.
+    let page = b"/X1 Do /X1 Do";
+    let first = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (Kop) Tj ET /X2 Do /X2 Do";
+    let second = b"BT /F1 12 Tf 1 0 0 1 72 600 Tm (Logo) Tj ET";
+    let bytes = pdf_with_forms(page, &[("/X2 7 0 R", first), ("", second)]);
+    let text = extract(&bytes, None, None, &Options::default()).unwrap();
+    // Each "Kop" form shows its logo twice (same spot, so the text joins).
+    assert_eq!(lines(&text), ["Kop", "LogoLogo", "Kop", "LogoLogo"], "{text:?}");
+}
+
 #[test]
 fn pdf_form_xobject_without_quote_operators_extracts_as_before() {
     let page = b"/X1 Do";
