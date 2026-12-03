@@ -84,6 +84,8 @@ pub mod plugin_catalog;
 pub mod plugin_env;
 #[cfg(all(feature = "files", feature = "plugins"))]
 pub mod plugin_files;
+#[cfg(feature = "plugin-publish")]
+pub mod plugin_publish;
 #[cfg(feature = "project")]
 pub mod project;
 pub mod run;
