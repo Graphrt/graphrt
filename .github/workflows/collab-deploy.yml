@@ -3,6 +3,9 @@ name: Collab deploy
 # Deploys the hosted team server (https://collab.graphrt.com, deploy/collab/hosted)
 # with the released image ghcr.io/graphrt/graphrt:<version>-collab:
 # - release.yml calls it after a release's images are pushed;
+# - collab-main.yml calls it after code that goes into the collab server changed on
+#   main, with the image ghcr.io/graphrt/graphrt:sha-<short sha>-collab (the version
+#   of Cargo.toml, a tag that never touches a release's `<version>-collab` image),
 # - run it by hand with a version to deploy that release again, or to roll back:
 #
 #     gh workflow run collab-deploy.yml -f version=0.9.0
@@ -21,14 +24,23 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "Released version, e.g. 0.9.0 (a leading v is accepted)"
+        description: "Version /v1/info must report, e.g. 0.9.0 (a leading v is accepted)"
         type: string
         required: true
+      image_tag:
+        description: "Image tag without the -collab suffix, sha-<short sha>. Empty: the version, a released image"
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       version:
         description: "Released version to deploy, e.g. 0.9.0 (rollback: an earlier version)"
         required: true
+      image_tag:
+        description: "Optional: deploy ghcr.io/graphrt/graphrt:<image_tag>-collab (sha-<short sha>) instead, version is what /v1/info must report"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -60,11 +72,14 @@ jobs:
         id: image
         env:
           VERSION: ${{ inputs.version }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
           set -euo pipefail
           version="${VERSION#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::'$VERSION' is not a version"; exit 1; }
-          image="ghcr.io/graphrt/graphrt:${version}-collab"
+          tag="${IMAGE_TAG:-$version}"
+          [[ "$tag" == "$version" || "$tag" =~ ^sha-[0-9a-f]{7,40}$ ]] || { echo "::error::'$IMAGE_TAG' is not an image tag (sha-<short sha>)"; exit 1; }
+          image="ghcr.io/graphrt/graphrt:${tag}-collab"
           docker manifest inspect "$image" > /dev/null || { echo "::error::$image does not exist"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "image=$image" >> "$GITHUB_OUTPUT"
@@ -108,13 +123,18 @@ jobs:
         id: check
         env:
           VERSION: ${{ steps.image.outputs.version }}
+          IMAGE: ${{ steps.image.outputs.image }}
         run: |
           set -euo pipefail
+          # A main build reports the same version as the release it follows, so the
+          # host must also say it runs exactly this image.
+          running="$(ssh "$DEPLOY_HOST" "sed -n 's/^IMAGE=//p' /opt/graphrt-collab/.env")"
+          [[ "$running" == "$IMAGE" ]] || { echo "::error::the host runs '$running', not $IMAGE"; exit 1; }
           for _ in $(seq 1 20); do
             if info="$(curl -fsS --max-time 10 "$INFO_URL")" \
               && jq -e --arg v "$VERSION" '.version == $v and any(.sign_in.providers[]?; .id == "google")' <<<"$info" > /dev/null \
               && curl -fsSI --max-time 10 "$INFO_URL" | grep -qi '^strict-transport-security: max-age=63072000'; then
-              echo "collab.graphrt.com runs $VERSION with Google sign in and HSTS" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "collab.graphrt.com runs $IMAGE ($VERSION) with Google sign in and HSTS" | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 6
