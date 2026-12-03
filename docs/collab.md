@@ -26,6 +26,21 @@ How it works inside: [design/collab.md](design/collab.md).
 
 ## Quick start (local)
 
+> **Where the command comes from.** `graphrt collab` is not in the release
+> binaries (the archives on GitHub Releases, `install.sh`, npm and Homebrew).
+> There `graphrt collab key` fails with `unrecognized subcommand 'collab'` and
+> `graphrt --help` does not list it. Get it in one of two ways:
+>
+> - The image `ghcr.io/graphrt/graphrt:<version>-collab` (tag `collab` for the
+>   latest). Its entrypoint is `graphrt`, so
+>   `docker run --rm ghcr.io/graphrt/graphrt:collab key` runs `graphrt collab key`.
+> - A build from source with the cargo feature `collab`:
+>   `cargo install graphrt-cli --features collab`, or
+>   `cargo install graphrt-cli --no-default-features --features collab` for
+>   the server alone, the build the image uses.
+>
+> The commands below assume a `graphrt` that has it.
+
 ```sh
 cat > collab.yaml <<'EOF'
 public_url: http://127.0.0.1:8790
@@ -119,7 +134,8 @@ Keys, from the environment (never in the config file):
 | `providers[].client_id_env` | a provider's client id | that provider is off (the server starts without it and says so) |
 | `providers[].client_secret_env` | a provider's client secret | the server does not start while the client id is set |
 
-`graphrt collab key` prints a new random key.
+`graphrt collab key` prints a new random key (see
+[Quick start](#quick-start-local) for where the command comes from).
 
 ## Sign in
 
@@ -253,7 +269,10 @@ keeps at least one owner.
 
 The image `ghcr.io/graphrt/graphrt:<version>-collab` (tag `collab` for the
 latest) holds only the collaboration server: about 9 MB, about 4 MiB of
-memory when idle. Run it with `collab serve --config ...`.
+memory when idle. Run it with `collab serve --config ...`. It is the only
+prebuilt way to get `graphrt collab` (see [Quick start](#quick-start-local)).
+The `graphrt` of the other images and of the release archives has no `collab`
+command.
 
 ### Compose with automatic HTTPS
 
@@ -272,9 +291,10 @@ docker compose exec collab graphrt collab invite --config /etc/graphrt/collab.ya
 ### Kubernetes (Helm)
 
 ```sh
+# `graphrt collab key` needs a build with the collab feature, the image has it
 kubectl create secret generic graphrt-collab-keys \
-  --from-literal=GRAPHRT_COLLAB_SIGNING_KEY=$(graphrt collab key) \
-  --from-literal=GRAPHRT_COLLAB_SECRETS_KEY=$(graphrt collab key)
+  --from-literal=GRAPHRT_COLLAB_SIGNING_KEY=$(docker run --rm ghcr.io/graphrt/graphrt:collab key) \
+  --from-literal=GRAPHRT_COLLAB_SECRETS_KEY=$(docker run --rm ghcr.io/graphrt/graphrt:collab key)
 helm install collab deploy/collab/helm/graphrt-collab \
   --set config.public_url=https://collab.example.com --set ingress.host=collab.example.com
 ```

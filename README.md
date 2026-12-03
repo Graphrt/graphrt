@@ -52,7 +52,10 @@ the same agent archive as `install.sh`.
 Optional features for `cargo install`: `eval,online-eval` (`graphrt eval`,
 `serve --evaluators`), `skills,learning` (`graphrt skill`, `graphrt learn`),
 `gateway-all` (`graphrt gateway`, `graphrt deploy`). The release binaries
-already include eval, skills and learning.
+already include eval, skills and learning. `graphrt collab` (the collaboration
+server) is in neither release build, only in the `:<version>-collab` image and
+in `cargo install graphrt-cli --features collab`, see
+[docs/collab.md](docs/collab.md#quick-start-local).
 
 ## Quick start
 

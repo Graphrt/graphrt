@@ -292,12 +292,13 @@ every route, an audit log, encrypted secrets and an agent registry with
 environments. It needs the API key. Off unless given. See
 [console.md](console.md).
 
-`graphrt collab serve --config collab.yaml` (cargo feature `collab`, its own
-`:<version>-collab` image) runs the collaboration server: team workspaces
+`graphrt collab serve --config collab.yaml` runs the collaboration server: team workspaces
 where people edit agent projects together in real time. `graphrt collab
 invite --config collab.yaml --workspace NAME` makes the first owner's invite,
 `graphrt collab check` checks a config, `graphrt collab key` prints a new key.
-See [collab.md](collab.md).
+The command is not in the release binaries (archives, `install.sh`, npm,
+Homebrew). It is in the `:<version>-collab` image and in a build with
+`--features collab`, see [collab.md](collab.md#quick-start-local).
 
 `--deployment NAME` (or `$GRAPHRT_DEPLOYMENT`) names the deployment the server
 belongs to: webhook idempotency run ids include it, as a graphrt gateway derives
