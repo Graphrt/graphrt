@@ -27,6 +27,8 @@ pub mod detect;
 mod node;
 #[cfg(feature = "pdf")]
 mod pdf_budget;
+#[cfg(feature = "pdf")]
+mod pdf_forms;
 pub mod text;
 #[cfg(feature = "zip-formats")]
 mod zipfmt;

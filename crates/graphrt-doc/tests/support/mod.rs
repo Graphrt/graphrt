@@ -97,3 +97,32 @@ fn pdf_of(objects: &[Vec<u8>]) -> Vec<u8> {
     );
     out
 }
+
+/// A one-page PDF (Helvetica as `/F1`) whose content stream is `page_content` and
+/// that carries Form XObjects `/X1`, `/X2`, ... (objects 6, 7, ...). Each entry
+/// of `forms` is `(xobjects, content)`: the form's own `/XObject` resource
+/// entries (e.g. `"/X2 7 0 R"`, empty for none) and its content stream. The page
+/// only names `/X1` in its resources, so deeper forms are reached through it.
+pub fn pdf_with_forms(page_content: &[u8], forms: &[(&str, &[u8])]) -> Vec<u8> {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut out = format!("<< /Length {} {dict} >>\nstream\n", data.len()).into_bytes();
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream");
+        out
+    };
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /X1 6 0 R >> >> /Contents 4 0 R >>"
+            .to_vec(),
+        stream("", page_content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    for (xobjects, content) in forms {
+        let dict = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << {xobjects} >> >>"
+        );
+        objects.push(stream(&dict, content));
+    }
+    pdf_of(&objects)
+}
