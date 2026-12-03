@@ -1,0 +1,118 @@
+name: Collab main deploy
+
+# Puts collab code that merged to main live at https://collab.graphrt.com without a
+# full Graphrt release. When something the collab server is built from changes on
+# main (the paths below), this builds the collab image once and hands it to
+# collab-deploy.yml, which backs up data_dir, deploys, checks /v1/info and rolls back
+# when the new server fails.
+#
+# The image is ghcr.io/graphrt/graphrt:sha-<short sha>-collab: traceable to the
+# commit, and never a release's `<version>-collab` or the floating `collab` tag.
+# The build is the `collab` flavor of release.yml's docker job (FEATURES=collab,
+# the same Dockerfile and build args), for both architectures like a release.
+#
+# Runs are serialized (one at a time, a waiting run is replaced by the newest
+# commit), so an older commit never lands after a newer one. A release still deploys
+# through release.yml. Redeploy or roll back by hand:
+#
+#     gh workflow run collab-main.yml                              # main as it is now
+#     gh workflow run collab-deploy.yml -f version=X.Y.Z           # an earlier release
+#
+# The paths are everything `cargo tree -p graphrt-cli --no-default-features
+# --features collab` builds from this repository, plus what the image and the host
+# are made of. Add a crate here when the collab build starts to depend on it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/graphrt-cli/**
+      - crates/graphrt-collab/**
+      - crates/graphrt-console/**
+      - crates/graphrt-core/**
+      - crates/graphrt-plugin/**
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - Dockerfile
+      - .dockerignore
+      - deploy/collab/**
+      - .github/workflows/collab-main.yml
+      - .github/workflows/collab-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collab-main
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build the collab image
+    if: ${{ github.repository == 'Graphrt/graphrt' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    # Both architectures build in one job, arm64 under QEMU.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      # Same value as release.yml (docs/telemetry.md): off until a user enables it.
+      GRAPHRT_TELEMETRY_URL: https://graphrt-telemetry.bimapangestu280.workers.dev/v1/report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version and image tag
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(awk '/^\[workspace\.package\]/{p=1;next} /^\[/{p=0} p && /^version *=/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::no workspace version in Cargo.toml: '$version'"; exit 1; }
+          tag="sha-$(git rev-parse --short=7 HEAD)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building ghcr.io/graphrt/graphrt:${tag}-collab (version $version)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # Only the sha tag: release tags and `collab` are the release's.
+          tags: ghcr.io/graphrt/graphrt:${{ steps.version.outputs.tag }}-collab
+          build-args: |
+            GRAPHRT_TELEMETRY_URL=${{ env.GRAPHRT_TELEMETRY_URL }}
+            FEATURES=collab
+            RUNTIME=static
+          # Reads the release's collab cache, writes its own: a main build never
+          # replaces what a release warmed.
+          cache-from: |
+            type=gha,scope=collab-main
+            type=gha,scope=collab
+          cache-to: type=gha,mode=max,scope=collab-main
+
+  deploy:
+    name: Deploy collab.graphrt.com
+    needs: image
+    permissions:
+      contents: read
+    uses: ./.github/workflows/collab-deploy.yml
+    with:
+      version: ${{ needs.image.outputs.version }}
+      image_tag: ${{ needs.image.outputs.tag }}
+    secrets: inherit

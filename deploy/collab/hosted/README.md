@@ -24,6 +24,7 @@ Deploys run in GitHub Actions ([`collab-deploy.yml`](../../../.github/workflows/
 | Trigger | What |
 | --- | --- |
 | Every release (job `collab` of `release.yml`, after the images are pushed) | deploys `ghcr.io/graphrt/graphrt:<version>-collab` |
+| Collab code changed on `main` ([`collab-main.yml`](../../../.github/workflows/collab-main.yml), path filtered, no release needed) | builds and deploys `ghcr.io/graphrt/graphrt:sha-<short sha>-collab`, which reports the version of `Cargo.toml`. Runs are serialized, the newest commit wins. Rerun it by hand: `gh workflow run collab-main.yml` |
 | `gh workflow run collab-deploy.yml -f version=X.Y.Z` | deploys that released version: a redeploy, or a rollback to an earlier one |
 
 Each run backs up `data_dir` first (`systemctl start graphrt-collab-backup`) and
@@ -37,7 +38,7 @@ deploys with `deploy.sh`:
 2. Only then are the files swapped. What ran before (`collab.yaml`,
    `compose.yaml`, `.env` with the image, the Caddy site) is kept in
    `/opt/graphrt-collab/rollback/`.
-3. `/v1/info` must report the new version with the Google provider and HSTS.
+3. The host must run the new image, and `/v1/info` must report the new version with the Google provider and HSTS.
    When the server does not get there, `rollback.sh` on the host puts the
    previous image and its config back together, and the run fails.
 
