@@ -9,7 +9,7 @@ mod support;
 use std::io::{Cursor, Write};
 
 use graphrt_doc::{DocError, Format, Options, OutputFormat, extract, extract_detailed};
-use support::{pdf_with_content, pdf_with_pages, zip_of};
+use support::{pdf_with_content, pdf_with_forms, pdf_with_pages, zip_of};
 
 fn md() -> Options {
     Options::default().with_format(OutputFormat::Markdown)
@@ -170,6 +170,66 @@ fn pdf_double_quote_character_inside_a_string_is_not_an_operator() {
     let content = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (a \"quote\" and a tick-mark day) Tj ET";
     let text = extract(&pdf_with_content(content), None, None, &Options::default()).unwrap();
     assert_eq!(text.trim(), "a \"quote\" and a tick-mark day");
+}
+
+fn lines(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+}
+
+#[test]
+fn pdf_next_line_show_operators_inside_a_form_xobject_keep_every_line() {
+    let page = b"q /X1 Do Q";
+    let form =
+        b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (Judul form) Tj 20 TL (Baris dengan tick) ' 0 0 (Baris dengan kutip) \" ET";
+    let text = extract(&pdf_with_forms(page, &[("", form)]), None, None, &Options::default()).unwrap();
+    assert_eq!(lines(&text), ["Judul form", "Baris dengan tick", "Baris dengan kutip"], "{text:?}");
+}
+
+#[test]
+fn pdf_quote_operators_in_nested_form_xobjects_are_expanded() {
+    let page = b"/X1 Do";
+    let outer = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm 14 TL (Luar) Tj (Luar dua) ' ET /X2 Do";
+    let inner = b"BT /F1 12 Tf 1 0 0 1 72 600 Tm 14 TL (Dalam) Tj (Dalam dua) ' ET";
+    let bytes = pdf_with_forms(page, &[("/X2 7 0 R", outer), ("", inner)]);
+    let text = extract(&bytes, None, None, &Options::default()).unwrap();
+    assert_eq!(lines(&text), ["Luar", "Luar dua", "Dalam", "Dalam dua"], "{text:?}");
+}
+
+#[test]
+fn pdf_form_xobject_cycles_terminate() {
+    // /X1 draws /X2, which draws /X1 again, and /X1 also draws itself.
+    let page = b"/X1 Do";
+    let first = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm 14 TL (Satu) Tj (Satu dua) ' ET /X2 Do /X1 Do";
+    let second = b"BT /F1 12 Tf 1 0 0 1 72 600 Tm 14 TL (Dua) Tj (Dua dua) ' ET /X1 Do";
+    let bytes = pdf_with_forms(page, &[("/X1 6 0 R /X2 7 0 R", first), ("/X1 6 0 R /X2 7 0 R", second)]);
+    let text = extract(&bytes, None, None, &Options::default()).unwrap();
+    assert_eq!(lines(&text), ["Satu", "Satu dua", "Dua", "Dua dua"], "{text:?}");
+}
+
+#[test]
+fn pdf_form_xobject_chains_past_the_depth_limit_terminate() {
+    // 200 forms, each drawing the next: the extractor would recurse 200 deep
+    // (a hostile chain would be far longer). The first forms still extract.
+    let contents: Vec<Vec<u8>> = (1..=200)
+        .map(|i| {
+            format!("BT /F1 12 Tf 1 0 0 1 72 720 Tm 14 TL (Form {i}) Tj (Form {i} dua) ' ET /X{} Do", i + 1)
+                .into_bytes()
+        })
+        .collect();
+    let xobjects: Vec<String> = (1..=200).map(|i| format!("/X{} {} 0 R", i + 1, 6 + i)).collect();
+    let forms: Vec<(&str, &[u8])> = xobjects.iter().zip(&contents).map(|(x, c)| (x.as_str(), c.as_slice())).collect();
+    let text = extract(&pdf_with_forms(b"/X1 Do", &forms), None, None, &Options::default()).unwrap();
+    let shown = lines(&text);
+    assert_eq!(&shown[..4], ["Form 1", "Form 1 dua", "Form 2", "Form 2 dua"], "{text:?}");
+    assert!(!shown.contains(&"Form 200"), "{text:?}");
+}
+
+#[test]
+fn pdf_form_xobject_without_quote_operators_extracts_as_before() {
+    let page = b"/X1 Do";
+    let form = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (Hanya Tj) Tj ET";
+    let text = extract(&pdf_with_forms(page, &[("", form)]), None, None, &Options::default()).unwrap();
+    assert_eq!(lines(&text), ["Hanya Tj"], "{text:?}");
 }
 
 #[test]
