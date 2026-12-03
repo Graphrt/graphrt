@@ -825,17 +825,15 @@ fn bedrock_provider(
 #[cfg(feature = "http")]
 fn unset_variable(p: &ProviderConfig, vars: &[(String, String)]) -> Option<(String, LlmError)> {
     let ctx = |what: &str| format!("provider `{}`: {what}", p.name);
-    if let Some(var) = p.api_key_env.as_ref().filter(|_| !p.api_key_optional) {
-        if lookup(vars, var).is_none() {
-            return Some((var.clone(), LlmError::Config(ctx(&format!("environment variable `{var}` is not set")))));
-        }
+    if let Some(var) = p.api_key_env.as_ref().filter(|var| !p.api_key_optional && lookup(vars, var).is_none()) {
+        return Some((var.clone(), LlmError::Config(ctx(&format!("environment variable `{var}` is not set")))));
     }
     let references = p.base_url.iter().chain(p.headers.values()).chain(p.query.values()).chain(p.region.iter());
     for text in references {
-        if let Err(var) = interpolate(text, vars) {
-            if !var.ends_with("(unterminated `${`)") {
-                return Some((var.clone(), missing(&ctx, &var)));
-            }
+        if let Err(var) = interpolate(text, vars)
+            && !var.ends_with("(unterminated `${`)")
+        {
+            return Some((var.clone(), missing(&ctx, &var)));
         }
     }
     let key_variables = [
@@ -1310,8 +1308,6 @@ mod tests {
         };
         let err = load(r#"[{"name":"a","kind":"openai","api_key_env":"MISSING_KEY","region":"us-east-1"}]"#);
         assert!(err.contains("`region`"), "{err}");
-        let err = load(r#"[{"name":"a","kind":"gemini","api_key_env":"MISSING_KEY","auth":"oauth"}]"#);
-        assert!(err.contains("oauth"), "{err}");
         let err = load(r#"[{"name":" ","kind":"openai","api_key_env":"MISSING_KEY"}]"#);
         assert!(err.contains("name"), "{err}");
     }
@@ -1396,6 +1392,11 @@ mod tests {
         );
         assert!(bad(r#"[{"name":"x","kind":"gemini","api_key_env":"GKEY","auth":"oauth"}]"#).contains("auth"));
         assert!(bad(r#"[{"name":"x","kind":"openai","base_url":"http://x","region":"us-east-1"}]"#).contains("region"));
+        #[cfg(feature = "gemini")]
+        {
+            let err = bad(r#"[{"name":"x","kind":"gemini","api_key_env":"NOPE","auth":"oauth"}]"#);
+            assert!(err.contains("oauth"), "structure is checked with the key unset: {err}");
+        }
         // A variable that is not set is an error when the provider is used, not when the file loads.
         let cfg = ProvidersConfig::from_json(
             r#"[{"name":"x","kind":"bedrock","region":"us-east-1","access_key_id_env":"NOPE","secret_access_key_env":"SK"}]"#,
