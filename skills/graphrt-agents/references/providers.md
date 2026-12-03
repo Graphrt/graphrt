@@ -70,6 +70,11 @@ OPENROUTER_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder graphrt run noop.ya
   file. Every `api_key_env` must be set when the file loads (else the run
   stops with `environment variable ... is not set`), unless the entry has
   `api_key_optional: true`.
+- The check is eager. Every provider in the file is built when the file
+  loads, so one unset `api_key_env` stops the run with `provider openai:
+  environment variable OPENAI_API_KEY is not set`, even when `--model` points
+  every node at another provider. List only the providers the project uses,
+  set the key in `.env`, or mark a provider `api_key_optional: true`.
 - `aliases: [openai]` makes workflows written for `openai` run on this
   provider, and `models` maps model names.
 - `prices` (per million tokens, any currency) are needed for

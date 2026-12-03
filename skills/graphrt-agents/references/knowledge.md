@@ -21,7 +21,10 @@ datasets:
     chunking: { max_chars: 800, overlap: 100 }
 ```
 
-`hash` needs no model and is good for tests only. For real answers pick one:
+`hash` needs no model and is good for tests only. To test an agent end to end
+without an embedding key, use `hash` with one small document. It only matches
+shared words, so what it retrieves says nothing about real retrieval quality.
+For real answers pick one:
 
 <!-- check: skip alternatives for the embedders map -->
 ```yaml
