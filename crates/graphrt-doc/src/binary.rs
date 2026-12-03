@@ -319,7 +319,8 @@ pub(crate) fn pdf(bytes: &[u8], opts: &Options) -> Result<String, DocError> {
         let mut out: Vec<String> = Vec::new();
         let mut chars = 0usize;
         let mut first_error: Option<String> = None;
-        for (page, number) in pages.keys().zip(1u32..) {
+        for ((page, object_id), number) in pages.iter().zip(1u32..) {
+            expand_quote_operators(&mut doc, *object_id);
             let mut text = String::new();
             let result = {
                 let mut output = pdf_extract::PlainTextOutput::new(&mut text);
@@ -344,6 +345,54 @@ pub(crate) fn pdf(bytes: &[u8], opts: &Options) -> Result<String, DocError> {
             _ => Ok(out.join("\n\n")),
         }
     })
+}
+
+/// Rewrites the `'` and `"` text operators of a page into `T*` and `Tj`.
+///
+/// The extractor ignores both operators, so a page that moves to the next line
+/// with them (Ghostscript's `ps2pdf` does, for every line after the first) lost
+/// all of its text but the first line. Per the PDF specification `s '` is
+/// `T* s Tj` and `aw ac s "` is `aw Tw ac Tc s '`. A page without these
+/// operators is left untouched, and so is a page whose content cannot be
+/// decoded (the extractor then reports it as before).
+#[cfg(feature = "pdf")]
+fn expand_quote_operators(doc: &mut pdf_extract::Document, page: pdf_extract::ObjectId) {
+    use pdf_extract::content::Operation;
+    let Ok(mut content) = doc.get_and_decode_page_content(page) else {
+        return;
+    };
+    if !content.operations.iter().any(|op| matches!(op.operator.as_str(), "'" | "\"")) {
+        return;
+    }
+    let mut operations: Vec<Operation> = Vec::with_capacity(content.operations.len() + 2);
+    for op in content.operations.drain(..) {
+        let is_quote = op.operator == "'";
+        let is_double_quote = op.operator == "\"";
+        if !(is_quote || is_double_quote) {
+            operations.push(op);
+            continue;
+        }
+        let mut operands = op.operands;
+        let Some(text) = operands.pop() else {
+            // Malformed (no string operand): drop it like the extractor did.
+            continue;
+        };
+        if is_double_quote && operands.len() == 2 {
+            let char_spacing = operands.pop();
+            let word_spacing = operands.pop();
+            if let (Some(aw), Some(ac)) = (word_spacing, char_spacing) {
+                operations.push(Operation::new("Tw", vec![aw]));
+                operations.push(Operation::new("Tc", vec![ac]));
+            }
+        }
+        operations.push(Operation::new("T*", Vec::new()));
+        operations.push(Operation::new("Tj", vec![text]));
+    }
+    content.operations = operations;
+    if let Ok(bytes) = content.encode() {
+        // Best effort: on failure the page keeps its original content.
+        let _ = doc.change_page_content(page, bytes);
+    }
 }
 
 /// E-mail: main headers followed by the text body (HTML converted when there is no text part).

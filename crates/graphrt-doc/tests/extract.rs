@@ -144,6 +144,35 @@ fn pdf_text() {
 }
 
 #[test]
+fn pdf_next_line_show_operators_keep_every_line() {
+    // What Ghostscript's ps2pdf writes: the first line with Tj, the rest with `'`.
+    let content = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (Kebijakan Cuti) Tj 20 TL \
+        (Setiap karyawan berhak atas 14 hari cuti.) ' 16 TL (Sisa cuti maksimal 3 hari.) ' ET";
+    let text = extract(&pdf_with_content(content), None, None, &Options::default()).unwrap();
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        ["Kebijakan Cuti", "Setiap karyawan berhak atas 14 hari cuti.", "Sisa cuti maksimal 3 hari."],
+        "{text:?}"
+    );
+}
+
+#[test]
+fn pdf_double_quote_operator_shows_text_on_the_next_line() {
+    let content = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm 14 TL (Judul) Tj 0 0 (Baris kedua) \" ET";
+    let text = extract(&pdf_with_content(content), None, None, &Options::default()).unwrap();
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines, ["Judul", "Baris kedua"], "{text:?}");
+}
+
+#[test]
+fn pdf_double_quote_character_inside_a_string_is_not_an_operator() {
+    let content = b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (a \"quote\" and a tick-mark day) Tj ET";
+    let text = extract(&pdf_with_content(content), None, None, &Options::default()).unwrap();
+    assert_eq!(text.trim(), "a \"quote\" and a tick-mark day");
+}
+
+#[test]
 fn pdf_page_markers_number_every_page() {
     let bytes = pdf_with_pages(&["Opening hours", "", "Delivery fees"]);
     let plain = extract(&bytes, None, None, &Options::default()).unwrap();
