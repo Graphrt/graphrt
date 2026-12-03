@@ -33,7 +33,7 @@ How it works inside: [design/collab.md](design/collab.md).
 >
 > - The image `ghcr.io/graphrt/graphrt:<version>-collab` (tag `collab` for the
 >   latest). Its entrypoint is `graphrt`, so
->   `docker run --rm ghcr.io/graphrt/graphrt:collab key` runs `graphrt collab key`.
+>   `docker run --rm ghcr.io/graphrt/graphrt:collab collab key` runs `graphrt collab key`.
 > - A build from source with the cargo feature `collab`:
 >   `cargo install graphrt-cli --features collab`, or
 >   `cargo install graphrt-cli --no-default-features --features collab` for
@@ -293,8 +293,8 @@ docker compose exec collab graphrt collab invite --config /etc/graphrt/collab.ya
 ```sh
 # `graphrt collab key` needs a build with the collab feature, the image has it
 kubectl create secret generic graphrt-collab-keys \
-  --from-literal=GRAPHRT_COLLAB_SIGNING_KEY=$(docker run --rm ghcr.io/graphrt/graphrt:collab key) \
-  --from-literal=GRAPHRT_COLLAB_SECRETS_KEY=$(docker run --rm ghcr.io/graphrt/graphrt:collab key)
+  --from-literal=GRAPHRT_COLLAB_SIGNING_KEY=$(docker run --rm ghcr.io/graphrt/graphrt:collab collab key) \
+  --from-literal=GRAPHRT_COLLAB_SECRETS_KEY=$(docker run --rm ghcr.io/graphrt/graphrt:collab collab key)
 helm install collab deploy/collab/helm/graphrt-collab \
   --set config.public_url=https://collab.example.com --set ingress.host=collab.example.com
 ```
