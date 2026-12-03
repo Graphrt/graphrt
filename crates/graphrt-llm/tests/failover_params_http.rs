@@ -427,3 +427,50 @@ async fn claude_on_the_anthropic_api_gets_the_temperature_without_top_p_as_prima
     assert!(warnings(&events).contains("`top_p`"), "{}", warnings(&events));
     assert_no_keys(&events);
 }
+
+/// A providers file in which `openai` has its key and `gemini` has none, as when a
+/// project lists a provider it does not use in this environment.
+fn registry_without_gemini_key(openai: &str) -> ModelRegistry {
+    let config = ProvidersConfig::from_value(json!({"providers": [
+        {"name": "openai", "kind": "openai", "base_url": format!("{openai}/v1"), "api_key_env": "OPENAI_API_KEY"},
+        {"name": "gemini", "kind": "gemini", "base_url": "http://127.0.0.1:9", "api_key_env": "GEMINI_API_KEY"}
+    ]}))
+    .unwrap();
+    let vars = vec![("OPENAI_API_KEY".to_owned(), OPENAI_KEY.to_owned())];
+    ModelRegistry::from_config_with_vars(&config, &vars).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_without_its_key_that_no_node_uses_does_not_stop_the_run() {
+    let (openai, _) = serve(200, "text/event-stream", openai_stream("hello")).await;
+    let graph = graph_of(json!({"provider": "openai", "name": "gpt-4o-mini"}));
+    let events = run_graph(graph, registry_without_gemini_key(&openai)).await;
+    assert_eq!(text(&events), "hello");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_without_its_key_that_a_node_uses_fails_naming_the_variable() {
+    let (openai, seen) = serve(200, "text/event-stream", openai_stream("hello")).await;
+    let graph = graph_of(json!({"provider": "gemini", "name": "gemini-2.5-flash"}));
+    let events = run_graph(graph, registry_without_gemini_key(&openai)).await;
+    assert!(matches!(events.last(), Some(Event::RunFailed { .. })), "{events:?}");
+    assert!(format!("{events:?}").contains("GEMINI_API_KEY"), "{events:?}");
+    assert!(seen.lock().unwrap().is_empty(), "no other provider answered in its place");
+}
+
+/// A fallback is built when a call fails over to it: a primary that answers never
+/// reads the fallback's key, and a primary that fails over to a fallback without
+/// its key ends the run naming the variable (the failure is not swallowed).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_without_its_key_fails_only_when_the_call_fails_over_to_it() {
+    let fallback = json!({"provider": "gemini", "name": "gemini-2.5-flash"});
+
+    let (openai, _) = serve(200, "text/event-stream", openai_stream("primary")).await;
+    let events = run(fallback.clone(), registry_without_gemini_key(&openai)).await;
+    assert_eq!(text(&events), "primary");
+
+    let (openai, _) = unavailable().await;
+    let events = run(fallback, registry_without_gemini_key(&openai)).await;
+    assert!(matches!(events.last(), Some(Event::RunFailed { .. })), "{events:?}");
+    assert!(format!("{events:?}").contains("GEMINI_API_KEY"), "{events:?}");
+}

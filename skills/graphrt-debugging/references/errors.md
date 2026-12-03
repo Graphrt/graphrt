@@ -136,7 +136,7 @@ when the node has `retry`.
 
 | Message | Fix |
 | --- | --- |
-| `environment variable ... is not set` | A providers file entry needs its `api_key_env`: put it in `.env` |
+| `environment variable ... is not set` | A provider that a node, a fallback or `--model` uses has no `api_key_env` value: put it in `.env` (a provider nothing uses does not need it) |
 | The env file is refused | `chmod 600 .env` |
 | `needs graphrt X or newer` | Upgrade graphrt, or use an older version of the plugin |
 | Exit code 3 | The run paused for a person: resume with `--resume <snapshot> --resume-input node=json` |
