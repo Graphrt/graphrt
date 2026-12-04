@@ -437,3 +437,24 @@ fn workflows_skip_snapshots_and_mcp_configurations() {
     ]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+#[test]
+fn run_inputs_json_takes_inline_json_a_file_and_flags_over_both() {
+    let path = example("hello.yaml");
+    let workflow = path.to_str().expect("utf8");
+    let inline = run(&["run", workflow, "--inputs-json", r#"{"name": "Ada"}"#, "-o", "json"]);
+    assert!(inline.status.success(), "{}", stderr(&inline));
+    assert!(stdout(&inline).contains("Hello, Ada."), "{}", stdout(&inline));
+
+    let file = temp_path("inputs.json");
+    std::fs::write(&file, r#"{"name": "Grace"}"#).expect("write");
+    let from_file = run(&["run", workflow, "--inputs-json", file.to_str().expect("utf8"), "-o", "json"]);
+    assert!(stdout(&from_file).contains("Hello, Grace."), "{}", stdout(&from_file));
+
+    let overridden = run(&["run", workflow, "--inputs-json", r#"{"name": "Ada"}"#, "-i", "name=Lin", "-o", "json"]);
+    assert!(stdout(&overridden).contains("Hello, Lin."), "{}", stdout(&overridden));
+
+    let bad = run(&["run", workflow, "--inputs-json", r#"{"name": "#]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(stderr(&bad).contains("invalid inputs JSON"), "{}", stderr(&bad));
+}

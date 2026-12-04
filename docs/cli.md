@@ -9,7 +9,7 @@ graphrt nodes [--json] [--kind K]  The node catalog: built-ins plus plugins (wit
 graphrt serve <file|dir>     HTTP + SSE API
 graphrt eval <file.eval.yaml>  Evaluate a workflow against test cases; gate CI on the pass rate
 graphrt kb ingest|query|sync Fill, query and sync a knowledge base
-graphrt plugin list|install|search|remove|info|new   Manage plugins
+graphrt plugin list|install|search|remove|info|run|new   Manage plugins
 graphrt version              Version and enabled features
 ```
 
@@ -31,7 +31,7 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | Flag | Description |
 | --- | --- |
 | `-i, --input key=value` | Start input. Values are strings (converted to the declared type by the start node); values starting with `[` or `{` are parsed as JSON. Use `key:=json` to force JSON (`--input n:=42`). Repeatable. |
-| `--inputs-json FILE\|-` | JSON object with start inputs, from a file or stdin. `--input` flags override it. |
+| `--inputs-json JSON\|FILE\|-` | JSON object with start inputs: the JSON itself when the value starts with `{`, else a file, or `-` for stdin. A file whose name starts with `{` is still read as a file. `--input` flags override it. |
 | `--sys key=value` | System variable (`sys.*`), e.g. `--sys query="hi"`, `--sys 'history:=[...]'`. |
 | `-o, --output text\|json\|events` | `text` (default): live ordered answer text on stdout, or the outputs as JSON when the workflow has no answer; status on stderr. `json`: one result object. `events`: every event as NDJSON. |
 | `--env-file FILE` | dotenv file. Supplies model keys and the workflow's declared `env.*` variables. On Linux and macOS it is refused when users other than its owner may read or change it (any group or other permission bit, as ssh refuses a shared key): `chmod 600 FILE`. Errors name the file, never a value in it. Also for `serve`, `eval` and `kb`. |
@@ -422,6 +422,7 @@ one broken plugin never blocks unrelated workflows.
 | `graphrt plugin search [query] [--index I] [--index-key K]` | Catalog plugins whose name or description contains `query`: name, latest version, status and a one-line description. |
 | `graphrt plugin remove <name> [--dir D]` | Delete an installed plugin. |
 | `graphrt plugin info <name> [--json]` | Manifest summary and node descriptors. |
+| `graphrt plugin run <plugin> <operation> [-i key=value] [--inputs-json JSON\|FILE\|-] [--timeout-ms MS]` | Run one operation (a node kind of the plugin, with or without the `<plugin>.` prefix) and print its outputs as one JSON object on stdout. See [Running one operation](#running-one-operation). |
 | `graphrt plugin new <name> --lang python\|typescript\|rust [--dir D]` | Scaffold a working plugin (manifest, code, vendored SDK, `example.yaml`). |
 
 ```sh
@@ -430,6 +431,38 @@ graphrt run acme/example.yaml --plugins acme --input who=World   # try it in pla
 graphrt plugin install ./acme                                    # make it available everywhere
 graphrt nodes --kind acme.greet
 ```
+
+### Running one operation
+
+`graphrt plugin run <plugin> <operation>` runs one operation of a plugin without
+writing a workflow, to try a plugin or to test it in CI:
+
+```sh
+graphrt plugin run three-render list_templates
+graphrt plugin run acme lookup --input id=42 --input verbose:=true
+graphrt plugin run acme lookup --inputs-json '{"id": 42}'
+```
+
+The operation's settings come from `--input key=value` (`key:=json` for JSON
+values) and `--inputs-json` (inline JSON, a file, or `-` for stdin; `--input`
+wins). The outputs go to stdout as one JSON object (the operation's declared
+outputs, e.g. `{"data": ...}`); warnings and errors go to stderr, and a failed
+operation prints nothing on stdout.
+
+It runs as a one node workflow on the same engine and plugin host as
+`graphrt run`, so nothing is relaxed: the manifest's permissions, `--trust-plugin`,
+`plugin_env` and limits apply as in a workflow, and plugins are found as for
+every command (`--plugins`, `--no-default-plugins`, the project config, which
+`--config` and `--no-config` pick). `--timeout-ms` stops the operation after that
+long. A plugin cannot call another plugin here, as it cannot in a workflow.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The operation succeeded. |
+| `1` | It failed, or the plugin failed to load. |
+| `2` | Unknown plugin or operation (the error lists the plugin's operations), or invalid inputs. |
+| `3` | The operation paused to wait for a person (an approval step): run it in a workflow. |
+| `4` | Aborted. |
 
 Workflows that use a kind no loaded plugin provides fail validation with a hint
 pointing at `graphrt plugin install` and `--plugins`.

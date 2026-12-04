@@ -57,6 +57,18 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
         PluginCommand::Remove { name, dir } => remove(&name, dir),
         PluginCommand::Info { name, json, plugins } => info(&name, &plugins.options(), json),
         PluginCommand::New { name, lang, dir } => scaffold(&name, lang, dir),
+        #[cfg(feature = "plugin-run")]
+        PluginCommand::Run { plugin, operation, inputs, inputs_json, timeout_ms, plugins, project } => {
+            crate::plugin_run::run(crate::plugin_run::Request {
+                plugin,
+                operation,
+                inputs,
+                inputs_json,
+                timeout_ms,
+                plugins,
+                project,
+            })
+        }
         #[cfg(feature = "plugin-env")]
         PluginCommand::Prepare { workflow, prune, plugins, project } => {
             prepare(workflow.as_deref(), prune, plugins, &project)

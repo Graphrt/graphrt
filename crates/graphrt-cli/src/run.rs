@@ -1,6 +1,6 @@
 //! `graphrt run`.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -393,21 +393,7 @@ fn run_context(args: &RunArgs) -> Result<crate::otel::RunContext, CliError> {
 fn collect_inputs(args: &RunArgs) -> Result<IndexMap<String, Value>, CliError> {
     let mut inputs = IndexMap::new();
     if let Some(source) = &args.inputs_json {
-        let text = if source == "-" {
-            let mut buf = String::new();
-            std::io::stdin().read_to_string(&mut buf).map_err(|e| CliError::usage(format!("reading stdin: {e}")))?;
-            buf
-        } else {
-            std::fs::read_to_string(source).map_err(|e| CliError::usage(format!("cannot read `{source}`: {e}")))?
-        };
-        let json: serde_json::Value = serde_json::from_slice(text.as_bytes())
-            .map_err(|e| CliError::usage(format!("invalid inputs JSON: {e}")))?;
-        let serde_json::Value::Object(map) = json else {
-            return Err(CliError::usage("inputs JSON must be an object"));
-        };
-        for (k, v) in map {
-            inputs.insert(k, Value::from_json(v));
-        }
+        inputs.extend(setup::read_inputs_json(source)?);
     }
     for raw in &args.inputs {
         let (k, v) = setup::parse_assignment(raw)?;

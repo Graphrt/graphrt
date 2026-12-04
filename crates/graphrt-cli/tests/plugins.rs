@@ -329,3 +329,71 @@ fn scaffold_templates_match_the_sdks() {
         assert!(a == b, "{template} is out of date: copy {sdk} over it");
     }
 }
+
+#[cfg(feature = "plugin-run")]
+fn run_operation(home: &Path, args: &[&str]) -> Output {
+    let plugins = plugin_examples();
+    let mut full = vec!["plugin", "run"];
+    full.extend_from_slice(args);
+    full.extend_from_slice(&["--plugins", plugins.to_str().unwrap()]);
+    graphrt(home, &full)
+}
+
+#[cfg(feature = "plugin-run")]
+#[test]
+fn plugin_run_prints_the_outputs_as_json() {
+    if !has("node") {
+        eprintln!("skipping: node is required");
+        return;
+    }
+    let home = scratch("plugin-run");
+    // Flags, inline JSON and a JSON file all give the operation its config; a flag wins over the JSON.
+    let out = run_operation(&home, &["upper", "transform", "--input", "text=hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json on stdout");
+    assert_eq!(result["text"], "HELLO");
+    assert_eq!(result["length"], 5);
+
+    let out =
+        run_operation(&home, &["upper", "upper.transform", "--inputs-json", r#"{"text": "Ab", "mode": "lower"}"#]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    assert_eq!(result["text"], "ab");
+
+    let file = scratch("plugin-run-file").join("in.json");
+    std::fs::write(&file, r#"{"text": "x", "mode": "lower"}"#).expect("write");
+    let out =
+        run_operation(&home, &["upper", "transform", "--inputs-json", file.to_str().unwrap(), "-i", "mode=upper"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    assert_eq!(result["text"], "X");
+}
+
+#[cfg(feature = "plugin-run")]
+#[test]
+fn plugin_run_exit_codes() {
+    if !has("node") {
+        eprintln!("skipping: node is required");
+        return;
+    }
+    let home = scratch("plugin-run-codes");
+    // Unknown plugin and unknown operation: usage errors that say what exists.
+    let out = run_operation(&home, &["nope", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("plugin `nope` not found"), "{}", stderr(&out));
+    let out = run_operation(&home, &["upper", "shout"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("operations: approve, transform"), "{}", stderr(&out));
+    // Bad inputs.
+    let out = run_operation(&home, &["upper", "transform", "--inputs-json", "[1]"]);
+    assert_eq!(out.status.code(), Some(2));
+    let out = run_operation(&home, &["upper", "transform", "-i", "type=x"]);
+    assert_eq!(out.status.code(), Some(2));
+    // A missing required setting fails validation of the operation.
+    let out = run_operation(&home, &["upper", "transform"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(out.stdout.is_empty(), "{}", stdout(&out));
+    // An operation that waits for a person cannot finish here.
+    let out = run_operation(&home, &["upper", "approve", "-i", "text=ok"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+}
