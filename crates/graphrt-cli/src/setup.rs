@@ -822,6 +822,33 @@ pub fn parse_assignment(raw: &str) -> Result<(String, Value), CliError> {
     Ok((key.to_owned(), Value::from(value)))
 }
 
+/// The object of `--inputs-json`: `-` reads stdin, a value that starts with
+/// `{` is the JSON itself, anything else is the path of a file holding it.
+///
+/// A path that starts with `{` and exists is still read as a file, so no
+/// invocation that worked before changes meaning.
+///
+/// @throws CliError - a usage error when the source cannot be read, is not
+///   JSON, or is not an object.
+pub fn read_inputs_json(source: &str) -> Result<IndexMap<String, Value>, CliError> {
+    let text = if source == "-" {
+        let mut buf = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+            .map_err(|e| CliError::usage(format!("reading stdin: {e}")))?;
+        buf
+    } else if source.trim_start().starts_with('{') && !Path::new(source).is_file() {
+        source.to_owned()
+    } else {
+        std::fs::read_to_string(source).map_err(|e| CliError::usage(format!("cannot read `{source}`: {e}")))?
+    };
+    let json: serde_json::Value =
+        serde_json::from_slice(text.as_bytes()).map_err(|e| CliError::usage(format!("invalid inputs JSON: {e}")))?;
+    let serde_json::Value::Object(map) = json else {
+        return Err(CliError::usage("inputs JSON must be an object"));
+    };
+    Ok(map.into_iter().map(|(k, v)| (k, Value::from_json(v))).collect())
+}
+
 /// File next to a knowledge config holding the datasets created at runtime
 /// (`kb.yaml` -> `kb.datasets.json`), so they survive restarts without the
 /// operator's config file being rewritten.
@@ -1095,6 +1122,26 @@ pub(crate) fn check_calls<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inputs_json_reads_inline_objects_and_files() {
+        let inline = read_inputs_json(r#"  {"a": 1, "b": [true]}"#).expect("inline");
+        assert_eq!(inline["a"].to_json(), serde_json::json!(1));
+        assert_eq!(inline["b"].to_json(), serde_json::json!([true]));
+
+        let dir = std::env::temp_dir().join(format!("graphrt-inputs-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("in.json");
+        std::fs::write(&file, r#"{"k": "v"}"#).expect("write");
+        let from_file = read_inputs_json(file.to_str().expect("utf8")).expect("file");
+        assert_eq!(from_file["k"].to_json(), serde_json::json!("v"));
+    }
+
+    #[test]
+    fn inputs_json_rejects_bad_json_and_missing_files() {
+        assert!(read_inputs_json(r#"{"a": "#).expect_err("truncated").message.contains("invalid inputs JSON"));
+        assert!(read_inputs_json("/no/such/graphrt-inputs.json").expect_err("missing").message.contains("cannot read"));
+    }
+
     use super::*;
 
     #[cfg(unix)]

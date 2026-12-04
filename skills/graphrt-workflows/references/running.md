@@ -46,7 +46,7 @@ graphrt run sum.yaml --inputs-json inputs.json -o json
 | Flag | Use |
 | --- | --- |
 | `-i, --input key=value` | A start input. Values are strings converted to the declared type. `key:=json` forces JSON (`--input n:=42`, `--input 'tags:=["a","b"]'`). |
-| `--inputs-json FILE` or `-` | All inputs as one JSON object. `--input` wins over it. |
+| `--inputs-json JSON` or `FILE` or `-` | All inputs as one JSON object: inline when it starts with `{`, else a file, or stdin. `--input` wins over it. |
 | `--sys key=value` | A `sys` value, for example `--sys query="hi"` for chat workflows. |
 | `-o text`, `json`, `events` | `text`: the answer as it streams (or the outputs as JSON). `json`: one result object. `events`: every engine event as NDJSON, the view for debugging. |
 | `--env-file FILE` | Model keys and the workflow's declared `env` values. The file must be `chmod 600`. |

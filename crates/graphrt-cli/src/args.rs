@@ -950,6 +950,40 @@ pub enum PluginCommand {
         #[command(flatten)]
         project: ProjectArgs,
     },
+    #[cfg(feature = "plugin-run")]
+    /// Run one operation (node) of a plugin and print its outputs as JSON,
+    /// for tests and CI. It runs as a one node workflow, so the plugin's
+    /// permissions, trust and limits apply as in `graphrt run`.
+    ///
+    /// Examples:
+    ///   graphrt plugin run three-render list_templates
+    ///   graphrt plugin run acme lookup --input id=42 --input verbose:=true
+    ///   graphrt plugin run acme lookup --inputs-json '{"id": 42}'
+    ///
+    /// Exit codes: 0 succeeded, 1 failed, 2 unknown plugin or operation or bad
+    /// inputs, 3 paused (a plugin that waits for input cannot finish here),
+    /// 4 aborted.
+    Run {
+        /// Plugin name.
+        plugin: String,
+        /// Operation: a node kind of the plugin, with or without the
+        /// `<plugin>.` prefix (see `graphrt plugin info`).
+        operation: String,
+        /// Config of the operation as `key=value` (string) or `key:=json`. Repeatable.
+        #[arg(short, long = "input", value_name = "KEY=VALUE")]
+        inputs: Vec<String>,
+        /// JSON object of config: inline when it starts with `{`, else a file,
+        /// or `-` for stdin. `--input` flags override it.
+        #[arg(long, value_name = "JSON|FILE|-")]
+        inputs_json: Option<String>,
+        /// Stop the operation after this many milliseconds.
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+        #[command(flatten)]
+        plugins: PluginArgs,
+        #[command(flatten)]
+        project: ProjectArgs,
+    },
     /// Scaffold a new plugin in `<dir>/<name>`.
     New {
         /// Plugin name (lowercase letters, digits, `-`, `_`).
@@ -1129,8 +1163,9 @@ pub struct RunArgs {
     /// Start input as `key=value` (string) or `key:=json`. Repeatable.
     #[arg(short, long = "input", value_name = "KEY=VALUE")]
     pub inputs: Vec<String>,
-    /// JSON object of start inputs, from a file or `-` for stdin.
-    #[arg(long, value_name = "FILE|-")]
+    /// JSON object of start inputs: inline when it starts with `{`, else a
+    /// file, or `-` for stdin.
+    #[arg(long, value_name = "JSON|FILE|-")]
     pub inputs_json: Option<String>,
     /// System variable (`sys.*`) as `key=value` or `key:=json`. Repeatable.
     #[arg(long = "sys", value_name = "KEY=VALUE")]

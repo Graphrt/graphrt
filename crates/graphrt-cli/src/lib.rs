@@ -86,6 +86,8 @@ pub mod plugin_env;
 pub mod plugin_files;
 #[cfg(feature = "plugin-publish")]
 pub mod plugin_publish;
+#[cfg(feature = "plugin-run")]
+pub mod plugin_run;
 #[cfg(feature = "project")]
 pub mod project;
 pub mod run;
@@ -344,7 +346,9 @@ fn block_on_serve(command: impl std::future::Future<Output = Result<u8, CliError
 /// time needs no worker pool (only `serve` gets a multi-threaded one).
 ///
 /// @throws CliError - When the runtime cannot start, or the command's own error.
-fn block_on_current_thread(command: impl std::future::Future<Output = Result<u8, CliError>>) -> Result<u8, CliError> {
+pub(crate) fn block_on_current_thread(
+    command: impl std::future::Future<Output = Result<u8, CliError>>,
+) -> Result<u8, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(runtime_error)?;
     runtime.block_on(command)
 }
