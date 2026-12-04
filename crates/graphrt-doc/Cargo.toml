@@ -43,7 +43,7 @@ pdf-extract = { version = "0.12", optional = true }
 flate2 = { version = "1", optional = true }
 # The version lopdf uses: the size check runs lopdf's decoder. Bump it together with lopdf.
 weezl = { version = "0.1.12", optional = true }
-calamine = { version = "0.38", default-features = false, optional = true }
+calamine = { version = "0.39", default-features = false, optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 quick-xml = { version = "0.42", optional = true }
 mail-parser = { version = "0.11", default-features = false, optional = true }
