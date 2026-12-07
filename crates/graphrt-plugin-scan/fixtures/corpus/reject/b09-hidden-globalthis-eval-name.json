@@ -1,0 +1,17 @@
+{
+  "name": "b09-hidden-globalthis-eval-name",
+  "files": {
+    "plugin.mjs": "globalThis['ev' + 'al'](process.argv[2]);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

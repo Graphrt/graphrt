@@ -153,56 +153,12 @@ fn exec_key(exec: &ExecCapabilities) -> (&str, &str, Vec<String>) {
     (exec.runtime.as_str(), exec.command.as_str(), args)
 }
 
-/// The registered domain of a host: `api.slack.com` is `slack.com`, `x.example.co.uk` is `example.co.uk`.
-/// A short built in list of two level suffixes stands in for the public suffix list.
+/// The registered domain of a host: `api.slack.com` is `slack.com`, `x.example.co.uk` is `example.co.uk`, and
+/// `evil.s3.amazonaws.com` stays whole because the public suffix list has `s3.amazonaws.com` (the private
+/// section of the list is used, so hosting platforms count as separate owners).
 #[must_use]
 pub fn registered_domain(host: &str) -> String {
-    const TWO_LEVEL: [&str; 36] = [
-        "co.uk",
-        "org.uk",
-        "ac.uk",
-        "gov.uk",
-        "com.au",
-        "net.au",
-        "org.au",
-        "co.nz",
-        "co.jp",
-        "co.kr",
-        "co.in",
-        "co.id",
-        "or.id",
-        "go.id",
-        "ac.id",
-        "web.id",
-        "com.br",
-        "com.mx",
-        "com.ar",
-        "com.cn",
-        "com.tw",
-        "com.hk",
-        "com.sg",
-        "com.my",
-        "com.tr",
-        "co.za",
-        "github.io",
-        "gitlab.io",
-        "vercel.app",
-        "netlify.app",
-        "pages.dev",
-        "workers.dev",
-        "herokuapp.com",
-        "appspot.com",
-        "web.app",
-        "firebaseapp.com",
-    ];
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() <= 2 {
-        return host;
-    }
-    let last_two = labels.iter().rev().take(2).rev().copied().collect::<Vec<_>>().join(".");
-    let take = if TWO_LEVEL.contains(&last_two.as_str()) { 3 } else { 2 };
-    labels.iter().rev().take(take).rev().copied().collect::<Vec<_>>().join(".")
+    crate::host::registered_domain(host)
 }
 
 #[cfg(test)]
@@ -215,6 +171,7 @@ mod tests {
         assert_eq!(registered_domain("slack.com"), "slack.com");
         assert_eq!(registered_domain("a.b.example.co.uk"), "example.co.uk");
         assert_eq!(registered_domain("evil.github.io"), "evil.github.io");
+        assert_eq!(registered_domain("good.s3.amazonaws.com"), "good.s3.amazonaws.com");
     }
 
     #[test]

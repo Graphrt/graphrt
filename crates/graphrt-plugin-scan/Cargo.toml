@@ -23,6 +23,15 @@ serde_json.workspace = true
 # Reads the gzip member (pure Rust backend, the same crate the document extractor links).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 sha2 = { version = "0.11", default-features = false }
+# A real JavaScript parser for the code rules (a lexer of our own cannot match what Node runs).
+oxc_allocator = "0.102"
+oxc_ast = "0.102"
+oxc_ast_visit = "0.102"
+oxc_parser = "0.102"
+oxc_span = "0.102"
+unicode-normalization = "0.1"
+# The public suffix list, private section included (`s3.amazonaws.com`, `github.io`), for registered domains.
+psl = "2"
 
 [dev-dependencies]
 graphrt-plugin-scan = { path = ".", features = ["testkit"] }

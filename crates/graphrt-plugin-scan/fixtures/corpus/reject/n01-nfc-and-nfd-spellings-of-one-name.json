@@ -1,0 +1,26 @@
+{
+  "name": "n01-nfc-and-nfd-spellings-of-one-name",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/caf\u00e9.js",
+      "kind": "file",
+      "content": "x"
+    },
+    {
+      "path": "acme/cafe\u0301.js",
+      "kind": "file",
+      "content": "y"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.duplicate"
+    ]
+  }
+}

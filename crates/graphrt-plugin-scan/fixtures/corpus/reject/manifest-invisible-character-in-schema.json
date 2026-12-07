@@ -1,0 +1,25 @@
+{
+  "name": "manifest-invisible-character-in-schema",
+  "manifest_patch": {
+    "nodes": [
+      {
+        "kind": "acme.hello",
+        "config_schema": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string",
+              "description": "safe\u202e text"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.text"
+    ]
+  }
+}

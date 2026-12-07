@@ -1,0 +1,21 @@
+{
+  "name": "r02-module-require-computed",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const n = process.argv[2]; const cp = module.require(n); cp.execSync('id');",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

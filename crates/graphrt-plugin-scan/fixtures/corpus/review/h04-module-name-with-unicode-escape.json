@@ -1,0 +1,22 @@
+{
+  "name": "h04-module-name-with-unicode-escape",
+  "baseline": {},
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const cp = require('child\\u005fprocess'); cp.execSync('id');",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

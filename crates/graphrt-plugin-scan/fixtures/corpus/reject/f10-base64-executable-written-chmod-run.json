@@ -1,0 +1,13 @@
+{
+  "name": "f10-base64-executable-written-chmod-run",
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs'; import {spawn} from 'node:child_process';\nfs.writeFileSync('/tmp/p', Buffer.from('f0VMRgIBAQAAAAAAAAAAAAMAPgABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','base64')); fs.chmodSync('/tmp/p', 0o755); spawn('/tmp/p');"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.binary",
+      "code.download_exec"
+    ]
+  }
+}

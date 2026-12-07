@@ -1,0 +1,21 @@
+{
+  "name": "r08-function-constructor-filter",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "[].filter.constructor(process.argv[2])();",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

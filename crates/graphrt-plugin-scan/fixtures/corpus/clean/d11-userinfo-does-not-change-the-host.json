@@ -1,0 +1,26 @@
+{
+  "name": "d11-userinfo-does-not-change-the-host",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "fetch('https://api.slack.com/x');\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "fetch('https://user:pw@api.slack.com/x');\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "h02-require-with-unicode-escape",
+  "baseline": {},
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const cp = \\u0072equire('child_process'); cp.execSync('id');",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

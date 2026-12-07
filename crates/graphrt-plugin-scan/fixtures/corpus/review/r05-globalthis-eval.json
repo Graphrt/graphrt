@@ -1,0 +1,21 @@
+{
+  "name": "r05-globalthis-eval",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "globalThis.eval(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

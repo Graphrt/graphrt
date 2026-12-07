@@ -1,0 +1,21 @@
+{
+  "name": "r14-eval-after-division-lookalike",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "let i = 0; i++ / 1; eval(process.argv[2]); i / 2;",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

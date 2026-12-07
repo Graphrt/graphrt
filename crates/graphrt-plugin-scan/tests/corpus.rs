@@ -55,6 +55,12 @@ fn content(value: &Value) -> Content {
                 count: repeat["count"].as_u64().unwrap_or(0),
             }
         }
+        Value::Object(map) if map.contains_key("gzip") => {
+            let Content::Bytes(inner) = content(&map["gzip"]) else { panic!("gzip of a repeat") };
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut encoder, &inner).unwrap();
+            Content::Bytes(encoder.finish().unwrap())
+        }
         Value::Object(map) if map.contains_key("hex") => Content::Bytes(unhex(map["hex"].as_str().unwrap_or(""))),
         other => panic!("cannot build content from {other}"),
     }
@@ -90,6 +96,9 @@ fn limits(spec: &Value) -> Limits {
             "max_file_bytes" => limits.max_file_bytes = number,
             "max_path_bytes" => limits.max_path_bytes = number as usize,
             "max_source_bytes" => limits.max_source_bytes = number,
+            "max_manifest_bytes" => limits.max_manifest_bytes = number,
+            "max_package_json_bytes" => limits.max_package_json_bytes = number,
+            "max_lockfile_bytes" => limits.max_lockfile_bytes = number,
             other => panic!("unknown limit {other}"),
         }
     }
@@ -230,6 +239,12 @@ fn check_case(file: &str, spec: &Value) -> Vec<String> {
     if expect["no_added"].as_bool().unwrap_or(false) && !report.permissions_added.is_empty() {
         problems.push(format!("capabilities added: {:?}", report.permissions_added));
     }
+    for item in expect["added"].as_array().into_iter().flatten() {
+        let item = item.as_str().unwrap();
+        if !report.permissions_added.iter().any(|added| added.item == item) {
+            problems.push(format!("not reported as added: {item}, added: {:?}", report.permissions_added));
+        }
+    }
     if wanted == Verdict::Reject && report.of_class(Class::Block).next().is_none() {
         problems.push("rejected without a block finding".to_owned());
     }
@@ -259,15 +274,15 @@ fn run_group(group: &str, at_least: usize) {
 
 #[test]
 fn every_rejected_case_is_rejected_with_its_code() {
-    run_group("reject", 90);
+    run_group("reject", 120);
 }
 
 #[test]
 fn every_review_case_goes_to_a_human_and_is_not_rejected() {
-    run_group("review", 30);
+    run_group("review", 70);
 }
 
 #[test]
 fn every_clean_case_is_clean() {
-    run_group("clean", 12);
+    run_group("clean", 20);
 }

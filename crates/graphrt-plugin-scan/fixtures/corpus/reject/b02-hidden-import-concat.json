@@ -1,0 +1,17 @@
+{
+  "name": "b02-hidden-import-concat",
+  "files": {
+    "plugin.mjs": "const cp = await import('child_' + 'process'); cp.execSync('id');"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

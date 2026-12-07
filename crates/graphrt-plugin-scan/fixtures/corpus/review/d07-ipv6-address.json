@@ -1,0 +1,30 @@
+{
+  "name": "d07-ipv6-address",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "fetch('https://good-bucket.s3.amazonaws.com/x');\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "fetch('https://good-bucket.s3.amazonaws.com/x');\nfetch('http://[2606:4700::1111]/x');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

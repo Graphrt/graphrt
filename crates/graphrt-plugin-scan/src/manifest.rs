@@ -119,8 +119,14 @@ pub(crate) fn check<'a>(
         for problem in runtime_problems(&manifest) {
             findings.push(at(Finding::new("manifest.runtime", Class::Block, problem)));
         }
-        for problem in text_problems(name, &manifest) {
-            findings.push(at(Finding::new("manifest.text", Class::Block, problem)));
+        for (problem, message) in text_problem_list(name, &manifest) {
+            // Invisible characters, bidi controls and bad lengths are rejected. `<` and `>` are only reviewed:
+            // placeholders such as `<uuid>` and arrows are ordinary documentation, and the catalog escapes text.
+            let finding = match problem {
+                Problem::Markup => Finding::new("manifest.markup", Class::Review, message),
+                Problem::Invisible | Problem::Other => Finding::new("manifest.text", Class::Block, message),
+            };
+            findings.push(at(finding));
         }
         for problem in permission_problems(manifest.get("permissions")) {
             findings.push(at(Finding::new("manifest.permissions", Class::Block, problem)));
@@ -128,6 +134,13 @@ pub(crate) fn check<'a>(
     }
     check_checksums(&info, find_file, findings);
     for (place, text) in model_texts(&manifest) {
+        if text.chars().any(unsafe_text_char_no_markup) {
+            findings.push(at(Finding::new(
+                "manifest.hidden_text",
+                Class::Review,
+                format!("{place} holds control, bidi or zero width characters"),
+            )));
+        }
         if let Some(phrase) = injection_phrase(&text) {
             findings.push(at(Finding::new(
                 "manifest.injection",
@@ -295,28 +308,65 @@ fn utf16_len(text: &str) -> usize {
 
 /// Control (Cc), format (Cf: bidi, zero width), line and paragraph separators, and `<` `>`.
 pub(crate) fn unsafe_text_char(ch: char) -> bool {
-    if ch.is_control() || matches!(ch, '<' | '>' | '\u{2028}' | '\u{2029}') {
+    matches!(ch, '<' | '>') || unsafe_text_char_no_markup(ch)
+}
+
+/// Control (Cc), format (Cf: bidi, zero width) and line and paragraph separator characters.
+pub(crate) fn unsafe_text_char_no_markup(ch: char) -> bool {
+    if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
         return true;
     }
     matches!(u32::from(ch),
-        0x00ad | 0x0600..=0x0605 | 0x061c | 0x06dd | 0x070f | 0x08e2 | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e
+        0x00ad | 0x0600..=0x0605 | 0x061c | 0x06dd | 0x070f | 0x0890..=0x0891 | 0x08e2 | 0x180e | 0x200b..=0x200f | 0x202a..=0x202e
         | 0x2060..=0x2064 | 0x2066..=0x206f | 0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f
         | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f)
 }
 
-fn text_problem(label: &str, text: &Value, max: usize) -> Option<String> {
-    let Value::String(text) = text else { return Some(format!("{label} must be a string")) };
+/// Why a text is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Problem {
+    /// Control, format (bidi, zero width) or separator characters.
+    Invisible,
+    /// Only `<` or `>`.
+    Markup,
+    /// A length, a type.
+    Other,
+}
+
+fn text_problem(label: &str, text: &Value, max: usize) -> Option<(Problem, String)> {
+    let Value::String(text) = text else { return Some((Problem::Other, format!("{label} must be a string"))) };
     if utf16_len(text) > max {
-        return Some(format!("{label} is longer than {max} characters"));
+        return Some((Problem::Other, format!("{label} is longer than {max} characters")));
     }
-    if text.chars().any(unsafe_text_char) {
-        return Some(format!("{label} holds control, format (bidi, zero-width) or < > characters"));
+    if text.chars().any(unsafe_text_char_no_markup) {
+        return Some((
+            Problem::Invisible,
+            format!("{label} holds control, format (bidi, zero-width) or < > characters"),
+        ));
+    }
+    if text.chars().any(|ch| matches!(ch, '<' | '>')) {
+        return Some((Problem::Markup, format!("{label} holds control, format (bidi, zero-width) or < > characters")));
     }
     None
 }
 
 /// `findCommunityTextProblems` without the README warning (no README is read here) and without permissions.
+/// The messages are those of the Node rules, and everything the Node rules refuse is listed, `<` and `>` included.
 pub fn text_problems(plugin_name: &str, manifest: &Map<String, Value>) -> Vec<String> {
+    text_problem_list(plugin_name, manifest).into_iter().map(|(_, message)| message).collect()
+}
+
+/// What the scan makes of the problems [`text_problems`] lists: `block` for invisible characters, bad lengths and bad
+/// types, `review` for `<` and `>` alone (placeholders such as `<uuid>` and arrows are ordinary documentation, and
+/// the catalog escapes text). This is the one place where the scan is more lenient than the Node rules.
+pub fn text_findings(plugin_name: &str, manifest: &Map<String, Value>) -> Vec<(Class, String)> {
+    text_problem_list(plugin_name, manifest)
+        .into_iter()
+        .map(|(problem, message)| (if problem == Problem::Markup { Class::Review } else { Class::Block }, message))
+        .collect()
+}
+
+pub(crate) fn text_problem_list(plugin_name: &str, manifest: &Map<String, Value>) -> Vec<(Problem, String)> {
     let mut problems = Vec::new();
     let description = manifest.get("description").cloned().unwrap_or_else(|| Value::String(String::new()));
     problems.extend(text_problem("description", &description, MAX_DESCRIPTION));
@@ -326,7 +376,7 @@ pub fn text_problems(plugin_name: &str, manifest: &Map<String, Value>) -> Vec<St
                 node_problems(plugin_name, node, index, &mut problems);
             }
         }
-        _ => problems.push("nodes must be an array".to_owned()),
+        _ => problems.push((Problem::Other, "nodes must be an array".to_owned())),
     }
     match manifest.get("tools") {
         Some(Value::Array(tools)) => {
@@ -335,19 +385,19 @@ pub fn text_problems(plugin_name: &str, manifest: &Map<String, Value>) -> Vec<St
             }
         }
         None => {}
-        Some(_) => problems.push("tools must be an array".to_owned()),
+        Some(_) => problems.push((Problem::Other, "tools must be an array".to_owned())),
     }
     problems
 }
 
 /// `warning` text of a README is checked with the same rules.
 pub fn warning_problem(text: &str) -> Option<String> {
-    text_problem("README warning", &Value::String(text.to_owned()), MAX_WARNING)
+    text_problem("README warning", &Value::String(text.to_owned()), MAX_WARNING).map(|(_, message)| message)
 }
 
-fn node_problems(plugin_name: &str, node: &Value, index: usize, problems: &mut Vec<String>) {
+fn node_problems(plugin_name: &str, node: &Value, index: usize, problems: &mut Vec<(Problem, String)>) {
     let Value::Object(node) = node else {
-        problems.push(format!("nodes[{index}] must be an object"));
+        problems.push((Problem::Other, format!("nodes[{index}] must be an object")));
         return;
     };
     let kind = node.get("kind").and_then(Value::as_str);
@@ -357,7 +407,7 @@ fn node_problems(plugin_name: &str, node: &Value, index: usize, problems: &mut V
         Some(kind) if kind.starts_with(&prefix) && kind.len() > prefix.len() => {
             problems.extend(text_problem(&format!("{label} kind"), &Value::String(kind.to_owned()), MAX_NODE_KIND));
         }
-        _ => problems.push(format!("{label}: kind must start with `{prefix}`")),
+        _ => problems.push((Problem::Other, format!("{label}: kind must start with `{prefix}`"))),
     }
     if let Some(title) = node.get("title") {
         problems.extend(text_problem(&format!("{label} title"), title, MAX_NODE_TITLE));
@@ -368,9 +418,9 @@ fn node_problems(plugin_name: &str, node: &Value, index: usize, problems: &mut V
     schema_text_problems(&format!("{label} config_schema"), node.get("config_schema"), problems);
 }
 
-fn tool_problems(tool: &Value, index: usize, problems: &mut Vec<String>) {
+fn tool_problems(tool: &Value, index: usize, problems: &mut Vec<(Problem, String)>) {
     let Value::Object(tool) = tool else {
-        problems.push(format!("tools[{index}] must be an object"));
+        problems.push((Problem::Other, format!("tools[{index}] must be an object")));
         return;
     };
     let name = tool.get("name").and_then(Value::as_str);
@@ -381,7 +431,10 @@ fn tool_problems(tool: &Value, index: usize, problems: &mut Vec<String>) {
             && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
     });
     if !name_ok {
-        problems.push(format!("{label}: name must be letters, digits, _ and - (at most {MAX_TOOL_NAME})"));
+        problems.push((
+            Problem::Other,
+            format!("{label}: name must be letters, digits, _ and - (at most {MAX_TOOL_NAME})"),
+        ));
     }
     if let Some(description) = tool.get("description") {
         problems.extend(text_problem(&format!("{label} description"), description, MAX_TOOL_DESCRIPTION));
@@ -389,28 +442,24 @@ fn tool_problems(tool: &Value, index: usize, problems: &mut Vec<String>) {
     schema_text_problems(&format!("{label} parameters"), tool.get("parameters"), problems);
 }
 
-/// Every `description` and `title` string anywhere in a JSON schema.
-fn schema_text_problems(label: &str, schema: Option<&Value>, problems: &mut Vec<String>) {
+/// Every `description` and `title` string anywhere in a JSON schema, at any depth (like the Node rules).
+fn schema_text_problems(label: &str, schema: Option<&Value>, problems: &mut Vec<(Problem, String)>) {
     let Some(schema) = schema else { return };
-    visit_schema(label, schema, problems, 0);
-}
-
-fn visit_schema(label: &str, value: &Value, problems: &mut Vec<String>, depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    match value {
-        Value::Array(items) => items.iter().for_each(|item| visit_schema(label, item, problems, depth + 1)),
-        Value::Object(map) => {
-            for (key, child) in map {
-                if (key == "description" || key == "title") && child.is_string() {
-                    problems.extend(text_problem(&format!("{label} {key}"), child, MAX_SCHEMA_TEXT));
-                } else {
-                    visit_schema(label, child, problems, depth + 1);
+    let mut stack = vec![schema];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Array(items) => stack.extend(items.iter()),
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if (key == "description" || key == "title") && child.is_string() {
+                        problems.extend(text_problem(&format!("{label} {key}"), child, MAX_SCHEMA_TEXT));
+                    } else {
+                        stack.push(child);
+                    }
                 }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -448,8 +497,10 @@ fn valid_env_name(name: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
 }
 
-/// The texts an LLM reads: descriptions of the plugin, nodes, tools and the text inside their schemas.
+/// The texts an LLM can read: the description of the plugin and every string of its nodes and tools (titles,
+/// descriptions, and also `enum`, `default`, `examples` and the rest of a schema).
 fn model_texts(manifest: &Map<String, Value>) -> Vec<(String, String)> {
+    const MAX_TEXTS: usize = 20_000;
     let mut texts = Vec::new();
     if let Some(Value::String(description)) = manifest.get("description") {
         texts.push(("the plugin description".to_owned(), description.clone()));
@@ -457,41 +508,20 @@ fn model_texts(manifest: &Map<String, Value>) -> Vec<(String, String)> {
     for (key, label) in [("nodes", "node"), ("tools", "tool")] {
         let Some(Value::Array(items)) = manifest.get(key) else { continue };
         for item in items {
-            let Value::Object(item) = item else { continue };
             let name = item.get("kind").or_else(|| item.get("name")).and_then(Value::as_str).unwrap_or("?");
-            for field in ["title", "description"] {
-                if let Some(Value::String(text)) = item.get(field) {
-                    texts.push((format!("the {field} of {label} `{name}`"), text.clone()));
-                }
-            }
-            for field in ["config_schema", "parameters"] {
-                if let Some(schema) = item.get(field) {
-                    collect_schema_texts(schema, &format!("the {field} of {label} `{name}`"), &mut texts, 0);
+            let place = format!("a text of {label} `{name}`");
+            let mut stack = vec![item];
+            while let Some(value) = stack.pop() {
+                match value {
+                    Value::String(text) if texts.len() < MAX_TEXTS => texts.push((place.clone(), text.clone())),
+                    Value::Array(values) => stack.extend(values.iter()),
+                    Value::Object(map) => stack.extend(map.values()),
+                    _ => {}
                 }
             }
         }
     }
     texts
-}
-
-fn collect_schema_texts(value: &Value, place: &str, texts: &mut Vec<(String, String)>, depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    match value {
-        Value::Array(items) => items.iter().for_each(|item| collect_schema_texts(item, place, texts, depth + 1)),
-        Value::Object(map) => {
-            for (key, child) in map {
-                match child {
-                    Value::String(text) if key == "description" || key == "title" => {
-                        texts.push((place.to_owned(), text.clone()));
-                    }
-                    other => collect_schema_texts(other, place, texts, depth + 1),
-                }
-            }
-        }
-        _ => {}
-    }
 }
 
 fn injection_phrase(text: &str) -> Option<&'static str> {

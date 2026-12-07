@@ -228,9 +228,10 @@ fn list<'a>(items: impl Iterator<Item = &'a String>) -> String {
     if items.is_empty() { "none".to_owned() } else { items.join(", ") }
 }
 
-/// Text without control characters (a terminal would act on them).
+/// Text without control, bidi and zero width characters (a terminal would act on them, and a bidi override
+/// makes a file name read backwards in a comment).
 fn plain(text: &str) -> String {
-    text.chars().map(|ch| if ch.is_control() { '?' } else { ch }).collect()
+    text.chars().map(|ch| if crate::manifest::unsafe_text_char_no_markup(ch) { '?' } else { ch }).collect()
 }
 
 /// Text that is safe inside a markdown table cell or a list item: no tags, mentions, links, backticks,
@@ -251,7 +252,8 @@ fn md(text: &str) -> String {
             other => out.push(other),
         }
     }
-    out
+    // `://` would make a link of an address that came from the archive.
+    out.replace("://", ":&#47;&#47;")
 }
 
 #[cfg(test)]
@@ -260,12 +262,13 @@ mod tests {
 
     #[test]
     fn markdown_neutralises_what_an_archive_can_put_in_a_message() {
-        let evil = "x | <img src=x> @owner [a](http://e) `c`\u{1b}[31m";
+        let evil = "x | <img src=x> @owner [a](http://e) `c`\u{1b}[31m \u{202e}gnp https://evil.example/x";
         let cleaned = md(evil);
         for bad in ['|', '<', '>', '`', '\u{1b}'] {
             assert!(!cleaned.replace("\\|", "").contains(bad), "{bad:?} in {cleaned}");
         }
         assert!(!cleaned.contains("@owner"));
+        assert!(!cleaned.contains("://") && !cleaned.contains('\u{202e}'));
         assert!(!cleaned.contains("[a](http"));
     }
 

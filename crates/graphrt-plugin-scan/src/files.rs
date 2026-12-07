@@ -18,6 +18,57 @@ const PACKED_ENTROPY: f64 = 5.7;
 const PACKED_EXTENSIONS: [&str; 6] = ["js", "mjs", "cjs", "ts", "html", "txt"];
 const LOCKFILES: [&str; 4] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"];
 
+/// Extensions of files Node (or its type stripping) runs as code.
+pub(crate) const SOURCE_EXTENSIONS: [&str; 8] = ["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
+/// Extensions that are data and nothing else, unless something loads them by name.
+const DATA_EXTENSIONS: [&str; 33] = [
+    "json", "md", "markdown", "txt", "yaml", "yml", "css", "html", "htm", "svg", "csv", "tsv", "xml", "png", "jpg",
+    "jpeg", "gif", "webp", "ico", "bmp", "avif", "woff", "woff2", "ttf", "otf", "eot", "pdf", "map", "lock", "toml",
+    "ini", "log", "docx",
+];
+/// Data files that are never code even when a string names them (Node reads JSON as data, an image is not text).
+const NEVER_CODE: [&str; 22] = [
+    "json", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif", "woff", "woff2", "ttf", "otf", "eot", "pdf",
+    "map", "lock", "docx", "xlsx", "pptx", "csv", "tsv",
+];
+const DATA_NAMES: [&str; 9] =
+    ["license", "licence", "readme", "notice", "changelog", "authors", "contributing", "codeowners", "copying"];
+const ARCHIVE_EXTENSIONS: [&str; 9] = ["gz", "tgz", "zip", "tar", "bz2", "xz", "zst", "7z", "rar"];
+const INFLATE_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// What a file is to the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// JavaScript (or TypeScript) that Node runs.
+    Source,
+    /// Data that the runtime does not run unless a string in the code names it.
+    Data,
+    /// Something the scan does not know how to read: no extension, a script of another language.
+    Unclassified,
+}
+
+/// Classifies a file by its name (the content decides binary and text elsewhere).
+pub(crate) fn kind(path: &str) -> Kind {
+    let ext = extension(path);
+    if SOURCE_EXTENSIONS.contains(&ext.as_str()) {
+        return Kind::Source;
+    }
+    if DATA_EXTENSIONS.contains(&ext.as_str()) {
+        return Kind::Data;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let stem = name.split('.').next().unwrap_or("");
+    if DATA_NAMES.contains(&stem) || name == "package-lock.json" {
+        return Kind::Data;
+    }
+    Kind::Unclassified
+}
+
+/// Whether a string that names the file makes it code: Node runs any unknown extension as JavaScript.
+pub(crate) fn can_be_loaded_as_code(path: &str) -> bool {
+    !NEVER_CODE.contains(&extension(path).as_str())
+}
+
 /// The lower case extension of a path, without the dot.
 pub(crate) fn extension(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -76,6 +127,7 @@ pub(crate) fn check(path: &str, data: &[u8], in_dependencies: bool, findings: &m
     }
     type_mismatch(path, &ext, data, findings);
     packed(path, name, &ext, data, findings);
+    nested_archive(path, &ext, data, findings);
 }
 
 fn forbidden(path: &str, name: &str, ext: &str, findings: &mut Vec<Finding>) {
@@ -95,6 +147,45 @@ fn forbidden(path: &str, name: &str, ext: &str, findings: &mut Vec<Finding>) {
 
 fn first_non_space(data: &[u8]) -> Option<u8> {
     data.iter().copied().find(|byte| !byte.is_ascii_whitespace() && *byte != 0xef && *byte != 0xbb && *byte != 0xbf)
+}
+
+/// An archive inside the archive cannot be read by the rules. A gzip file is inflated (to a bound) and looked at for
+/// executables, other formats are reported.
+fn nested_archive(path: &str, ext: &str, data: &[u8], findings: &mut Vec<Finding>) {
+    let gzip = data.starts_with(&[0x1f, 0x8b]);
+    let other = data.starts_with(b"PK\x03\x04")
+        || data.starts_with(b"BZh")
+        || data.starts_with(&[0xfd, b'7', b'z', b'X', b'Z'])
+        || data.starts_with(&[b'7', b'z', 0xbc, 0xaf])
+        || data.starts_with(b"Rar!")
+        || data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
+    if !(gzip || other || ARCHIVE_EXTENSIONS.contains(&ext))
+        || matches!(ext, "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico")
+    {
+        return;
+    }
+    if gzip {
+        use std::io::Read;
+        let mut inflated = Vec::new();
+        let mut decoder = flate2::read::GzDecoder::new(data).take(INFLATE_LIMIT);
+        if decoder.read_to_end(&mut inflated).is_ok()
+            && let Some(kind) = binary_kind(&inflated)
+        {
+            findings.push(
+                Finding::new("file.binary", Class::Block, format!("`{path}` is a gzip file that holds {kind}"))
+                    .at(path, None),
+            );
+            return;
+        }
+    }
+    findings.push(
+        Finding::new(
+            "file.nested_archive",
+            Class::Review,
+            format!("`{path}` is an archive inside the archive, its content is not read by the scan"),
+        )
+        .at(path, None),
+    );
 }
 
 fn type_mismatch(path: &str, ext: &str, data: &[u8], findings: &mut Vec<Finding>) {

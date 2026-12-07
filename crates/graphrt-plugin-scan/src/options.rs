@@ -52,10 +52,15 @@ pub struct Limits {
     pub max_file_bytes: u64,
     /// Bytes of a path.
     pub max_path_bytes: usize,
-    /// Bytes of one source file the code rules read. A bigger one is reported and not read.
+    /// Bytes of one source file the code rules read. A bigger one is reported and not read. The parser needs
+    /// stack in proportion to what it reads, so this stays small (the biggest official plugin file is 44 KiB).
     pub max_source_bytes: u64,
-    /// Bytes of a JSON file the rules parse (manifest, `package.json`, lockfile).
-    pub max_json_bytes: u64,
+    /// Bytes of the manifest. It is read into a tree of values that takes about 40 times as much memory.
+    pub max_manifest_bytes: u64,
+    /// Bytes of `package.json` (read into a tree of values as well).
+    pub max_package_json_bytes: u64,
+    /// Bytes of `package-lock.json`. Only the fields the rules need are kept, so it can be larger.
+    pub max_lockfile_bytes: u64,
 }
 
 impl Default for Limits {
@@ -69,8 +74,10 @@ impl Default for Limits {
             max_depth: 12,
             max_file_bytes: 32 * 1024 * 1024,
             max_path_bytes: 512,
-            max_source_bytes: 8 * 1024 * 1024,
-            max_json_bytes: 32 * 1024 * 1024,
+            max_source_bytes: 256 * 1024,
+            max_manifest_bytes: 2 * 1024 * 1024,
+            max_package_json_bytes: 2 * 1024 * 1024,
+            max_lockfile_bytes: 16 * 1024 * 1024,
         }
     }
 }

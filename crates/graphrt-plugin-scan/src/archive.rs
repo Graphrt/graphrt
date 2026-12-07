@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 
 use flate2::bufread::GzDecoder;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::finding::{Class, Finding};
 use crate::options::Limits;
@@ -432,8 +433,13 @@ fn check_path(path: &str, limits: &Limits) -> Result<(), Stop> {
     if segments.iter().any(|segment| matches!(*segment, "" | "." | "..")) {
         return Err(escape("empty, `.` or `..` segment"));
     }
-    if path.chars().any(|ch| ch.is_control() || ch == '\\' || ch == '\u{fffd}') {
-        return Err(escape("control characters or backslashes"));
+    if path.chars().any(|ch| crate::manifest::unsafe_text_char(ch) || ch == '\\' || ch == '\u{fffd}') {
+        return Err(escape("control, bidi or zero width characters, or backslashes"));
+    }
+    for segment in &segments {
+        if let Some(why) = windows_trouble(segment) {
+            return Err(escape(why));
+        }
     }
     if let Some(first) = segments.first()
         && first.len() == 2
@@ -448,9 +454,32 @@ fn check_path(path: &str, limits: &Limits) -> Result<(), Stop> {
     Ok(())
 }
 
+/// A name that means something else, or a different file, on Windows: a colon (an alternate data stream), a
+/// trailing dot or space (dropped by Windows), a reserved device name, characters it cannot store.
+fn windows_trouble(segment: &str) -> Option<&'static str> {
+    if segment.contains([':', '*', '?', '"', '<', '>', '|']) {
+        return Some("a character Windows cannot store in a file name or uses for streams");
+    }
+    if segment.ends_with('.') || segment.ends_with(' ') {
+        return Some("a name that ends in a dot or a space, which Windows drops");
+    }
+    let stem = segment.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|ch: char| ch.is_ascii_digit() && ch != '0'));
+    reserved.then_some("a reserved Windows device name")
+}
+
+/// What a case insensitive, normalising file system (APFS, NTFS) makes of a path: compatibility normalisation
+/// and lower case, so `café` written two ways, `ＡＢＣ` and `abc` are one path.
+fn fold_path(path: &str) -> String {
+    path.nfkc().collect::<String>().to_lowercase().nfkc().collect()
+}
+
 /// Two paths a case insensitive file system would treat as one are duplicates, and a file cannot hold a path.
 fn register_path(seen: &mut BTreeMap<String, bool>, path: &str, is_dir: bool) -> Result<(), Stop> {
-    let folded = path.to_lowercase();
+    let folded = fold_path(path);
     let duplicate =
         |what: &str| Stop::Finding(Finding::new("archive.duplicate", Class::Block, format!("`{path}` {what}")));
     if seen.contains_key(&folded) {

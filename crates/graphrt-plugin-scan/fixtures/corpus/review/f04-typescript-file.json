@@ -1,0 +1,16 @@
+{
+  "name": "f04-typescript-file",
+  "files": {
+    "plugin.mjs": "import './w.ts';",
+    "w.ts": "eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

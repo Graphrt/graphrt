@@ -36,47 +36,61 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 | Code | Class | What |
 |------|-------|------|
 | `archive.malformed` | block | not one gzip member, bad tar header or checksum, unsupported entry type, data after the end marker |
-| `archive.path_escape` | block | absolute path, `..`, `.` or empty segment, NUL, control character, backslash, drive letter (zip slip) |
+| `archive.path_escape` | block | absolute path, `..`, `.` or empty segment, control, bidi or zero width character, backslash, drive letter (zip slip), and names Windows treats differently: a colon, a trailing dot or space, `CON`, `NUL`, `COM1` |
 | `archive.link` | block | symlink, hardlink, device or FIFO |
-| `archive.duplicate` | block | a path twice, differing only in case, or inside a file |
+| `archive.duplicate` | block | a path twice, or two that a case insensitive, normalising file system makes one (case, `café` written two ways, full width letters), or inside a file |
 | `archive.bomb` | block | a bound of `Limits` exceeded |
 | `archive.layout` | block | not exactly one top level directory named like the plugin |
 | `file.forbidden` | block | `.env*`, `.git`, `.npmrc`, `*.pem`, `*.key`, SSH key names |
 | `file.binary` | block | ELF, PE, Mach-O, Java class, WebAssembly by content, `.node`, `.so`, `.dll`, `.jar` by name |
 | `file.type_mismatch` | review | `.json` that is code, `.svg` with a script, an image that is an archive |
 | `file.packed` | review | a 200 KB or larger script that is minified or encoded |
+| `file.dependencies` | review | a `node_modules` directory in a submission (its code is read all the same) |
+| `file.nested_archive`, `file.unclassified` | review | an archive inside the archive, a kind of file the scan cannot read |
 | `manifest.missing`, `manifest.invalid` | block | no manifest, not JSON, bad name or version |
 | `manifest.runtime` | block | not a Node process plugin (community profile), flags, `env`, `inherit_env`, `cwd`, bad entrypoint |
 | `manifest.text`, `manifest.permissions` | block | control, bidi or markup characters, length caps, bad permission values |
 | `manifest.checksum` | block | a pinned sha256 that does not match the file |
-| `manifest.injection` | review | text for the model that reads like an instruction to it |
+| `manifest.markup` | review | `<` or `>` in a manifest text (placeholders and arrows are ordinary, the catalog escapes text). The Node rules reject it, the one place where the scan is more lenient |
+| `manifest.injection`, `manifest.hidden_text` | review | any string of a node or tool that reads like an instruction to the model, or holds invisible characters |
 | `secret.*` | block | a credential with a fixed format: AWS key pair, GitHub, Slack, Stripe, npm, Google, OpenAI, Anthropic, private key |
 | `secret.generic` | review | a random looking value assigned to a name that says secret |
 | `secret.example` | info | the documented example key or an obvious placeholder |
 | `deps.no_lockfile`, `deps.no_integrity`, `deps.source` | block | dependencies that are not pinned to the npm registry with a sha512 hash |
 | `deps.new_direct`, `deps.install_script` | review | a new direct dependency or major version, a new dependency with an install script (needs a baseline) |
-| `code.download_exec` | block | network plus running code that is not a literal, or download, write, `chmod`, run |
-| `code.eval` | block / review | `eval`, `Function`, `vm` of decoded or network data (block) or of a variable (review) |
-| `code.dynamic_require` | block / review | `require(x)`, `import(x)`, `globalThis[x]`, `constructor.constructor`, block when the pieces spell `eval` or `child_process` |
+| `code.download_exec` | block / review | network plus running code that is not a literal (`eval`, `Function`, `vm`, an import from a URL), `curl ... \| sh` in a command, download, write, `chmod` and run (review without the network) |
+| `code.eval` | block / review | `eval`, `Function`, `vm`, `.constructor(...)` reached any way: block for decoded or network data, review for anything that is not a direct call with a literal |
+| `code.dynamic_require` | block / review | `require` or `import` with a name that is not a constant, `require` used as a value, the global object used as a value, `module.require`, `process.mainModule`, the `module` package. Block when the name is built from pieces that spell `eval` or `child_process` |
 | `code.native` | block | native addon, `process.dlopen` |
 | `code.obfuscated` | block / review | many `_0x...` identifiers, block beside a string decoder |
 | `code.fs_outside` | block / review | a path outside the plugin, block for a credential or browser profile path in a file that also uses the network |
-| `code.exec`, `code.env_enum`, `code.net_host` | review | a shell command built from input, all of `process.env`, a public IP address |
+| `code.exec`, `code.env_enum`, `code.net_host` | review | a shell command built from input, `process.env` copied or iterated (passing it on is info), an IP address in any spelling or a host with non ASCII characters |
 | `code.install_hook` | review | `preinstall`, `install`, `postinstall` or `prepare` script |
-| `code.unparsed`, `code.too_large` | review | a file the lexer could not follow or that is over `max_source_bytes` |
+| `code.unparsed`, `code.too_large` | review | a file that does not parse or is over `max_source_bytes`: what it does is not known |
 | `perm.*` | review / info | the manifest against what the code does (undeclared network, unused secrets, write outside) |
 | `perm.increase` | review | with a baseline: a capability the last version did not have |
 
 `block` for a pattern means it has almost no honest use in a plugin. A pattern with honest uses (spawning `ffmpeg`,
-naming a host) is a recorded capability and only a growth of the capabilities is reviewed. Source files that the
-entrypoint does not import (tests, dead files) do not add capabilities and their `review` findings are `info`. A `block`
-still blocks.
+naming a host) is a recorded capability and only a growth of the capabilities is reviewed. What the scan cannot be
+sure of is never clean: a file that does not parse, a module name that is not a constant, `eval` reached by an alias,
+a kind of file it cannot read are all `review`.
+
+## How the code is read
+
+The JavaScript is parsed with `oxc_parser` (the syntax tree, not text), so comments, strings, templates, regular
+expressions, unicode escapes and odd white space mean what they mean to Node. String expressions are folded first
+(`['child', 'process'].join('_')`, `'child_' + 'process'`, `String.fromCharCode(...)`, `atob(...)`,
+`Buffer.from(..., 'base64').toString()`). Every file the runtime can load is read: all source files, `node_modules`
+when it is there, and any other text file that a string constant of the code names (Node runs an unknown extension as
+JavaScript), also a `data:` module. A test (a `test` directory or a `.test.` name) that nothing else names is the one
+thing that is not counted as a capability: its `review` findings are `info` and a `block` still blocks. The parser
+needs stack in proportion to what it reads, so it runs on a thread with that stack and `max_source_bytes` is 256 KiB.
 
 ## What is not here
 
 Layer 3 of the design (ClamAV and YARA signatures) and the advisory part of layer 5 (OSV, `MAL-*`) need feeds and run
 in the scanner service; the tree built with `node_modules` is scanned by the same crate with the `built-tree` profile
-in CI. The analysis is lexical: it finds the cheap, mass and known attacks, not a determined author.
+in CI. Static analysis cannot prove code safe: it finds the cheap, mass and known attacks, not a determined author. Dynamic dispatch the scan cannot follow (`obj[name](x)` on a plain object, a value built at run time) is the limit, and the runtime sandbox is the answer to it.
 
 ## Tests
 

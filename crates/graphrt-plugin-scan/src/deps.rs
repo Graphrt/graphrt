@@ -5,6 +5,7 @@
 //! and no install hook in the plugin's own `package.json` that downloads and runs something. Advisories
 //! (OSV `MAL-*`, vulnerabilities) need a feed and belong to the scanner service, not to this crate.
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::capability::DependencyCapabilities;
@@ -145,6 +146,18 @@ fn bad_spec(spec: &str) -> Option<&'static str> {
     None
 }
 
+/// Whether a shell command downloads something and runs it: `(downloads, runs)`.
+pub(crate) fn download_and_run(command: &str) -> (bool, bool) {
+    let lower = command.to_ascii_lowercase();
+    let downloads = ["curl", "wget", "http://", "https://", "fetch(", "invoke-webrequest", "iwr "]
+        .iter()
+        .any(|word| lower.contains(word));
+    let runs = ["| sh", "|sh", "| bash", "|bash", "sh -c", "bash -c", "node ", "chmod", "eval", "powershell", " -e "]
+        .iter()
+        .any(|word| lower.contains(word));
+    (downloads, runs)
+}
+
 /// An install hook of the plugin's own `package.json`: review, and block when it downloads and runs.
 fn hooks(package: &Map<String, Value>, capped: &mut Capped) {
     let Some(Value::Object(scripts)) = package.get("scripts") else { return };
@@ -176,21 +189,46 @@ fn hooks(package: &Map<String, Value>, capped: &mut Capped) {
     }
 }
 
+/// The fields of a lockfile entry the rules use. Everything else is skipped without being kept, so a lockfile
+/// padded with a huge array costs no memory.
+#[derive(Deserialize, Default)]
+struct LockEntry {
+    version: Option<String>,
+    resolved: Option<String>,
+    integrity: Option<String>,
+    #[serde(default)]
+    dev: bool,
+    #[serde(default)]
+    link: bool,
+    #[serde(default, rename = "inBundle")]
+    in_bundle: bool,
+    #[serde(default, rename = "hasInstallScript")]
+    has_install_script: bool,
+    bin: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize, Default)]
+struct Lockfile {
+    #[serde(default, rename = "lockfileVersion")]
+    version: u64,
+    #[serde(default)]
+    packages: Option<std::collections::BTreeMap<String, LockEntry>>,
+}
+
 fn lock(bytes: &[u8], direct: &[(String, String)], capped: &mut Capped, capabilities: &mut DependencyCapabilities) {
     let at = |finding: Finding| finding.at(LOCKFILE, None);
-    let lockfile: Value = match serde_json::from_slice(bytes) {
+    let lockfile: Lockfile = match serde_json::from_slice(bytes) {
         Ok(value) => value,
         Err(error) => {
             capped.push(at(Finding::new(
                 "deps.no_lockfile",
                 Class::Block,
-                format!("package-lock.json is not valid JSON: {error}"),
+                format!("package-lock.json is not valid JSON of a lockfile: {error}"),
             )));
             return;
         }
     };
-    let version = lockfile.get("lockfileVersion").and_then(Value::as_u64).unwrap_or(0);
-    let Some(Value::Object(packages)) = lockfile.get("packages").filter(|_| version >= 2) else {
+    let Some(packages) = lockfile.packages.filter(|_| lockfile.version >= 2) else {
         capped.push(at(Finding::new(
             "deps.no_lockfile",
             Class::Block,
@@ -198,45 +236,39 @@ fn lock(bytes: &[u8], direct: &[(String, String)], capped: &mut Capped, capabili
         )));
         return;
     };
-    for (key, entry) in packages {
+    for (key, entry) in &packages {
         let Some(name) = key.rsplit_once("node_modules/").map(|(_, name)| name) else { continue };
-        let Value::Object(entry) = entry else { continue };
-        if entry.get("dev") == Some(&Value::Bool(true)) {
+        if entry.dev {
             continue;
         }
-        if entry.get("link") == Some(&Value::Bool(true)) {
+        if entry.link {
             capped.push(at(Finding::new("deps.source", Class::Block, format!("`{name}` is a link to a local path"))));
             continue;
         }
-        let bundled = entry.get("inBundle") == Some(&Value::Bool(true));
-        let resolved = entry.get("resolved").and_then(Value::as_str);
-        if !bundled && !resolved.is_some_and(|url| url.starts_with(REGISTRY)) {
+        let resolved = entry.resolved.as_deref();
+        if !entry.in_bundle && !resolved.is_some_and(|url| url.starts_with(REGISTRY)) {
             capped.push(at(Finding::new(
                 "deps.source",
                 Class::Block,
                 format!("`{name}` is resolved from `{}`, not from {REGISTRY}", resolved.unwrap_or("nowhere")),
             )));
         }
-        let integrity = entry.get("integrity").and_then(Value::as_str);
-        if !bundled && !integrity.is_some_and(|value| value.starts_with("sha512-")) {
+        if !entry.in_bundle && !entry.integrity.as_deref().is_some_and(|value| value.starts_with("sha512-")) {
             capped.push(at(Finding::new(
                 "deps.no_integrity",
                 Class::Block,
                 format!("`{name}` has no sha512 integrity hash in the lockfile"),
             )));
         }
-        if entry.get("hasInstallScript") == Some(&Value::Bool(true)) {
+        if entry.has_install_script {
             capabilities.install_scripts.insert(name.to_owned());
         }
-        if entry.get("bin").is_some() {
+        if entry.bin.is_some() {
             capabilities.bins.insert(name.to_owned());
         }
     }
     for (name, _) in direct {
-        let locked = packages
-            .get(&format!("node_modules/{name}"))
-            .and_then(|entry| entry.get("version"))
-            .and_then(Value::as_str);
+        let locked = packages.get(&format!("node_modules/{name}")).and_then(|entry| entry.version.as_deref());
         capabilities.direct.insert(name.clone(), locked.map_or_else(|| "?".to_owned(), major));
     }
 }

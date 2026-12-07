@@ -5,7 +5,7 @@ The same file is read by tests/parity.rs (this crate) and by fixtures/parity/run
 `community-manifest.mjs` of Graphrt/graphrt-plugins. A change to either implementation that makes them disagree
 fails the test of the side that did not change.
 """
-import copy, json, sys
+import copy, json, subprocess, sys
 
 NAME = "acme"
 BASE = {
@@ -16,7 +16,7 @@ BASE = {
 }
 cases = []
 
-def case(name, patch=None, runtime_ok=True, text_ok=True, node_runtime_ok=None, node_text_ok=None, note=None):
+def case(name, patch=None, runtime_ok=True, text_ok=True, node_runtime_ok=None, node_text_ok=None, note=None, rust_text_class=None):
     manifest = copy.deepcopy(BASE)
     for key, value in (patch or {}).items():
         if value is None:
@@ -28,6 +28,8 @@ def case(name, patch=None, runtime_ok=True, text_ok=True, node_runtime_ok=None, 
         entry["node_expect"] = {"runtime_ok": runtime_ok if node_runtime_ok is None else node_runtime_ok,
                                 "text_ok": text_ok if node_text_ok is None else node_text_ok}
         entry["divergence"] = note
+    if rust_text_class:
+        entry["rust_text_class"] = rust_text_class
     cases.append(entry)
 
 case("accepts-a-plain-node-plugin")
@@ -62,7 +64,11 @@ case("rejects-soft-hyphen", {"description": "a­b"}, text_ok=False)
 case("rejects-line-separator", {"description": "a b"}, text_ok=False)
 case("rejects-newline-in-description", {"description": "a\nb"}, text_ok=False)
 case("rejects-c1-control", {"description": "a\u0085b"}, text_ok=False)
-case("rejects-angle-brackets", {"description": "<b>x</b>"}, text_ok=False)
+case("rejects-angle-brackets", {"description": "<b>x</b>"}, text_ok=False, rust_text_class="review")
+case("rejects-only-the-arrow-sign", {"description": "A -> B"}, text_ok=False, rust_text_class="review")
+case("rejects-comparison-in-a-schema-text", {"nodes": [{"kind": "acme.x", "config_schema": {"type": "object", "properties": {"a": {"type": "string", "description": "Total>1000000"}}}}]}, text_ok=False, rust_text_class="review")
+case("rejects-invisible-and-angle-together-as-invisible", {"description": "<b>\u202e</b>"}, text_ok=False, rust_text_class="block")
+case("rejects-arabic-number-sign-cf", {"description": "a\u0890b"}, text_ok=False, rust_text_class="block")
 case("accepts-emoji-and-cjk", {"description": "天気 \U0001F324 forecast"})
 case("accepts-150-astral-characters", {"description": "\U0001F324" * 150})
 case("rejects-151-astral-characters", {"description": "\U0001F324" * 151}, text_ok=False)
@@ -79,7 +85,11 @@ case("rejects-kind-too-long", {"nodes": [{"kind": "acme." + "a" * 124}]}, text_o
 case("accepts-kind-at-limit", {"nodes": [{"kind": "acme." + "a" * 123}]})
 case("rejects-long-node-title", {"nodes": [{"kind": "acme.x", "title": "t" * 101}]}, text_ok=False)
 case("rejects-long-node-description", {"nodes": [{"kind": "acme.x", "description": "t" * 1001}]}, text_ok=False)
-case("rejects-markup-in-schema-description", {"nodes": [{"kind": "acme.x", "config_schema": {"type": "object", "properties": {"a": {"type": "string", "description": "<img>"}}}}]}, text_ok=False)
+case("rejects-markup-in-schema-description", {"nodes": [{"kind": "acme.x", "config_schema": {"type": "object", "properties": {"a": {"type": "string", "description": "<img>"}}}}]}, text_ok=False, rust_text_class="review")
+deep = {"description": "<script>x</script>"}
+for _ in range(70):
+    deep = {"properties": deep}
+case("rejects-markup-70-levels-deep-in-a-schema", {"nodes": [{"kind": "acme.x", "config_schema": deep}]}, text_ok=False, rust_text_class="review")
 case("rejects-long-schema-title", {"nodes": [{"kind": "acme.x", "config_schema": {"title": "t" * 1001}}]}, text_ok=False)
 case("accepts-schema-property-named-description", {"nodes": [{"kind": "acme.x", "config_schema": {"type": "object", "properties": {"description": {"type": "string"}}}}]})
 case("accepts-tools", {"tools": [{"name": "get_weather-1", "description": "Gets weather", "parameters": {"type": "object"}}]})
@@ -96,5 +106,14 @@ case("rejects-env-not-array", {"permissions": {"env": "API_KEY"}}, text_ok=False
 case("rejects-65-env-names", {"permissions": {"env": [f"K{i}" for i in range(65)]}}, text_ok=False)
 case("accepts-64-env-names", {"permissions": {"env": [f"K{i}" for i in range(64)]}})
 case("rejects-permissions-not-object", {"permissions": []}, text_ok=False)
-json.dump({"plugin": NAME, "cases": cases}, open(sys.argv[1], "w"), indent=1, ensure_ascii=True)
+# The Cf (format) characters of the Node used for the fixture, as ranges, so the Rust table can be compared.
+cf = subprocess.run(["node", "-e", """
+const out = []; let start = -1;
+for (let cp = 0; cp <= 0x10ffff; cp++) {
+  const hit = /\\p{Cf}/u.test(String.fromCodePoint(cp));
+  if (hit && start < 0) start = cp;
+  if (!hit && start >= 0) { out.push([start, cp - 1]); start = -1; }
+}
+console.log(JSON.stringify(out));"""], capture_output=True, text=True, check=True).stdout
+json.dump({"plugin": NAME, "node_cf_ranges": json.loads(cf), "cases": cases}, open(sys.argv[1], "w"), indent=1, ensure_ascii=True)
 print(len(cases), "cases")

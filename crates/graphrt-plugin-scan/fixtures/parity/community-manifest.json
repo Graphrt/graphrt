@@ -1,5 +1,91 @@
 {
  "plugin": "acme",
+ "node_cf_ranges": [
+  [
+   173,
+   173
+  ],
+  [
+   1536,
+   1541
+  ],
+  [
+   1564,
+   1564
+  ],
+  [
+   1757,
+   1757
+  ],
+  [
+   1807,
+   1807
+  ],
+  [
+   2192,
+   2193
+  ],
+  [
+   2274,
+   2274
+  ],
+  [
+   6158,
+   6158
+  ],
+  [
+   8203,
+   8207
+  ],
+  [
+   8234,
+   8238
+  ],
+  [
+   8288,
+   8292
+  ],
+  [
+   8294,
+   8303
+  ],
+  [
+   65279,
+   65279
+  ],
+  [
+   65529,
+   65531
+  ],
+  [
+   69821,
+   69821
+  ],
+  [
+   69837,
+   69837
+  ],
+  [
+   78896,
+   78911
+  ],
+  [
+   113824,
+   113827
+  ],
+  [
+   119155,
+   119162
+  ],
+  [
+   917505,
+   917505
+  ],
+  [
+   917536,
+   917631
+  ]
+ ],
  "cases": [
   {
    "name": "accepts-a-plain-node-plugin",
@@ -1063,7 +1149,151 @@
    "expect": {
     "runtime_ok": true,
     "text_ok": false
-   }
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-only-the-arrow-sign",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A -> B",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-comparison-in-a-schema-text",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string",
+         "description": "Total>1000000"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-invisible-and-angle-together-as-invisible",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "<b>\u202e</b>",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "block"
+  },
+  {
+   "name": "rejects-arabic-number-sign-cf",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\u0890b",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "block"
   },
   {
    "name": "accepts-emoji-and-cjk",
@@ -1603,7 +1833,183 @@
    "expect": {
     "runtime_ok": true,
     "text_ok": false
-   }
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-markup-70-levels-deep-in-a-schema",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "properties": {
+        "properties": {
+         "properties": {
+          "properties": {
+           "properties": {
+            "properties": {
+             "properties": {
+              "properties": {
+               "properties": {
+                "properties": {
+                 "properties": {
+                  "properties": {
+                   "properties": {
+                    "properties": {
+                     "properties": {
+                      "properties": {
+                       "properties": {
+                        "properties": {
+                         "properties": {
+                          "properties": {
+                           "properties": {
+                            "properties": {
+                             "properties": {
+                              "properties": {
+                               "properties": {
+                                "properties": {
+                                 "properties": {
+                                  "properties": {
+                                   "properties": {
+                                    "properties": {
+                                     "properties": {
+                                      "properties": {
+                                       "properties": {
+                                        "properties": {
+                                         "properties": {
+                                          "properties": {
+                                           "properties": {
+                                            "properties": {
+                                             "properties": {
+                                              "properties": {
+                                               "properties": {
+                                                "properties": {
+                                                 "properties": {
+                                                  "properties": {
+                                                   "properties": {
+                                                    "properties": {
+                                                     "properties": {
+                                                      "properties": {
+                                                       "properties": {
+                                                        "properties": {
+                                                         "properties": {
+                                                          "properties": {
+                                                           "properties": {
+                                                            "properties": {
+                                                             "properties": {
+                                                              "properties": {
+                                                               "properties": {
+                                                                "properties": {
+                                                                 "properties": {
+                                                                  "properties": {
+                                                                   "properties": {
+                                                                    "properties": {
+                                                                     "properties": {
+                                                                      "properties": {
+                                                                       "properties": {
+                                                                        "properties": {
+                                                                         "properties": {
+                                                                          "properties": {
+                                                                           "properties": {
+                                                                            "properties": {
+                                                                             "description": "<script>x</script>"
+                                                                            }
+                                                                           }
+                                                                          }
+                                                                         }
+                                                                        }
+                                                                       }
+                                                                      }
+                                                                     }
+                                                                    }
+                                                                   }
+                                                                  }
+                                                                 }
+                                                                }
+                                                               }
+                                                              }
+                                                             }
+                                                            }
+                                                           }
+                                                          }
+                                                         }
+                                                        }
+                                                       }
+                                                      }
+                                                     }
+                                                    }
+                                                   }
+                                                  }
+                                                 }
+                                                }
+                                               }
+                                              }
+                                             }
+                                            }
+                                           }
+                                          }
+                                         }
+                                        }
+                                       }
+                                      }
+                                     }
+                                    }
+                                   }
+                                  }
+                                 }
+                                }
+                               }
+                              }
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
   },
   {
    "name": "rejects-long-schema-title",
