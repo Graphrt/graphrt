@@ -848,8 +848,10 @@ The graphrt-plugins release workflow signs `index.json` with
 signature `index.json.minisig` next to it. The public key is committed in that
 repository as `catalog-signing.pub` and is built into `graphrt`
 (`graphrt_plugin::catalog_signature::TRUSTED_CATALOG_PUBLIC_KEYS`, key id
-`CB1AEE339F05C2BD`). The desktop app checks the same signature with the same
-key.
+`CB1AEE339F05C2BD`). Two offline backup keys (`2379D7AFFD403D09` and
+`A36570A49E8797F7`) are listed too, so the catalog key can be rotated without
+a client release first. The desktop app checks the same signature with the
+same keys.
 
 | Index | Used when |
 | --- | --- |
