@@ -29,6 +29,9 @@ pub const TRUSTED_CATALOG_PUBLIC_KEYS: &[&str] = &[
     // 2379D7AFFD403D09: offline backup key, kept by the owner and used only to
     // rotate after a compromise of the catalog key (marketplace plan, D5).
     "RWQJPUD9r9d5I0fJ4OPxXeRysuSDTA6M8oyTrWyRBTIUdRBLZ5a3tkVN",
+    // A36570A49E8797F7: second offline backup key, so a later rotation has a
+    // key that every client already trusts. Its secret key is kept offline.
+    "RWT3l4eepHBlo95AbFjdOBeN+ibdOP0W5GJJZEjPF2kEsrD5PzmzrSxj",
 ];
 
 /// Suffix of a signature file next to the file it signs.
@@ -193,6 +196,22 @@ mod tests {
     fn the_built_in_keys_decode() {
         let keys = CatalogKeys::built_in().unwrap();
         assert_eq!(keys.public_keys().collect::<Vec<_>>(), TRUSTED_CATALOG_PUBLIC_KEYS);
+    }
+
+    /// The minisign key id as `minisign -V` prints it (bytes 2..10 of the key, reversed).
+    fn key_id(public_key: &str) -> String {
+        let bytes = minisign::PublicKey::from_base64(public_key).unwrap().to_bytes();
+        bytes[2..10].iter().rev().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    #[test]
+    fn the_built_in_list_keeps_its_keys_in_order() {
+        let ids: Vec<String> = TRUSTED_CATALOG_PUBLIC_KEYS.iter().map(|key| key_id(key)).collect();
+        assert_eq!(ids, ["CB1AEE339F05C2BD", "2379D7AFFD403D09", "A36570A49E8797F7"]);
+        // The key as it is published in the pub file form parses to the same key.
+        let pub_file = "untrusted comment: minisign public key A36570A49E8797F7\nRWT3l4eepHBlo95AbFjdOBeN+ibdOP0W5GJJZEjPF2kEsrD5PzmzrSxj\n";
+        let keys = CatalogKeys::from_public_keys(&[pub_file]).unwrap();
+        assert_eq!(keys.public_keys().collect::<Vec<_>>(), [TRUSTED_CATALOG_PUBLIC_KEYS[2]]);
     }
 
     #[test]
