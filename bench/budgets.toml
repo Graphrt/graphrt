@@ -125,9 +125,9 @@ idle_anon_mib = 0.75
 
 # Optional profile: the slim agent with `graphrt plugin check` (`plugin-check`: the offline
 # plugin scan of the crate graphrt-plugin-scan, the rules of the plugin marketplace).
-# Measured 2026-12-08 (min-size, zig musl build on Linux, main plus the feature):
-# agent-slim 7.742 MiB x86_64 and 6.466 MiB aarch64, the feature adds +861 KiB x86_64
-# and +735 KiB aarch64 and the default build +690 KiB (x86_64). It is the JavaScript parser
+# Measured 2026-12-08 (third review round) (min-size, zig musl build on Linux, main plus the feature):
+# agent-slim 7.742 MiB x86_64 and 6.466 MiB aarch64, the feature adds +887 KiB x86_64
+# and +752 KiB aarch64 and the default build +712 KiB (x86_64). It is the JavaScript parser
 # (`oxc_parser`), the scan crate and the public suffix list, which is embedded deflated
 # (45 KiB, the `psl` crate would add about 640 KiB). The slim agents and the mobile
 # builds leave the feature out. The budgets are those plus about 5 %. `default` (macOS)
@@ -137,7 +137,7 @@ name = "agent-slim-plugin-check"
 features = "serve,llm,plugins,plugin-check"
 optional = true
 delta_of = "agent-slim"
-delta_kib = { x86_64-linux = 904, aarch64-linux = 772, default = 772 }
+delta_kib = { x86_64-linux = 931, aarch64-linux = 790, default = 790 }
 idle_anon_mib = 0.75
 
 # The gateway (plan §9: core ≤ 8 MiB, every provider ≤ 9 MiB). Measured
