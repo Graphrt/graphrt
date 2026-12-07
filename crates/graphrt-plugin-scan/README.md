@@ -218,24 +218,49 @@ added with `#[serde(default)]` so that older reports still read, and `schema` ch
 means something else. A reader ignores fields it does not know.
 
 `files` has one entry per file of the archive, by path: `path`, `sha256` of its bytes, `bytes`, `class` (`source`, `json`,
-`data`, `binary`, `other`: how the scan read it) and `findings`, the indices into `findings` of the findings whose `file`
-is that path. A report made before this field existed has no `files` and reads as an empty list.
+`data`, `binary`, `other`: how the scan read it), `findings` (the indices into `findings` of the findings whose `file` is
+that path), `fields` (for the manifest and a `package.json`: each top level field and the sha256 of its value) and
+`inert` (the file is not code and nothing can name it as code). A report made before this field existed has no `files`
+and reads as an empty list.
 
-`compare(approved, new)` sets the report of a new version against the report of the last version a person approved
-and answers whether the new version may take the automatic path (`Comparison::eligible`, with the `reasons` when it
-may not, and the files `inherited`, `changed`, `new_files` and `removed`). The rule:
+### What `compare` answers
 
-- A file with the same sha256 as in the approved version inherits the approval, and so do the findings it had then. A
-  finding of an unchanged file that the approved report did not have (the rules grew) is not inherited.
-- Every file that changed or is new has no finding above `info` and is a kind of file the scan reads.
-- `capabilities` (what the manifest asks for, how the plugin starts, what the code was seen to do), `domains`,
-  `commands` and `dependencies` of the new version are each a subset of the approved one (`added()` is empty).
-- The scan of the new version is complete, nothing rejects it, it is the same plugin and profile, and a finding that is
-  about no file (the layout, the lockfile, the manifest against the code) was in the approved report too.
+`compare(approved, approved_sha256, new)` answers one narrow question: **does this update change only code that was
+proven to be in the safe subset the scan understands, and version numbers?** It does not say the plugin is safe, it does
+not say what the code does with files that did not change, and it does not replace a person for a version that is
+different in any other way. `Comparison::eligible` says yes, and `reasons` say why not, one sentence per file.
 
-Anything else is not eligible and goes to a person. The function does not know that the approved report was approved:
-the caller hands it the report of a version a person approved. A report without `files` (an older one) is never eligible,
-on either side.
+It is a list of what may change, the same posture as the code rules. Every file that changed, is new or was removed is
+in one of four classes, and anything else is not eligible:
+
+1. A source file that read clean (no finding above `info`). The capabilities, domains, commands and dependencies of
+   the new version are each a subset of the approved one (`added()` is empty).
+2. The manifest, compared field by field after parsing: only `version` may change. A new field, a removed field, the
+   entrypoint (`args`), `nodes`, `tools`, `permissions`, the text the model reads, `runtime`: not eligible.
+3. A `package.json`, compared field by field: only `version` may change (`dependencies`, `imports`, `exports`, `main`,
+   `type`, `scripts`, `bin`, `overrides` and every other field: not eligible).
+4. A plain document of a closed list (`README`, `CHANGELOG`, `LICENSE` at the root, as `md`, `txt` or without an
+   extension) that no string of the code or of a `package.json` names, that no import loads, in a plugin where no file
+   can load code that is not written in it.
+
+Not eligible, for a file that changed, is new or was removed: the lockfile in any form (the whole content is
+compared, not the names of the top level packages), JSON, YAML, text, data, `wasm`, binaries, a file that was removed,
+a file that is read in another class than before (`payload.txt` was data and a changed file loads it now). The
+reason is that a file that code reads is an input of that code: the domain in `config.json`, the program in
+`tools.json` and the `imports` of `package.json` are not literals of the code, and the scan cannot see them
+change the capabilities.
+
+A file with the same sha256 and the same class as in the approved version inherits the approval, and so do the findings
+it had then (a finding the approved report did not have, because the rules grew, is not inherited). A finding about no
+file (the layout, the lockfile against the manifest) has to be in the approved report too.
+
+The approved report is checked before it is trusted, and a report that fails is not eligible: the layout (`schema`) and
+the rules (`ruleset`) are known and not older than `MIN_APPROVED_SCHEMA` and `MIN_APPROVED_RULESET`, the sha256 of the
+report is the one of the approved archive that the caller holds (`approved_sha256`), the scan was complete and did not
+reject, and the findings and the file records agree (each index points at a finding about that file, each finding
+about a file is listed by it, each path once). The report of the new version is checked the same way and must have been
+made by the scan of today. The function does not know that the approved report was approved by a person: the caller
+hands it the report of a version a person approved, and nothing else.
 
 ## What is not here
 

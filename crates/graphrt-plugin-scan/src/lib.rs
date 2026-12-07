@@ -54,7 +54,7 @@ pub fn is_invisible_text_char(ch: char) -> bool {
     manifest::unsafe_text_char_no_markup(ch)
 }
 
-pub use compare::{Comparison, compare};
+pub use compare::{Comparison, MIN_APPROVED_RULESET, MIN_APPROVED_SCHEMA, compare};
 pub use manifest::{
     MANIFEST_FILE, permission_problems, runtime_problems, text_findings, text_problems, warning_problem,
 };
@@ -91,7 +91,7 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
             stats.files = layout.files.len();
             let outcome = context.scan_tree(&layout);
             stats.source_files = outcome.source_files;
-            file_records = file_records_of(&layout, &outcome.read_as_source);
+            file_records = file_records_of(&layout, &outcome.read_as_source, &outcome.inert);
             capabilities = outcome.capabilities;
             plugin = outcome.plugin;
             version = outcome.version;
@@ -134,7 +134,7 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
 }
 
 /// The record of each file: its hash, its size, how it was read. The findings are attached once they are sorted.
-fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>) -> Vec<FileReport> {
+fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>, inert: &BTreeSet<String>) -> Vec<FileReport> {
     let mut records: Vec<FileReport> = layout
         .files
         .iter()
@@ -157,11 +157,37 @@ fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>) -> Vec<Fi
                 bytes: file.data.len() as u64,
                 class,
                 findings: Vec::new(),
+                fields: top_level_fields(&file.path, &file.data),
+                inert: inert.contains(&file.path),
             }
         })
         .collect();
     records.sort_by(|left, right| left.path.cmp(&right.path));
     records
+}
+
+/// The largest manifest or `package.json` that is read field by field.
+const MAX_FIELDS_BYTES: usize = 4 * 1024 * 1024;
+
+/// For the manifest and a `package.json`: the sha256 of each top level field, so that a version bump can be told from
+/// any other change.
+fn top_level_fields(path: &str, data: &[u8]) -> Option<BTreeMap<String, String>> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if path != MANIFEST_FILE && name != "package.json" {
+        return None;
+    }
+    if data.len() > MAX_FIELDS_BYTES {
+        return None;
+    }
+    let serde_json::Value::Object(map) = serde_json::from_slice::<serde_json::Value>(data).ok()? else {
+        return None;
+    };
+    // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
+    Some(
+        map.iter()
+            .map(|(key, value)| (key.clone(), manifest::hex(&Sha256::digest(value.to_string().as_bytes()))))
+            .collect(),
+    )
 }
 
 /// Puts the index of each finding on the file it is about.
@@ -223,6 +249,8 @@ struct TreeOutcome {
     source_files: usize,
     /// The paths the code rules read.
     read_as_source: BTreeSet<String>,
+    /// The files that are not code and that nothing can name as code (see `FileReport::inert`).
+    inert: BTreeSet<String>,
 }
 
 impl Context<'_> {
@@ -466,6 +494,18 @@ impl Context<'_> {
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
         let read_as_source: BTreeSet<String> = scans.keys().cloned().collect();
+        let loader_in_any_file = scans.values().any(|scan| scan.can_load_code);
+        let inert: BTreeSet<String> = layout
+            .files
+            .iter()
+            .filter(|file| {
+                !read_as_source.contains(&file.path)
+                    && !loader_in_any_file
+                    && !imported.contains(&file.path)
+                    && !mentions.names(&file.path)
+            })
+            .map(|file| file.path.clone())
+            .collect();
         let mut runtime_mentions = package_mentions.clone();
         for (path, scan) in &scans {
             if !is_test_path(path) {
@@ -511,6 +551,7 @@ impl Context<'_> {
                 .and_then(|text| manifest_version(text)),
             source_files,
             read_as_source,
+            inert,
         }
     }
 }

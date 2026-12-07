@@ -1,19 +1,25 @@
 //! The automatic path (design 4.2): whether a new version of a plugin may be published without a person reading it
 //! again, decided by setting its report against the report of the last version a person approved.
 //!
-//! The rule is the one the report was built for:
+//! `compare` answers one narrow question: does this update change nothing but code that was proven to be in the safe
+//! subset the scan understands, and version numbers? It does not say the plugin is safe, and it does not look at what
+//! the code does with the files that did not change.
 //!
-//! - A file whose sha256 is the same as in the approved version inherits the approval. The findings it has are the
-//!   ones the person saw (a finding the approved report did not have, because the rules changed, is not inherited).
-//! - Every file that changed or is new has to read clean: no finding above `info`, and it was read (not a kind of
-//!   file the scan does not read).
-//! - The capabilities, the domains, the commands and the dependencies of the new version are each a subset of the
-//!   approved version's.
-//! - The scan is complete, nothing is rejected, and no finding above `info` is about something other than a file
-//!   unless the approved report had it too.
+//! The rule is a list of what may change, the same posture as the code rules. Every file that changed, is new or was
+//! removed has to be in one of four classes, and anything else is not eligible, with the reason said per file:
 //!
-//! Anything else is not eligible and goes to a person. The function does not know that the approved report was
-//! approved: the caller hands it the report of a version a person approved, and nothing else.
+//! 1. A source file that read clean (no finding above `info`), and the capabilities, domains, commands and
+//!    dependencies of the new version are each a subset of the approved version's.
+//! 2. The manifest, compared field by field: only `version` may change.
+//! 3. A `package.json`, compared field by field: only `version` may change.
+//! 4. A plain document of a closed list (`README`, `CHANGELOG`, `LICENSE` at the root, as `md`, `txt` or without
+//!    extension) that no string of the code names and that nothing can load.
+//!
+//! Everything else is not eligible: a lockfile that changed in any way, JSON, YAML, text, data, `wasm`, binaries, a file
+//! that was removed, a file whose class is not the one it had. A file with the same sha256 and the same class
+//! inherits the approval, and so do the findings it had then. The report of the approved version is checked before
+//! it is trusted: known layout and rules, not older than the minimum, complete, not rejected, the sha256 of its
+//! archive is the one the caller has, and its findings and file records agree.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,16 +27,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::{Added, added};
 use crate::finding::{Class, Finding};
-use crate::report::{FileClass, FileReport, Report, Verdict};
+use crate::manifest::MANIFEST_FILE;
+use crate::report::{FileClass, FileReport, REPORT_SCHEMA, RULESET, Report, Verdict};
+
+/// The oldest report layout an approved report may have.
+pub const MIN_APPROVED_SCHEMA: u32 = 1;
+/// The oldest rule set (`plugin-scan/N`) an approved report may have been made with. A report made with rules older
+/// than this was made by a scan that read less than the one of today.
+pub const MIN_APPROVED_RULESET: u32 = 1;
 
 /// The answer of [`compare`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comparison {
     /// The new version may take the automatic path.
     pub eligible: bool,
-    /// Why it may not, one sentence each. Empty when it may.
+    /// Why it may not, one sentence each, naming the file. Empty when it may.
     pub reasons: Vec<String>,
-    /// Files with the same sha256 as in the approved version.
+    /// Files with the same sha256 and class as in the approved version.
     pub inherited: Vec<String>,
     /// Files of both versions whose sha256 differs.
     pub changed: Vec<String>,
@@ -42,78 +55,78 @@ pub struct Comparison {
     pub added: Vec<Added>,
 }
 
-/// Sets the report of a new version against the report of the last version a person approved.
+/// What may change in a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Allowed {
+    Source,
+    Manifest,
+    PackageJson,
+    Document,
+}
+
+/// Sets the report of a new version against the report of the last version a person approved. `approved_sha256` is the
+/// sha256 of the archive of that version as the caller holds it (the registry): the report has to be about that archive.
 #[must_use]
-pub fn compare(approved: &Report, new: &Report) -> Comparison {
+pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Comparison {
     let mut out = Comparison::default();
-    if approved.files.is_empty() {
-        out.reasons.push("the report of the approved version has no record of its files".to_owned());
-    }
-    if new.files.is_empty() {
-        out.reasons.push("the report of the new version has no record of its files".to_owned());
-    }
-    if !new.complete {
-        out.reasons.push("the scan of the new version did not read everything".to_owned());
-    }
-    if new.verdict == Verdict::Reject {
-        out.reasons.push("the new version has a finding that rejects it".to_owned());
-    }
+    check_approved(approved, approved_sha256, &mut out.reasons);
+    check_new(new, &mut out.reasons);
     if approved.plugin != new.plugin || new.plugin.is_none() {
         out.reasons.push("the two reports are not about the same plugin".to_owned());
     }
     if approved.profile != new.profile {
         out.reasons.push("the two reports were made with different profiles".to_owned());
     }
+    if !out.reasons.is_empty() {
+        // The reports cannot be trusted or are not about the same thing: nothing is said about the files.
+        out.reasons.sort();
+        out.reasons.dedup();
+        return out;
+    }
+
     out.added = added(&approved.capabilities, &new.capabilities);
     if !out.added.is_empty() {
         let list: Vec<String> = out.added.iter().map(|item| format!("{} {}", item.group, item.item)).collect();
         out.reasons.push(format!("the new version adds capabilities: {}", list.join(", ")));
     }
-    if out.reasons.iter().any(|reason| reason.contains("no record of its files")) {
-        // Without the files nothing can be inherited, and nothing is said about them.
-        out.eligible = false;
-        return out;
-    }
 
     let old_files: BTreeMap<&str, &FileReport> = approved.files.iter().map(|file| (file.path.as_str(), file)).collect();
     let new_paths: BTreeSet<&str> = new.files.iter().map(|file| file.path.as_str()).collect();
-    out.removed =
-        approved.files.iter().filter(|file| !new_paths.contains(file.path.as_str())).map(|f| f.path.clone()).collect();
+    for file in &approved.files {
+        if !new_paths.contains(file.path.as_str()) {
+            out.removed.push(file.path.clone());
+            out.reasons.push(format!("`{}` was removed, and a removed file is not a change that is read", file.path));
+        }
+    }
 
     for file in &new.files {
         let own = findings_of(new, file);
-        match old_files.get(file.path.as_str()) {
-            Some(old) if old.sha256 == file.sha256 => {
-                out.inherited.push(file.path.clone());
-                // What the person saw of this file is inherited, and nothing else.
-                let seen = findings_of(approved, old);
-                for finding in own.iter().filter(|finding| finding.class != Class::Info) {
-                    if !seen.iter().any(|before| same_finding(before, finding)) {
-                        out.reasons.push(format!(
-                            "`{}` did not change but has a finding the approved version did not have (`{}`)",
-                            file.path, finding.code
-                        ));
-                    }
-                }
-            }
-            known => {
-                if known.is_some() {
-                    out.changed.push(file.path.clone());
-                } else {
-                    out.new_files.push(file.path.clone());
-                }
-                if file.class == FileClass::Other {
-                    out.reasons.push(format!("`{}` is a kind of file the scan does not read", file.path));
-                }
-                if let Some(finding) = own.iter().find(|finding| finding.class != Class::Info) {
+        let Some(old) = old_files.get(file.path.as_str()) else {
+            out.new_files.push(file.path.clone());
+            judge_changed(file, None, &own, &[], "is new", &mut out.reasons);
+            continue;
+        };
+        let seen = findings_of(approved, old);
+        if old.class != file.class {
+            out.changed.push(file.path.clone());
+            out.reasons.push(format!(
+                "`{}` is read as {:?} now and was read as {:?}: a file that is not read the same way is not the file a person saw",
+                file.path, file.class, old.class
+            ));
+        } else if old.sha256 == file.sha256 {
+            out.inherited.push(file.path.clone());
+            // What the person saw of this file is inherited, and nothing else.
+            for finding in own.iter().filter(|finding| finding.class != Class::Info) {
+                if !seen.iter().any(|before| same_finding(before, finding)) {
                     out.reasons.push(format!(
-                        "`{}` {} and has a finding (`{}`)",
-                        file.path,
-                        if known.is_some() { "changed" } else { "is new" },
-                        finding.code
+                        "`{}` did not change but has a finding the approved version did not have (`{}`)",
+                        file.path, finding.code
                     ));
                 }
             }
+        } else {
+            out.changed.push(file.path.clone());
+            judge_changed(file, Some(old), &own, &seen, "changed", &mut out.reasons);
         }
     }
 
@@ -122,8 +135,7 @@ pub fn compare(approved: &Report, new: &Report) -> Comparison {
     let known_paths: BTreeSet<&str> = new_paths;
     let approved_paths: BTreeSet<&str> = old_files.keys().copied().collect();
     for finding in new.findings.iter().filter(|finding| finding.class != Class::Info) {
-        let about_a_file = finding.file.as_deref().is_some_and(|path| known_paths.contains(path));
-        if about_a_file {
+        if finding.file.as_deref().is_some_and(|path| known_paths.contains(path)) {
             continue;
         }
         let seen = approved.findings.iter().any(|before| {
@@ -140,6 +152,179 @@ pub fn compare(approved: &Report, new: &Report) -> Comparison {
     out.reasons.dedup();
     out.eligible = out.reasons.is_empty();
     out
+}
+
+/// A file that changed or is new has to be one of the classes that may change.
+fn judge_changed(
+    file: &FileReport,
+    old: Option<&FileReport>,
+    own: &[&Finding],
+    seen: &[&Finding],
+    what: &str,
+    reasons: &mut Vec<String>,
+) {
+    let path = &file.path;
+    let Some(allowed) = allowed_class(file) else {
+        reasons.push(format!(
+            "`{path}` {what} and is not code that was proven safe, a manifest, a `package.json` or a plain document ({:?}): only those can change",
+            file.class
+        ));
+        return;
+    };
+    match allowed {
+        Allowed::Source => {
+            if let Some(finding) = own.iter().find(|finding| finding.class != Class::Info) {
+                reasons.push(format!("`{path}` {what} and has a finding (`{}`)", finding.code));
+            }
+        }
+        Allowed::Document => {
+            if let Some(finding) = own.iter().find(|finding| finding.class != Class::Info) {
+                reasons.push(format!("`{path}` {what} and has a finding (`{}`)", finding.code));
+            }
+        }
+        Allowed::Manifest | Allowed::PackageJson => {
+            // Only the field `version` may differ, and the findings the file had are the ones a person saw.
+            fields_differ(file, old, reasons);
+            for finding in own.iter().filter(|finding| finding.class != Class::Info) {
+                if !seen.iter().any(|before| same_finding(before, finding)) {
+                    reasons.push(format!(
+                        "`{path}` {what} and has a finding the approved version did not have (`{}`)",
+                        finding.code
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The fields of a manifest or `package.json` that changed, other than `version`.
+fn fields_differ(file: &FileReport, old: Option<&FileReport>, reasons: &mut Vec<String>) {
+    let path = &file.path;
+    let (Some(new_fields), Some(old_fields)) = (file.fields.as_ref(), old.and_then(|old| old.fields.as_ref())) else {
+        reasons.push(format!(
+            "`{path}` {} and cannot be compared field by field",
+            if old.is_some() { "changed" } else { "is new" }
+        ));
+        return;
+    };
+    let keys: BTreeSet<&String> = new_fields.keys().chain(old_fields.keys()).collect();
+    for key in keys {
+        if key == "version" {
+            continue;
+        }
+        if new_fields.get(key) != old_fields.get(key) {
+            reasons.push(format!("`{path}` changed its field `{key}`: only `version` may change"));
+        }
+    }
+}
+
+/// The class of change a file may have, or `None` when no change to it is read.
+fn allowed_class(file: &FileReport) -> Option<Allowed> {
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+    if file.path == MANIFEST_FILE {
+        return Some(Allowed::Manifest);
+    }
+    if name == "package.json" {
+        return Some(Allowed::PackageJson);
+    }
+    match file.class {
+        FileClass::Source => Some(Allowed::Source),
+        FileClass::Data if file.inert && is_document(&file.path) => Some(Allowed::Document),
+        _ => None,
+    }
+}
+
+/// The closed list of plain documents: `README`, `CHANGELOG` and `LICENSE` at the root, as `md`, `txt` or without an
+/// extension.
+fn is_document(path: &str) -> bool {
+    if path.contains('/') {
+        return false;
+    }
+    let (stem, extension) = path.rsplit_once('.').map_or((path, ""), |(stem, extension)| (stem, extension));
+    matches!(stem.to_ascii_uppercase().as_str(), "README" | "CHANGELOG" | "LICENSE")
+        && matches!(extension.to_ascii_lowercase().as_str(), "" | "md" | "txt")
+}
+
+/// What an approved report has to be before it is trusted.
+fn check_approved(approved: &Report, archive_sha256: &str, reasons: &mut Vec<String>) {
+    if approved.schema < MIN_APPROVED_SCHEMA || approved.schema > REPORT_SCHEMA {
+        reasons.push(format!("the approved report has a layout (schema {}) that is not known", approved.schema));
+    }
+    match ruleset_number(&approved.ruleset) {
+        Some(number) if (MIN_APPROVED_RULESET..=ruleset_number(RULESET).unwrap_or(0)).contains(&number) => {}
+        _ => reasons.push(format!(
+            "the approved report was made with rules (`{}`) that are not known or too old",
+            approved.ruleset
+        )),
+    }
+    if !approved.sha256.eq_ignore_ascii_case(archive_sha256) || approved.sha256.len() != 64 {
+        reasons.push("the approved report is not about the archive that was approved (the sha256 differs)".to_owned());
+    }
+    if !approved.complete {
+        reasons.push("the scan of the approved version did not read everything".to_owned());
+    }
+    if approved.verdict == Verdict::Reject {
+        reasons.push("the approved report is a rejection".to_owned());
+    }
+    if approved.files.is_empty() {
+        reasons.push("the report of the approved version has no record of its files".to_owned());
+    }
+    if let Err(why) = consistent(approved) {
+        reasons.push(format!("the approved report does not agree with itself: {why}"));
+    }
+}
+
+/// What the report of a new version has to be.
+fn check_new(new: &Report, reasons: &mut Vec<String>) {
+    if new.schema != REPORT_SCHEMA || new.ruleset != RULESET {
+        reasons.push("the report of the new version was not made by the scan of today".to_owned());
+    }
+    if !new.complete {
+        reasons.push("the scan of the new version did not read everything".to_owned());
+    }
+    if new.verdict == Verdict::Reject {
+        reasons.push("the new version has a finding that rejects it".to_owned());
+    }
+    if new.files.is_empty() {
+        reasons.push("the report of the new version has no record of its files".to_owned());
+    }
+    if let Err(why) = consistent(new) {
+        reasons.push(format!("the report of the new version does not agree with itself: {why}"));
+    }
+}
+
+/// The number of `plugin-scan/N`.
+fn ruleset_number(ruleset: &str) -> Option<u32> {
+    ruleset.strip_prefix("plugin-scan/")?.parse().ok()
+}
+
+/// A report whose files and findings agree: each path once, each index points at a finding that is about that path, and
+/// each finding that is about a file is listed by that file.
+fn consistent(report: &Report) -> Result<(), String> {
+    let mut paths: BTreeMap<&str, &FileReport> = BTreeMap::new();
+    for file in &report.files {
+        if paths.insert(file.path.as_str(), file).is_some() {
+            return Err(format!("`{}` is listed twice", file.path));
+        }
+        if file.sha256.len() != 64 || !file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("`{}` has no sha256", file.path));
+        }
+        for index in &file.findings {
+            match report.findings.get(*index) {
+                Some(finding) if finding.file.as_deref() == Some(file.path.as_str()) => {}
+                _ => return Err(format!("an index of `{}` does not point at a finding about it", file.path)),
+            }
+        }
+    }
+    for (index, finding) in report.findings.iter().enumerate() {
+        if let Some(path) = finding.file.as_deref()
+            && let Some(file) = paths.get(path)
+            && !file.findings.contains(&index)
+        {
+            return Err(format!("a finding about `{path}` is not listed by the file"));
+        }
+    }
+    Ok(())
 }
 
 /// The findings of the report that a file record points to.
