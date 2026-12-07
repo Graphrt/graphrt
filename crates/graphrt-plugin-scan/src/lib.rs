@@ -28,6 +28,7 @@
 mod archive;
 pub mod capability;
 mod code;
+mod compare;
 mod deps;
 mod files;
 mod finding;
@@ -53,11 +54,12 @@ pub fn is_invisible_text_char(ch: char) -> bool {
     manifest::unsafe_text_char_no_markup(ch)
 }
 
+pub use compare::{Comparison, compare};
 pub use manifest::{
     MANIFEST_FILE, permission_problems, runtime_problems, text_findings, text_problems, warning_problem,
 };
 pub use options::{Limits, Options, Profile};
-pub use report::{REPORT_SCHEMA, RULESET, Report, Stats, Verdict};
+pub use report::{FileClass, FileReport, REPORT_SCHEMA, RULESET, Report, Stats, Verdict};
 
 use archive::FileEntry;
 
@@ -82,12 +84,14 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
     let mut capabilities = Capabilities::default();
     let mut plugin = None;
     let mut version = None;
+    let mut file_records: Vec<FileReport> = Vec::new();
     if !archive.aborted {
         let mut context = Context { options, findings: &mut findings, complete: &mut complete };
         if let Some(layout) = context.layout(archive.files) {
             stats.files = layout.files.len();
             let outcome = context.scan_tree(&layout);
             stats.source_files = outcome.source_files;
+            file_records = file_records_of(&layout, &outcome.read_as_source);
             capabilities = outcome.capabilities;
             plugin = outcome.plugin;
             version = outcome.version;
@@ -110,6 +114,7 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
             .then_with(|| left.line.cmp(&right.line))
     });
     let verdict = verdict_of(&findings, complete);
+    attach_findings(&mut file_records, &findings);
     Report {
         schema: REPORT_SCHEMA,
         ruleset: RULESET.to_owned(),
@@ -124,6 +129,51 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
         baseline_compared,
         permissions_added,
         stats,
+        files: file_records,
+    }
+}
+
+/// The record of each file: its hash, its size, how it was read. The findings are attached once they are sorted.
+fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>) -> Vec<FileReport> {
+    let mut records: Vec<FileReport> = layout
+        .files
+        .iter()
+        .map(|file| {
+            let class = if read_as_source.contains(&file.path) {
+                FileClass::Source
+            } else if files::binary_kind(&file.data).is_some() {
+                FileClass::Binary
+            } else {
+                match files::kind(&file.path) {
+                    files::Kind::Source => FileClass::Source,
+                    files::Kind::Data(files::Inert::Json) => FileClass::Json,
+                    files::Kind::Data(_) => FileClass::Data,
+                    files::Kind::Unclassified => FileClass::Other,
+                }
+            };
+            FileReport {
+                path: file.path.clone(),
+                sha256: manifest::hex(&Sha256::digest(&file.data)),
+                bytes: file.data.len() as u64,
+                class,
+                findings: Vec::new(),
+            }
+        })
+        .collect();
+    records.sort_by(|left, right| left.path.cmp(&right.path));
+    records
+}
+
+/// Puts the index of each finding on the file it is about.
+fn attach_findings(records: &mut [FileReport], findings: &[Finding]) {
+    let by_path: BTreeMap<String, usize> =
+        records.iter().enumerate().map(|(at, record)| (record.path.clone(), at)).collect();
+    for (index, finding) in findings.iter().enumerate() {
+        if let Some(at) = finding.file.as_ref().and_then(|path| by_path.get(path))
+            && let Some(record) = records.get_mut(*at)
+        {
+            record.findings.push(index);
+        }
     }
 }
 
@@ -171,6 +221,8 @@ struct TreeOutcome {
     plugin: Option<String>,
     version: Option<String>,
     source_files: usize,
+    /// The paths the code rules read.
+    read_as_source: BTreeSet<String>,
 }
 
 impl Context<'_> {
@@ -413,6 +465,7 @@ impl Context<'_> {
         let mut commands = BTreeSet::new();
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
+        let read_as_source: BTreeSet<String> = scans.keys().cloned().collect();
         let mut runtime_mentions = package_mentions.clone();
         for (path, scan) in &scans {
             if !is_test_path(path) {
@@ -457,6 +510,7 @@ impl Context<'_> {
                 .filter(|text| text.len() as u64 <= limits.max_manifest_bytes)
                 .and_then(|text| manifest_version(text)),
             source_files,
+            read_as_source,
         }
     }
 }

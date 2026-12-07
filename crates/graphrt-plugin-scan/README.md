@@ -213,17 +213,29 @@ cannot start is a `review`.
 ## The report and what is planned for it
 
 The report is JSON with `schema`, `ruleset`, `sha256` of the archive, `verdict`, `complete`, `findings` (each with
-`code`, `class`, `file`, `line`, `message`), `capabilities`, `permissions_added` and `stats`. It only grows: a field is
+`code`, `class`, `file`, `line`, `message`), `capabilities`, `permissions_added`, `stats` and `files`. It only grows: a field is
 added with `#[serde(default)]` so that older reports still read, and `schema` changes only when a field is removed or
 means something else. A reader ignores fields it does not know.
 
-Planned, in a separate change, on that shape: `files`, one entry per file of the archive with `path`, `sha256`, `bytes`,
-its class (source, json, data, ...) and the indices of its findings, and a function `compare(approved, new)` that
-sets a new report against the report of the approved version. It says a version is eligible for the automatic path only
-when every file that changed or is new has no finding above `info`, and the capabilities, the domains, the commands and
-the dependencies of the new version are each a subset of the approved one. Everything that function needs is already in
-the report: `capabilities.{manifest,exec,observed,domains,commands,dependencies}` are sets, and `Capabilities` and
-`added()` are what it will call.
+`files` has one entry per file of the archive, by path: `path`, `sha256` of its bytes, `bytes`, `class` (`source`, `json`,
+`data`, `binary`, `other`: how the scan read it) and `findings`, the indices into `findings` of the findings whose `file`
+is that path. A report made before this field existed has no `files` and reads as an empty list.
+
+`compare(approved, new)` sets the report of a new version against the report of the last version a person approved
+and answers whether the new version may take the automatic path (`Comparison::eligible`, with the `reasons` when it
+may not, and the files `inherited`, `changed`, `new_files` and `removed`). The rule:
+
+- A file with the same sha256 as in the approved version inherits the approval, and so do the findings it had then. A
+  finding of an unchanged file that the approved report did not have (the rules grew) is not inherited.
+- Every file that changed or is new has no finding above `info` and is a kind of file the scan reads.
+- `capabilities` (what the manifest asks for, how the plugin starts, what the code was seen to do), `domains`,
+  `commands` and `dependencies` of the new version are each a subset of the approved one (`added()` is empty).
+- The scan of the new version is complete, nothing rejects it, it is the same plugin and profile, and a finding that is
+  about no file (the layout, the lockfile, the manifest against the code) was in the approved report too.
+
+Anything else is not eligible and goes to a person. The function does not know that the approved report was approved:
+the caller hands it the report of a version a person approved. A report without `files` (an older one) is never eligible,
+on either side.
 
 ## What is not here
 

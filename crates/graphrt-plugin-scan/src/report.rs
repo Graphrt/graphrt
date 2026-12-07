@@ -57,6 +57,41 @@ pub struct Stats {
     pub source_files: usize,
 }
 
+/// How the scan read a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileClass {
+    /// JavaScript or TypeScript (or a file the code loads, whatever its name) read by the code rules.
+    Source,
+    /// JSON that was checked to parse.
+    Json,
+    /// An image, a font, a document or text whose form was checked.
+    Data,
+    /// An executable or other binary found by its magic bytes.
+    Binary,
+    /// A kind of file the scan does not read.
+    #[default]
+    Other,
+}
+
+/// One file of the archive, as the scan saw it: what the file is, and which findings are about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileReport {
+    /// The path inside the plugin directory.
+    pub path: String,
+    /// sha256 of the bytes of the file, lower case hex.
+    pub sha256: String,
+    /// Bytes of the file.
+    #[serde(default)]
+    pub bytes: u64,
+    /// How the scan read it.
+    #[serde(default)]
+    pub class: FileClass,
+    /// Indices into [`Report::findings`] of the findings whose `file` is this path.
+    #[serde(default)]
+    pub findings: Vec<usize>,
+}
+
 /// The result of a scan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -92,6 +127,10 @@ pub struct Report {
     /// Sizes.
     #[serde(default)]
     pub stats: Stats,
+    /// One entry per file of the archive, by path. Empty when the archive could not be read, and in a report made
+    /// before this field existed (see [`crate::compare`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileReport>,
 }
 
 impl Report {
