@@ -80,9 +80,116 @@ const SENSITIVE_MODULES: [&str; 28] = [
     "ws",
     "websocket",
 ];
+/// Classes of the sensitive modules that only hold data: `new net.BlockList()` makes a list of addresses, it does not
+/// connect to any.
+const DATA_CLASSES: [&str; 2] = ["BlockList", "SocketAddress"];
 /// Of those, the ones whose bindings can run code that is not in the archive.
 const EXEC_MODULES: [&str; 9] =
     ["child_process", "worker_threads", "cluster", "vm", "module", "inspector", "repl", "v8", "wasi"];
+/// The Node modules that are safe to import: nothing they offer runs a program, loads code or opens a connection.
+/// The list is closed. Every other module of Node is `review` (`code.builtin`), whatever it is and whatever Node adds
+/// later, except the ones in `SENSITIVE_MODULES` (judged where they are called) and `process` (judged by the member
+/// that is used, as `process.x` is). A bare name that is not a module of Node is a dependency (`deps.unanalysed`).
+const SAFE_MODULES: [&str; 26] = [
+    "fs",
+    "fs/promises",
+    "path",
+    "path/posix",
+    "path/win32",
+    "url",
+    "util",
+    "util/types",
+    "crypto",
+    "os",
+    "zlib",
+    "events",
+    "stream",
+    "stream/promises",
+    "stream/web",
+    "stream/consumers",
+    "buffer",
+    "string_decoder",
+    "assert",
+    "assert/strict",
+    "timers",
+    "timers/promises",
+    "perf_hooks",
+    "readline",
+    "readline/promises",
+    "querystring",
+];
+/// The modules Node answers to without the `node:` prefix (`module.builtinModules` of Node 22 and 24). A name that
+/// is not here is a package, unless it has the prefix.
+const BUILTIN_MODULES: [&str; 68] = [
+    "_http_agent",
+    "_http_client",
+    "_http_common",
+    "_http_incoming",
+    "_http_outgoing",
+    "_http_server",
+    "_stream_duplex",
+    "_stream_passthrough",
+    "_stream_readable",
+    "_stream_transform",
+    "_stream_wrap",
+    "_stream_writable",
+    "_tls_common",
+    "_tls_wrap",
+    "assert",
+    "assert/strict",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "dns/promises",
+    "domain",
+    "events",
+    "fs",
+    "fs/promises",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "inspector/promises",
+    "module",
+    "net",
+    "os",
+    "path",
+    "path/posix",
+    "path/win32",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "readline/promises",
+    "repl",
+    "stream",
+    "stream/consumers",
+    "stream/promises",
+    "stream/web",
+    "string_decoder",
+    "sys",
+    "timers",
+    "timers/promises",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "util/types",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib",
+];
 /// Sensitive globals that talk to the network. (`eval`, `Function`, `require`, the global object and `process` have
 /// rules of their own that say the same, see `ident_value`.)
 const SENSITIVE_GLOBALS: [&str; 4] = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"];
@@ -224,6 +331,30 @@ pub(crate) struct Budget {
     max_nodes: u64,
     deadline: Instant,
     spent: AtomicBool,
+    /// Entries taken so far into each set the report keeps, and how many each may hold (see `SetKind`).
+    entries: [AtomicU64; 4],
+    max_entries: [u64; 4],
+}
+
+/// The sets a scan collects from the code, each bounded for the whole scan: a hostile archive can hold millions of
+/// distinct host names, and the sets are held in memory and written to the report.
+#[derive(Clone, Copy)]
+pub(crate) enum SetKind {
+    Domains = 0,
+    Env = 1,
+    Commands = 2,
+    Mentions = 3,
+}
+
+impl SetKind {
+    fn what(self) -> &'static str {
+        match self {
+            Self::Domains => "host names",
+            Self::Env => "environment variable names",
+            Self::Commands => "program names",
+            Self::Mentions => "strings that can name a file",
+        }
+    }
 }
 
 impl Budget {
@@ -233,7 +364,24 @@ impl Budget {
             max_nodes,
             deadline: Instant::now() + Duration::from_millis(max_millis),
             spent: AtomicBool::new(false),
+            entries: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            max_entries: [10_000, 2_000, 500, 500_000],
         }
+    }
+
+    /// How many distinct domains, environment names, programs and strings each scan may hold in all.
+    pub(crate) fn with_set_limits(mut self, domains: u64, env: u64, commands: u64, mentions: u64) -> Self {
+        self.max_entries = [domains, env, commands, mentions];
+        self
+    }
+
+    /// Takes room for one more entry of a set. `false` when the set is full.
+    fn take(&self, kind: SetKind) -> bool {
+        let index = kind as usize;
+        let (Some(entries), Some(max)) = (self.entries.get(index), self.max_entries.get(index)) else {
+            return false;
+        };
+        entries.fetch_add(1, Ordering::Relaxed) < *max
     }
 
     /// Takes `nodes` of the budget. `false` when it is spent (nodes, or time).
@@ -592,6 +740,13 @@ struct Rules {
     budget: Arc<Budget>,
     visited: u64,
     stopped: bool,
+    /// A set the report keeps was full, so this file has names that were left out.
+    full: Vec<SetKind>,
+    /// Loads of a module that is not safe (`require`, `import()`, `getBuiltinModule`) in the one position that is
+    /// judged: bound to a name by a declaration, or the object of a member that is called. By start of the load.
+    judged_loads: HashSet<u32>,
+    /// Lines of what starts a server, or is a server (`createServer`, `listen`, `new Server`).
+    server_events: Vec<u32>,
 }
 
 /// A call that talks to the network: whether its destination is written in the code.
@@ -630,12 +785,75 @@ impl Rules {
             budget: Arc::clone(budget),
             visited: 0,
             stopped: false,
+            full: Vec::new(),
+            judged_loads: HashSet::new(),
+            server_events: Vec::new(),
         }
     }
 
     fn line(&self, offset: u32) -> u32 {
         let at = self.line_starts.partition_point(|start| *start <= offset as usize);
         u32::try_from(at).unwrap_or(u32::MAX)
+    }
+
+    fn note_full(&mut self, kind: SetKind) {
+        if !self.full.iter().any(|seen| seen.what() == kind.what()) {
+            if matches!(kind, SetKind::Domains) {
+                // The names that were not kept were hosts the code talks to.
+                self.net("net.http");
+            }
+            self.full.push(kind);
+        }
+    }
+
+    /// A domain, an address or a host name found: kept once, and only while the scan has room for it.
+    fn add_domain(&mut self, domain: String) {
+        if self.out.domains.contains(&domain) {
+            return;
+        }
+        if self.budget.take(SetKind::Domains) {
+            self.out.domains.insert(domain);
+        } else {
+            self.note_full(SetKind::Domains);
+        }
+    }
+
+    fn add_env(&mut self, name: String) {
+        if self.out.env_names.contains(&name) {
+            return;
+        }
+        if self.budget.take(SetKind::Env) {
+            self.out.env_names.insert(name);
+        } else {
+            self.note_full(SetKind::Env);
+        }
+    }
+
+    fn add_command(&mut self, program: String) {
+        if self.out.commands.contains(&program) {
+            return;
+        }
+        if self.budget.take(SetKind::Commands) {
+            self.out.commands.insert(program);
+        } else {
+            self.note_full(SetKind::Commands);
+        }
+    }
+
+    fn add_mention(&mut self, text: String) {
+        if self.out.mentions.contains(&text) {
+            return;
+        }
+        if self.budget.take(SetKind::Mentions) {
+            self.out.mentions.insert(text);
+        } else {
+            self.note_full(SetKind::Mentions);
+        }
+    }
+
+    /// Whether names of hosts are still being kept (when not, the cost of reading them is not paid either).
+    fn domains_full(&self) -> bool {
+        self.full.iter().any(|kind| matches!(kind, SetKind::Domains))
     }
 
     fn push(&mut self, code: &'static str, class: Class, line: Option<u32>, message: String) {
@@ -755,6 +973,7 @@ impl Rules {
                 }
             }
             "Worker" | "SharedWorker" => self.worker(line),
+            "Server" | "WebSocketServer" => self.server_events.push(line),
             "Reflect" | "Proxy" => self.reflection(&format!("`{name}`"), line),
             "getBuiltinModule" => self.indirect("`getBuiltinModule` used as a value", line),
             "WebAssembly" => {
@@ -788,10 +1007,13 @@ impl Rules {
     /// (`socket.send(buf, 53, '203.0.113.9')`). A list of reserved ranges in a guard is not that.
     fn address_arguments(&mut self, callee: &Expression<'_>, arguments: &[Argument<'_>], line: u32) {
         let name = match callee.get_inner_expression() {
-            Expression::Identifier(id) => id.name.as_str(),
-            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
-            _ => return,
+            Expression::Identifier(id) => id.name.as_str().to_owned(),
+            _ => match member_callee(callee) {
+                Some((_, name)) => name,
+                None => return,
+            },
         };
+        let name = name.as_str();
         if !(NET_CALLS.contains(&name) || matches!(name, "send" | "sendto" | "bind" | "resolve4" | "resolve")) {
             return;
         }
@@ -834,6 +1056,39 @@ impl Rules {
             Some(line),
             "reads a member by a name that is not a constant, on an object this file did not build".to_owned(),
         );
+    }
+
+    /// The value of a module that is not safe, loaded where it is neither bound to a name by a declaration nor used at
+    /// once as the object of a call, is handed on (`module.exports = require(...)`, `exports.cp = ...`,
+    /// `export default () => process.getBuiltinModule(...)`, `global.x = ...`, a return, an argument). Whoever gets it
+    /// uses it where this file cannot see, so the file that hands it out is `review`.
+    fn judge_load(&mut self, start: u32, spec: &str, line: u32) {
+        if unsafe_builtin(spec) && !self.judged_loads.contains(&start) {
+            let module = spec.strip_prefix("node:").unwrap_or(spec).to_owned();
+            self.indirect_use(&format!("the module `{module}` that is loaded here"), line, true);
+        }
+    }
+
+    /// A class of a sensitive module that only holds data and has no connection to make (`net.BlockList`).
+    fn data_class(&self, callee: &Expression<'_>) -> bool {
+        let name = match callee.get_inner_expression() {
+            Expression::Identifier(id) => match self.bindings.get(id.name.as_str()) {
+                Some(Binding::Member(_, member)) => Some(member.clone()),
+                _ => None,
+            },
+            _ => member_callee(callee).map(|(_, name)| name),
+        };
+        name.is_some_and(|name| DATA_CLASSES.contains(&name.as_str()))
+    }
+
+    /// Whether a callee is a name bound by importing a sensitive module, or a member of one.
+    fn is_bound(&self, callee: &Expression<'_>) -> bool {
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) => self.bindings.contains_key(id.name.as_str()),
+            _ => member_callee(callee).is_some_and(|(object, _)| {
+                matches!(object.get_inner_expression(), Expression::Identifier(id) if self.bindings.contains_key(id.name.as_str()))
+            }),
+        }
     }
 
     /// Whether `expression` is, as far as the file shows, an object the file made itself.
@@ -890,12 +1145,12 @@ impl Rules {
                 Some(Binding::Member(module, member)) if net_module(module) => (member.clone(), None, true),
                 _ => (id.name.as_str().to_owned(), None, false),
             },
-            Expression::StaticMemberExpression(member) => {
-                let bound = matches!(member.object.get_inner_expression(), Expression::Identifier(id)
+            _ => {
+                let Some((object, name)) = member_callee(callee) else { return };
+                let bound = matches!(object.get_inner_expression(), Expression::Identifier(id)
                     if matches!(self.bindings.get(id.name.as_str()), Some(Binding::Namespace(module)) if net_module(module)));
-                (member.property.name.as_str().to_owned(), Some(&member.object), bound)
+                (name, Some(object), bound)
             }
-            _ => return,
         };
         let name = name.as_str();
         let needs_module = match object {
@@ -946,6 +1201,7 @@ impl Rules {
                 self.out.observed.insert("native");
                 self.push("code.native", Class::Block, Some(line), "`.dlopen` loads a native addon".to_owned());
             }
+            "Server" | "WebSocketServer" => self.server_events.push(line),
             "secrets" => self.out.uses_secrets = true,
             "fromCharCode" | "charCodeAt" => self.flags.char_codes = true,
             _ => {}
@@ -957,7 +1213,7 @@ impl Rules {
         match name {
             Some(name) => {
                 self.out.observed.insert("env.read");
-                self.out.env_names.insert(name.to_owned());
+                self.add_env(name.to_owned());
             }
             None => {
                 self.out.observed.insert("env.enum");
@@ -972,7 +1228,7 @@ impl Rules {
     }
 
     fn module_spec(&mut self, spec: &str, line: u32, folded: bool) {
-        self.out.mentions.insert(spec.chars().take(300).collect());
+        self.add_mention(spec.chars().take(300).collect());
         let module = spec.strip_prefix("node:").unwrap_or(spec);
         if folded && HIDDEN_MODULES.contains(&module) {
             self.dynamic_load("a module name", line, true);
@@ -1016,6 +1272,7 @@ impl Rules {
             return;
         }
         self.modules.insert(module.to_owned());
+        self.vet_module(spec, module, line);
         if SPAWN_MODULES.contains(&module) {
             self.out.observed.insert("proc.spawn");
         }
@@ -1045,6 +1302,32 @@ impl Rules {
             if module.ends_with(".node") {
                 self.push("code.native", Class::Block, Some(line), format!("`{module}` loads a native addon"));
             }
+        }
+    }
+
+    /// The one list of modules: what is on it is safe, what the rules judge where it is called is judged there, and
+    /// the rest is `review`, the modules of Node that come later too.
+    fn vet_module(&mut self, spec: &str, module: &str, line: u32) {
+        if is_builtin(spec) {
+            if SAFE_MODULES.contains(&module) || SENSITIVE_MODULES.contains(&module) || module == "process" {
+                return;
+            }
+            self.push(
+                "code.builtin",
+                Class::Review,
+                Some(line),
+                format!("imports `{module}`, a module of Node that is not on the list of safe ones, so what it can do is not judged"),
+            );
+        } else {
+            self.push(
+                "deps.unanalysed",
+                Class::Review,
+                Some(line),
+                format!(
+                    "imports `{}`, a package whose code the scan does not read, so what it does is not known",
+                    shorten(module)
+                ),
+            );
         }
     }
 
@@ -1128,7 +1411,7 @@ impl Rules {
 
     fn on_string(&mut self, text: &str, line: u32) {
         if text.len() <= 300 && !text.is_empty() {
-            self.out.mentions.insert(text.to_owned());
+            self.add_mention(text.to_owned());
         }
         if text.starts_with("$file") {
             self.out.uses_files = true;
@@ -1136,8 +1419,11 @@ impl Rules {
         if text == "base64" {
             self.flags.decoder = true;
         }
-        self.hosts(text, line);
+        if !self.domains_full() {
+            self.hosts(text, line);
+        }
         if self.host_candidates.len() < 2000
+            && !self.domains_full()
             && let Some(domain) = host_like(text)
         {
             self.host_candidates.push(domain);
@@ -1217,7 +1503,7 @@ impl Rules {
                         continue;
                     }
                     self.net(kind);
-                    self.out.domains.insert(domain);
+                    self.add_domain(domain);
                 }
                 Host::Ip { text, public } => {
                     if !public {
@@ -1230,7 +1516,7 @@ impl Rules {
                         Some(line),
                         format!("talks to the IP address {text} instead of a named host"),
                     );
-                    self.out.domains.insert(text);
+                    self.add_domain(text);
                 }
                 Host::NonAscii(name) => {
                     self.net(kind);
@@ -1240,7 +1526,7 @@ impl Rules {
                         Some(line),
                         format!("talks to a host whose name has characters outside ASCII (`{}`)", shorten(&name)),
                     );
-                    self.out.domains.insert(name);
+                    self.add_domain(name);
                 }
             }
         }
@@ -1257,6 +1543,15 @@ impl Rules {
                 "the scan used up its work budget in this file, so the rest of it was not read".to_owned(),
             );
         }
+        for kind in std::mem::take(&mut self.full) {
+            self.out.incomplete = true;
+            self.push(
+                "scan.budget",
+                Class::Review,
+                None,
+                format!("the scan found more distinct {} than it keeps, so the rest were left out", kind.what()),
+            );
+        }
         let modules = std::mem::take(&mut self.modules);
         let has_spawn_module = SPAWN_MODULES.iter().any(|module| modules.contains(*module));
         let has_fs = modules.contains("fs") || modules.contains("fs/promises") || modules.contains("fs-extra");
@@ -1266,7 +1561,9 @@ impl Rules {
             }
             self.out.observed.insert("proc.spawn");
             self.flags.spawn = true;
-            self.out.commands.extend(call.programs.iter().cloned());
+            for program in &call.programs {
+                self.add_command(program.clone());
+            }
             if call.download_and_run {
                 self.push(
                     "code.download_exec",
@@ -1331,7 +1628,7 @@ impl Rules {
         let net = self.flags.net || self.out.observed.contains("net.http") || self.out.observed.contains("net.raw");
         if net {
             for (address, line) in std::mem::take(&mut self.ip_candidates) {
-                self.out.domains.insert(address.clone());
+                self.add_domain(address.clone());
                 self.push(
                     "code.net_host",
                     Class::Review,
@@ -1341,13 +1638,25 @@ impl Rules {
             }
             for domain in std::mem::take(&mut self.host_candidates) {
                 if !IGNORED_HOSTS.iter().any(|ignored| domain == *ignored || domain.ends_with(&format!(".{ignored}"))) {
-                    self.out.domains.insert(domain);
+                    self.add_domain(domain);
                 }
             }
         }
         let has_net_module = modules
             .iter()
             .any(|module| NODE_NET_HTTP.contains(&module.as_str()) || NODE_NET_RAW.contains(&module.as_str()));
+        for line in std::mem::take(&mut self.server_events) {
+            if has_net_module {
+                self.out.observed.insert("net.raw");
+                self.push(
+                    "code.server",
+                    Class::Review,
+                    Some(line),
+                    "starts or is a server, which takes connections from the outside and answers them with what the file holds"
+                        .to_owned(),
+                );
+            }
+        }
         for event in std::mem::take(&mut self.net_events) {
             if !event.known && (!event.needs_module || has_net_module) {
                 self.out.observed.insert("net.dynamic");
@@ -1477,6 +1786,8 @@ impl Rules {
                 risky,
                 code_not_literal,
             });
+        } else if matches!(name, "createServer" | "createSecureServer" | "listen") {
+            self.server_events.push(line);
         } else if FS_READS.contains(&name) || FS_WRITES.contains(&name) || FS_CHMOD.contains(&name) {
             let first_literal = arguments.first().and_then(Argument::as_expression).and_then(fold);
             self.fs_calls.push(FsCall { name: name.to_owned(), line, first_literal });
@@ -1836,6 +2147,26 @@ impl<'a> Visit<'a> for Rules {
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         let line = self.line(it.span.start);
+        if let Some(init) = &it.init
+            && let Some(start) = unsafe_load(init)
+            && matches!(it.id.kind, BindingPatternKind::BindingIdentifier(_) | BindingPatternKind::ObjectPattern(_))
+        {
+            // `const cp = require('child_process')`: bound to a name, and what is done with the name is judged.
+            self.judged_loads.insert(start);
+        }
+        if let (BindingPatternKind::ObjectPattern(pattern), Some(init)) = (&it.id.kind, &it.init)
+            && module_load(init).is_some_and(|(_, spec)| spec.strip_prefix("node:").unwrap_or(&spec) == "process")
+        {
+            // `const { dlopen } = require('node:process')` is `process.dlopen`.
+            for property in &pattern.properties {
+                if let Some(name) = property.key.static_name() {
+                    self.named_member("process", &name, line, 0, false);
+                }
+            }
+            if pattern.rest.is_some() {
+                self.indirect("an object rest of `process`", line);
+            }
+        }
         if let (BindingPatternKind::ObjectPattern(pattern), Some(init)) = (&it.id.kind, &it.init) {
             let source = destructured_source(init);
             if let Some(source) = source {
@@ -1844,7 +2175,7 @@ impl<'a> Visit<'a> for Rules {
                     match source {
                         Source::Env => {
                             self.out.observed.insert("env.read");
-                            self.out.env_names.insert(name.into_owned());
+                            self.add_env(name.into_owned());
                         }
                         Source::Process => self.named_member("process", &name, line, 0, false),
                         Source::Global => self.ident_value(&name, line, false),
@@ -1933,7 +2264,11 @@ impl<'a> Visit<'a> for Rules {
         match it.object.get_inner_expression() {
             Expression::Identifier(object) => {
                 let name = object.name.as_str();
-                let direct = self.direct_members.contains(&(it.span.start, it.span.end));
+                // The same judgement as for `name.key`: `cp['spawn'](x)` is `cp.spawn(x)`, `cp['spawn']['call']` is not.
+                let calls_function = key.as_deref().is_some_and(|key| matches!(key, "call" | "apply" | "bind"));
+                let direct = self.direct_members.contains(&(it.span.start, it.span.end))
+                    && !calls_function
+                    && !matches!(self.bindings.get(name), Some(Binding::Member(..)));
                 if !direct {
                     self.member_of_sensitive(name, &format!("`{name}[...]`"), line);
                 }
@@ -1983,6 +2318,16 @@ impl<'a> Visit<'a> for Rules {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let line = self.line(it.span.start);
+        if let Some((start, spec)) = call_load(it) {
+            self.judge_load(start, &spec, line);
+        }
+        if let Some((object, name)) = member_callee(&it.callee)
+            && let Some(start) = unsafe_load(object)
+            && !matches!(name.as_str(), "then" | "catch" | "finally" | "call" | "apply" | "bind")
+        {
+            // `require('child_process').spawn(x)`: the call is judged by its name.
+            self.judged_loads.insert(start);
+        }
         self.mark_direct(&it.callee, it.optional);
         self.net_call(&it.callee, &it.arguments, line);
         self.address_arguments(&it.callee, &it.arguments, line);
@@ -2026,36 +2371,47 @@ impl<'a> Visit<'a> for Rules {
                     self.record_call(&effective, &it.arguments, line);
                 }
             },
-            Expression::StaticMemberExpression(member) => {
-                let method = member.property.name.as_str();
-                self.homedir(method, line);
-                if method == "constructor" {
-                    self.eval_call("`.constructor(...)`", &it.arguments, line);
-                }
-                self.record_call(method, &it.arguments, line);
-                let enumerating = matches!(
-                    (member.object.get_inner_expression(), method),
-                    (Expression::Identifier(object), "keys" | "values" | "entries" | "assign" | "fromEntries" | "getOwnPropertyNames")
-                        if object.name == "Object"
-                ) || matches!(
-                    (member.object.get_inner_expression(), method),
-                    (Expression::Identifier(object), "stringify") if object.name == "JSON"
-                ) || method == "structuredClone";
-                if enumerating {
-                    self.env_enumerating += 1;
-                    walk::walk_call_expression(self, it);
-                    self.env_enumerating -= 1;
-                    return;
+            _ => {
+                // `cp.spawn(x)` and `cp['spawn'](x)` are the same call: one function says which member it is.
+                if let Some((object, method)) = member_callee(&it.callee) {
+                    let method = method.as_str();
+                    self.homedir(method, line);
+                    if method == "constructor" {
+                        self.eval_call("`.constructor(...)`", &it.arguments, line);
+                    }
+                    self.record_call(method, &it.arguments, line);
+                    let enumerating = matches!(
+                        (object.get_inner_expression(), method),
+                        (Expression::Identifier(object), "keys" | "values" | "entries" | "assign" | "fromEntries" | "getOwnPropertyNames")
+                            if object.name == "Object"
+                    ) || matches!(
+                        (object.get_inner_expression(), method),
+                        (Expression::Identifier(object), "stringify") if object.name == "JSON"
+                    ) || method == "structuredClone";
+                    if enumerating {
+                        self.env_enumerating += 1;
+                        walk::walk_call_expression(self, it);
+                        self.env_enumerating -= 1;
+                        return;
+                    }
                 }
             }
-            _ => {}
         }
         walk::walk_call_expression(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         let line = self.line(it.span.start);
-        self.mark_direct(&it.callee, false);
+        // `new net.Socket()` makes an object that is used afterwards (`.connect(host)`), where the scan does not
+        // look: a class of a sensitive module is not judged as a callee, so it is `review` as any other use is.
+        if !self.is_bound(&it.callee) || self.data_class(&it.callee) {
+            self.mark_direct(&it.callee, false);
+        }
+        if let Some(name) = new_name(&it.callee)
+            && matches!(name.as_str(), "Server" | "WebSocketServer")
+        {
+            self.server_events.push(line);
+        }
         if matches!(it.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "XMLHttpRequest") {
             // The address is given later, to `open`.
             self.net_events.push(NetEvent { line, known: false, needs_module: false });
@@ -2103,6 +2459,9 @@ impl<'a> Visit<'a> for Rules {
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         let line = self.line(it.span.start);
+        if let Some(spec) = fold(&it.source) {
+            self.judge_load(it.span.start, &spec, line);
+        }
         self.load(&it.source, "`import(...)`", line);
         walk::walk_import_expression(self, it);
     }
@@ -2110,6 +2469,15 @@ impl<'a> Visit<'a> for Rules {
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
         let line = self.line(it.span.start);
         self.module_spec(it.source.value.as_str(), line, false);
+        let source = it.source.value.as_str();
+        if source.strip_prefix("node:").unwrap_or(source) == "process" {
+            // `import { dlopen } from 'node:process'` is `process.dlopen`.
+            for specifier in it.specifiers.iter().flatten() {
+                if let ImportDeclarationSpecifier::ImportSpecifier(spec) = specifier {
+                    self.named_member("process", spec.imported.name().as_str(), line, 0, false);
+                }
+            }
+        }
         walk::walk_import_declaration(self, it);
     }
 
@@ -2117,6 +2485,25 @@ impl<'a> Visit<'a> for Rules {
         if let Some(source) = &it.source {
             let line = self.line(it.span.start);
             self.module_spec(source.value.as_str(), line, false);
+            if unsafe_builtin(source.value.as_str()) {
+                self.indirect_use(
+                    &format!("the module `{}` that is exported here", shorten(source.value.as_str())),
+                    line,
+                    true,
+                );
+            }
+        }
+        if let Some(oxc_ast::ast::Declaration::VariableDeclaration(declaration)) = &it.declaration {
+            // `export const cp = await import('node:child_process')`: the name leaves the file.
+            for declarator in &declaration.declarations {
+                if let Some(init) = &declarator.init
+                    && let Some(start) = unsafe_load(init)
+                {
+                    let line = self.line(declarator.span.start);
+                    self.indirect_use("a module that is not safe and is exported as a name", line, true);
+                    self.judged_loads.insert(start);
+                }
+            }
         }
         walk::walk_export_named_declaration(self, it);
     }
@@ -2124,8 +2511,77 @@ impl<'a> Visit<'a> for Rules {
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
         let line = self.line(it.span.start);
         self.module_spec(it.source.value.as_str(), line, false);
+        if unsafe_builtin(it.source.value.as_str()) {
+            self.indirect_use(
+                &format!("the module `{}` that is exported here", shorten(it.source.value.as_str())),
+                line,
+                true,
+            );
+        }
         walk::walk_export_all_declaration(self, it);
     }
+}
+
+/// The name of the class a `new` makes: `Server`, `net.Server`, `net['Server']`.
+fn new_name(callee: &Expression<'_>) -> Option<String> {
+    match callee.get_inner_expression() {
+        Expression::Identifier(id) => Some(id.name.as_str().to_owned()),
+        _ => member_callee(callee).map(|(_, name)| name),
+    }
+}
+
+/// Whether an import names a module of Node: with the `node:` prefix, or a name Node answers to without it.
+fn is_builtin(spec: &str) -> bool {
+    spec.starts_with("node:") || BUILTIN_MODULES.contains(&spec)
+}
+
+/// A module of Node that is not safe to hand on as a value: the load of it is judged only where it is bound to a name
+/// or used at once as the object of a call.
+fn unsafe_builtin(spec: &str) -> bool {
+    let module = spec.strip_prefix("node:").unwrap_or(spec);
+    is_builtin(spec) && !SAFE_MODULES.contains(&module)
+}
+
+/// The object and the name of a callee that is a member, `a.b` or `a['b']` (a key that is a constant). One function
+/// for both forms, so that a rule that is true of one is true of the other.
+fn member_callee<'e, 'a>(callee: &'e Expression<'a>) -> Option<(&'e Expression<'a>, String)> {
+    match callee.get_inner_expression() {
+        Expression::StaticMemberExpression(member) => Some((&member.object, member.property.name.as_str().to_owned())),
+        Expression::ComputedMemberExpression(member) => fold(&member.expression).map(|key| (&member.object, key)),
+        _ => None,
+    }
+}
+
+/// The module a `require('m')`, `import('m')` or `getBuiltinModule('m')` loads when it is a constant, with the
+/// load itself (the part of the tree that is the call or the `import(...)`, after parentheses and `await`).
+fn module_load<'e, 'a>(expression: &'e Expression<'a>) -> Option<(u32, String)> {
+    let mut current = expression.get_inner_expression();
+    while let Expression::AwaitExpression(wait) = current {
+        current = wait.argument.get_inner_expression();
+    }
+    match current {
+        Expression::CallExpression(call) => call_load(call),
+        Expression::ImportExpression(import) => Some((import.span.start, fold(&import.source)?)),
+        _ => None,
+    }
+}
+
+/// The module a call loads (`require('m')`, `process.getBuiltinModule('m')`) when it is a constant.
+fn call_load(call: &CallExpression<'_>) -> Option<(u32, String)> {
+    let loads = match call.callee.get_inner_expression() {
+        Expression::Identifier(id) => matches!(id.name.as_str(), "require" | "getBuiltinModule"),
+        Expression::StaticMemberExpression(member) => member.property.name == "getBuiltinModule",
+        _ => false,
+    };
+    if !loads {
+        return None;
+    }
+    Some((call.span.start, fold(call.arguments.first()?.as_expression()?)?))
+}
+
+/// A load of a module that is not safe, with where it starts.
+fn unsafe_load(expression: &Expression<'_>) -> Option<u32> {
+    module_load(expression).filter(|(_, spec)| unsafe_builtin(spec)).map(|(start, _)| start)
 }
 
 enum Source {

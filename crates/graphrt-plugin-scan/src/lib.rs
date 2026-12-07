@@ -300,7 +300,13 @@ impl Context<'_> {
         // JSON that parsed, data whose form was checked (magic bytes, UTF-8). What is none of those is a finding.
         // A file that a `require` or `import` names is code whatever its extension (Node runs `.txt` as
         // JavaScript), and so is a file of no known kind that a string of the code names.
-        let budget = std::sync::Arc::new(code::Budget::new(limits.max_ast_nodes, limits.max_scan_millis));
+        let budget =
+            std::sync::Arc::new(code::Budget::new(limits.max_ast_nodes, limits.max_scan_millis).with_set_limits(
+                limits.max_domains,
+                limits.max_env_names,
+                limits.max_commands,
+                limits.max_mentions,
+            ));
         let mut scans: BTreeMap<String, code::FileScan> = BTreeMap::new();
         let mut package_mentions = Mentions::default();
         for file in layout.files.iter().filter(|file| {

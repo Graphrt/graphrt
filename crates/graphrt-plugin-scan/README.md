@@ -67,6 +67,10 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 | `file.invalid`, `file.type_mismatch` | review | JSON that does not parse, data that is not what its name says |
 | `code.fs_outside` | block / review | a path outside the plugin, block for a credential or browser profile path in a file that also uses the network |
 | `code.exec`, `code.env_enum`, `code.net_host` | review | a shell command built from input, `process.env` copied or iterated (passing it on is info), an IP address in any spelling or a host with non ASCII characters |
+| `code.builtin`, `deps.unanalysed` | review | an import of a module of Node that is not on the safe list, an import of a package (the scan does not read what a dependency does) |
+| `code.server` | review | `createServer`, `listen`, `new Server`, `WebSocketServer`: a server takes connections from outside |
+| `code.indirect` | review | a sensitive binding or a module value that is used other than as the callee of a judged call (see below) |
+| `scan.budget` | review | the work budget or a bound on the names a scan keeps was spent: the scan is not complete |
 | `code.install_hook` | review | `preinstall`, `install`, `postinstall` or `prepare` script |
 | `code.unparsed`, `code.too_large` | review | a file that does not parse or is over `max_source_bytes`: what it does is not known |
 | `perm.*` | review / info | the manifest against what the code does (undeclared network, unused secrets, write outside) |
@@ -96,11 +100,30 @@ What a `clean` verdict says:
   `module`, `inspector`, `repl`, `v8`, `wasi`, `http`, `https`, `http2`, `net`, `tls`, `dgram`, `dns`, `undici`,
   `node-fetch`, `axios`, `got`, `superagent`, `needle`, `ky`, `request`, `cross-fetch`, `ws`, and the globals `fetch`,
   `XMLHttpRequest`, `WebSocket`, `EventSource`. A name bound by importing one of the modules (the module, or a member of
-  it, under any local name) or one of the globals is judged only as the callee of a call or of `new`: the scan then reads
-  the command, the code or the destination. Any other reference is `review` (`code.indirect`): read and stored, passed
-  as an argument, `.call`, `.apply`, `.bind`, a sequence `(0, f)(x)`, an optional call `f?.(x)`, held in an array or an
-  object, destructured again, exported. `tests/indirect_use.rs` checks it as a property over every binding and every
+  it, under any local name) or one of the globals is judged only as the callee of a call. Any other reference is
+  `review` (`code.indirect`): read and stored, passed as an argument, `.call`, `.apply`, `.bind`, a sequence
+  `(0, f)(x)`, an optional call `f?.(x)`, held in an array or an object, destructured again, exported. The same holds
+  for the value of such a module before it has a name: what `require`, `import()` or `getBuiltinModule` returns is
+  judged only when it is bound to a name by a declaration (`const cp = require(...)`, `const { spawn } = await
+  import(...)`) or used at once as the object of a call (`require('child_process').spawn(x)`). Anywhere else
+  (`module.exports = require(...)`, `exports.x = ...`, `export default () => process.getBuiltinModule(...)`, `export
+  { spawn } from ...`, `export * from ...`, `export const x = await import(...)`, `global.x = ...`, a return, an
+  argument) the file hands the module on to code this file cannot see, so the file is `review`. A class of one of the
+  modules that makes an object used afterwards (`new net.Socket().connect(host)`) is not judged as a callee either (the
+  data classes `BlockList` and `SocketAddress` are). A member with a constant key (`cp['exec'](x)`) is the same member
+  as `cp.exec(x)`, by one function. `tests/indirect_use.rs` checks the rule as a property over every binding and every
   form (more than a thousand combinations): none is clean.
+- The modules of Node are a closed list, not a list of the dangerous ones. `fs`, `path`, `url`, `util`, `crypto`, `os`,
+  `zlib`, `events`, `stream`, `buffer`, `string_decoder`, `assert`, `timers`, `perf_hooks`, `readline`, `querystring`
+  (and their `/promises`, `/posix`, `/web` and similar subpaths named in `SAFE_MODULES`) are safe. The modules above
+  are judged where they are called. Every other module of Node, `node:`-only ones (`test`, `sqlite`, `sea`, `quic`) and
+  the ones Node adds later included, is `review` (`code.builtin`). `process` is not safe: a named import from it
+  (`dlopen`, `binding`, `getBuiltinModule`, `_linkedBinding`) is read as `process.x`. A bare name that is not a module of
+  Node, a package, is `review` (`deps.unanalysed`): the scan does not read a dependency, so a file that calls one is not
+  proven safe. A plugin that uses packages is always reviewed, and a later change will let a file that did not change
+  keep the approval of the version a person approved.
+- A server (`createServer`, `listen`, `new Server`, `WebSocketServer`) is `review`: it takes connections from outside
+  and can answer them with a file of the plugin.
 - Every program a plugin starts by name is a capability (`commands` in the capabilities, so a plugin that starts
   `docker` where it started `ffmpeg` shows a difference), and `*` stands for a command that is not a literal. Some
   programs are `review` whatever the arguments: interpreters, network tools, programs that change the system, handle
@@ -121,7 +144,8 @@ What a `clean` verdict says:
   with the plugin can load code that is not written in it. A `block` is never set aside.
 
 What `clean` does not say: the plugin is safe. The scan reads one archive and runs nothing. It cannot see what an
-imported dependency does (the lockfile is checked, `node_modules` is not part of a submission), what a program
+imported dependency does (the lockfile is checked, `node_modules` is not part of a submission, and a file that imports
+a package is `review` for that reason), what a program
 that the plugin starts by name does, what a destination the code writes does with the data, or what a literal command
 line means (`spawn('curl', ...)` is flagged, `spawn('mytool', ...)` is a capability). It does not look for malware
 signatures (ClamAV, YARA) or advisories (OSV): those are the service. A clean verdict means "the scan has nothing to
@@ -136,6 +160,12 @@ seconds) and a time limit (`max_scan_millis`, 90 s). When one is spent the file 
 every file after it, with the finding `scan.budget`, `review` and `complete = false`. It is a report, not a failure, so
 the service has a record. The search for the secret next to an AWS key id has its own budget (`secret.incomplete`) and
 does not stop the search for other secrets in the file.
+
+The sets a scan keeps are bounded for the whole scan as well: distinct host names (`Limits::max_domains`, 10 000),
+environment variable names (2 000), program names (500) and strings that can name a file (500 000). A hostile archive
+with millions of different host names took 18 s and 1.5 GB and made a report of 86 MiB. Past a bound the names are no
+longer kept (and no longer looked for), the finding is `scan.budget`, `review`, `complete = false`, and the report stays
+small (one million names: under 2 s and 190 MB in a release build).
 
 The parser catches a panic of its own thread. That works when the crate is built with `panic = "unwind"` (the default
 and what `min-size` keeps). With `panic = "abort"` a panic of the parser ends the process, so a service that uses the

@@ -385,3 +385,58 @@ fn a_scan_that_runs_out_of_work_is_a_review_with_incomplete_not_clean_and_not_a_
     assert!(!report.complete);
     assert_ne!(report.verdict, Verdict::Clean);
 }
+
+/// Many files, each with a different set of names: the sets the report keeps are bounded for the whole scan.
+fn flood_archive(kind: &str, files: usize, names_per_file: usize) -> Vec<u8> {
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    let mut sources: Vec<(String, String)> = Vec::new();
+    for file in 0..files {
+        let mut text = String::from("import { spawn } from 'node:child_process';\n");
+        for name in 0..names_per_file {
+            let n = file * names_per_file + name;
+            match kind {
+                "domains" => text.push_str(&format!("f('https://h{n}.host{file}-flood.io/');\n")),
+                "env" => text.push_str(&format!("f(process.env.VAR_{n});\n")),
+                "commands" => text.push_str(&format!("spawn('prog{n}', ['-v']);\n")),
+                _ => text.push_str(&format!("f('src/dir{n}/file{n}.mjs');\n")),
+            }
+        }
+        sources.push((format!("flood{file}.mjs"), text));
+    }
+    let mut files: Vec<(&str, &str)> =
+        vec![("graphrt-plugin.json", &manifest), ("plugin.mjs", "export const run = () => 1;\n")];
+    files.extend(sources.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+    plugin_archive("acme", &files)
+}
+
+#[test]
+fn a_flood_of_distinct_names_is_stopped_by_the_set_bounds_and_the_report_stays_small() {
+    let limits =
+        Limits { max_domains: 500, max_env_names: 200, max_commands: 50, max_mentions: 3_000, ..Limits::default() };
+    for kind in ["domains", "env", "commands", "mentions"] {
+        let bytes = flood_archive(kind, 20, 1_000);
+        let started = std::time::Instant::now();
+        let report = scan(&bytes, &Options { limits: limits.clone(), ..Options::default() });
+        assert!(report.findings.iter().any(|finding| finding.code == "scan.budget"), "{kind}: {:?}", report.findings);
+        assert!(!report.complete, "{kind}");
+        assert_eq!(report.verdict, Verdict::Review, "{kind}");
+        assert!(report.capabilities.domains.len() <= 500, "{kind}: {}", report.capabilities.domains.len());
+        assert!(report.capabilities.commands.len() <= 50, "{kind}: {}", report.capabilities.commands.len());
+        assert!(report.to_json().unwrap().len() < 256 * 1024, "{kind}: the report is too large");
+        assert!(started.elapsed().as_secs() < 20, "{kind}: {:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn the_default_set_bounds_keep_a_million_host_names_out_of_the_report() {
+    // 200 files of 5 000 hosts each, a million different names (the review found 3.95 million: 18 s, 1.5 GB).
+    let bytes = flood_archive("domains", 200, 5_000);
+    let started = std::time::Instant::now();
+    let report = scan(&bytes, &Options::default());
+    assert!(report.findings.iter().any(|finding| finding.code == "scan.budget"), "{:?}", report.findings);
+    assert!(!report.complete);
+    assert_eq!(report.verdict, Verdict::Review);
+    assert!(report.capabilities.domains.len() <= Limits::default().max_domains as usize);
+    assert!(report.to_json().unwrap().len() < 1024 * 1024);
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}

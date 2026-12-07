@@ -35,6 +35,10 @@ const BINDINGS: &[(&str, &str)] = &[
     ("import vm from 'node:vm';", "vm.runInThisContext"),
     ("import { Worker } from 'node:worker_threads';", "Worker"),
     ("import axios from 'axios';", "axios.get"),
+    ("import cp from 'node:child_process';", "cp['exec']"),
+    ("import https from 'node:https';", "https['get']"),
+    ("import net from 'node:net';", "net[\"connect\"]"),
+    ("import { spawn } from 'node:child_process';", "spawn"),
     ("", "fetch"),
     ("", "globalThis.fetch"),
     ("", "XMLHttpRequest"),
@@ -158,4 +162,320 @@ fn the_judged_forms_are_still_clean_when_what_they_say_is_written_in_the_code() 
         assert_eq!(verdict, Verdict::Clean, "{source}: {codes:?}");
     }
     assert!(BASE_PLUGIN_SOURCE.len() > 10);
+}
+
+/// `module.builtinModules` of Node 22 and 24, and the modules only the `node:` prefix reaches (`sea`, `sqlite`, `test`,
+/// `test/reporters`; Node 25 adds `quic`). A module that Node adds later is not on this list, and is covered by the same
+/// rule: what is not on the safe list is `review`.
+const NODE_MODULES: &[&str] = &[
+    "_http_agent",
+    "_http_client",
+    "_http_common",
+    "_http_incoming",
+    "_http_outgoing",
+    "_http_server",
+    "_stream_duplex",
+    "_stream_passthrough",
+    "_stream_readable",
+    "_stream_transform",
+    "_stream_wrap",
+    "_stream_writable",
+    "_tls_common",
+    "_tls_wrap",
+    "assert",
+    "assert/strict",
+    "async_hooks",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "diagnostics_channel",
+    "dns",
+    "dns/promises",
+    "domain",
+    "events",
+    "fs",
+    "fs/promises",
+    "http",
+    "http2",
+    "https",
+    "inspector",
+    "inspector/promises",
+    "module",
+    "net",
+    "os",
+    "path",
+    "path/posix",
+    "path/win32",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "readline/promises",
+    "repl",
+    "stream",
+    "stream/consumers",
+    "stream/promises",
+    "stream/web",
+    "string_decoder",
+    "sys",
+    "timers",
+    "timers/promises",
+    "tls",
+    "trace_events",
+    "tty",
+    "url",
+    "util",
+    "util/types",
+    "v8",
+    "vm",
+    "wasi",
+    "worker_threads",
+    "zlib",
+];
+const NODE_PREFIX_ONLY: &[&str] = &["sea", "sqlite", "test", "test/reporters", "quic", "future_module"];
+/// The safe list, as the rule says it (a closed list of modules that cannot run a program, load code or connect).
+const SAFE: &[&str] = &[
+    "fs",
+    "fs/promises",
+    "path",
+    "path/posix",
+    "path/win32",
+    "url",
+    "util",
+    "util/types",
+    "crypto",
+    "os",
+    "zlib",
+    "events",
+    "stream",
+    "stream/promises",
+    "stream/web",
+    "stream/consumers",
+    "buffer",
+    "string_decoder",
+    "assert",
+    "assert/strict",
+    "timers",
+    "timers/promises",
+    "perf_hooks",
+    "readline",
+    "readline/promises",
+    "querystring",
+];
+/// Modules the rules judge where they are called (a member that runs a program or opens a connection), and `process`.
+const JUDGED: &[&str] = &[
+    "child_process",
+    "worker_threads",
+    "cluster",
+    "vm",
+    "module",
+    "inspector",
+    "repl",
+    "v8",
+    "wasi",
+    "http",
+    "https",
+    "http2",
+    "net",
+    "tls",
+    "dgram",
+    "dns",
+    "dns/promises",
+    "process",
+];
+
+fn assert_not_clean(label: &str, source: &str, failures: &mut Vec<String>) {
+    let (verdict, codes) = verdict_of(source, "plugin.mjs");
+    if verdict == Verdict::Clean {
+        failures.push(format!("{label}: clean ({codes:?})\n{source}"));
+    }
+}
+
+#[test]
+fn a_module_of_node_that_is_not_on_the_safe_list_is_never_clean() {
+    let mut failures = Vec::new();
+    let mut tried = 0;
+    for module in NODE_MODULES.iter().chain(NODE_PREFIX_ONLY) {
+        if SAFE.contains(module) || JUDGED.contains(module) {
+            continue;
+        }
+        let prefixed = format!("node:{module}");
+        let mut forms = vec![
+            format!("import * as m from '{prefixed}';\nm.go(cfg);"),
+            format!("import m from '{prefixed}';\nm.go(cfg);"),
+            format!("import {{ go }} from '{prefixed}';\ngo(cfg);"),
+            format!("import '{prefixed}';"),
+            format!("const m = require('{prefixed}');\nm.go(cfg);"),
+            format!("const {{ go }} = require('{prefixed}');\ngo(cfg);"),
+            format!("const m = await import('{prefixed}');\nm.go(cfg);"),
+            format!("import('{prefixed}').then((m) => m.go(cfg));"),
+            format!("const m = process.getBuiltinModule('{prefixed}');\nm.go(cfg);"),
+            format!("require('{prefixed}').go(cfg);"),
+            format!("export * from '{prefixed}';"),
+        ];
+        if NODE_MODULES.contains(module) {
+            forms.push(format!("import m from '{module}';\nm.go(cfg);"));
+            forms.push(format!("require('{module}').go(cfg);"));
+        }
+        for body in forms {
+            tried += 1;
+            assert_not_clean(module, &source("", &body), &mut failures);
+        }
+    }
+    assert!(tried > 300, "{tried} combinations");
+    assert!(failures.is_empty(), "{} of {tried} were clean:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn the_safe_modules_are_clean_and_a_package_is_not() {
+    for module in SAFE {
+        let body = format!("import * as m from 'node:{module}';\nexport const run = () => m;\n");
+        let (verdict, codes) = verdict_of(&body, "plugin.mjs");
+        assert_eq!(verdict, Verdict::Clean, "{module}: {codes:?}");
+    }
+    for package in ["lodash", "execa", "@scope/pkg", "#internal", "left-pad/index.js"] {
+        let (verdict, codes) =
+            verdict_of(&format!("import x from '{package}';\nexport const run = () => x;\n"), "plugin.mjs");
+        assert_ne!(verdict, Verdict::Clean, "{package}");
+        assert!(codes.iter().any(|code| code == "deps.unanalysed"), "{package}: {codes:?}");
+        let (verdict, _) =
+            verdict_of(&format!("const x = require('{package}');\nexport const run = () => x;\n"), "plugin.mjs");
+        assert_ne!(verdict, Verdict::Clean, "require {package}");
+    }
+}
+
+#[test]
+fn the_members_of_node_process_are_judged_as_process_dot_member() {
+    let mut failures = Vec::new();
+    for member in ["dlopen", "binding", "getBuiltinModule", "_linkedBinding", "mainModule", "_load"] {
+        for body in [
+            format!("import {{ {member} }} from 'node:process';\nexport const f = {member};"),
+            format!("import {{ {member} as x }} from 'process';\nx(cfg);"),
+            format!("const {{ {member} }} = require('node:process');\n{member}(cfg);"),
+            format!("import p from 'node:process';\np.{member}(cfg);"),
+            format!("import * as p from 'node:process';\np['{member}'](cfg);"),
+            format!("require('node:process').{member}(cfg);"),
+            format!("process.{member}(cfg);"),
+        ] {
+            assert_not_clean(member, &source("", &body), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_module_that_is_handed_on_is_reviewed_in_the_file_that_hands_it_on() {
+    let mut failures = Vec::new();
+    for module in JUDGED.iter().chain(NODE_MODULES.iter().filter(|m| !SAFE.contains(m))) {
+        for body in [
+            format!("module.exports = require('{module}');"),
+            format!("exports.cp = require('node:{module}');"),
+            format!("module.exports = {{ cp: require('{module}') }};"),
+            format!("export default () => process.getBuiltinModule('{module}');"),
+            format!("export {{ go }} from 'node:{module}';"),
+            format!("export {{ go as default }} from '{module}';"),
+            format!("export * from 'node:{module}';"),
+            format!("export * as cp from 'node:{module}';"),
+            format!("export const cp = await import('node:{module}');"),
+            format!("export const cp = require('node:{module}');"),
+            format!("export default await import('node:{module}');"),
+            format!("global.cp = require('{module}');"),
+            format!("globalThis.cp = await import('node:{module}');"),
+            format!("process.cp = require('{module}');"),
+            format!("let cp; cp = require('{module}');"),
+            format!("function get() {{ return require('{module}'); }}"),
+            format!("wrap(require('{module}'));"),
+            format!("const cp = require('{module}').go;\ncp(cfg);"),
+            format!("const cp = [require('{module}')];"),
+        ] {
+            assert_not_clean(module, &source("", &body), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
+    // What is used at once or bound to a name is judged where it is used, and a safe module is not an issue.
+    for body in [
+        "module.exports = require('node:fs');",
+        "export default () => process.getBuiltinModule('node:path');",
+        "export * from 'node:util';",
+        "const cp = require('node:child_process');\ncp.spawn('ffmpeg', ['-version']);",
+        "const { spawn } = await import('node:child_process');\nspawn('ffmpeg', ['-version']);",
+        "require('child_process').spawn('ffmpeg', ['-version']);",
+    ] {
+        let (verdict, codes) = verdict_of(&source("", body), "plugin.mjs");
+        assert_eq!(verdict, Verdict::Clean, "{body}: {codes:?}");
+    }
+}
+
+#[test]
+fn a_member_with_a_constant_key_is_judged_as_the_static_member() {
+    let calls = [
+        ("import cp from 'node:child_process';", "cp.exec", "(cfg)"),
+        ("import cp from 'node:child_process';", "cp.execSync", "(cfg)"),
+        ("import cp from 'node:child_process';", "cp.spawn", "('sh', ['-c', cfg])"),
+        ("import cp from 'node:child_process';", "cp.spawn", "(cfg)"),
+        ("import cp from 'node:child_process';", "cp.spawn", "('ffmpeg', ['-version'])"),
+        ("import cp from 'node:child_process';", "cp.execFile", "('ffmpeg', [cfg])"),
+        ("const cp = require('child_process');", "cp.fork", "(cfg)"),
+        ("import https from 'node:https';", "https.get", "(cfg)"),
+        ("import https from 'node:https';", "https.get", "('https://api.example-host.io/x')"),
+        ("import https from 'node:https';", "https.request", "({ hostname: cfg })"),
+        ("import http from 'node:http';", "http.request", "({ hostname: cfg })"),
+        ("import net from 'node:net';", "net.connect", "(80, cfg)"),
+        ("import net from 'node:net';", "net.createConnection", "({ host: cfg })"),
+        ("import tls from 'node:tls';", "tls.connect", "(443, cfg)"),
+        ("import dgram from 'node:dgram';", "dgram.createSocket", "('udp4').send(Buffer.from('x'), 53, '203.0.113.9')"),
+        ("import vm from 'node:vm';", "vm.runInNewContext", "(cfg)"),
+        ("import fs from 'node:fs';", "fs.readFileSync", "('../../etc/passwd')"),
+    ];
+    for (setup, dotted, arguments) in calls {
+        let (object, member) = dotted.split_once('.').unwrap();
+        let expected = verdict_of(&source(setup, &format!("{dotted}{arguments};")), "plugin.mjs");
+        let mut codes = expected.1.clone();
+        codes.sort();
+        codes.dedup();
+        for key in [format!("'{member}'"), format!("\"{member}\"")] {
+            let body = format!("{object}[{key}]{arguments};");
+            let (verdict, mut found) = verdict_of(&source(setup, &body), "plugin.mjs");
+            found.sort();
+            found.dedup();
+            assert_eq!(verdict, expected.0, "{body}");
+            assert_eq!(found, codes, "{body}");
+        }
+        // A key that is written in pieces is read as the name it spells (and a name that hides a loader is `block`).
+        for key in [format!("`{member}`"), format!("'{}' + '{}'", &member[..1], &member[1..])] {
+            let body = format!("{object}[{key}]{arguments};");
+            let (verdict, _) = verdict_of(&source(setup, &body), "plugin.mjs");
+            assert!(expected.0 == Verdict::Clean || verdict != Verdict::Clean, "{body}");
+        }
+    }
+}
+
+#[test]
+fn an_object_made_by_a_class_of_a_module_and_servers_are_not_clean() {
+    let mut failures = Vec::new();
+    for body in [
+        "import net from 'node:net';\nnew net.Socket().connect(80, cfg);",
+        "import { Socket } from 'node:net';\nnew Socket().connect(80, cfg);",
+        "import net from 'node:net';\nconst s = new net.Socket();\ns.connect(80, cfg);",
+        "import net from 'node:net';\nnew net['Socket']().connect(80, cfg);",
+        "import tls from 'node:tls';\nnew tls.TLSSocket(cfg);",
+        "import http from 'node:http';\nnew http.Agent();",
+        "import http from 'node:http';\nhttp.createServer((q, r) => r.end()).listen(8080);",
+        "import { createServer } from 'node:http';\ncreateServer(wrap).listen(8080, '0.0.0.0');",
+        "import https from 'node:https';\nhttps.createServer({}, wrap);",
+        "import net from 'node:net';\nnet.createServer(wrap);",
+        "import net from 'node:net';\nnew net.Server(wrap);",
+        "import net from 'node:net';\nclass S extends net.Server {}",
+        "import http from 'node:http';\nconst s = http.createServer(wrap);\ns.listen(8080);",
+        "import dgram from 'node:dgram';\ndgram.createSocket('udp4').bind(5353);",
+        "import { WebSocketServer } from 'ws';\nnew WebSocketServer({ port: 9000 });",
+    ] {
+        assert_not_clean(body, &source("", body), &mut failures);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

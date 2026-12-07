@@ -254,6 +254,17 @@ fn plugins(dir: &Path, profile: Profile) {
         bytes_total += bytes.len() as u64;
         unpacked_total += report.stats.unpacked_bytes;
         *verdicts.entry(report.verdict.as_str()).or_default() += 1;
+        // `BENCH_SHOW=code.indirect` lists every finding of that code with its place.
+        if let Ok(show) = std::env::var("BENCH_SHOW") {
+            for finding in report.findings.iter().filter(|finding| finding.code == show) {
+                println!(
+                    "SHOW {name}/{}:{} {}",
+                    finding.file.as_deref().unwrap_or(""),
+                    finding.line.unwrap_or(0),
+                    finding.message
+                );
+            }
+        }
         for finding in report.findings.iter().filter(|finding| finding.class != Class::Info) {
             let entry = by_code.entry(finding.code.clone()).or_insert((finding.class, 0, Vec::new(), String::new()));
             if entry.3.is_empty() {

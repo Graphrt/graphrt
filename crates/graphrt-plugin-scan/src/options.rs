@@ -61,6 +61,15 @@ pub struct Limits {
     pub max_ast_nodes: u64,
     /// Milliseconds one scan may take, a second bound for the same thing (the work above is the deterministic one).
     pub max_scan_millis: u64,
+    /// Distinct host names (and addresses) the code of one scan may name. More is `scan.budget`, review, and the
+    /// scan is not complete: the names are held in memory and written to the report.
+    pub max_domains: u64,
+    /// Distinct environment variable names one scan keeps.
+    pub max_env_names: u64,
+    /// Distinct program names one scan keeps.
+    pub max_commands: u64,
+    /// Strings of the code one scan keeps to find out which files the code names.
+    pub max_mentions: u64,
     /// Bytes of the manifest. It is read into a tree of values that takes about 40 times as much memory.
     pub max_manifest_bytes: u64,
     /// Bytes of `package.json` (read into a tree of values as well).
@@ -83,6 +92,10 @@ impl Default for Limits {
             max_source_bytes: 256 * 1024,
             max_ast_nodes: 300_000_000,
             max_scan_millis: 90_000,
+            max_domains: 10_000,
+            max_env_names: 2_000,
+            max_commands: 500,
+            max_mentions: 500_000,
             max_manifest_bytes: 512 * 1024,
             max_package_json_bytes: 512 * 1024,
             max_lockfile_bytes: 16 * 1024 * 1024,
