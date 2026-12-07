@@ -184,6 +184,9 @@ impl Outcome {
     }
 }
 
+/// Error kind (node error type) for "the plugin's session with its service ended".
+pub const SESSION_LOGGED_OUT: &str = "session_logged_out";
+
 /// An error reported to the host.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginError {
@@ -209,6 +212,14 @@ impl PluginError {
     pub fn retry_after(mut self, ms: u64) -> Self {
         self.retry_after_ms = Some(ms);
         self
+    }
+
+    /// The plugin's login to the service it talks to ended (a signed-out web
+    /// session, a revoked pairing). The host reports it as the stable error type
+    /// `session_logged_out`, which apps map to "sign in again". Never retried:
+    /// only the person can sign in.
+    pub fn session_logged_out(message: impl Into<String>) -> Self {
+        Self::new(SESSION_LOGGED_OUT, message)
     }
 
     /// Invalid configuration or input.
@@ -876,6 +887,15 @@ mod tests {
         }
         serve.await.unwrap().unwrap();
         out.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn session_logged_out_is_a_stable_non_retryable_kind() {
+        let error = PluginError::session_logged_out("pair the device again");
+        assert_eq!(error.kind, "session_logged_out");
+        assert_eq!(error.kind, SESSION_LOGGED_OUT);
+        assert!(!error.retryable);
+        assert_eq!(error.message, "pair the device again");
     }
 
     #[tokio::test]

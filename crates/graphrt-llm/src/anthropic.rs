@@ -456,6 +456,7 @@ impl SseDecoder for AnthropicDecoder {
                 let err_type = err.get("type").and_then(Json::as_str).unwrap_or_default();
                 return Err(match err_type {
                     "overloaded_error" | "api_error" => LlmError::Server { status: 529, message },
+                    "billing_error" => LlmError::Quota(message),
                     "rate_limit_error" => LlmError::RateLimit { message, retry_after_ms: None },
                     "authentication_error" | "permission_error" => LlmError::Auth(message),
                     _ => LlmError::BadRequest(message),

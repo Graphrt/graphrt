@@ -12,6 +12,10 @@ pub enum LlmError {
     /// Too many requests. `retry_after_ms` comes from the provider's `retry-after` header.
     #[error("rate limited: {message}")]
     RateLimit { message: String, retry_after_ms: Option<u64> },
+    /// The account behind the credentials has no credit or quota left (billing
+    /// problem, exhausted plan). Waiting does not fix it, unlike a rate limit.
+    #[error("quota exhausted: {0}")]
+    Quota(String),
     /// The prompt does not fit into the model's context window.
     #[error("context length exceeded: {0}")]
     ContextLength(String),
@@ -46,6 +50,7 @@ impl LlmError {
         match self {
             LlmError::Auth(_) => "model_auth",
             LlmError::RateLimit { .. } => "model_rate_limit",
+            LlmError::Quota(_) => "model_quota",
             LlmError::ContextLength(_) => "model_context_length",
             LlmError::BadRequest(_) => "model_bad_request",
             LlmError::Server { .. } => "model_server",
@@ -59,6 +64,9 @@ impl LlmError {
     pub fn from_status(status: u16, body: &str, retry_after_ms: Option<u64>) -> Self {
         let message = summarize_body(body);
         let lowered = body.to_ascii_lowercase();
+        if is_quota_failure(status, &lowered) {
+            return LlmError::Quota(message);
+        }
         match status {
             401 | 403 => LlmError::Auth(message),
             429 => LlmError::RateLimit { message, retry_after_ms },
@@ -77,6 +85,36 @@ impl LlmError {
             _ => LlmError::BadRequest(message),
         }
     }
+}
+
+/// Whether an error response says the account is out of credit or quota (as
+/// opposed to a per-minute rate limit). `lowered` is the lowercased body or error tag.
+///
+/// Only unambiguous provider wording counts: OpenAI `insufficient_quota` /
+/// "exceeded your current quota", Anthropic "credit balance is too low" and
+/// `billing_error`, and HTTP 402. A plain 429 stays a rate limit.
+pub(crate) fn is_quota_failure(status: u16, lowered: &str) -> bool {
+    if status == 402 {
+        return true;
+    }
+    if !matches!(status, 0 | 400 | 403 | 429) {
+        return false;
+    }
+    is_quota_text(lowered)
+}
+
+/// The wording part of [`is_quota_failure`], for errors that carry no status.
+pub(crate) fn is_quota_text(lowered: &str) -> bool {
+    const MARKERS: [&str; 7] = [
+        "insufficient_quota",
+        "exceeded your current quota",
+        "credit balance is too low",
+        "billing_error",
+        "billing_hard_limit_reached",
+        "billing_not_active",
+        "insufficient credits",
+    ];
+    MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
 /// Extract a readable message from an error body, capped in length.
@@ -127,6 +165,8 @@ mod tests {
         assert!(matches!(ctx, LlmError::ContextLength(_)));
         assert!(!ctx.is_retryable());
         assert!(matches!(LlmError::from_status(400, "nope", None), LlmError::BadRequest(_)));
+        // A plain 429 without quota wording stays a rate limit.
+        assert!(matches!(LlmError::from_status(429, "Too Many Requests", None), LlmError::RateLimit { .. }));
         assert!(matches!(LlmError::from_status(529, "overloaded", None), LlmError::Server { status: 529, .. }));
     }
 
@@ -139,5 +179,28 @@ mod tests {
         assert!(!n.retryable);
         let n: NodeError = LlmError::RateLimit { message: "x".into(), retry_after_ms: Some(5) }.into();
         assert!(n.message.contains("retry after 5 ms"));
+    }
+
+    #[test]
+    fn out_of_credit_responses_are_quota_errors() {
+        let openai = r#"{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}"#;
+        let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#;
+        for (status, body) in
+            [(429, openai), (400, anthropic), (402, "{}"), (403, r#"{"error":{"code":"billing_not_active"}}"#)]
+        {
+            let error = LlmError::from_status(status, body, Some(1000));
+            assert!(matches!(error, LlmError::Quota(_)), "{status} {body}: {error:?}");
+            let node: NodeError = error.into();
+            assert_eq!(node.kind, "model_quota");
+            assert!(!node.retryable, "waiting does not add credit");
+            assert_eq!(node.retry_after_ms, None);
+        }
+    }
+
+    #[test]
+    fn quota_wording_on_other_statuses_is_not_a_quota_error() {
+        // Bad keys and server faults keep their kinds even if the text mentions billing words.
+        assert!(matches!(LlmError::from_status(401, "insufficient_quota", None), LlmError::Auth(_)));
+        assert!(matches!(LlmError::from_status(500, "insufficient_quota", None), LlmError::Server { .. }));
     }
 }

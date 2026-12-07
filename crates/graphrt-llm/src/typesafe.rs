@@ -731,6 +731,9 @@ fn summarize(body: &str) -> String {
 /// Map a documented HTTP status to an error.
 pub fn error_for_status(status: u16, body: &str, retry_after_ms: Option<u64>) -> LlmError {
     let message = summarize(body);
+    if crate::error::is_quota_failure(status, &body.to_ascii_lowercase()) {
+        return LlmError::Quota(message);
+    }
     match status {
         401 | 403 => LlmError::Auth(message),
         429 => LlmError::RateLimit { message, retry_after_ms },
@@ -835,6 +838,9 @@ mod tests {
     #[test]
     fn status_mapping() {
         assert!(matches!(error_for_status(401, "{\"detail\":\"bad key\"}", None), LlmError::Auth(m) if m == "bad key"));
+        assert!(matches!(error_for_status(402, "{}", None), LlmError::Quota(_)));
+        let quota = error_for_status(429, r#"{"detail":"insufficient_quota"}"#, Some(1500));
+        assert!(matches!(quota, LlmError::Quota(_)));
         let rl = error_for_status(429, "{}", Some(1500));
         assert_eq!(rl, LlmError::RateLimit { message: "{}".into(), retry_after_ms: Some(1500) });
         let v = error_for_status(

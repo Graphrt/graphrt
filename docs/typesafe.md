@@ -151,6 +151,7 @@ and a body of at most 32 MiB. API errors map to node errors:
 | --- | --- | --- |
 | 400 (`max_tokens_exceeded`) | `model_context_length` | no |
 | 400, 413, 415, 422 | `model_bad_request` (with the failing field) | no |
+| 402, or quota wording (`insufficient_quota`) | `model_quota` | no |
 | 401 / 403 | `model_auth` (after one credential refresh) | no |
 | 429 | `model_rate_limit`, honouring `retry-after` | yes |
 | 529 / 5xx | `model_server` | yes |
