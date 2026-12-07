@@ -27,7 +27,7 @@ sha2 = { version = "0.11", default-features = false }
 oxc_allocator = "0.102"
 oxc_ast = "0.102"
 oxc_ast_visit = "0.102"
-oxc_parser = "0.102"
+oxc_parser = { version = "0.102", default-features = false }
 oxc_span = "0.102"
 unicode-normalization = "0.1"
 # The public suffix list, private section included (`s3.amazonaws.com`, `github.io`), for registered domains.

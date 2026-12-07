@@ -299,11 +299,11 @@ impl Context<'_> {
         // Every file the runtime can load is read: the source files, and the other files that a string in the
         // code names (Node runs an unknown extension as JavaScript).
         let mut scans: BTreeMap<String, code::FileScan> = BTreeMap::new();
-        let mut package_mentions: BTreeSet<String> = BTreeSet::new();
+        let mut package_mentions = Mentions::default();
         for file in layout.files.iter().filter(|file| {
             file.path.ends_with("package.json") && file.data.len() as u64 <= limits.max_package_json_bytes
         }) {
-            package_mentions.extend(json_strings(&file.data));
+            package_mentions.extend(&json_strings(&file.data));
         }
         let mut mentions = package_mentions.clone();
         let mut pending: Vec<&FileEntry> =
@@ -317,7 +317,7 @@ impl Context<'_> {
                     continue;
                 }
                 let result = code::scan_file(&file.path, &file.data, limits.max_source_bytes);
-                mentions.extend(result.mentions.iter().cloned());
+                mentions.extend(&result.mentions);
                 scans.insert(file.path.clone(), result);
             }
             pending = layout
@@ -329,7 +329,7 @@ impl Context<'_> {
                         && files::can_be_loaded_as_code(&file.path)
                         && files::looks_like_text(&file.data)
                         && files::binary_kind(&file.data).is_none()
-                        && mentions.iter().any(|mention| mention_names(mention, &file.path))
+                        && mentions.names(&file.path)
                 })
                 .collect();
         }
@@ -357,22 +357,25 @@ impl Context<'_> {
         let mut env_names = BTreeSet::new();
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
-        let runtime_mentions: BTreeSet<String> = scans
-            .iter()
-            .filter(|(path, _)| !is_test_path(path))
-            .flat_map(|(_, scan)| scan.mentions.iter().cloned())
-            .chain(package_mentions.iter().cloned())
-            .collect();
+        let mut runtime_mentions = package_mentions.clone();
+        for (path, scan) in &scans {
+            if !is_test_path(path) {
+                runtime_mentions.extend(&scan.mentions);
+            }
+        }
         for (path, result) in scans {
             let promoted = files::kind(&path) != files::Kind::Source;
             // A file that is data by name and only code by a string that names it must parse cleanly to count.
             if promoted && result.incomplete {
+                // Not code after all (it does not parse), unless it is too big to have been read at all.
+                if let Some(finding) = result.findings.into_iter().find(|finding| finding.code == "code.too_large") {
+                    self.findings.push(finding);
+                    *self.complete = false;
+                }
                 continue;
             }
             *self.complete &= !result.incomplete;
-            let test_only = is_test_path(&path)
-                && !dynamic_anywhere
-                && !runtime_mentions.iter().any(|mention| mention_names(mention, &path));
+            let test_only = is_test_path(&path) && !dynamic_anywhere && !runtime_mentions.names(&path);
             if test_only {
                 // A test no file of the plugin names: it does not run with the plugin, so what it does is not a
                 // capability and its `review` findings are notes. A `block` still blocks.
@@ -405,27 +408,66 @@ impl Context<'_> {
     }
 }
 
-/// Whether a string constant of the code can be the name of the file (a path, a file name, a directory).
-fn mention_names(mention: &str, path: &str) -> bool {
-    let mention = mention.split(['?', '#']).next().unwrap_or("");
-    let mention = mention.trim_start_matches("./");
-    let mention = mention.trim_start_matches("../");
-    if mention.len() < 3 || mention.contains(' ') {
-        return false;
+/// The string constants of the code that can name a file. Looked up by the keys a path can be named by, so that
+/// a thousand files and ten thousand strings do not cost ten million comparisons.
+#[derive(Clone, Default)]
+struct Mentions {
+    exact: BTreeSet<String>,
+    /// Strings that name a directory: they hold a `/` or are one of the places tests live.
+    directories: Vec<String>,
+}
+
+impl Mentions {
+    fn add(&mut self, raw: &str) {
+        let text = raw.split(['?', '#']).next().unwrap_or("");
+        let text = text.trim_start_matches("./").trim_start_matches("../").trim_end_matches('/');
+        if text.len() < 3 || text.contains(' ') {
+            return;
+        }
+        if (text.contains('/') || matches!(text, "test" | "tests" | "__tests__" | "spec" | "__mocks__"))
+            && self.directories.len() < 2000
+        {
+            self.directories.push(text.to_owned());
+        }
+        self.exact.insert(text.to_owned());
     }
-    let mention = mention.trim_end_matches('/');
-    // A directory counts when the string names a path (`src/test`) or one of the places tests live: a plugin that
-    // lists such a directory and runs what it finds is loading its tests.
-    let names_directory =
-        mention.contains('/') || matches!(mention, "test" | "tests" | "__tests__" | "spec" | "__mocks__");
-    path == mention
-        || path.ends_with(&format!("/{mention}"))
-        || (names_directory && (path.starts_with(&format!("{mention}/")) || path.contains(&format!("/{mention}/"))))
-        || [".mjs", ".js", ".cjs", ".json"]
-            .iter()
-            .any(|ext| path == format!("{mention}{ext}") || path.ends_with(&format!("/{mention}{ext}")))
-        || path.ends_with(&format!("/{mention}/index.mjs"))
-        || path.ends_with(&format!("/{mention}/index.js"))
+
+    fn extend<'a>(&mut self, raws: impl IntoIterator<Item = &'a String>) {
+        for raw in raws {
+            self.add(raw);
+        }
+    }
+
+    /// Whether a string names the file: its path, a trailing part of it (`w.mjs`, `lib/w.mjs`), the same without
+    /// the extension or as the index of a directory, or a directory it is in.
+    fn names(&self, path: &str) -> bool {
+        let mut start = 0;
+        loop {
+            let tail = path.get(start..).unwrap_or("");
+            if self.exact.contains(tail) {
+                return true;
+            }
+            for ext in [".mjs", ".js", ".cjs", ".json"] {
+                if let Some(bare) = tail.strip_suffix(ext)
+                    && self.exact.contains(bare)
+                {
+                    return true;
+                }
+            }
+            for index in ["/index.mjs", "/index.js"] {
+                if let Some(bare) = tail.strip_suffix(index)
+                    && self.exact.contains(bare)
+                {
+                    return true;
+                }
+            }
+            match path.get(start..).and_then(|rest| rest.find('/')) {
+                Some(at) => start += at + 1,
+                None => break,
+            }
+        }
+        self.directories.iter().any(|dir| path.starts_with(&format!("{dir}/")) || path.contains(&format!("/{dir}/")))
+    }
 }
 
 /// A test file by its place or its name.

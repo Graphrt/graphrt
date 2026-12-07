@@ -75,7 +75,14 @@ fn synthetic() -> Vec<Case> {
             }),
         ),
         ("40 MiB of JavaScript in 40 files", Box::new(|| big_source(40, 1))),
-        ("250 MiB of JavaScript in 250 files (at the unpacked limit)", Box::new(|| big_source(250, 1))),
+        (
+            "250 MiB in 1000 files of 256 KiB (the biggest source the parser reads)",
+            Box::new(|| big_source_files(1000, 250 * 1024)),
+        ),
+        ("nesting: 250 KiB of `(`", Box::new(|| single_source(&"(".repeat(250 * 1024)))),
+        ("nesting: 250 KiB of `a?b:`", Box::new(|| single_source(&"a?b:".repeat(250 * 1024 / 4)))),
+        ("16 MiB lockfile padded with numbers", Box::new(padded_lockfile)),
+        ("2 MiB manifest padded with strings", Box::new(padded_manifest)),
         ("60 MiB of random data in 2 files", Box::new(move || random_archive(&random_manifest, 2, 30 * 1024 * 1024))),
         (
             "bomb: 1 GiB of zeros",
@@ -92,6 +99,72 @@ fn synthetic() -> Vec<Case> {
             }),
         ),
     ]
+}
+
+fn single_source(source: &str) -> Vec<u8> {
+    let manifest = serde_json::to_string_pretty(&base_manifest("acme")).unwrap();
+    tar_gz(&[
+        Entry::dir("acme"),
+        Entry::file("acme/graphrt-plugin.json", manifest.as_str()),
+        Entry::file("acme/plugin.mjs", source),
+    ])
+}
+
+/// `files` source files of `size` bytes each, of ordinary statements.
+fn big_source_files(files: usize, size: usize) -> Vec<u8> {
+    let manifest = serde_json::to_string_pretty(&base_manifest("acme")).unwrap();
+    let mut entries = vec![
+        Entry::dir("acme"),
+        Entry::file("acme/graphrt-plugin.json", manifest.as_str()),
+        Entry::file("acme/plugin.mjs", BASE_PLUGIN_SOURCE),
+    ];
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    for file in 0..files {
+        let mut text = String::new();
+        while text.len() < size {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let n = seed % 1_000_000;
+            text.push_str(&format!("export async function handler{n}(input, ctx) {{\n  const value = input.items?.[{}].name ?? `item-${{ctx.id}}`;\n  if (/^[a-z]+{n}$/.test(value)) {{ return {{ ok: true, id: '{seed:x}' }}; }}\n  return {{ ok: false, reason: \"bad value {n}\" }};\n}}\n", n % 7));
+        }
+        entries.push(Entry::file(&format!("acme/lib/part{file}.mjs"), text.as_str()));
+    }
+    tar_gz(&entries)
+}
+
+fn random_numbers(count: usize) -> String {
+    let mut state = 12345_u64;
+    (0..count)
+        .map(|_| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            format!("{},", (state >> 33) % 100_000)
+        })
+        .collect()
+}
+
+fn padded_lockfile() -> Vec<u8> {
+    let manifest = serde_json::to_string_pretty(&base_manifest("acme")).unwrap();
+    let lock = format!("{{\"lockfileVersion\":3,\"packages\":{{}},\"x\":[{}0]}}", random_numbers(2_600_000));
+    tar_gz(&[
+        Entry::dir("acme"),
+        Entry::file("acme/graphrt-plugin.json", manifest.as_str()),
+        Entry::file("acme/plugin.mjs", BASE_PLUGIN_SOURCE),
+        Entry::file("acme/package.json", "{\"name\":\"acme\"}"),
+        Entry::file("acme/package-lock.json", lock.as_str()),
+    ])
+}
+
+fn padded_manifest() -> Vec<u8> {
+    let mut manifest = base_manifest("acme");
+    let pad: Vec<String> = random_numbers(220_000).split(',').map(str::to_owned).collect();
+    manifest["x"] = serde_json::json!(pad);
+    let text = serde_json::to_string(&manifest).unwrap();
+    tar_gz(&[
+        Entry::dir("acme"),
+        Entry::file("acme/graphrt-plugin.json", text.as_str()),
+        Entry::file("acme/plugin.mjs", BASE_PLUGIN_SOURCE),
+    ])
 }
 
 /// `mib` MiB of plausible plugin code split over `mib` files, `reps` times the same text.
