@@ -97,3 +97,20 @@ impl CallError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_plugin_error_kind_becomes_the_node_error_type_unchanged() {
+        let remote = |data| CallError::Remote { code: -32000, message: "signed out".into(), data };
+        let logged_out = remote(Some(json!({"kind": "session_logged_out"}))).into_node_error("any-plugin");
+        assert_eq!(logged_out.kind, "session_logged_out");
+        assert!(!logged_out.retryable, "only the person can sign in again");
+        assert_eq!(logged_out.message, "signed out");
+        assert_eq!(remote(None).into_node_error("p").kind, "plugin_error");
+    }
+}

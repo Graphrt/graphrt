@@ -462,7 +462,9 @@ fn stream_error(err: &Json) -> LlmError {
         _ => String::new(),
     };
     let tag = format!("{kind} {code}").to_ascii_lowercase();
-    if tag.contains("rate_limit") || code == "429" {
+    if crate::error::is_quota_text(&tag) {
+        LlmError::Quota(message)
+    } else if tag.contains("rate_limit") || code == "429" {
         LlmError::RateLimit { message, retry_after_ms: None }
     } else if tag.contains("context_length") {
         LlmError::ContextLength(message)
@@ -805,6 +807,12 @@ mod tests {
             ..SseEvent::default()
         };
         assert!(matches!(d.decode(ev), Err(LlmError::ContextLength(_))));
+        let ev = SseEvent {
+            data: "{\"error\":{\"message\":\"no credit\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}"
+                .into(),
+            ..SseEvent::default()
+        };
+        assert!(matches!(d.decode(ev), Err(LlmError::Quota(_))));
     }
 
     #[test]

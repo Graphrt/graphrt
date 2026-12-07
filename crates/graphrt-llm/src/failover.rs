@@ -16,7 +16,9 @@
 //!   (connection refused, TLS, timeouts, a stream cut before its first token)
 //!   and a provider that does not answer within [`HEADERS_TIMEOUT`]. A rate
 //!   limit (429) fails over only on the node's last attempt, after the node's
-//!   own retries (`retry.max_retries`) are spent. Authentication, invalid
+//!   own retries (`retry.max_retries`) are spent. An exhausted quota or
+//!   credit balance (`model_quota`) fails over at once: another provider has
+//!   its own balance, and waiting does not refill this one. Authentication, invalid
 //!   requests, context length and content filtering never fail over: the
 //!   caller gets that error, naming the model that gave it.
 //! - **Streaming**: a candidate is only left before it streamed its first
@@ -93,7 +95,7 @@ pub struct FailoverReport {
 /// only when no retry of the node follows (`last_attempt`).
 pub fn fails_over(error: &LlmError, last_attempt: bool) -> bool {
     match error {
-        LlmError::Server { .. } | LlmError::Network(_) => true,
+        LlmError::Server { .. } | LlmError::Network(_) | LlmError::Quota(_) => true,
         LlmError::RateLimit { .. } => last_attempt,
         _ => false,
     }
@@ -102,7 +104,7 @@ pub fn fails_over(error: &LlmError, last_attempt: bool) -> bool {
 /// Whether `error` counts against the provider's breaker (its service, not
 /// the request, failed).
 fn is_outage(error: &LlmError) -> bool {
-    matches!(error, LlmError::Server { .. } | LlmError::Network(_) | LlmError::RateLimit { .. })
+    matches!(error, LlmError::Server { .. } | LlmError::Network(_) | LlmError::RateLimit { .. } | LlmError::Quota(_))
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -294,6 +296,7 @@ fn explain(error: LlmError, candidate: &Candidate, failed: &[FailedModel]) -> Ll
         LlmError::RateLimit { message, retry_after_ms } => {
             LlmError::RateLimit { message: with(message), retry_after_ms }
         }
+        LlmError::Quota(m) => LlmError::Quota(with(m)),
         LlmError::ContextLength(m) => LlmError::ContextLength(with(m)),
         LlmError::BadRequest(m) => LlmError::BadRequest(with(m)),
         LlmError::Server { status, message } => LlmError::Server { status, message: with(message) },
@@ -395,6 +398,24 @@ mod tests {
         primary.push_error(limited());
         let last = failover(vec![candidate("openai", "m", primary), candidate("b", "m", backup)], &breakers, true);
         assert_eq!(ask(&last).await.unwrap().text, "b");
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_quota_moves_on_at_once_and_keeps_its_kind_when_nothing_is_left() {
+        let primary = Arc::new(MockModel::default());
+        primary.push_error(LlmError::Quota("no credit".into()));
+        let backup = Arc::new(MockModel::new(vec![MockModel::text("b")]));
+        let breakers = Arc::new(Breakers::default());
+        let model =
+            failover(vec![candidate("openai", "m", primary), candidate("anthropic", "c", backup)], &breakers, false);
+        assert_eq!(ask(&model).await.unwrap().text, "b");
+
+        let only = Arc::new(MockModel::default());
+        only.push_error(LlmError::Quota("no credit".into()));
+        let model = failover(vec![candidate("openai", "m", only)], &Arc::new(Breakers::default()), false);
+        let error = ask(&model).await.unwrap_err();
+        assert_eq!(error.kind(), "model_quota");
+        assert!(error.to_string().contains("openai/m: "), "{error}");
     }
 
     #[tokio::test]

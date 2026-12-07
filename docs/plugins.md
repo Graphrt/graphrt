@@ -431,6 +431,14 @@ A JSON-RPC error response fails the node:
 
 `data.kind` becomes the node error type (default `plugin_error`), `data.retryable`
 controls retries (default `false`), `data.retry_after_ms` delays the retry.
+Apps show a plain sentence for stable kinds, so use these names where they fit:
+`session_logged_out` when the plugin's login to its service has ended (a
+signed-out web session, a revoked pairing; the person has to sign in again, so
+leave `retryable` off), `setup_required`, `auth_error`, `invalid_input`,
+`not_found`, `rate_limited`. Any plugin may send any of them: the host passes
+`data.kind` through unchanged and adds no plugin-specific kinds. The Rust SDK has
+`PluginError::session_logged_out(message)`.
+
 Standard JSON-RPC codes (`-32601` method not found, `-32602` invalid params...)
 are reported as non-retryable `plugin_protocol` errors.
 
