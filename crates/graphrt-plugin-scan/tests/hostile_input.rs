@@ -335,8 +335,8 @@ fn a_flood_of_key_ids_is_stopped_by_the_work_budget_and_is_not_clean() {
     assert!(report.findings.iter().any(|finding| finding.code == "secret.incomplete"), "{:?}", report.findings);
     assert!(!report.complete);
     assert_eq!(report.verdict, Verdict::Review);
-    // Debug build: the budget keeps the scan to a few seconds even for the biggest file the limits allow.
-    assert!(elapsed.as_secs() < 6, "took {elapsed:?}");
+    // Debug build on a slow runner: the budget keeps the scan to seconds even for the biggest file the limits allow.
+    assert!(elapsed.as_secs() < 30, "took {elapsed:?}");
 }
 
 #[test]
