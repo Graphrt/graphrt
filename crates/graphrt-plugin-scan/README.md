@@ -10,7 +10,7 @@ let report = scan(&tarball_bytes, &Options { profile: Profile::Publish, ..Option
 if report.verdict == Verdict::Reject {
     eprintln!("{}", report.to_text());
 }
-let json = report.to_json()?;      // the stable record
+let json = report.to_json()?; // the stable record
 let markdown = report.to_markdown(); // for a pull request comment
 ```
 
@@ -42,7 +42,7 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 | `archive.bomb` | block | a bound of `Limits` exceeded |
 | `archive.layout` | block | not exactly one top level directory named like the plugin |
 | `file.forbidden` | block | `.env*`, `.git`, `.npmrc`, `*.pem`, `*.key`, SSH key names |
-| `file.binary` | block | ELF, PE, Mach-O, Java class, WebAssembly by content; `.node`, `.so`, `.dll`, `.jar` by name |
+| `file.binary` | block | ELF, PE, Mach-O, Java class, WebAssembly by content, `.node`, `.so`, `.dll`, `.jar` by name |
 | `file.type_mismatch` | review | `.json` that is code, `.svg` with a script, an image that is an archive |
 | `file.packed` | review | a 200 KB or larger script that is minified or encoded |
 | `manifest.missing`, `manifest.invalid` | block | no manifest, not JSON, bad name or version |
@@ -57,10 +57,10 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 | `deps.new_direct`, `deps.install_script` | review | a new direct dependency or major version, a new dependency with an install script (needs a baseline) |
 | `code.download_exec` | block | network plus running code that is not a literal, or download, write, `chmod`, run |
 | `code.eval` | block / review | `eval`, `Function`, `vm` of decoded or network data (block) or of a variable (review) |
-| `code.dynamic_require` | block / review | `require(x)`, `import(x)`, `globalThis[x]`, `constructor.constructor`; block when the pieces spell `eval` or `child_process` |
+| `code.dynamic_require` | block / review | `require(x)`, `import(x)`, `globalThis[x]`, `constructor.constructor`, block when the pieces spell `eval` or `child_process` |
 | `code.native` | block | native addon, `process.dlopen` |
 | `code.obfuscated` | block / review | many `_0x...` identifiers, block beside a string decoder |
-| `code.fs_outside` | block / review | a path outside the plugin; block for a credential or browser profile path in a file that also uses the network |
+| `code.fs_outside` | block / review | a path outside the plugin, block for a credential or browser profile path in a file that also uses the network |
 | `code.exec`, `code.env_enum`, `code.net_host` | review | a shell command built from input, all of `process.env`, a public IP address |
 | `code.install_hook` | review | `preinstall`, `install`, `postinstall` or `prepare` script |
 | `code.unparsed`, `code.too_large` | review | a file the lexer could not follow or that is over `max_source_bytes` |
@@ -69,7 +69,7 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 
 `block` for a pattern means it has almost no honest use in a plugin. A pattern with honest uses (spawning `ffmpeg`,
 naming a host) is a recorded capability and only a growth of the capabilities is reviewed. Source files that the
-entrypoint does not import (tests, dead files) do not add capabilities and their `review` findings are `info`; a `block`
+entrypoint does not import (tests, dead files) do not add capabilities and their `review` findings are `info`. A `block`
 still blocks.
 
 ## What is not here
