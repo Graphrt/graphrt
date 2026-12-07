@@ -500,7 +500,7 @@ the Graphrt/graphrt-plugins repository (any runtime), `built-tree` also reads `n
 | `1` | Rejected: a `block` finding (or a `review` one with `--strict`). The report is still printed. |
 | `2` | The folder, archive or baseline cannot be read. |
 
-The `plugin-check` feature builds it (about 1.4 MiB of the binary, mostly the JavaScript parser and the public suffix list). The slim agent builds leave it out.
+The `plugin-check` feature builds it (about 0.9 MiB of the binary, mostly the JavaScript parser and the scan rules). The slim agent builds leave it out.
 
 ### The plugin catalog
 
