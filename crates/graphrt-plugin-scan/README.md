@@ -68,6 +68,8 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 | `code.fs_outside` | block / review | a path outside the plugin, block for a credential or browser profile path in a file that also uses the network |
 | `code.exec`, `code.env_enum`, `code.net_host` | review | a shell command built from input, `process.env` copied or iterated (passing it on is info), an IP address in any spelling or a host with non ASCII characters |
 | `code.builtin`, `deps.unanalysed` | review | an import of a module of Node that is not on the safe list, an import of a package (the scan does not read what a dependency does) |
+| `code.process`, `code.global` | review | a member of `process` that is not on the list of safe ones, a global name that is not declared, not on the list of safe ones and not judged by a rule of its own |
+| `code.import_missing` | review | a relative, absolute or `file:` import that is not a file of the archive: the plugin can write that file while it runs and load it |
 | `code.server` | review | `createServer`, `listen`, `new Server`, `WebSocketServer`: a server takes connections from outside |
 | `code.indirect` | review | a sensitive binding or a module value that is used other than as the callee of a judged call (see below) |
 | `scan.budget` | review | the work budget or a bound on the names a scan keeps was spent: the scan is not complete |
@@ -122,6 +124,27 @@ What a `clean` verdict says:
   Node, a package, is `review` (`deps.unanalysed`): the scan does not read a dependency, so a file that calls one is not
   proven safe. A plugin that uses packages is always reviewed, and a later change will let a file that did not change
   keep the approval of the version a person approved.
+- The objects of the runtime are judged by a list of what is safe, never by a list of what is dangerous, so a member
+  that Node adds later is not clean by default (`process.execve` was one):
+  - `process`: `env`, `argv`, `argv0`, `execArgv`, `execPath`, `cwd`, `platform`, `arch`, `version`, `versions`,
+    `release`, `title`, `pid`, `ppid`, `exit`, `exitCode`, `stdout`, `stderr`, `stdin`, `on`, `once`, `off`,
+    `removeListener`, `emit`, `nextTick`, `hrtime`, `uptime`, `memoryUsage`, `cpuUsage`, `emitWarning`, `send`,
+    `connected`, `getuid` (`PROCESS_SAFE`). Any other member (`execve`, `kill`, `report`, `abort`, `setuid`,
+    `loadEnvFile`, `binding`, `dlopen`, ...) is `review` (`code.process`), `dlopen` is `block`. It holds for a name
+    imported from `node:process`, a destructuring, `globalThis.process`, and a name bound to the module.
+  - CommonJS: `module.exports`, `exports`, `require(literal)` and `require.resolve(literal)` are safe. Any other member of
+    `module` or `require` (`_compile`, `load`, `extensions`, `cache`, `main`, `parent`, `children`, `constructor`) and
+    `module` or `arguments` of the top of a file used as a value is `review`.
+  - Globals: a name that the file does not declare must be on `GLOBAL_SAFE` (the language, `Buffer`, `URL`, timers,
+    web streams, `crypto`, ...) or have a rule of its own (`fetch`, `process`, `eval`, `Worker`, `WebAssembly`, ...).
+    Anything else (`Deno`, `Bun`, `navigator`, `localStorage`, `BroadcastChannel`, a global Node adds later) is `review`
+    (`code.global`). It holds for `globalThis.name` and a destructuring of `globalThis` too. Types are not read.
+- An import or `require` of a file that is not in the archive (after the extensions and the index of a directory), an
+  absolute path or a `file:` URL is `review` (`code.import_missing`) and counts as code that is not written in the
+  archive: the plugin can write the file while it runs, from its input or from the network, and load it.
+- A write (`writeFile`, `appendFile`, `copyFile`, `rename`, ...) to a path built with the name of a startup or shell
+  configuration file (`.bashrc`, `.zshrc`, `.profile`, `authorized_keys`, `LaunchAgents`, `.git/hooks`, `.npmrc`,
+  `.gitconfig`, ...), whatever else builds the path, is `review` (`code.fs_outside`).
 - A server (`createServer`, `listen`, `new Server`, `WebSocketServer`) is `review`: it takes connections from outside
   and can answer them with a file of the plugin.
 - Every program a plugin starts by name is a capability (`commands` in the capabilities, so a plugin that starts

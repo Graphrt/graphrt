@@ -22,8 +22,8 @@ use oxc_ast::ast::{
     Argument, BinaryOperator, BindingIdentifier, BindingPatternKind, CallExpression, ComputedMemberExpression,
     ExportAllDeclaration, ExportNamedDeclaration, Expression, ForInStatement, IdentifierReference, ImportDeclaration,
     ImportDeclarationSpecifier, ImportExpression, NewExpression, ObjectPropertyKind, SpreadElement,
-    StaticMemberExpression, StringLiteral, TemplateLiteral, UnaryExpression, UnaryOperator, VariableDeclarator,
-    WithStatement,
+    StaticMemberExpression, StringLiteral, TSTypeName, TemplateLiteral, UnaryExpression, UnaryOperator,
+    VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -189,6 +189,215 @@ const BUILTIN_MODULES: [&str; 68] = [
     "wasi",
     "worker_threads",
     "zlib",
+];
+// THE SAME PRINCIPLE FOR THE OBJECTS OF THE RUNTIME: a list of what is safe, and everything else is `review`.
+// `process`, `module`, `require`, `globalThis`, and every global name are judged this way, so a member or a global that
+// Node adds later (`process.execve` was one) is never clean by default.
+/// The members of `process` a plugin can use without running a program, loading code or reaching the engine.
+const PROCESS_SAFE: &[&str] = &[
+    "env",
+    "argv",
+    "argv0",
+    "execArgv",
+    "execPath",
+    "cwd",
+    "platform",
+    "arch",
+    "version",
+    "versions",
+    "release",
+    "title",
+    "pid",
+    "ppid",
+    "exit",
+    "exitCode",
+    "stdout",
+    "stderr",
+    "stdin",
+    "on",
+    "once",
+    "off",
+    "removeListener",
+    "emit",
+    "nextTick",
+    "hrtime",
+    "uptime",
+    "memoryUsage",
+    "cpuUsage",
+    "emitWarning",
+    "send",
+    "connected",
+    "getuid",
+];
+/// The globals that can be named without being declared and do nothing a plugin should not do. A name that is not
+/// declared in the file, not here and not judged by a rule of its own (`HANDLED_GLOBALS`) is `review`.
+const GLOBAL_SAFE: &[&str] = &[
+    "AbortController",
+    "AbortSignal",
+    "AggregateError",
+    "Array",
+    "ArrayBuffer",
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "Blob",
+    "Boolean",
+    "Buffer",
+    "ByteLengthQueuingStrategy",
+    "CloseEvent",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "Crypto",
+    "CryptoKey",
+    "CustomEvent",
+    "DOMException",
+    "DataView",
+    "Date",
+    "DecompressionStream",
+    "DisposableStack",
+    "AsyncDisposableStack",
+    "Error",
+    "EvalError",
+    "Event",
+    "EventTarget",
+    "File",
+    "FinalizationRegistry",
+    "Float16Array",
+    "Float32Array",
+    "Float64Array",
+    "FormData",
+    "Headers",
+    "Infinity",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Intl",
+    "Iterator",
+    "JSON",
+    "Map",
+    "Math",
+    "NaN",
+    "Number",
+    "Object",
+    "Performance",
+    "PerformanceEntry",
+    "PerformanceMark",
+    "PerformanceMeasure",
+    "PerformanceObserver",
+    "Promise",
+    "RangeError",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "ReferenceError",
+    "RegExp",
+    "Request",
+    "Response",
+    "Set",
+    "SharedArrayBuffer",
+    "String",
+    "SubtleCrypto",
+    "SuppressedError",
+    "Symbol",
+    "SyntaxError",
+    "TextDecoder",
+    "TextDecoderStream",
+    "TextEncoder",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "TypeError",
+    "URIError",
+    "URL",
+    "URLPattern",
+    "URLSearchParams",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+    "__dirname",
+    "__filename",
+    "arguments",
+    "atob",
+    "btoa",
+    "clearImmediate",
+    "clearInterval",
+    "clearTimeout",
+    "console",
+    "crypto",
+    "decodeURI",
+    "decodeURIComponent",
+    "encodeURI",
+    "encodeURIComponent",
+    "escape",
+    "exports",
+    "isFinite",
+    "isNaN",
+    "parseFloat",
+    "parseInt",
+    "performance",
+    "queueMicrotask",
+    "setImmediate",
+    "setInterval",
+    "setTimeout",
+    "structuredClone",
+    "undefined",
+    "unescape",
+];
+/// Globals with a rule of their own in `ident_value` and `named_member`: those rules decide, not the list.
+const HANDLED_GLOBALS: &[&str] = &[
+    "eval",
+    "Function",
+    "require",
+    "module",
+    "global",
+    "globalThis",
+    "process",
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "EventSource",
+    "Worker",
+    "SharedWorker",
+    "Reflect",
+    "Proxy",
+    "getBuiltinModule",
+    "WebAssembly",
+    "secrets",
+    "fileOut",
+    "console",
+];
+/// Names of startup and shell configuration files: a file written to a path built with one of them runs later, as the
+/// user, outside the plugin.
+const STARTUP_FILES: &[&str] = &[
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".zprofile",
+    ".zshenv",
+    ".bash_login",
+    "authorized_keys",
+    "LaunchAgents",
+    "LaunchDaemons",
+    "autostart",
+    ".git/hooks",
+    "crontab",
+    ".npmrc",
+    ".gitconfig",
+    "rc.local",
+    "Startup",
+    ".config/fish",
 ];
 /// Sensitive globals that talk to the network. (`eval`, `Function`, `require`, the global object and `process` have
 /// rules of their own that say the same, see `ident_value`.)
@@ -536,6 +745,8 @@ fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind, budget: &Arc<
     let mut collector = Collector::default();
     collector.visit_program(&attempt.program);
     rules.locals = collector.names;
+    rules.declared = collector.declared;
+    rules.process_aliases = collector.process_aliases;
     rules.bindings = collector.bindings;
     rules.visit_program(&attempt.program);
     rules.finish();
@@ -568,6 +779,10 @@ impl Binding {
 struct Collector {
     names: HashSet<String>,
     bindings: HashMap<String, Binding>,
+    /// Every name the file declares (variables, parameters, functions, classes, imports).
+    declared: HashSet<String>,
+    /// Names bound to the module `process` (`import p from 'node:process'`, `const p = require('process')`).
+    process_aliases: HashSet<String>,
 }
 
 /// The module a `require('m')`, `await import('m')` or `process.getBuiltinModule('m')` is, when it is a literal.
@@ -602,9 +817,26 @@ fn module_of(init: &Expression<'_>) -> Option<String> {
 }
 
 impl<'a> Visit<'a> for Collector {
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        self.declared.insert(it.name.as_str().to_owned());
+    }
+
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
         let source = it.source.value.as_str();
         let module = source.strip_prefix("node:").unwrap_or(source);
+        if module == "process" {
+            for specifier in it.specifiers.iter().flatten() {
+                match specifier {
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(spec) => {
+                        self.process_aliases.insert(spec.local.name.as_str().to_owned());
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(spec) => {
+                        self.process_aliases.insert(spec.local.name.as_str().to_owned());
+                    }
+                    ImportDeclarationSpecifier::ImportSpecifier(_) => {}
+                }
+            }
+        }
         if SENSITIVE_MODULES.contains(&module) {
             for specifier in it.specifiers.iter().flatten() {
                 match specifier {
@@ -630,6 +862,11 @@ impl<'a> Visit<'a> for Collector {
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         if let Some(init) = &it.init {
+            if let BindingPatternKind::BindingIdentifier(name) = &it.id.kind
+                && module_load(init).is_some_and(|(_, spec)| spec.strip_prefix("node:").unwrap_or(&spec) == "process")
+            {
+                self.process_aliases.insert(name.name.as_str().to_owned());
+            }
             if let Some(module) = module_of(init) {
                 match &it.id.kind {
                     BindingPatternKind::BindingIdentifier(name) => {
@@ -708,6 +945,8 @@ struct FsCall {
     name: String,
     line: u32,
     first_literal: Option<String>,
+    /// The string constants that build the path (or the paths) a write is given: `process.env.HOME + '/.bashrc'`.
+    fragments: Vec<String>,
 }
 
 struct Rules {
@@ -747,6 +986,11 @@ struct Rules {
     judged_loads: HashSet<u32>,
     /// Lines of what starts a server, or is a server (`createServer`, `listen`, `new Server`).
     server_events: Vec<u32>,
+    /// Names the file declares, and names it binds to the module `process`.
+    declared: HashSet<String>,
+    process_aliases: HashSet<String>,
+    /// How many plain functions the visitor is in (an arrow function uses the `arguments` of the one around it).
+    function_depth: u32,
 }
 
 /// A call that talks to the network: whether its destination is written in the code.
@@ -788,6 +1032,9 @@ impl Rules {
             full: Vec::new(),
             judged_loads: HashSet::new(),
             server_events: Vec::new(),
+            declared: HashSet::new(),
+            process_aliases: HashSet::new(),
+            function_depth: 0,
         }
     }
 
@@ -948,6 +1195,24 @@ impl Rules {
         );
     }
 
+    /// A global name that is not declared in the file: `review` unless it is on the list of safe ones or has a rule of
+    /// its own. `member` is the name read from `globalThis`, which is declared nowhere.
+    fn global_name(&mut self, name: &str, member: bool, line: u32) {
+        if (!member && self.declared.contains(name))
+            || GLOBAL_SAFE.contains(&name)
+            || HANDLED_GLOBALS.contains(&name)
+            || name.starts_with("_0x")
+        {
+            return;
+        }
+        self.push(
+            "code.global",
+            Class::Review,
+            Some(line),
+            format!("uses the global `{name}`, which is not on the list of safe ones, so what it does is not judged"),
+        );
+    }
+
     /// A reference to a name by itself (not as the object of a member access and not as a direct call).
     fn ident_value(&mut self, name: &str, line: u32, direct: bool) {
         if name.starts_with("_0x") && name.len() >= 6 && name.bytes().skip(3).all(|byte| byte.is_ascii_hexdigit()) {
@@ -958,6 +1223,11 @@ impl Rules {
                 self.eval_like(&format!("`{name}` used without a direct call (an indirect eval)"), line, false);
             }
             "require" => self.indirect("`require` used as a value", line),
+            "module" if !self.declared.contains("module") => self.indirect("`module` used as a value", line),
+            "arguments" if self.function_depth == 0 => {
+                // At the top of a CommonJS file `arguments` holds `(exports, require, module, ...)`.
+                self.indirect("`arguments` at the top of a file (it holds `require` and `module`)", line);
+            }
             "globalThis" | "global" => self.indirect(&format!("`{name}` used as a value"), line),
             "process" => self.indirect("`process` used as a value", line),
             "fetch" | "XMLHttpRequest" => {
@@ -1593,6 +1863,21 @@ impl Rules {
             if !has_fs {
                 continue;
             }
+            if let Some(fragment) =
+                call.fragments.iter().find(|text| STARTUP_FILES.iter().any(|name| text.contains(name)))
+            {
+                self.out.observed.insert("fs.outside");
+                self.push(
+                    "code.fs_outside",
+                    Class::Review,
+                    Some(call.line),
+                    format!(
+                        "`{}` writes to a path built with `{}`, a startup or shell configuration file that runs later outside the plugin",
+                        call.name,
+                        shorten(fragment)
+                    ),
+                );
+            }
             if let Some(target) = &call.first_literal
                 && path_outside(target)
             {
@@ -1722,18 +2007,40 @@ impl Rules {
     /// `object.property` (or `object["property"]`), the object being a plain name.
     fn named_member(&mut self, object: &str, property: &str, line: u32, span_start: u32, direct: bool) {
         let _ = span_start;
+        // `import p from 'node:process'` and `const p = require('process')`: `p.x` is `process.x`.
+        let object = if self.process_aliases.contains(object) { "process" } else { object };
         if GLOBALS.contains(&object) {
-            // `globalThis.fetch` is `fetch`.
+            // `globalThis.fetch` is `fetch`. A global that is not on the list of safe ones, or judged by a rule of its
+            // own, is `review`.
             self.ident_value(property, line, direct);
+            self.global_name(property, true, line);
             return;
         }
         match object {
             "process" => match property {
                 "env" => self.env(None, line),
-                other => self.property(other, line),
+                safe if PROCESS_SAFE.contains(&safe) => {}
+                other => {
+                    // The named ones keep their findings (`dlopen` is `block`), every other member is `review`.
+                    self.property(other, line);
+                    self.out.can_load_code = true;
+                    self.push(
+                        "code.process",
+                        Class::Review,
+                        Some(line),
+                        format!("uses `process.{other}`, a member of `process` that is not on the list of safe ones"),
+                    );
+                }
             },
-            "require" if matches!(property, "resolve" | "main" | "cache" | "extensions") => {}
-            "require" => self.indirect("`require` used as a value", line),
+            // CommonJS: `require` and `module` are objects of the loader, and only a few members are safe.
+            "require" if property == "resolve" => {}
+            "require" if !self.declared.contains("require") => {
+                self.indirect(&format!("`require.{property}` reaches the loader"), line);
+            }
+            "module" if property == "exports" => {}
+            "module" if !self.declared.contains("module") => {
+                self.indirect(&format!("`module.{property}` reaches the loader"), line);
+            }
             "console" => {
                 if matches!(property, "log" | "info") {
                     self.flags.console = true;
@@ -1790,7 +2097,15 @@ impl Rules {
             self.server_events.push(line);
         } else if FS_READS.contains(&name) || FS_WRITES.contains(&name) || FS_CHMOD.contains(&name) {
             let first_literal = arguments.first().and_then(Argument::as_expression).and_then(fold);
-            self.fs_calls.push(FsCall { name: name.to_owned(), line, first_literal });
+            let mut fragments = Vec::new();
+            if FS_WRITES.contains(&name) {
+                for argument in arguments.iter().take(2) {
+                    let mut probe = Probe::default();
+                    probe.visit_argument(argument);
+                    fragments.extend(probe.strings);
+                }
+            }
+            self.fs_calls.push(FsCall { name: name.to_owned(), line, first_literal, fragments });
         } else if name == "chdir" {
             self.out.observed.insert("fs.outside");
             self.push(
@@ -2008,6 +2323,14 @@ impl<'a> Visit<'a> for Probe {
         }
     }
 
+    fn visit_template_element(&mut self, it: &oxc_ast::ast::TemplateElement<'a>) {
+        if let Some(cooked) = &it.value.cooked
+            && self.strings.len() < 64
+        {
+            self.strings.push(cooked.as_str().to_owned());
+        }
+    }
+
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         if matches!(it.value.as_str(), "base64" | "hex") {
             self.encoded = true;
@@ -2019,7 +2342,16 @@ impl<'a> Visit<'a> for Probe {
 }
 
 impl<'a> Visit<'a> for Rules {
-    fn enter_node(&mut self, _kind: AstKind<'a>) {
+    fn leave_node(&mut self, kind: AstKind<'a>) {
+        if matches!(kind, AstKind::Function(_)) {
+            self.function_depth = self.function_depth.saturating_sub(1);
+        }
+    }
+
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        if matches!(kind, AstKind::Function(_)) {
+            self.function_depth += 1;
+        }
         self.visited += 1;
         if self.visited & 1023 == 0 && !self.stopped && !self.budget.charge(1024) {
             self.stopped = true;
@@ -2047,6 +2379,11 @@ impl<'a> Visit<'a> for Rules {
             self.indirect_use(&format!("`{name}`"), line, loads_code);
         }
         self.ident_value(name, line, direct);
+        self.global_name(name, false, line);
+    }
+
+    fn visit_ts_type_name(&mut self, _it: &TSTypeName<'a>) {
+        // A type names nothing that runs.
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
@@ -2178,7 +2515,10 @@ impl<'a> Visit<'a> for Rules {
                             self.add_env(name.into_owned());
                         }
                         Source::Process => self.named_member("process", &name, line, 0, false),
-                        Source::Global => self.ident_value(&name, line, false),
+                        Source::Global => {
+                            self.ident_value(&name, line, false);
+                            self.global_name(&name, true, line);
+                        }
                     }
                 }
                 if pattern.rest.is_some() {
@@ -2205,6 +2545,7 @@ impl<'a> Visit<'a> for Rules {
         match it.object.get_inner_expression() {
             Expression::Identifier(object) => {
                 let name = object.name.as_str();
+                self.global_name(name, false, line);
                 // `cp.spawn(x)` is judged. `cp.spawn.call(x)`, `spawn.call(x)`, `fetch.bind(null)` and a member that is
                 // only read are not.
                 let calls_function = matches!(property, "call" | "apply" | "bind");
@@ -2264,6 +2605,7 @@ impl<'a> Visit<'a> for Rules {
         match it.object.get_inner_expression() {
             Expression::Identifier(object) => {
                 let name = object.name.as_str();
+                self.global_name(name, false, line);
                 // The same judgement as for `name.key`: `cp['spawn'](x)` is `cp.spawn(x)`, `cp['spawn']['call']` is not.
                 let calls_function = key.as_deref().is_some_and(|key| matches!(key, "call" | "apply" | "bind"));
                 let direct = self.direct_members.contains(&(it.span.start, it.span.end))
@@ -2731,8 +3073,15 @@ mod tests {
         scan_file("plugin.mjs", source.as_bytes(), 256 * 1024, &budget())
     }
 
+    /// The findings of a snippet. The snippets use names they do not declare, which is `code.global`, so those are left
+    /// out here (the rule has tests of its own).
     fn codes(source: &str) -> Vec<(String, Class)> {
-        run(source).findings.into_iter().map(|finding| (finding.code, finding.class)).collect()
+        run(source)
+            .findings
+            .into_iter()
+            .filter(|finding| finding.code != "code.global")
+            .map(|finding| (finding.code, finding.class))
+            .collect()
     }
 
     fn observed(source: &str) -> Vec<&'static str> {

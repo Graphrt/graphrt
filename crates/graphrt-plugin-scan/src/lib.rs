@@ -327,11 +327,34 @@ impl Context<'_> {
                 if files::binary_kind(&file.data).is_some() || scans.contains_key(&file.path) {
                     continue;
                 }
-                let result = code::scan_file(&file.path, &file.data, limits.max_source_bytes, &budget);
+                let mut result = code::scan_file(&file.path, &file.data, limits.max_source_bytes, &budget);
                 mentions.extend(&result.mentions);
                 let directory = file.path.rsplit_once('/').map_or("", |(directory, _)| directory);
                 for target in &result.import_targets {
-                    for found in resolve_import(directory, target, &by_path) {
+                    let found_files = if target.starts_with('/') || target.starts_with("file:") {
+                        Vec::new()
+                    } else {
+                        resolve_import(directory, target, &by_path)
+                    };
+                    if found_files.is_empty() {
+                        // The file is not in the archive. The plugin can write it while it runs (from its input, or
+                        // from the network) and load it as code, so what the import runs is not known.
+                        result.can_load_code = true;
+                        result.observed.insert("dynamic.require");
+                        result.findings.push(
+                            Finding::new(
+                                "code.import_missing",
+                                Class::Review,
+                                format!(
+                                    "`{}` imports `{}`, which is not a file of the archive, so the code it runs is not known",
+                                    file.path,
+                                    target.chars().take(120).collect::<String>()
+                                ),
+                            )
+                            .at(&file.path, None),
+                        );
+                    }
+                    for found in found_files {
                         if !is_test_path(&file.path) {
                             imported_by_runtime.insert(found.clone());
                         }
