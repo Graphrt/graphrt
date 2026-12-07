@@ -307,3 +307,34 @@ fn a_lockfile_padded_with_a_big_array_is_read_without_keeping_it() {
     assert_eq!(report.verdict, Verdict::Clean, "{:?}", report.findings);
     assert!(started.elapsed().as_secs() < 10);
 }
+
+#[test]
+fn a_flood_of_key_ids_is_stopped_by_the_work_budget_and_is_not_clean() {
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    let mut state = 777_u64;
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    // About 21 MiB of key ids that look like AWS access keys, each with a different tail.
+    let flood: String = (0..1_000_000)
+        .map(|_| {
+            let tail: String = (0..16)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    char::from(alphabet[usize::try_from((state >> 33) % 32).unwrap()])
+                })
+                .collect();
+            format!("AKIA{tail}\n")
+        })
+        .collect();
+    let bytes = plugin_archive(
+        "acme",
+        &[("graphrt-plugin.json", &manifest), ("plugin.mjs", "export const run = () => 1;\n"), ("keys.txt", &flood)],
+    );
+    let started = std::time::Instant::now();
+    let report = scan(&bytes, &Options::default());
+    let elapsed = started.elapsed();
+    assert!(report.findings.iter().any(|finding| finding.code == "secret.incomplete"), "{:?}", report.findings);
+    assert!(!report.complete);
+    assert_eq!(report.verdict, Verdict::Review);
+    // Debug build: the budget keeps the scan to a few seconds even for the biggest file the limits allow.
+    assert!(elapsed.as_secs() < 6, "took {elapsed:?}");
+}

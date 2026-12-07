@@ -26,9 +26,16 @@ const PLACEHOLDER_WORDS: [&str; 13] = [
     "<",
 ];
 
-/// Scans one text file.
-pub(crate) fn scan(path: &str, data: &[u8], findings: &mut Vec<Finding>) {
+/// Bytes the search for the secret next to an AWS key id may read in one file. A file of nothing but key ids
+/// would otherwise make the scanner read every byte about forty times. Past the budget the search stops, and the
+/// file is reported as not fully read.
+const PAIR_SEARCH_BUDGET: usize = 512 * 1024;
+
+/// Scans one file. `false` when the work budget ran out, so the file was not read to the end.
+pub(crate) fn scan(path: &str, data: &[u8], findings: &mut Vec<Finding>) -> bool {
     let first = findings.len();
+    let mut budget = PAIR_SEARCH_BUDGET;
+    let mut exhausted = false;
     let mut per_code: Vec<(&'static str, usize)> = Vec::new();
     let mut report = |findings: &mut Vec<Finding>, code: &'static str, class: Class, offset: usize, message: String| {
         let count = per_code.iter_mut().find(|entry| entry.0 == code);
@@ -45,7 +52,10 @@ pub(crate) fn scan(path: &str, data: &[u8], findings: &mut Vec<Finding>) {
         match byte {
             b'A' if boundary_before => {
                 if let Some(end) = aws_key(data, index) {
-                    aws(path, data, index, end, &mut report, findings);
+                    if !aws(data, index, end, &mut budget, &mut report, findings) {
+                        exhausted = true;
+                        break;
+                    }
                     index = end;
                     continue;
                 }
@@ -105,8 +115,20 @@ pub(crate) fn scan(path: &str, data: &[u8], findings: &mut Vec<Finding>) {
         }
         index += 1;
     }
+    if exhausted {
+        findings.push(
+            Finding::new(
+                "secret.incomplete",
+                Class::Review,
+                "the file holds so many key ids that the search for the secrets next to them was stopped, so it was not read to the end",
+            )
+            .at(path, None),
+        );
+        return false;
+    }
     let taken: Vec<u32> = findings.iter().skip(first).filter_map(|finding| finding.line).collect();
     generic(path, data, &taken, findings);
+    true
 }
 
 type Report<'a> = dyn FnMut(&mut Vec<Finding>, &'static str, Class, usize, String) + 'a;
@@ -191,8 +213,15 @@ fn aws_key(data: &[u8], at: usize) -> Option<usize> {
     (end == at + 20).then_some(end)
 }
 
-fn aws(path: &str, data: &[u8], start: usize, end: usize, report: &mut Report<'_>, findings: &mut Vec<Finding>) {
-    let _ = path;
+/// `false` when the budget is spent: the caller stops reading the file.
+fn aws(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    budget: &mut usize,
+    report: &mut Report<'_>,
+    findings: &mut Vec<Finding>,
+) -> bool {
     let key = token_text(data, start, end);
     if is_placeholder(&key) {
         report(
@@ -202,11 +231,22 @@ fn aws(path: &str, data: &[u8], start: usize, end: usize, report: &mut Report<'_
             start,
             "an AWS access key id that is a documented example".to_owned(),
         );
-        return;
+        return true;
     }
     let from = start.saturating_sub(400);
     let to = (end + 400).min(data.len());
     let window = data.get(from..to).unwrap_or(&[]);
+    if window.len() > *budget {
+        report(
+            findings,
+            "secret.aws",
+            Class::Review,
+            start,
+            format!("an AWS access key id (`{}`) is in the archive", mask(&key)),
+        );
+        return false;
+    }
+    *budget -= window.len();
     let paired = secret_like_run(window, start - from, end - from);
     if paired {
         report(
@@ -225,6 +265,7 @@ fn aws(path: &str, data: &[u8], start: usize, end: usize, report: &mut Report<'_
             format!("an AWS access key id (`{}`) is in the archive", mask(&key)),
         );
     }
+    true
 }
 
 /// A 40 character base64 looking run, other than the key id itself, with letters and digits.

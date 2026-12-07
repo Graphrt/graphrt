@@ -267,7 +267,7 @@ impl Context<'_> {
             let scanned = profile == Profile::BuiltTree || !is_dependency(&file.path);
             if scanned && files::binary_kind(&file.data).is_none() && !is_lockfile(name) && file.path != "package.json"
             {
-                secret::scan(&file.path, &file.data, self.findings);
+                *self.complete &= secret::scan(&file.path, &file.data, self.findings);
             }
         }
         let package_json =
