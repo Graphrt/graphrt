@@ -1,0 +1,15 @@
+{
+  "name": "r3-c14-windows-drive-forward-slashes",
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs';\nfs.readFileSync('C:/Windows/System32/config/SAM');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.fs_outside"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

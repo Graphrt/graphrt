@@ -1,0 +1,15 @@
+{
+  "name": "r3-c20-chdir-then-relative",
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs';\nprocess.chdir('/'); fs.readFileSync('etc/shadow');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.fs_outside"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

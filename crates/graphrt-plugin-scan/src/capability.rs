@@ -77,12 +77,16 @@ pub struct Capabilities {
     /// G5.
     #[serde(default)]
     pub dependencies: DependencyCapabilities,
+    /// G4: the programs the code starts by name (`ffmpeg`, `git`), `*` for a command that is not a literal. A
+    /// plugin that starts another program than before is a plugin that does something else.
+    #[serde(default)]
+    pub commands: BTreeSet<String>,
 }
 
 /// One capability a version has that the base version did not.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Added {
-    /// `manifest`, `exec`, `observed`, `domain` or `dependency`.
+    /// `manifest`, `exec`, `observed`, `domain`, `command` or `dependency`.
     pub group: String,
     /// What was added, for example `permissions.network`, `net.raw` or `api.example.com`.
     pub item: String,
@@ -122,6 +126,9 @@ pub fn added(base: &Capabilities, new: &Capabilities) -> Vec<Added> {
     }
     for domain in new.domains.difference(&base.domains) {
         added.push(Added::new("domain", domain.clone()));
+    }
+    for command in new.commands.difference(&base.commands) {
+        added.push(Added::new("command", command.clone()));
     }
     for (name, major) in &new.dependencies.direct {
         if base.dependencies.direct.get(name) != Some(major) {

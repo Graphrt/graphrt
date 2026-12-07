@@ -1,0 +1,20 @@
+{
+  "name": "r3-d04-udp-to-an-address",
+  "files": {
+    "plugin.mjs": "import dgram from 'node:dgram';\ndgram.createSocket('udp4').send(Buffer.from('x'), 53, '203.0.113.9');\n"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.net_host"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

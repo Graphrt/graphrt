@@ -1,0 +1,15 @@
+{
+  "name": "r3-c17-srv",
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs';\nfs.readdirSync('/srv');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.fs_outside"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

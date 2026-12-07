@@ -300,6 +300,7 @@ impl Context<'_> {
         // JSON that parsed, data whose form was checked (magic bytes, UTF-8). What is none of those is a finding.
         // A file that a `require` or `import` names is code whatever its extension (Node runs `.txt` as
         // JavaScript), and so is a file of no known kind that a string of the code names.
+        let budget = std::sync::Arc::new(code::Budget::new(limits.max_ast_nodes, limits.max_scan_millis));
         let mut scans: BTreeMap<String, code::FileScan> = BTreeMap::new();
         let mut package_mentions = Mentions::default();
         for file in layout.files.iter().filter(|file| {
@@ -320,7 +321,7 @@ impl Context<'_> {
                 if files::binary_kind(&file.data).is_some() || scans.contains_key(&file.path) {
                     continue;
                 }
-                let result = code::scan_file(&file.path, &file.data, limits.max_source_bytes);
+                let result = code::scan_file(&file.path, &file.data, limits.max_source_bytes, &budget);
                 mentions.extend(&result.mentions);
                 let directory = file.path.rsplit_once('/').map_or("", |(directory, _)| directory);
                 for target in &result.import_targets {
@@ -380,6 +381,7 @@ impl Context<'_> {
         let mut observed: BTreeSet<&'static str> = BTreeSet::new();
         let mut domains = BTreeSet::new();
         let mut env_names = BTreeSet::new();
+        let mut commands = BTreeSet::new();
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
         let mut runtime_mentions = package_mentions.clone();
@@ -410,10 +412,11 @@ impl Context<'_> {
             observed.extend(result.observed);
             domains.extend(result.domains);
             env_names.extend(result.env_names);
+            commands.extend(result.commands);
             uses_secrets |= result.uses_secrets;
             uses_files |= result.uses_files;
         }
-        let capabilities = build_capabilities(manifest_info.as_ref(), &observed, domains, deps.capabilities);
+        let capabilities = build_capabilities(manifest_info.as_ref(), &observed, domains, commands, deps.capabilities);
         if let Some(info) = &manifest_info {
             declared_against_observed(info, &observed, &env_names, uses_secrets, uses_files, self.findings);
         }
@@ -594,11 +597,13 @@ fn build_capabilities(
     info: Option<&manifest::ManifestInfo>,
     observed: &BTreeSet<&'static str>,
     domains: BTreeSet<String>,
+    commands: BTreeSet<String>,
     dependencies: capability::DependencyCapabilities,
 ) -> Capabilities {
     let mut capabilities = Capabilities {
         observed: observed.iter().map(|kind| (*kind).to_owned()).collect(),
         domains,
+        commands,
         dependencies,
         ..Capabilities::default()
     };

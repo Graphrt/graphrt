@@ -1,0 +1,20 @@
+{
+  "name": "r3-a4-github-token-after-aws-key-ids",
+  "files": {
+    "notes.txt": [
+      {
+        "gen": "aws_key_ids",
+        "count": 40000
+      },
+      "ghp",
+      "_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6\n"
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "secret.github",
+      "secret.incomplete"
+    ]
+  }
+}

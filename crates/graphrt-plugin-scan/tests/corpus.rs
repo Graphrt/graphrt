@@ -46,7 +46,13 @@ fn content(value: &Value) -> Content {
     match value {
         Value::String(text) => Content::Bytes(text.as_bytes().to_vec()),
         Value::Array(pieces) => {
-            Content::Bytes(pieces.iter().filter_map(Value::as_str).collect::<String>().into_bytes())
+            let mut bytes = Vec::new();
+            for piece in pieces {
+                if let Content::Bytes(more) = content(piece) {
+                    bytes.extend(more);
+                }
+            }
+            Content::Bytes(bytes)
         }
         Value::Object(map) if map.contains_key("repeat") => {
             let repeat = &map["repeat"];
@@ -54,6 +60,28 @@ fn content(value: &Value) -> Content {
                 byte: repeat["byte"].as_u64().unwrap_or(0) as u8,
                 count: repeat["count"].as_u64().unwrap_or(0),
             }
+        }
+        Value::Object(map) if map.contains_key("gen") => {
+            // Large inputs that would be too big to keep in the repository.
+            let count = map["count"].as_u64().unwrap();
+            let mut state = 99_u64;
+            let mut text = String::new();
+            for n in 0..count {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let tail: String = (0..16)
+                    .map(|k| {
+                        char::from(
+                            b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[usize::try_from((state >> (k + 20)) % 32).unwrap()],
+                        )
+                    })
+                    .collect();
+                match map["gen"].as_str().unwrap() {
+                    "aws_key_ids" => text.push_str(&format!("AKIA{tail} x\n")),
+                    "statements" => text.push_str(&format!("const v{n} = f{n}({n}, 'x{tail}');\n")),
+                    other => panic!("unknown generator {other}"),
+                }
+            }
+            Content::Bytes(text.into_bytes())
         }
         Value::Object(map) if map.contains_key("gzip") => {
             let Content::Bytes(inner) = content(&map["gzip"]) else { panic!("gzip of a repeat") };
@@ -97,6 +125,8 @@ fn limits(spec: &Value) -> Limits {
             "max_path_bytes" => limits.max_path_bytes = number as usize,
             "max_source_bytes" => limits.max_source_bytes = number,
             "max_manifest_bytes" => limits.max_manifest_bytes = number,
+            "max_ast_nodes" => limits.max_ast_nodes = number,
+            "max_scan_millis" => limits.max_scan_millis = number,
             "max_package_json_bytes" => limits.max_package_json_bytes = number,
             "max_lockfile_bytes" => limits.max_lockfile_bytes = number,
             other => panic!("unknown limit {other}"),

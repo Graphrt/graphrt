@@ -1,0 +1,16 @@
+{
+  "name": "r3-e14-fetch-of-a-literal-host-with-a-variable-path",
+  "files": {
+    "plugin.mjs": "import https from 'node:https'; import http from 'node:http'; import net from 'node:net'; import * as cp from 'node:child_process'; import {spawn, exec} from 'node:child_process'; import fs from 'node:fs';\nconst cfg = {url: process.argv[2], host: process.argv[3], cmd: process.argv[4]};\nawait fetch('https://api.example-host.io/' + cfg.url);\n"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

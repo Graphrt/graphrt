@@ -52,9 +52,10 @@ pub(crate) fn scan(path: &str, data: &[u8], findings: &mut Vec<Finding>) -> bool
         match byte {
             b'A' if boundary_before => {
                 if let Some(end) = aws_key(data, index) {
+                    // When the work budget of the pair search is spent the rest of the file is still read for every
+                    // other kind of secret, and the file is reported as not fully read.
                     if !aws(data, index, end, &mut budget, &mut report, findings) {
                         exhausted = true;
-                        break;
                     }
                     index = end;
                     continue;
@@ -124,11 +125,10 @@ pub(crate) fn scan(path: &str, data: &[u8], findings: &mut Vec<Finding>) -> bool
             )
             .at(path, None),
         );
-        return false;
     }
     let taken: Vec<u32> = findings.iter().skip(first).filter_map(|finding| finding.line).collect();
     generic(path, data, &taken, findings);
-    true
+    !exhausted
 }
 
 type Report<'a> = dyn FnMut(&mut Vec<Finding>, &'static str, Class, usize, String) + 'a;

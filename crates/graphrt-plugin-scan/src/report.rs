@@ -81,12 +81,16 @@ pub struct Report {
     /// Findings, `block` first.
     pub findings: Vec<Finding>,
     /// What the plugin can do.
+    #[serde(default)]
     pub capabilities: Capabilities,
     /// A baseline was given, so `permissions_added` is meaningful (an empty list then means nothing was added).
+    #[serde(default)]
     pub baseline_compared: bool,
     /// What the new version can do that the baseline could not.
+    #[serde(default)]
     pub permissions_added: Vec<Added>,
     /// Sizes.
+    #[serde(default)]
     pub stats: Stats,
 }
 
@@ -259,6 +263,20 @@ fn md(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_only_grows_older_ones_still_read_and_unknown_fields_are_ignored() {
+        let report = crate::scan(b"not an archive", &crate::Options::default());
+        let mut value = serde_json::to_value(&report).unwrap();
+        let object = value.as_object_mut().unwrap();
+        // A report written before `commands` existed, and one written by a later version.
+        object["capabilities"].as_object_mut().unwrap().remove("commands");
+        object.remove("permissions_added");
+        object.insert("files".to_owned(), serde_json::json!([{"path": "plugin.mjs", "sha256": "00", "findings": [0]}]));
+        let read: Report = serde_json::from_value(value).unwrap();
+        assert_eq!(read.verdict, report.verdict);
+        assert!(read.capabilities.commands.is_empty() && read.permissions_added.is_empty());
+    }
 
     #[test]
     fn markdown_neutralises_what_an_archive_can_put_in_a_message() {

@@ -1,0 +1,33 @@
+{
+  "name": "r3-d06-websocket",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "export const run = () => 1;\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "new WebSocket('wss://c2.example-evil.io/x');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ],
+    "added": [
+      "example-evil.io"
+    ]
+  }
+}

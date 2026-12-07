@@ -91,6 +91,22 @@ What a `clean` verdict says:
   parsed as a script first and as a module second, because CommonJS allows what a module does not.
 - Strings are folded only for literals and their concatenation. `substring`, `fromCharCode`, `atob`, `join`, a template
   with an expression are not computed, so what they build is unknown, never "harmless".
+- One rule covers the bindings that run a program, run or load code, or talk to the network (the list is explicit,
+  `SENSITIVE_MODULES` and `SENSITIVE_GLOBALS` in `src/code.rs`): `child_process`, `worker_threads`, `cluster`, `vm`,
+  `module`, `inspector`, `repl`, `v8`, `wasi`, `http`, `https`, `http2`, `net`, `tls`, `dgram`, `dns`, `undici`,
+  `node-fetch`, `axios`, `got`, `superagent`, `needle`, `ky`, `request`, `cross-fetch`, `ws`, and the globals `fetch`,
+  `XMLHttpRequest`, `WebSocket`, `EventSource`. A name bound by importing one of the modules (the module, or a member of
+  it, under any local name) or one of the globals is judged only as the callee of a call or of `new`: the scan then reads
+  the command, the code or the destination. Any other reference is `review` (`code.indirect`): read and stored, passed
+  as an argument, `.call`, `.apply`, `.bind`, a sequence `(0, f)(x)`, an optional call `f?.(x)`, held in an array or an
+  object, destructured again, exported. `tests/indirect_use.rs` checks it as a property over every binding and every
+  form (more than a thousand combinations): none is clean.
+- Every program a plugin starts by name is a capability (`commands` in the capabilities, so a plugin that starts
+  `docker` where it started `ffmpeg` shows a difference), and `*` stands for a command that is not a literal. Some
+  programs are `review` whatever the arguments: interpreters, network tools, programs that change the system, handle
+  credentials or move data to a service (`rm`, `docker`, `sudo`, `launchctl`, `certutil`, `aws`, `osascript`).
+- Every literal path that is not inside the plugin is `fs.outside` and `review`: absolute (except `/tmp`), going up with
+  `..`, a `file:` URL, a home directory, a Windows drive with either slash, a share, and `process.chdir`.
 - Every route to `eval`, `Function`, `require`, the global object, `process` or the module loader that is not a direct
   call with a literal is `review`: `(0, eval)`, aliases, `.constructor` read, `Reflect`, `Proxy`, `with`, prototypes,
   `getBuiltinModule`, `createRequire`, `import(x)`, `data:` and `blob:` modules. A worker, a `vm` module, `new Function`,
@@ -111,6 +127,20 @@ line means (`spawn('curl', ...)` is flagged, `spawn('mytool', ...)` is a capabil
 signatures (ClamAV, YARA) or advisories (OSV): those are the service. A clean verdict means "the scan has nothing to
 point at", and the capabilities in the report, set against the last published version, are what a person looks at.
 
+## The work of a scan is bounded
+
+The parser is linear. The rules look at some subtrees more than once, and a hostile file is built to make that
+expensive (nested calls took 47 s in 12 files of 262 KB). A call looks at no more than a bounded number of nodes of its
+arguments, and a scan has a work budget in syntax tree nodes (`Limits::max_ast_nodes`, 300 million, which is a few
+seconds) and a time limit (`max_scan_millis`, 90 s). When one is spent the file being read is reported and left, so is
+every file after it, with the finding `scan.budget`, `review` and `complete = false`. It is a report, not a failure, so
+the service has a record. The search for the secret next to an AWS key id has its own budget (`secret.incomplete`) and
+does not stop the search for other secrets in the file.
+
+The parser catches a panic of its own thread. That works when the crate is built with `panic = "unwind"` (the default
+and what `min-size` keeps). With `panic = "abort"` a panic of the parser ends the process, so a service that uses the
+crate that way has to treat a missing report as not clean.
+
 ## How the code is read
 
 The JavaScript is parsed with `oxc_parser` (the syntax tree, not text), so comments, strings, templates, regular
@@ -119,6 +149,21 @@ all source files, `node_modules` when it is there, files a `require` or `import`
 string names, and `data:` modules. The parser needs stack in proportion to what it reads, so it runs on a thread with
 that stack and `max_source_bytes` is 256 KiB (the biggest official file is 44 KiB). A parser panic or a thread that
 cannot start is a `review`.
+
+## The report and what is planned for it
+
+The report is JSON with `schema`, `ruleset`, `sha256` of the archive, `verdict`, `complete`, `findings` (each with
+`code`, `class`, `file`, `line`, `message`), `capabilities`, `permissions_added` and `stats`. It only grows: a field is
+added with `#[serde(default)]` so that older reports still read, and `schema` changes only when a field is removed or
+means something else. A reader ignores fields it does not know.
+
+Planned, in a separate change, on that shape: `files`, one entry per file of the archive with `path`, `sha256`, `bytes`,
+its class (source, json, data, ...) and the indices of its findings, and a function `compare(approved, new)` that
+sets a new report against the report of the approved version. It says a version is eligible for the automatic path only
+when every file that changed or is new has no finding above `info`, and the capabilities, the domains, the commands and
+the dependencies of the new version are each a subset of the approved one. Everything that function needs is already in
+the report: `capabilities.{manifest,exec,observed,domains,commands,dependencies}` are sets, and `Capabilities` and
+`added()` are what it will call.
 
 ## What is not here
 

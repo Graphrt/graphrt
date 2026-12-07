@@ -55,6 +55,12 @@ pub struct Limits {
     /// Bytes of one source file the code rules read. A bigger one is reported and not read. The parser needs
     /// stack in proportion to what it reads, so this stays small (the biggest official plugin file is 44 KiB).
     pub max_source_bytes: u64,
+    /// Syntax tree nodes the code rules may visit in all the files of one scan. The parser is linear, but a
+    /// hostile file can make a rule read some subtrees again and again. When the work is spent the file being read is
+    /// reported and left, so is every file after it, and the scan is not complete.
+    pub max_ast_nodes: u64,
+    /// Milliseconds one scan may take, a second bound for the same thing (the work above is the deterministic one).
+    pub max_scan_millis: u64,
     /// Bytes of the manifest. It is read into a tree of values that takes about 40 times as much memory.
     pub max_manifest_bytes: u64,
     /// Bytes of `package.json` (read into a tree of values as well).
@@ -75,6 +81,8 @@ impl Default for Limits {
             max_file_bytes: 32 * 1024 * 1024,
             max_path_bytes: 512,
             max_source_bytes: 256 * 1024,
+            max_ast_nodes: 300_000_000,
+            max_scan_millis: 90_000,
             max_manifest_bytes: 512 * 1024,
             max_package_json_bytes: 512 * 1024,
             max_lockfile_bytes: 16 * 1024 * 1024,

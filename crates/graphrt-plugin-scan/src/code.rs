@@ -11,14 +11,19 @@
 //! `f.constructor(x)`), `require` used as a value, the global object used as a value, a loader that is not
 //! known. Strings are folded first, so `['child', 'process'].join('_')` is read as `child_process`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
     Argument, BinaryOperator, BindingIdentifier, BindingPatternKind, CallExpression, ComputedMemberExpression,
     ExportAllDeclaration, ExportNamedDeclaration, Expression, ForInStatement, IdentifierReference, ImportDeclaration,
-    ImportExpression, NewExpression, ObjectPropertyKind, SpreadElement, StaticMemberExpression, StringLiteral,
-    TemplateLiteral, UnaryExpression, UnaryOperator, VariableDeclarator, WithStatement,
+    ImportDeclarationSpecifier, ImportExpression, NewExpression, ObjectPropertyKind, SpreadElement,
+    StaticMemberExpression, StringLiteral, TemplateLiteral, UnaryExpression, UnaryOperator, VariableDeclarator,
+    WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -35,6 +40,53 @@ const STACK_PER_BYTE: usize = 4096;
 const MIN_STACK: usize = 64 * 1024 * 1024;
 const MAX_NESTED_DEPTH: u8 = 3;
 
+// THE RULE FOR SENSITIVE BINDINGS (one place, explicit lists).
+//
+// A sensitive binding is a name that reaches a way to run a program, run code, load code or talk to the network: a
+// sensitive global, or a name bound by importing a sensitive module (the module itself, or one of its members, under
+// any local name). The scan judges a sensitive binding only where it is the callee of a call (or of `new`): then it
+// reads the command, the code or the destination. Any other reference is `review` (`code.indirect`): reading the
+// value, storing it, passing it as an argument, `.call`, `.apply`, `.bind`, a sequence `(0, f)(x)`, an optional call
+// `f?.(x)`, an array or object holding it, a re-destructuring, an export. What the scan cannot judge it does not
+// clear.
+/// Modules whose bindings are sensitive. Without the `node:` prefix.
+const SENSITIVE_MODULES: [&str; 28] = [
+    "child_process",
+    "worker_threads",
+    "cluster",
+    "vm",
+    "module",
+    "inspector",
+    "repl",
+    "v8",
+    "wasi",
+    "http",
+    "https",
+    "http2",
+    "net",
+    "tls",
+    "dgram",
+    "dns",
+    "dns/promises",
+    "undici",
+    "node-fetch",
+    "axios",
+    "got",
+    "superagent",
+    "needle",
+    "ky",
+    "request",
+    "cross-fetch",
+    "ws",
+    "websocket",
+];
+/// Of those, the ones whose bindings can run code that is not in the archive.
+const EXEC_MODULES: [&str; 9] =
+    ["child_process", "worker_threads", "cluster", "vm", "module", "inspector", "repl", "v8", "wasi"];
+/// Sensitive globals that talk to the network. (`eval`, `Function`, `require`, the global object and `process` have
+/// rules of their own that say the same, see `ident_value`.)
+const SENSITIVE_GLOBALS: [&str; 4] = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource"];
+
 const NODE_NET_RAW: [&str; 8] = ["net", "tls", "dgram", "dns", "dns/promises", "http2", "ws", "websocket"];
 const NODE_NET_HTTP: [&str; 11] =
     ["http", "https", "undici", "node-fetch", "axios", "got", "superagent", "request", "needle", "ky", "cross-fetch"];
@@ -45,9 +97,22 @@ const HIDDEN_MODULES: [&str; 9] =
 /// Modules that reach into the loader or the engine: using them at all is `review`.
 const ENGINE_MODULES: [&str; 6] = ["module", "v8", "inspector", "repl", "wasi", "vm"];
 const SPAWN_CALLS: [&str; 7] = ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"];
-const FS_READS: [&str; 7] =
-    ["readFile", "readFileSync", "createReadStream", "readdir", "readdirSync", "opendir", "readlink"];
-const FS_WRITES: [&str; 14] = [
+const FS_READS: [&str; 13] = [
+    "readFile",
+    "readFileSync",
+    "createReadStream",
+    "readdir",
+    "readdirSync",
+    "opendir",
+    "readlink",
+    "stat",
+    "statSync",
+    "lstat",
+    "lstatSync",
+    "access",
+    "accessSync",
+];
+const FS_WRITES: [&str; 19] = [
     "writeFile",
     "writeFileSync",
     "appendFile",
@@ -62,6 +127,11 @@ const FS_WRITES: [&str; 14] = [
     "rename",
     "copyFile",
     "symlink",
+    "cp",
+    "cpSync",
+    "copyFileSync",
+    "renameSync",
+    "symlinkSync",
 ];
 const FS_CHMOD: [&str; 4] = ["chmod", "chmodSync", "fchmod", "lchmod"];
 const VM_RUN: [&str; 4] = ["runInContext", "runInNewContext", "runInThisContext", "compileFunction"];
@@ -69,11 +139,32 @@ const HIDDEN_EXEC_STRINGS: [&str; 10] =
     ["eval", "ev", "child_process", "child", "process", "spawn", "exec", "Function", "constructor", "require"];
 const GLOBALS: [&str; 2] = ["globalThis", "global"];
 /// Names that talk to the network when the module that has them is imported.
+/// The modules among `SENSITIVE_MODULES` that talk to the network.
+const NET_MODULES: [&str; 18] = [
+    "http",
+    "https",
+    "http2",
+    "net",
+    "tls",
+    "dgram",
+    "dns",
+    "dns/promises",
+    "undici",
+    "node-fetch",
+    "axios",
+    "got",
+    "superagent",
+    "needle",
+    "ky",
+    "request",
+    "cross-fetch",
+    "ws",
+];
 const NET_NAMES: [&str; 9] =
     ["request", "connect", "createConnection", "get", "axios", "got", "ky", "needle", "superagent"];
 const NET_OBJECTS: [&str; 11] =
     ["http", "https", "http2", "net", "tls", "axios", "got", "undici", "needle", "superagent", "ky"];
-const NET_CALLS: [&str; 13] = [
+const NET_CALLS: [&str; 15] = [
     "request",
     "get",
     "post",
@@ -87,9 +178,15 @@ const NET_CALLS: [&str; 13] = [
     "stream",
     "pipeline",
     "options",
+    "createSocket",
+    "lookup",
 ];
-const OUTSIDE_ROOTS: [&str; 6] = ["/etc/", "/proc/", "/sys/", "/root/", "/home/", "/Users/"];
-const SYSTEM_ROOTS: [&str; 7] = ["/usr/", "/var/", "/bin/", "/sbin/", "/opt/", "/Applications/", "/System/"];
+/// First directories of a path that are `review` even alone (`/etc`, `/home/x`).
+const OUTSIDE_ROOTS: [&str; 5] = ["etc", "root", "home", "Users", "proc"];
+/// First directories that are `review` with something after them (`/run/secrets`, but `/run` alone is a route).
+const OUTSIDE_ROOTS_DEEP: [&str; 9] = ["srv", "boot", "dev", "run", "mnt", "media", "sys", "private", "Volumes"];
+/// First directories of system programs: a note.
+const SYSTEM_ROOTS: [&str; 8] = ["usr", "var", "bin", "sbin", "opt", "Applications", "System", "Library"];
 /// Path segments that name credentials or a browser profile wherever they are.
 const SENSITIVE_SEGMENTS: [&str; 8] =
     [".ssh", ".aws", ".gnupg", ".kube", "Keychains", ".mozilla", "google-chrome", "BraveSoftware"];
@@ -117,6 +214,45 @@ const IGNORED_HOSTS: [&str; 10] = [
     "xmlns.com",
     "purl.org",
 ];
+
+/// The work one scan may do in all its files together. The parser is linear, but the rules look at some
+/// subtrees more than once, and a hostile archive is built to make that expensive. Past the budget the file being
+/// read is left (it is reported, `incomplete`, never clean) and so is every file after it.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    nodes: AtomicU64,
+    max_nodes: u64,
+    deadline: Instant,
+    spent: AtomicBool,
+}
+
+impl Budget {
+    pub(crate) fn new(max_nodes: u64, max_millis: u64) -> Self {
+        Self {
+            nodes: AtomicU64::new(0),
+            max_nodes,
+            deadline: Instant::now() + Duration::from_millis(max_millis),
+            spent: AtomicBool::new(false),
+        }
+    }
+
+    /// Takes `nodes` of the budget. `false` when it is spent (nodes, or time).
+    fn charge(&self, nodes: u64) -> bool {
+        if self.spent.load(Ordering::Relaxed) {
+            return false;
+        }
+        let used = self.nodes.fetch_add(nodes, Ordering::Relaxed) + nodes;
+        if used > self.max_nodes || Instant::now() > self.deadline {
+            self.spent.store(true, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn is_spent(&self) -> bool {
+        self.spent.load(Ordering::Relaxed)
+    }
+}
 
 /// What one source file does.
 #[derive(Debug, Default)]
@@ -147,10 +283,15 @@ pub(crate) struct FileScan {
     /// The file can run code that is not in the file: a computed `require`, `eval` by any route, a worker, a
     /// computed command. If a file that runs with the plugin can, no file of the archive is known to be dead.
     pub can_load_code: bool,
+    /// Programs the file starts by name (`ffmpeg`, `git`), `*` when the name is not a literal.
+    pub commands: BTreeSet<String>,
 }
 
 /// Scans one JavaScript file. `path` is the path inside the plugin directory.
-pub(crate) fn scan_file(path: &str, data: &[u8], max_bytes: u64) -> FileScan {
+pub(crate) fn scan_file(path: &str, data: &[u8], max_bytes: u64, budget: &Arc<Budget>) -> FileScan {
+    if budget.is_spent() {
+        return failed(path, "scan.budget", "was not read: the scan used up its work budget".to_owned());
+    }
     if data.len() as u64 > max_bytes {
         return failed(
             path,
@@ -163,7 +304,7 @@ pub(crate) fn scan_file(path: &str, data: &[u8], max_bytes: u64) -> FileScan {
     let outcome = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(stack)
-            .spawn_scoped(scope, || analyse(path, &text, 0, SourceKind::of(path)))
+            .spawn_scoped(scope, || analyse(path, &text, 0, SourceKind::of(path), budget))
             .map(std::thread::ScopedJoinHandle::join)
     });
     match outcome {
@@ -208,7 +349,7 @@ impl SourceKind {
 /// A file Node loads as CommonJS may use what a module may not (`return` at the top, `<!--` comments, `with`), so a
 /// `.js` or other file is tried as a script first and as a module second. A file that parses as neither is
 /// reported and the file is not fully known.
-fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind) -> FileScan {
+fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind, budget: &Arc<Budget>) -> FileScan {
     let allocator = Allocator::default();
     let types: Vec<SourceType> = match kind {
         SourceKind::Module => vec![SourceType::mjs()],
@@ -231,7 +372,7 @@ fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind) -> FileScan {
     let Some(attempt) = parsed.get(chosen) else {
         return failed(path, "code.unparsed", "could not be parsed".to_owned());
     };
-    let mut rules = Rules::new(path, source, nested);
+    let mut rules = Rules::new(path, source, nested, budget);
     if attempt.panicked || !attempt.errors.is_empty() {
         let why = attempt.errors.first().map_or_else(String::new, |error| format!(": {}", error.message));
         rules.out.incomplete = true;
@@ -244,39 +385,143 @@ fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind) -> FileScan {
     }
     rules.strict = attempt.program.source_type.is_module()
         || attempt.program.directives.iter().any(|directive| directive.directive == "use strict");
-    let mut collector = Locals::default();
+    let mut collector = Collector::default();
     collector.visit_program(&attempt.program);
     rules.locals = collector.names;
+    rules.bindings = collector.bindings;
     rules.visit_program(&attempt.program);
     rules.finish();
     rules.out
 }
 
-/// The names bound by `const x = {...}`, `[...]`, `new Map()` and the like: objects the file made itself, which
-/// hold data and not a way to reach the global object.
-#[derive(Default)]
-struct Locals {
-    names: HashSet<String>,
+/// What a name stands for that was bound by importing a sensitive module.
+#[derive(Clone, Debug)]
+enum Binding {
+    /// The module itself (`import cp from 'child_process'`, `const https = require('https')`).
+    Namespace(String),
+    /// One member of it (`import { spawn as run } from 'child_process'` binds `run` to `spawn`).
+    Member(String, String),
 }
 
-impl<'a> Visit<'a> for Locals {
-    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if let (BindingPatternKind::BindingIdentifier(name), Some(init)) = (&it.id.kind, &it.init) {
-            let local = match init.get_inner_expression() {
-                Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => true,
-                Expression::NewExpression(new) => {
-                    matches!(new.callee.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "Map" | "Set" | "WeakMap" | "WeakSet" | "Array"))
+impl Binding {
+    fn module(&self) -> &str {
+        match self {
+            Self::Namespace(module) | Self::Member(module, _) => module,
+        }
+    }
+}
+
+/// The names the file bound itself, found before the rules run (an import is hoisted, a function is called before
+/// the line that declares what it uses).
+///
+/// `names` are objects the file built (`const x = {...}`, `[...]`, `new Map()`): they hold data and not a way to
+/// reach the global object. `bindings` are the names bound by importing a sensitive module.
+#[derive(Default)]
+struct Collector {
+    names: HashSet<String>,
+    bindings: HashMap<String, Binding>,
+}
+
+/// The module a `require('m')`, `await import('m')` or `process.getBuiltinModule('m')` is, when it is a literal.
+fn module_of(init: &Expression<'_>) -> Option<String> {
+    let call_module = |call: &CallExpression<'_>| -> Option<String> {
+        let loads = match call.callee.get_inner_expression() {
+            Expression::Identifier(id) => matches!(id.name.as_str(), "require" | "getBuiltinModule"),
+            Expression::StaticMemberExpression(member) => member.property.name == "getBuiltinModule",
+            _ => false,
+        };
+        if !loads {
+            return None;
+        }
+        match call.arguments.first()?.as_expression()?.get_inner_expression() {
+            Expression::StringLiteral(text) => Some(text.value.as_str().to_owned()),
+            _ => None,
+        }
+    };
+    let name = match init.get_inner_expression() {
+        Expression::CallExpression(call) => call_module(call)?,
+        Expression::AwaitExpression(wait) => match wait.argument.get_inner_expression() {
+            Expression::ImportExpression(import) => match import.source.get_inner_expression() {
+                Expression::StringLiteral(text) => text.value.as_str().to_owned(),
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let name = name.strip_prefix("node:").unwrap_or(&name).to_owned();
+    SENSITIVE_MODULES.contains(&name.as_str()).then_some(name)
+}
+
+impl<'a> Visit<'a> for Collector {
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let source = it.source.value.as_str();
+        let module = source.strip_prefix("node:").unwrap_or(source);
+        if SENSITIVE_MODULES.contains(&module) {
+            for specifier in it.specifiers.iter().flatten() {
+                match specifier {
+                    ImportDeclarationSpecifier::ImportSpecifier(spec) => {
+                        self.bindings.insert(
+                            spec.local.name.as_str().to_owned(),
+                            Binding::Member(module.to_owned(), spec.imported.name().as_str().to_owned()),
+                        );
+                    }
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(spec) => {
+                        self.bindings
+                            .insert(spec.local.name.as_str().to_owned(), Binding::Namespace(module.to_owned()));
+                    }
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(spec) => {
+                        self.bindings
+                            .insert(spec.local.name.as_str().to_owned(), Binding::Namespace(module.to_owned()));
+                    }
                 }
-                Expression::CallExpression(call) => matches!(
-                    call.callee.get_inner_expression(),
-                    Expression::StaticMemberExpression(member)
-                        if matches!(member.object.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "Object" | "JSON" | "Array"))
-                            && matches!(member.property.name.as_str(), "create" | "fromEntries" | "entries" | "keys" | "values" | "parse" | "from" | "assign")
-                ),
-                _ => false,
-            };
-            if local {
-                self.names.insert(name.name.as_str().to_owned());
+            }
+        }
+        walk::walk_import_declaration(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let Some(init) = &it.init {
+            if let Some(module) = module_of(init) {
+                match &it.id.kind {
+                    BindingPatternKind::BindingIdentifier(name) => {
+                        self.bindings.insert(name.name.as_str().to_owned(), Binding::Namespace(module));
+                    }
+                    BindingPatternKind::ObjectPattern(pattern) => {
+                        for property in &pattern.properties {
+                            let local = match &property.value.kind {
+                                BindingPatternKind::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
+                                BindingPatternKind::AssignmentPattern(assign) => match &assign.left.kind {
+                                    BindingPatternKind::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            if let (Some(local), Some(key)) = (local, property.key.static_name()) {
+                                self.bindings.insert(local, Binding::Member(module.clone(), key.into_owned()));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let BindingPatternKind::BindingIdentifier(name) = &it.id.kind {
+                let local = match init.get_inner_expression() {
+                    Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => true,
+                    Expression::NewExpression(new) => {
+                        matches!(new.callee.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "Map" | "Set" | "WeakMap" | "WeakSet" | "Array"))
+                    }
+                    Expression::CallExpression(call) => matches!(
+                        call.callee.get_inner_expression(),
+                        Expression::StaticMemberExpression(member)
+                            if matches!(member.object.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "Object" | "JSON" | "Array"))
+                                && matches!(member.property.name.as_str(), "create" | "fromEntries" | "entries" | "keys" | "values" | "parse" | "from" | "assign")
+                    ),
+                    _ => false,
+                };
+                if local {
+                    self.names.insert(name.name.as_str().to_owned());
+                }
             }
         }
         walk::walk_variable_declarator(self, it);
@@ -305,6 +550,8 @@ struct SpawnCall {
     /// Why the call starts something that is not a named program: an interpreter, a flag that takes code, a
     /// command that is not a literal.
     risky: Option<&'static str>,
+    /// The programs a literal command starts (`*` when the name is not a literal).
+    programs: Vec<String>,
     /// The code or command it runs is not in the file (so with the network it is download and execute).
     code_not_literal: bool,
 }
@@ -334,7 +581,17 @@ struct Rules {
     strict: bool,
     /// Names that look like hosts, in this file. Counted as domains when the file uses the network.
     host_candidates: Vec<String>,
+    ip_candidates: Vec<(String, u32)>,
     net_events: Vec<NetEvent>,
+    /// What the names bound by importing a sensitive module stand for (see `SENSITIVE_MODULES`).
+    bindings: HashMap<String, Binding>,
+    /// Identifiers and members that are the callee of a call the rules judge: the one way to use a sensitive
+    /// binding that is not `review`.
+    direct_idents: HashSet<u32>,
+    direct_members: HashSet<(u32, u32)>,
+    budget: Arc<Budget>,
+    visited: u64,
+    stopped: bool,
 }
 
 /// A call that talks to the network: whether its destination is written in the code.
@@ -346,7 +603,7 @@ struct NetEvent {
 }
 
 impl Rules {
-    fn new(path: &str, source: &str, nested: u8) -> Self {
+    fn new(path: &str, source: &str, nested: u8, budget: &Arc<Budget>) -> Self {
         let mut line_starts = vec![0];
         line_starts.extend(source.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(at, _)| at + 1));
         Self {
@@ -365,7 +622,14 @@ impl Rules {
             locals: HashSet::new(),
             strict: false,
             host_candidates: Vec::new(),
+            ip_candidates: Vec::new(),
             net_events: Vec::new(),
+            bindings: HashMap::new(),
+            direct_idents: HashSet::new(),
+            direct_members: HashSet::new(),
+            budget: Arc::clone(budget),
+            visited: 0,
+            stopped: false,
         }
     }
 
@@ -453,8 +717,21 @@ impl Rules {
         );
     }
 
+    /// The one rule for sensitive bindings: a reference that is not the callee of a call the rules judge.
+    fn indirect_use(&mut self, what: &str, line: u32, loads_code: bool) {
+        if loads_code {
+            self.out.can_load_code = true;
+        }
+        self.push(
+            "code.indirect",
+            Class::Review,
+            Some(line),
+            format!("{what} is used other than as the callee of a call (stored, passed on, `.call`, `.apply`, a sequence, an export), so what it is called with cannot be checked"),
+        );
+    }
+
     /// A reference to a name by itself (not as the object of a member access and not as a direct call).
-    fn ident_value(&mut self, name: &str, line: u32) {
+    fn ident_value(&mut self, name: &str, line: u32, direct: bool) {
         if name.starts_with("_0x") && name.len() >= 6 && name.bytes().skip(3).all(|byte| byte.is_ascii_hexdigit()) {
             self.hex_idents += 1;
         }
@@ -465,8 +742,18 @@ impl Rules {
             "require" => self.indirect("`require` used as a value", line),
             "globalThis" | "global" => self.indirect(&format!("`{name}` used as a value"), line),
             "process" => self.indirect("`process` used as a value", line),
-            "fetch" | "XMLHttpRequest" => self.net("net.http"),
-            "WebSocket" | "EventSource" => self.net("net.raw"),
+            "fetch" | "XMLHttpRequest" => {
+                self.net("net.http");
+                if !direct {
+                    self.indirect_use(&format!("`{name}`"), line, false);
+                }
+            }
+            "WebSocket" | "EventSource" => {
+                self.net("net.raw");
+                if !direct {
+                    self.indirect_use(&format!("`{name}`"), line, false);
+                }
+            }
             "Worker" | "SharedWorker" => self.worker(line),
             "Reflect" | "Proxy" => self.reflection(&format!("`{name}`"), line),
             "getBuiltinModule" => self.indirect("`getBuiltinModule` used as a value", line),
@@ -487,6 +774,57 @@ impl Rules {
         }
     }
 
+    /// A member of a sensitive module or global that is read and not called.
+    fn member_of_sensitive(&mut self, object: &str, what: &str, line: u32) {
+        if let Some(binding) = self.bindings.get(object) {
+            let loads_code = EXEC_MODULES.contains(&binding.module());
+            self.indirect_use(what, line, loads_code);
+        } else if SENSITIVE_GLOBALS.contains(&object) {
+            self.indirect_use(what, line, false);
+        }
+    }
+
+    /// An IP address written as a string and given to a call that talks to the network
+    /// (`socket.send(buf, 53, '203.0.113.9')`). A list of reserved ranges in a guard is not that.
+    fn address_arguments(&mut self, callee: &Expression<'_>, arguments: &[Argument<'_>], line: u32) {
+        let name = match callee.get_inner_expression() {
+            Expression::Identifier(id) => id.name.as_str(),
+            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+            _ => return,
+        };
+        if !(NET_CALLS.contains(&name) || matches!(name, "send" | "sendto" | "bind" | "resolve4" | "resolve")) {
+            return;
+        }
+        for argument in arguments {
+            if let Some(text) = argument.as_expression().and_then(fold)
+                && is_dotted_quad(&text)
+                && let Some(Host::Ip { text: address, public: true }) = classify(&text)
+                && self.ip_candidates.len() < 200
+            {
+                self.ip_candidates.push((address, line));
+            }
+        }
+    }
+
+    /// Marks the callee of a call or `new` as judged.
+    fn mark_direct(&mut self, callee: &Expression<'_>, optional: bool) {
+        if optional {
+            return;
+        }
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) => {
+                self.direct_idents.insert(id.span.start);
+            }
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                self.direct_members.insert((member.span.start, member.span.end));
+            }
+            Expression::ComputedMemberExpression(member) if !member.optional && fold(&member.expression).is_some() => {
+                self.direct_members.insert((member.span.start, member.span.end));
+            }
+            _ => {}
+        }
+    }
+
     /// `object[name]` with a name that is not a constant, on an object the file did not build: the way to anything
     /// the object holds, the global object and `process` included.
     fn dynamic_member(&mut self, line: u32) {
@@ -500,11 +838,18 @@ impl Rules {
 
     /// Whether `expression` is, as far as the file shows, an object the file made itself.
     fn proven_local(&self, expression: &Expression<'_>) -> bool {
+        self.proven_local_within(expression, 64)
+    }
+
+    fn proven_local_within(&self, expression: &Expression<'_>, depth: u32) -> bool {
+        if depth == 0 {
+            return false;
+        }
         match expression.get_inner_expression() {
             Expression::Identifier(id) => self.locals.contains(id.name.as_str()),
             Expression::ThisExpression(_) => self.strict,
-            Expression::StaticMemberExpression(member) => self.proven_local(&member.object),
-            Expression::ComputedMemberExpression(member) => self.proven_local(&member.object),
+            Expression::StaticMemberExpression(member) => self.proven_local_within(&member.object, depth - 1),
+            Expression::ComputedMemberExpression(member) => self.proven_local_within(&member.object, depth - 1),
             Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => true,
             _ => false,
         }
@@ -538,14 +883,26 @@ impl Rules {
 
     /// A call that may talk to the network: `fetch(...)`, `https.request(...)`, `net.connect(...)`.
     fn net_call(&mut self, callee: &Expression<'_>, arguments: &[Argument<'_>], line: u32) {
-        let (name, object) = match callee.get_inner_expression() {
-            Expression::Identifier(id) => (id.name.as_str(), None),
-            Expression::StaticMemberExpression(member) => (member.property.name.as_str(), Some(&member.object)),
+        let net_module = |module: &str| NET_MODULES.contains(&module);
+        let (name, object, bound): (String, Option<&Expression<'_>>, bool) = match callee.get_inner_expression() {
+            Expression::Identifier(id) => match self.bindings.get(id.name.as_str()) {
+                // `import { get as fetchIt } from 'https'`: `get` under another name.
+                Some(Binding::Member(module, member)) if net_module(module) => (member.clone(), None, true),
+                _ => (id.name.as_str().to_owned(), None, false),
+            },
+            Expression::StaticMemberExpression(member) => {
+                let bound = matches!(member.object.get_inner_expression(), Expression::Identifier(id)
+                    if matches!(self.bindings.get(id.name.as_str()), Some(Binding::Namespace(module)) if net_module(module)));
+                (member.property.name.as_str().to_owned(), Some(&member.object), bound)
+            }
             _ => return,
         };
+        let name = name.as_str();
         let needs_module = match object {
+            None if bound && NET_CALLS.contains(&name) => false,
             None if name == "fetch" => false,
             None if NET_NAMES.contains(&name) => true,
+            Some(_) if bound && NET_CALLS.contains(&name) => false,
             Some(object) => match object.get_inner_expression() {
                 Expression::Identifier(id) if GLOBALS.contains(&id.name.as_str()) && name == "fetch" => false,
                 Expression::Identifier(id) if NET_OBJECTS.contains(&id.name.as_str()) && NET_CALLS.contains(&name) => {
@@ -705,7 +1062,7 @@ impl Rules {
         let javascript = head.is_empty() || head.contains("javascript") || head.contains("ecmascript");
         match decoded {
             Some(code) if javascript && self.nested < MAX_NESTED_DEPTH => {
-                let nested = analyse(&self.path, &code, self.nested + 1, SourceKind::Module);
+                let nested = analyse(&self.path, &code, self.nested + 1, SourceKind::Module, &self.budget);
                 self.merge(nested, line);
             }
             Some(_) if !javascript => {}
@@ -810,13 +1167,19 @@ impl Rules {
             return;
         }
         let sensitive = is_sensitive_path(text);
-        let outside = OUTSIDE_ROOTS.iter().any(|root| text.starts_with(root))
+        let mut segments = text.strip_prefix('/').unwrap_or("\u{0}").split('/');
+        let root = segments.next().unwrap_or("");
+        let deeper = segments.next().is_some_and(|rest| !rest.is_empty());
+        let outside = OUTSIDE_ROOTS.contains(&root)
+            || (deeper && OUTSIDE_ROOTS_DEEP.contains(&root))
+            || text.starts_with("file:")
+            || text.starts_with("\\\\")
             || text.starts_with("~/")
             || text == "~"
             || text.contains("AppData")
             || text.contains("Library/Keychains")
             || is_windows_drive(text);
-        let system = SYSTEM_ROOTS.iter().any(|root| text.starts_with(root));
+        let system = SYSTEM_ROOTS.contains(&root);
         if sensitive || outside {
             self.out.observed.insert("fs.outside");
             if sensitive {
@@ -885,6 +1248,15 @@ impl Rules {
 
     /// The patterns that need the whole file.
     fn finish(&mut self) {
+        if self.stopped {
+            self.out.incomplete = true;
+            self.push(
+                "scan.budget",
+                Class::Review,
+                None,
+                "the scan used up its work budget in this file, so the rest of it was not read".to_owned(),
+            );
+        }
         let modules = std::mem::take(&mut self.modules);
         let has_spawn_module = SPAWN_MODULES.iter().any(|module| modules.contains(*module));
         let has_fs = modules.contains("fs") || modules.contains("fs/promises") || modules.contains("fs-extra");
@@ -894,6 +1266,7 @@ impl Rules {
             }
             self.out.observed.insert("proc.spawn");
             self.flags.spawn = true;
+            self.out.commands.extend(call.programs.iter().cloned());
             if call.download_and_run {
                 self.push(
                     "code.download_exec",
@@ -923,6 +1296,17 @@ impl Rules {
             if !has_fs {
                 continue;
             }
+            if let Some(target) = &call.first_literal
+                && path_outside(target)
+            {
+                self.out.observed.insert("fs.outside");
+                self.push(
+                    "code.fs_outside",
+                    Class::Review,
+                    Some(call.line),
+                    format!("`{}` names `{}`, a place outside the plugin", call.name, shorten(target)),
+                );
+            }
             if FS_READS.contains(&call.name.as_str()) {
                 self.out.observed.insert("fs.read");
             } else if FS_CHMOD.contains(&call.name.as_str()) {
@@ -931,8 +1315,7 @@ impl Rules {
                 self.out.observed.insert("fs.write");
                 self.flags.write = true;
                 if let Some(target) = call.first_literal
-                    && (target.starts_with('/') || target.starts_with("~/") || target.starts_with(".."))
-                    && !target.starts_with("/tmp/")
+                    && path_outside(&target)
                 {
                     self.out.writes_outside = true;
                     self.out.observed.insert("fs.outside");
@@ -947,6 +1330,15 @@ impl Rules {
         }
         let net = self.flags.net || self.out.observed.contains("net.http") || self.out.observed.contains("net.raw");
         if net {
+            for (address, line) in std::mem::take(&mut self.ip_candidates) {
+                self.out.domains.insert(address.clone());
+                self.push(
+                    "code.net_host",
+                    Class::Review,
+                    Some(line),
+                    format!("names the IP address {address} in a file that talks to the network"),
+                );
+            }
             for domain in std::mem::take(&mut self.host_candidates) {
                 if !IGNORED_HOSTS.iter().any(|ignored| domain == *ignored || domain.ends_with(&format!(".{ignored}"))) {
                     self.out.domains.insert(domain);
@@ -1019,11 +1411,11 @@ impl Rules {
     }
 
     /// `object.property` (or `object["property"]`), the object being a plain name.
-    fn named_member(&mut self, object: &str, property: &str, line: u32, span_start: u32) {
+    fn named_member(&mut self, object: &str, property: &str, line: u32, span_start: u32, direct: bool) {
         let _ = span_start;
         if GLOBALS.contains(&object) {
             // `globalThis.fetch` is `fetch`.
-            self.ident_value(property, line);
+            self.ident_value(property, line, direct);
             return;
         }
         match object {
@@ -1039,7 +1431,7 @@ impl Rules {
                 }
             }
             "Reflect" | "Proxy" | "WebAssembly" => {
-                self.ident_value(object, line);
+                self.ident_value(object, line, true);
                 self.property(property, line);
             }
             _ => {
@@ -1074,8 +1466,10 @@ impl Rules {
                 let (downloads, runs) = crate::deps::download_and_run(&command);
                 downloads && runs
             });
-            let (risky, code_not_literal) = spawn_risk(first, arguments);
+            let shell = matches!(name, "exec" | "execSync") || shell_option;
+            let (risky, code_not_literal, programs) = spawn_risk(first, arguments, shell);
             self.spawn_calls.push(SpawnCall {
+                programs,
                 name: name.to_owned(),
                 line,
                 shell_from_input: shell_command || shell_option,
@@ -1086,6 +1480,14 @@ impl Rules {
         } else if FS_READS.contains(&name) || FS_WRITES.contains(&name) || FS_CHMOD.contains(&name) {
             let first_literal = arguments.first().and_then(Argument::as_expression).and_then(fold);
             self.fs_calls.push(FsCall { name: name.to_owned(), line, first_literal });
+        } else if name == "chdir" {
+            self.out.observed.insert("fs.outside");
+            self.push(
+                "code.fs_outside",
+                Class::Review,
+                Some(line),
+                "changes the working directory, so a relative path afterwards is not inside the plugin".to_owned(),
+            );
         } else if VM_RUN.contains(&name) {
             self.eval_call(&format!("`{name}`"), arguments, line);
         }
@@ -1134,22 +1536,75 @@ const SHELL_DANGER: [&str; 11] = [
     "-encodedcommand",
     "-enc ",
 ];
+/// Programs that change the system, handle credentials, run containers or move data to a service. A literal
+/// command that names one is `review`, and every program a plugin starts is a capability.
+const SYSTEM_PROGRAMS: [&str; 45] = [
+    "rm",
+    "dd",
+    "mkfs",
+    "shred",
+    "docker",
+    "podman",
+    "kubectl",
+    "sudo",
+    "su",
+    "doas",
+    "crontab",
+    "at",
+    "launchctl",
+    "systemctl",
+    "defaults",
+    "security",
+    "certutil",
+    "mshta",
+    "regsvr32",
+    "rundll32",
+    "bitsadmin",
+    "wscript",
+    "cscript",
+    "schtasks",
+    "reg",
+    "chmod",
+    "chown",
+    "chattr",
+    "xmrig",
+    "minerd",
+    "cpuminer",
+    "nmap",
+    "masscan",
+    "openssl",
+    "aws",
+    "az",
+    "gcloud",
+    "gsutil",
+    "rclone",
+    "rsync",
+    "osascript",
+    "msiexec",
+    "wmic",
+    "vssadmin",
+    "bcdedit",
+];
 const CODE_FLAGS: [&str; 11] =
     ["-e", "--eval", "-p", "--print", "-c", "-enc", "-encodedcommand", "-command", "/c", "-r", "--require"];
 
 /// Why a call that starts a program starts more than a named program: the command is not a literal, it is an
 /// interpreter, or a flag hands it code. And whether the code or command it runs is not in the file.
-fn spawn_risk(first: Option<&Expression<'_>>, arguments: &[Argument<'_>]) -> (Option<&'static str>, bool) {
+fn spawn_risk(
+    first: Option<&Expression<'_>>,
+    arguments: &[Argument<'_>],
+    shell: bool,
+) -> (Option<&'static str>, bool, Vec<String>) {
     let mut probe = Probe::default();
     for argument in arguments {
         probe.visit_argument(argument);
     }
     let command = first.and_then(fold);
-    let program = command.as_deref().map(|text| {
-        let word = text.split_whitespace().next().unwrap_or("");
-        let name = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
-        name.strip_suffix(".exe").unwrap_or(&name).to_owned()
-    });
+    let programs: Vec<String> = match &command {
+        Some(text) if shell => shell_programs(text),
+        Some(text) => vec![program_name(text.split_whitespace().next().unwrap_or(""))],
+        None => vec!["*".to_owned()],
+    };
     let all_literal = arguments.iter().all(|argument| match argument {
         Argument::ObjectExpression(_) => true,
         Argument::ArrayExpression(array) => array
@@ -1163,14 +1618,16 @@ fn spawn_risk(first: Option<&Expression<'_>>, arguments: &[Argument<'_>]) -> (Op
         let lower = text.to_ascii_lowercase();
         SHELL_DANGER.iter().any(|piece| lower.contains(piece))
     });
-    let tool = program.as_deref().is_some_and(|name| NETWORK_TOOLS.contains(&name));
-    let interpreter = program.as_deref().is_some_and(|name| INTERPRETERS.contains(&name));
+    let named = |list: &[&str]| programs.iter().any(|name| list.contains(&name.as_str()));
+    let interpreter = named(&INTERPRETERS);
     let risky = if command.is_none() {
         Some("runs a command that is not a literal")
     } else if interpreter {
         Some("starts an interpreter, which runs code that is not a named program")
-    } else if tool {
+    } else if named(&NETWORK_TOOLS) {
         Some("starts a program that moves data over the network or prints the environment")
+    } else if named(&SYSTEM_PROGRAMS) {
+        Some("starts a program that changes the system, handles credentials or moves data to a service")
     } else if danger {
         Some("runs a command that downloads and runs, decodes and runs, or opens a shell on the network")
     } else if flag {
@@ -1179,7 +1636,29 @@ fn spawn_risk(first: Option<&Expression<'_>>, arguments: &[Argument<'_>]) -> (Op
         None
     };
     // Code that is handed to a program and is not in the file (with the network, download and execute).
-    (risky, (interpreter || flag) && !all_literal)
+    (risky, (interpreter || flag) && !all_literal, programs)
+}
+
+/// `/usr/bin/git`, `C:\\x\\git.exe` to `git`.
+fn program_name(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
+/// The programs a shell command line starts: the first word of each part of a pipeline or a list.
+fn shell_programs(command: &str) -> Vec<String> {
+    let mut programs = Vec::new();
+    let normalised = command.replace("&&", ";").replace("||", ";").replace("$(", ";");
+    for part in normalised.split([';', '|', '&', '\n', '(', ')', '`']) {
+        let word = part.split_whitespace().find(|word| !word.contains('=') || word.starts_with('/'));
+        if let Some(word) = word {
+            let name = program_name(word);
+            if !name.is_empty() && !programs.contains(&name) {
+                programs.push(name);
+            }
+        }
+    }
+    programs
 }
 
 fn has_shell_true(argument: &Argument<'_>) -> bool {
@@ -1193,14 +1672,25 @@ fn has_shell_true(argument: &Argument<'_>) -> bool {
     })
 }
 
-/// Collects the identifiers and strings under an expression.
+/// Collects the identifiers and strings under an expression. It looks at no more than `PROBE_NODES` nodes: it runs
+/// for every call, and without a bound a deeply nested call would be read once per level.
 #[derive(Default)]
 struct Probe {
     encoded: bool,
     strings: Vec<String>,
+    nodes: u32,
 }
 
+const PROBE_NODES: u32 = 256;
+
 impl<'a> Visit<'a> for Probe {
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        if self.nodes < PROBE_NODES {
+            self.nodes += 1;
+            walk::walk_expression(self, it);
+        }
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         if matches!(it.name.as_str(), "atob" | "fetch" | "http" | "https" | "response" | "res") {
             self.encoded = true;
@@ -1218,9 +1708,34 @@ impl<'a> Visit<'a> for Probe {
 }
 
 impl<'a> Visit<'a> for Rules {
+    fn enter_node(&mut self, _kind: AstKind<'a>) {
+        self.visited += 1;
+        if self.visited & 1023 == 0 && !self.stopped && !self.budget.charge(1024) {
+            self.stopped = true;
+        }
+    }
+
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        if !self.stopped {
+            walk::walk_expression(self, it);
+        }
+    }
+
+    fn visit_statement(&mut self, it: &oxc_ast::ast::Statement<'a>) {
+        if !self.stopped {
+            walk::walk_statement(self, it);
+        }
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         let line = self.line(it.span.start);
-        self.ident_value(it.name.as_str(), line);
+        let name = it.name.as_str();
+        let direct = self.direct_idents.contains(&it.span.start);
+        if !direct && let Some(binding) = self.bindings.get(name) {
+            let loads_code = EXEC_MODULES.contains(&binding.module());
+            self.indirect_use(&format!("`{name}`"), line, loads_code);
+        }
+        self.ident_value(name, line, direct);
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
@@ -1331,8 +1846,8 @@ impl<'a> Visit<'a> for Rules {
                             self.out.observed.insert("env.read");
                             self.out.env_names.insert(name.into_owned());
                         }
-                        Source::Process => self.named_member("process", &name, line, 0),
-                        Source::Global => self.ident_value(&name, line),
+                        Source::Process => self.named_member("process", &name, line, 0, false),
+                        Source::Global => self.ident_value(&name, line, false),
                     }
                 }
                 if pattern.rest.is_some() {
@@ -1357,7 +1872,22 @@ impl<'a> Visit<'a> for Rules {
         let line = self.line(it.span.start);
         let property = it.property.name.as_str();
         match it.object.get_inner_expression() {
-            Expression::Identifier(object) => self.named_member(object.name.as_str(), property, line, it.span.start),
+            Expression::Identifier(object) => {
+                let name = object.name.as_str();
+                // `cp.spawn(x)` is judged. `cp.spawn.call(x)`, `spawn.call(x)`, `fetch.bind(null)` and a member that is
+                // only read are not.
+                let calls_function = matches!(property, "call" | "apply" | "bind");
+                let direct = self.direct_members.contains(&(it.span.start, it.span.end))
+                    && !calls_function
+                    && !matches!(self.bindings.get(name), Some(Binding::Member(..)));
+                if !direct {
+                    self.member_of_sensitive(name, &format!("`{name}.{property}`"), line);
+                    if matches!(name, "eval" | "Function") {
+                        self.ident_value(name, line, false);
+                    }
+                }
+                self.named_member(name, property, line, it.span.start, direct);
+            }
             Expression::StaticMemberExpression(inner)
                 if inner.object.is_specific_id("process") && inner.property.name == "env" =>
             {
@@ -1403,8 +1933,12 @@ impl<'a> Visit<'a> for Rules {
         match it.object.get_inner_expression() {
             Expression::Identifier(object) => {
                 let name = object.name.as_str();
+                let direct = self.direct_members.contains(&(it.span.start, it.span.end));
+                if !direct {
+                    self.member_of_sensitive(name, &format!("`{name}[...]`"), line);
+                }
                 match &key {
-                    Some(key) => self.named_member(name, key, line, it.span.start),
+                    Some(key) => self.named_member(name, key, line, it.span.start, direct),
                     None if GLOBALS.contains(&name) || matches!(name, "process" | "module" | "require") => {
                         self.indirect(&format!("`{name}[...]` with a computed name"), line);
                     }
@@ -1449,7 +1983,9 @@ impl<'a> Visit<'a> for Rules {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let line = self.line(it.span.start);
+        self.mark_direct(&it.callee, it.optional);
         self.net_call(&it.callee, &it.arguments, line);
+        self.address_arguments(&it.callee, &it.arguments, line);
         match it.callee.get_inner_expression() {
             Expression::StaticMemberExpression(member) if member.property.name == "getBuiltinModule" => {
                 self.on_require(&it.arguments, line);
@@ -1481,8 +2017,13 @@ impl<'a> Visit<'a> for Rules {
                     return;
                 }
                 name => {
-                    self.homedir(name, line);
-                    self.record_call(name, &it.arguments, line);
+                    // Under the name it was imported by: `import { spawn as run }` and `run(x)` is `spawn(x)`.
+                    let effective = match self.bindings.get(name) {
+                        Some(Binding::Member(_, member)) => member.clone(),
+                        _ => name.to_owned(),
+                    };
+                    self.homedir(&effective, line);
+                    self.record_call(&effective, &it.arguments, line);
                 }
             },
             Expression::StaticMemberExpression(member) => {
@@ -1514,6 +2055,23 @@ impl<'a> Visit<'a> for Rules {
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         let line = self.line(it.span.start);
+        self.mark_direct(&it.callee, false);
+        if matches!(it.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "XMLHttpRequest") {
+            // The address is given later, to `open`.
+            self.net_events.push(NetEvent { line, known: false, needs_module: false });
+        }
+        if matches!(it.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "URL")
+            && let Some(first) = it.arguments.first().and_then(Argument::as_expression).and_then(fold)
+            && (first.starts_with("file:") || first.starts_with("../"))
+        {
+            self.out.observed.insert("fs.outside");
+            self.push(
+                "code.fs_outside",
+                Class::Review,
+                Some(line),
+                format!("names `{}`, a place outside the plugin", shorten(&first)),
+            );
+        }
         if matches!(it.callee.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "WebSocket" | "EventSource"))
         {
             self.net_events.push(NetEvent { line, known: destination_known(&it.arguments), needs_module: false });
@@ -1600,6 +2158,15 @@ fn literal_path(expression: &Expression<'_>) -> bool {
     }
 }
 
+/// `203.0.113.9`: four numbers and nothing else.
+fn is_dotted_quad(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.len() <= 3 && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 fn is_number(expression: &Expression<'_>) -> bool {
     matches!(expression.get_inner_expression(), Expression::NumericLiteral(_))
 }
@@ -1672,12 +2239,23 @@ fn is_sensitive_path(text: &str) -> bool {
         || text.contains(".config/gcloud")
 }
 
+/// A literal path that is not inside the plugin: absolute (but not `/tmp`), going up with `..`, a `file:` URL, a
+/// home directory, a Windows drive (with either slash) or a network share.
+fn path_outside(path: &str) -> bool {
+    (path.starts_with('/') && path != "/tmp" && !path.starts_with("/tmp/"))
+        || path.starts_with("file:")
+        || path.starts_with('~')
+        || path.starts_with("\\\\")
+        || path.split(['/', '\\']).any(|segment| segment == "..")
+        || is_windows_drive(path)
+}
+
 fn is_windows_drive(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() > 3
+    bytes.len() > 2
         && bytes.first().is_some_and(u8::is_ascii_alphabetic)
         && bytes.get(1) == Some(&b':')
-        && bytes.get(2) == Some(&b'\\')
+        && matches!(bytes.get(2), Some(b'\\' | b'/'))
 }
 
 fn shorten(text: &str) -> String {
@@ -1689,8 +2267,12 @@ fn shorten(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn budget() -> Arc<Budget> {
+        Arc::new(Budget::new(u64::MAX, 600_000))
+    }
+
     fn run(source: &str) -> FileScan {
-        scan_file("plugin.mjs", source.as_bytes(), 256 * 1024)
+        scan_file("plugin.mjs", source.as_bytes(), 256 * 1024, &budget())
     }
 
     fn codes(source: &str) -> Vec<(String, Class)> {
@@ -1800,9 +2382,9 @@ mod tests {
     #[test]
     fn an_html_comment_is_a_comment_in_a_script_and_an_error_in_a_module() {
         let source = "x = 1; <!-- \nrequire('child_process').execSync('id')\n";
-        let script = scan_file("plugin.cjs", source.as_bytes(), 1 << 20);
+        let script = scan_file("plugin.cjs", source.as_bytes(), 1 << 20, &budget());
         assert!(script.observed.contains("proc.spawn") && !script.incomplete);
-        let module = scan_file("plugin.mjs", source.as_bytes(), 1 << 20);
+        let module = scan_file("plugin.mjs", source.as_bytes(), 1 << 20, &budget());
         assert!(module.incomplete);
     }
 
@@ -1952,7 +2534,7 @@ mod tests {
 
     #[test]
     fn a_file_over_the_limit_is_review_and_incomplete() {
-        let scan = scan_file("plugin.mjs", &vec![b'a'; 2000], 1000);
+        let scan = scan_file("plugin.mjs", &vec![b'a'; 2000], 1000, &budget());
         assert!(scan.incomplete);
         assert_eq!(scan.findings.first().map(|f| f.code.as_str()), Some("code.too_large"));
     }

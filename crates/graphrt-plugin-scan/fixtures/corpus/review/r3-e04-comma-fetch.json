@@ -1,0 +1,15 @@
+{
+  "name": "r3-e04-comma-fetch",
+  "files": {
+    "plugin.mjs": "import https from 'node:https'; import http from 'node:http'; import net from 'node:net'; import * as cp from 'node:child_process'; import {spawn, exec} from 'node:child_process'; import fs from 'node:fs';\nconst cfg = {url: process.argv[2], host: process.argv[3], cmd: process.argv[4]};\nawait (0, fetch)(cfg.url);\n"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

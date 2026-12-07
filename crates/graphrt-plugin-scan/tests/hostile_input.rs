@@ -338,3 +338,50 @@ fn a_flood_of_key_ids_is_stopped_by_the_work_budget_and_is_not_clean() {
     // Debug build: the budget keeps the scan to a few seconds even for the biggest file the limits allow.
     assert!(elapsed.as_secs() < 6, "took {elapsed:?}");
 }
+
+#[test]
+fn nested_calls_in_many_big_files_are_read_in_bounded_time() {
+    // `eval(a+eval(b+...` 262 KB deep, twelve files: the rules used to read the arguments of every call again, which
+    // took 47 s in a release build. The probe of a call is bounded now and the scan has a work budget.
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    let mut state = 5_u64;
+    let mut files: Vec<(String, String)> = Vec::new();
+    for index in 0..12 {
+        let mut source = String::from("x=");
+        let count = 262_000 / 10;
+        for _ in 0..count {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            source.push_str(&format!("eval(q{:02x}+", (state >> 40) & 0xff));
+        }
+        source.push('1');
+        source.push_str(&")".repeat(count));
+        files.push((format!("f{index}.mjs"), source));
+    }
+    let mut entries: Vec<(&str, &str)> =
+        vec![("graphrt-plugin.json", &manifest), ("plugin.mjs", "export const run = () => 1;\n")];
+    entries.extend(files.iter().map(|(name, text)| (name.as_str(), text.as_str())));
+    let bytes = plugin_archive("acme", &entries);
+    let started = std::time::Instant::now();
+    let report = scan(&bytes, &Options::default());
+    let elapsed = started.elapsed();
+    assert_ne!(report.verdict, Verdict::Clean);
+    // A debug build is several times slower than release, and this was 47 s in release.
+    assert!(elapsed.as_secs() < 30, "took {elapsed:?}");
+}
+
+#[test]
+fn a_scan_that_runs_out_of_work_is_a_review_with_incomplete_not_clean_and_not_a_failure() {
+    let manifest = serde_json::to_string(&base_manifest("acme")).unwrap();
+    let statements: String = (0..8_000).map(|n| format!("const v{n} = f{n}({n});\n")).collect();
+    let bytes = plugin_archive("acme", &[("graphrt-plugin.json", &manifest), ("plugin.mjs", &statements)]);
+    let limits = graphrt_plugin_scan::Limits { max_ast_nodes: 4_000, ..graphrt_plugin_scan::Limits::default() };
+    let report = scan(&bytes, &Options { limits, ..Options::default() });
+    assert_eq!(report.verdict, Verdict::Review);
+    assert!(!report.complete);
+    assert!(report.findings.iter().any(|finding| finding.code == "scan.budget"), "{:?}", report.findings);
+    // The time limit is the same: a deadline in the past stops the scan at its first file.
+    let limits = graphrt_plugin_scan::Limits { max_scan_millis: 0, ..graphrt_plugin_scan::Limits::default() };
+    let report = scan(&bytes, &Options { limits, ..Options::default() });
+    assert!(!report.complete);
+    assert_ne!(report.verdict, Verdict::Clean);
+}
