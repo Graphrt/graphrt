@@ -80,10 +80,14 @@ pub mod otel;
 pub mod plugin;
 #[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod plugin_catalog;
+#[cfg(feature = "plugin-check")]
+pub mod plugin_check;
 #[cfg(feature = "plugin-env")]
 pub mod plugin_env;
 #[cfg(all(feature = "files", feature = "plugins"))]
 pub mod plugin_files;
+#[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
+mod plugin_pack;
 #[cfg(feature = "plugin-publish")]
 pub mod plugin_publish;
 #[cfg(feature = "plugin-run")]

@@ -27,7 +27,6 @@ pub const DEFAULT_COLLAB_URL: &str = "https://collab.graphrt.com";
 const SESSION_FILE: &str = "marketplace-session.json";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
-const BLOCK: usize = 512;
 
 /// What `graphrt plugin publish` was asked to do.
 #[derive(Debug, Clone, Default)]
@@ -330,154 +329,19 @@ pub fn pack(dir: &Path) -> Result<Packed, CliError> {
         .map_err(|error| CliError::usage(format!("{}: {error}", dir.display())))?;
     let name = loaded.manifest.name.clone();
     let version = loaded.manifest.version.clone();
-    let mut paths = tracked_files(dir)?;
-    paths.retain(|path| {
-        let segments: Vec<&str> = path.split('/').collect();
-        segments.first() != Some(&"node_modules") && !segments.iter().any(|segment| segment.starts_with('.'))
-    });
-    paths.sort();
-    paths.dedup();
-    if paths.is_empty() {
-        return Err(CliError::usage(format!("{}: no files to publish", dir.display())));
-    }
-    let mut tar = Vec::new();
-    let mut directories = std::collections::BTreeSet::new();
-    write_header(&mut tar, &format!("{name}/"), 0, true, false)?;
-    for path in &paths {
-        let mut parent = String::new();
-        let segments: Vec<&str> = path.split('/').collect();
-        for segment in segments.iter().take(segments.len().saturating_sub(1)) {
-            parent.push_str(segment);
-            parent.push('/');
-            if directories.insert(parent.clone()) {
-                write_header(&mut tar, &format!("{name}/{parent}"), 0, true, false)?;
-            }
-        }
-        let full = dir.join(path);
-        let content = std::fs::read(&full).map_err(|error| CliError::usage(format!("{}: {error}", full.display())))?;
-        let executable = is_executable(&full);
-        write_header(&mut tar, &format!("{name}/{path}"), content.len(), false, executable)?;
-        tar.extend_from_slice(&content);
-        tar.resize(tar.len().div_ceil(BLOCK) * BLOCK, 0);
-    }
-    tar.extend_from_slice(&[0u8; 2 * BLOCK]);
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder.write_all(&tar).map_err(|error| CliError::failed(error.to_string()))?;
-    let bytes = encoder.finish().map_err(|error| CliError::failed(error.to_string()))?;
-    if bytes.len() > MAX_UPLOAD_BYTES {
+    let packed = crate::plugin_pack::pack_dir(dir, &name)?;
+    if packed.bytes.len() > MAX_UPLOAD_BYTES {
         return Err(CliError::usage(format!(
             "the plugin packs to {} bytes; at most {MAX_UPLOAD_BYTES} can be submitted",
-            bytes.len()
+            packed.bytes.len()
         )));
     }
-    Ok(Packed { name, version, files: paths.len(), bytes })
-}
-
-/// The files git tracks in `dir` (relative, `/`-separated), or every file when `dir` is not in a git repository.
-fn tracked_files(dir: &Path) -> Result<Vec<String>, CliError> {
-    let git = std::process::Command::new("git").args(["ls-files", "-z", "--", "."]).current_dir(dir).output();
-    if let Ok(output) = git
-        && output.status.success()
-    {
-        {
-            let listed: Vec<String> = String::from_utf8_lossy(&output.stdout)
-                .split('\0')
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if !listed.is_empty() {
-                return Ok(listed);
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(dir, dir, &mut files)?;
-    Ok(files)
-}
-
-fn walk(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<(), CliError> {
-    let entries = std::fs::read_dir(dir).map_err(|error| CliError::usage(format!("{}: {error}", dir.display())))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || name == "node_modules" {
-            continue;
-        }
-        let kind = entry.file_type().map_err(|error| CliError::usage(error.to_string()))?;
-        if kind.is_dir() {
-            walk(root, &path, files)?;
-        } else if kind.is_file() {
-            let relative = path.strip_prefix(root).map_err(|error| CliError::failed(error.to_string()))?;
-            files.push(
-                relative
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/"),
-            );
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).map(|metadata| metadata.permissions().mode() & 0o111 != 0).unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable(_path: &Path) -> bool {
-    false
-}
-
-/// One ustar header (fixed owner and time, so packing twice gives the same bytes).
-fn write_header(tar: &mut Vec<u8>, path: &str, size: usize, directory: bool, executable: bool) -> Result<(), CliError> {
-    let mut header = [0u8; BLOCK];
-    let (prefix, name) = split_path(path)?;
-    put(&mut header, 0, name.as_bytes());
-    let mode = if directory || executable { "0000755" } else { "0000644" };
-    header[100..107].copy_from_slice(mode.as_bytes());
-    header[108..115].copy_from_slice(b"0000000");
-    header[116..123].copy_from_slice(b"0000000");
-    header[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
-    header[136..147].copy_from_slice(b"00000000000");
-    header[148..156].copy_from_slice(b"        ");
-    header[156] = if directory { b'5' } else { b'0' };
-    header[257..263].copy_from_slice(b"ustar\0");
-    header[263..265].copy_from_slice(b"00");
-    put(&mut header, 345, prefix.as_bytes());
-    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
-    header[148..154].copy_from_slice(format!("{checksum:06o}").as_bytes());
-    header[154] = 0;
-    tar.extend_from_slice(&header);
-    Ok(())
-}
-
-/// ustar keeps paths up to 100 bytes in `name`, longer ones split at a `/` into `prefix` (155) and `name`.
-fn split_path(path: &str) -> Result<(&str, &str), CliError> {
-    if path.len() <= 100 {
-        return Ok(("", path));
-    }
-    let bytes = path.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'/' && index <= 155 && path.len() - index - 1 <= 100 && index > 0 {
-            return Ok((&path[..index], &path[index + 1..]));
-        }
-    }
-    Err(CliError::usage(format!("the path `{path}` is too long to pack")))
+    Ok(Packed { name, version, files: packed.files, bytes: packed.bytes })
 }
 
 /// A string field of a JSON answer, empty when it is missing.
 fn text<'a>(value: &'a Value, pointer: &str) -> &'a str {
     value.pointer(pointer).and_then(Value::as_str).unwrap_or_default()
-}
-
-/// Copies `bytes` into `header` at `offset` (split_path keeps them within their fields).
-fn put(header: &mut [u8; BLOCK], offset: usize, bytes: &[u8]) {
-    if let Some(target) = header.get_mut(offset..offset + bytes.len()) {
-        target.copy_from_slice(bytes);
-    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -488,6 +352,7 @@ fn hex(bytes: &[u8]) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::plugin_pack::BLOCK;
 
     fn plugin_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("graphrt-publish-{name}-{}", std::process::id()));
@@ -551,14 +416,5 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(pack(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn long_paths_split_into_prefix_and_name() {
-        let long = format!("acme-crm/{}/file.mjs", "d".repeat(120));
-        let (prefix, name) = split_path(&long).unwrap();
-        assert_eq!(format!("{prefix}/{name}"), long);
-        assert!(name.len() <= 100 && prefix.len() <= 155);
-        assert!(split_path(&"x".repeat(300)).is_err());
     }
 }

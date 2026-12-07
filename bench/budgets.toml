@@ -123,6 +123,21 @@ delta_of = "agent-slim-gateway"
 delta_kib = { x86_64-linux = 1333, aarch64-linux = 1074, default = 890 }
 idle_anon_mib = 0.75
 
+# Optional profile: the slim agent with `graphrt plugin check` (`plugin-check`: the offline
+# plugin scan of the crate graphrt-plugin-scan, the rules of the plugin marketplace).
+# Measured 2026-12-07 (min-size, zig musl build on Linux, main plus the feature):
+# agent-slim 7.742 MiB x86_64 and 6.466 MiB aarch64, the feature adds +293.6 KiB x86_64
+# and +232.9 KiB aarch64 (the default build, which already links flate2, sha2 and
+# serde_json, grows by +236.4 KiB x86_64). The slim agents leave the feature out. The
+# budgets are those plus about 5 %. `default` (macOS) is not measured.
+[[build]]
+name = "agent-slim-plugin-check"
+features = "serve,llm,plugins,plugin-check"
+optional = true
+delta_of = "agent-slim"
+delta_kib = { x86_64-linux = 308, aarch64-linux = 245, default = 245 }
+idle_anon_mib = 0.75
+
 # The gateway (plan §9: core ≤ 8 MiB, every provider ≤ 9 MiB). Measured
 # 2026-11-23 after the monomorphisation pass (one YAML parser instantiation,
 # no serde_path_to_error, one tokio task type for the stores' blocking jobs
