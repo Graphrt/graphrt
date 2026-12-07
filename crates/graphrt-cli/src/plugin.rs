@@ -54,6 +54,13 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
         PluginCommand::Publish { dir, publisher, publisher_name, marketplace, collab, status, sign_out } => {
             publish(crate_publish_request(dir, publisher, publisher_name, marketplace, collab, status, sign_out))
         }
+        #[cfg(feature = "plugin-check")]
+        PluginCommand::Check { target, profile, format, baseline, write_baseline, strict } => {
+            crate::plugin_check::check(
+                &crate::plugin_check::CheckRequest { target, profile, format, baseline, write_baseline, strict },
+                &mut std::io::stdout().lock(),
+            )
+        }
         PluginCommand::Remove { name, dir } => remove(&name, dir),
         PluginCommand::Info { name, json, plugins } => info(&name, &plugins.options(), json),
         PluginCommand::New { name, lang, dir } => scaffold(&name, lang, dir),

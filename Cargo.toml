@@ -60,6 +60,7 @@ graphrt-rag = { path = "crates/graphrt-rag", version = "0.12.1", default-feature
 graphrt-connect = { path = "crates/graphrt-connect", version = "0.12.1", default-features = false }
 graphrt-plugin = { path = "crates/graphrt-plugin", version = "0.12.1", default-features = false }
 graphrt-plugin-sdk = { path = "crates/graphrt-plugin-sdk", version = "0.12.1", default-features = false }
+graphrt-plugin-scan = { path = "crates/graphrt-plugin-scan", version = "0.12.1", default-features = false }
 graphrt-skill = { path = "crates/graphrt-skill", version = "0.12.1", default-features = false }
 graphrt-learn = { path = "crates/graphrt-learn", version = "0.12.1", default-features = false }
 graphrt-memory = { path = "crates/graphrt-memory", version = "0.12.1", default-features = false }

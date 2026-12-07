@@ -1724,6 +1724,7 @@ dependencies = [
  "graphrt-memory",
  "graphrt-otel",
  "graphrt-plugin",
+ "graphrt-plugin-scan",
  "graphrt-provider-api",
  "graphrt-provider-aws",
  "graphrt-provider-fly",

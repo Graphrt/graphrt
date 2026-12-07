@@ -423,6 +423,7 @@ one broken plugin never blocks unrelated workflows.
 | `graphrt plugin remove <name> [--dir D]` | Delete an installed plugin. |
 | `graphrt plugin info <name> [--json]` | Manifest summary and node descriptors. |
 | `graphrt plugin run <plugin> <operation> [-i key=value] [--inputs-json JSON\|FILE\|-] [--timeout-ms MS]` | Run one operation (a node kind of the plugin, with or without the `<plugin>.` prefix) and print its outputs as one JSON object on stdout. See [Running one operation](#running-one-operation). |
+| `graphrt plugin check <dir\|file.tar.gz> [--profile publish\|first-party\|built-tree] [--format text\|json\|md] [--baseline F] [--write-baseline F] [--strict]` | Scan a plugin offline with the rules of the plugin marketplace and print the findings. See [Checking a plugin](#checking-a-plugin). |
 | `graphrt plugin new <name> --lang python\|typescript\|rust [--dir D]` | Scaffold a working plugin (manifest, code, vendored SDK, `example.yaml`). |
 
 ```sh
@@ -466,6 +467,40 @@ long. A plugin cannot call another plugin here, as it cannot in a workflow.
 
 Workflows that use a kind no loaded plugin provides fail validation with a hint
 pointing at `graphrt plugin install` and `--plugins`.
+
+### Checking a plugin
+
+`graphrt plugin check <dir or .tar.gz>` runs the offline part of the plugin marketplace scan on your
+machine. A folder is packed the way `graphrt plugin publish` packs it (the files git tracks, without
+`node_modules` and dotfiles), so you see what the marketplace would receive. An archive is scanned
+as it is.
+
+```sh
+graphrt plugin check ./acme-crm
+graphrt plugin check acme-crm-1.2.0.tar.gz --format json
+graphrt plugin check ./acme-crm --write-baseline capabilities.json   # after a release
+graphrt plugin check ./acme-crm --baseline capabilities.json         # next version: what is new?
+```
+
+Every finding has a stable code, a class, the file and line, and a sentence that says what to change.
+`block` findings reject the plugin, for example a leaked key, a path that escapes the archive, a
+binary, a dependency from git or a download that is then run. `review` findings go to a person
+(`eval` of a variable, reading all of `process.env`, a shell command built from input). `info`
+findings are notes. The report also lists what the code can do (network, domains, child processes,
+direct dependencies). With `--baseline` it lists what this version adds to the last published one,
+which is what makes a human look at an update.
+
+The check reads files. It does not run the plugin, and it does not ask ClamAV or OSV, which the
+marketplace does, so a clean result is not a guarantee. `--profile first-party` is for plugins of
+the Graphrt/graphrt-plugins repository (any runtime), `built-tree` also reads `node_modules`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | No `block` finding. A `review` finding exits with 0 too, unless `--strict` is given. |
+| `1` | Rejected: a `block` finding (or a `review` one with `--strict`). The report is still printed. |
+| `2` | The folder, archive or baseline cannot be read. |
+
+The `plugin-check` feature builds it (about 0.9 MiB of the binary, mostly the JavaScript parser and the scan rules). The slim agent builds leave it out.
 
 ### The plugin catalog
 

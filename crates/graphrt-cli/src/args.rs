@@ -780,6 +780,28 @@ pub enum PluginLang {
     Rust,
 }
 
+/// Rule sets of `graphrt plugin check`.
+#[cfg(feature = "plugin-check")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CheckProfile {
+    /// A submission to the plugin marketplace (the default).
+    Publish,
+    /// A plugin of the Graphrt/graphrt-plugins repository, any runtime.
+    FirstParty,
+    /// A built tree with `node_modules`: the code rules also read the dependencies.
+    BuiltTree,
+}
+
+/// Report formats of `graphrt plugin check`.
+#[cfg(feature = "plugin-check")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum CheckFormat {
+    Text,
+    Json,
+    /// Markdown, for a pull request comment.
+    Md,
+}
+
 /// `graphrt plugin` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
@@ -912,6 +934,44 @@ pub enum PluginCommand {
         /// Forget the kept sign in.
         #[arg(long, conflicts_with = "dir")]
         sign_out: bool,
+    },
+    /// Check a plugin folder or archive for what the marketplace scan flags, offline.
+    ///
+    /// Runs the rules of the plugin marketplace on the files `graphrt plugin publish` would upload
+    /// (a folder) or on a `.tar.gz`: the archive, the manifest, leaked secrets, the lockfile and
+    /// patterns in the JavaScript. It reads files only. It does not run the plugin, so a clean
+    /// result is not a guarantee, and it does not ask ClamAV or OSV, which the marketplace does.
+    ///
+    /// Examples:
+    ///   graphrt plugin check ./acme-crm
+    ///   graphrt plugin check acme-crm-1.2.0.tar.gz --format json
+    ///   graphrt plugin check ./acme-crm --baseline last-release.json
+    ///   graphrt plugin check ./acme-crm --write-baseline capabilities.json
+    ///
+    /// Exit codes: 0 no finding that rejects, 1 rejected (a `block` finding, or a `review` one
+    /// with `--strict`), 2 unreadable input or bad usage.
+    #[cfg(feature = "plugin-check")]
+    #[command(verbatim_doc_comment)]
+    Check {
+        /// The plugin folder (with graphrt-plugin.json) or a `.tar.gz` of it.
+        target: PathBuf,
+        /// The rule set.
+        #[arg(long, value_enum, default_value_t = CheckProfile::Publish)]
+        profile: CheckProfile,
+        /// How to print the report.
+        #[arg(long, value_enum, default_value_t = CheckFormat::Text)]
+        format: CheckFormat,
+        /// What the last published version could do, to report what this one adds: a file written by
+        /// `--write-baseline`, or the JSON report of an earlier check.
+        #[arg(long, value_name = "FILE")]
+        baseline: Option<PathBuf>,
+        /// Write what this version can do (permissions, domains, dependencies) to FILE, to use as a
+        /// baseline later. Not written when the plugin is rejected.
+        #[arg(long, value_name = "FILE")]
+        write_baseline: Option<PathBuf>,
+        /// Also exit with 1 when a reviewer would have to read the plugin.
+        #[arg(long)]
+        strict: bool,
     },
     /// Remove an installed plugin.
     Remove {

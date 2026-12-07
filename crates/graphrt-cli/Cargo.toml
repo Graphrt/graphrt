@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-run", "text-check", "rule-check", "compare-numbers"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-run", "plugin-check", "text-check", "rule-check", "compare-numbers"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
@@ -109,6 +109,9 @@ plugins = [
 # `graphrt plugin publish`: submit a plugin version to the plugin marketplace for review, signed in with a
 # graphrt collab account (the collab client: sign in in the browser, as Graphrt Desktop).
 plugin-publish = ["plugins", "dep:graphrt-collab", "graphrt-collab/client"]
+# `graphrt plugin check <folder or .tar.gz>`: the offline security scan of a plugin (the rules of the plugin
+# marketplace, crate graphrt-plugin-scan) on the publisher's machine. Not in the slim builds.
+plugin-check = ["plugins", "dep:graphrt-plugin-scan"]
 # `graphrt plugin run <plugin> <operation>`: one operation of a plugin as a one node workflow, for tests and CI.
 # Not in the slim builds.
 plugin-run = ["plugins"]
@@ -282,6 +285,7 @@ graphrt-image = { workspace = true, optional = true, features = ["tokio", "proce
 graphrt-rag = { workspace = true, optional = true, features = ["default"] }
 graphrt-connect = { workspace = true, optional = true, features = ["default"] }
 graphrt-plugin = { workspace = true, optional = true }
+graphrt-plugin-scan = { workspace = true, optional = true }
 graphrt-skill = { workspace = true, optional = true }
 graphrt-learn = { workspace = true, optional = true }
 graphrt-memory = { workspace = true, optional = true }
