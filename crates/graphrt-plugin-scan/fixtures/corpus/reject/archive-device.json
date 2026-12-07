@@ -1,0 +1,22 @@
+{
+  "name": "archive-device",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/dev",
+      "kind": "other",
+      "content": "x",
+      "flag": 51
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.link"
+    ]
+  }
+}

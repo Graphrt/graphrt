@@ -1,0 +1,17 @@
+{
+  "name": "manifest-entrypoint-not-js",
+  "manifest_patch": {
+    "args": [
+      "run.sh"
+    ]
+  },
+  "files": {
+    "run.sh": "echo\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

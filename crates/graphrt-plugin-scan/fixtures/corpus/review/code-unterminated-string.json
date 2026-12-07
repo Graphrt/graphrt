@@ -1,0 +1,15 @@
+{
+  "name": "code-unterminated-string",
+  "files": {
+    "plugin.mjs": "export const a = 'never closed\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.unparsed"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

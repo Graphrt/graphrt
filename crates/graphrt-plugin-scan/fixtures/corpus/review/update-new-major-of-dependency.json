@@ -1,0 +1,22 @@
+{
+  "name": "update-new-major-of-dependency",
+  "baseline": {
+    "files": {
+      "package.json": "{\"name\":\"acme\",\"dependencies\":{\"zod\":\"^3.0.0\"}}",
+      "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/zod\": {\"version\": \"3.23.8\", \"resolved\": \"https://registry.npmjs.org/zod/-/zod-3.23.8.tgz\", \"integrity\": \"sha512-AAAA\"}}}"
+    }
+  },
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"zod\":\"^4.0.0\"}}",
+    "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/zod\": {\"version\": \"4.0.1\", \"resolved\": \"https://registry.npmjs.org/zod/-/zod-4.0.1.tgz\", \"integrity\": \"sha512-AAAA\"}}}"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "deps.new_direct"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "archive-absolute-path",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "/etc/cron.d/x",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.path_escape"
+    ]
+  }
+}

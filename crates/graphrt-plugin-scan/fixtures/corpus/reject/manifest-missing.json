@@ -1,0 +1,12 @@
+{
+  "name": "manifest-missing",
+  "files": {
+    "graphrt-plugin.json": null
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.missing"
+    ]
+  }
+}

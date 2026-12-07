@@ -1,0 +1,26 @@
+{
+  "name": "archive-duplicate-path",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "y"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.duplicate"
+    ]
+  }
+}

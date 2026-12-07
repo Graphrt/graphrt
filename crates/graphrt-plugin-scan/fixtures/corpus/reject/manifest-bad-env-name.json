@@ -1,0 +1,16 @@
+{
+  "name": "manifest-bad-env-name",
+  "manifest_patch": {
+    "permissions": {
+      "env": [
+        "lower"
+      ]
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.permissions"
+    ]
+  }
+}

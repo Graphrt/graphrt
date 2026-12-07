@@ -1,0 +1,17 @@
+{
+  "name": "manifest-kind-prefix",
+  "manifest_patch": {
+    "nodes": [
+      {
+        "kind": "other.hello",
+        "title": "x"
+      }
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.text"
+    ]
+  }
+}

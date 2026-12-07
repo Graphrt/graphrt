@@ -1,0 +1,20 @@
+{
+  "name": "code-cloud-metadata-address",
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const r = await fetch('http://169.254.169.254/latest/meta-data/');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.net_host"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

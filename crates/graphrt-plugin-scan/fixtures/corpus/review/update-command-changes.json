@@ -1,0 +1,20 @@
+{
+  "name": "update-command-changes",
+  "baseline": {},
+  "profile": "first-party",
+  "manifest_patch": {
+    "args": [
+      "--max-old-space-size=64",
+      "plugin.mjs"
+    ]
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

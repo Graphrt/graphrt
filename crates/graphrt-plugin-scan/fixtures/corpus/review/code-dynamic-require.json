@@ -1,0 +1,15 @@
+{
+  "name": "code-dynamic-require",
+  "files": {
+    "plugin.mjs": "export async function run(i) { return (await import(i.module)).default; }\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

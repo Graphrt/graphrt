@@ -1,0 +1,11 @@
+{
+  "name": "console-log-is-info",
+  "files": {
+    "plugin.mjs": "console.log('hi');\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

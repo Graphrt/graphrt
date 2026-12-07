@@ -1,0 +1,16 @@
+{
+  "name": "archive-empty",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.layout"
+    ]
+  }
+}

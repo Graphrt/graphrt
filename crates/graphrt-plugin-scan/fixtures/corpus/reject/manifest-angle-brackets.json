@@ -1,0 +1,12 @@
+{
+  "name": "manifest-angle-brackets",
+  "manifest_patch": {
+    "description": "<script>x</script>"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.text"
+    ]
+  }
+}

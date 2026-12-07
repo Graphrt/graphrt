@@ -1,0 +1,15 @@
+{
+  "name": "code-shell-from-input",
+  "files": {
+    "plugin.mjs": "import cp from 'node:child_process';\nexport function run(i) { return cp.execSync(`convert ${i.file} out.png`); }\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

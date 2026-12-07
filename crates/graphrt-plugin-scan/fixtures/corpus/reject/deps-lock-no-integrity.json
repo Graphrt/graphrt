@@ -1,0 +1,13 @@
+{
+  "name": "deps-lock-no-integrity",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"x\":\"1.0.0\"}}",
+    "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/x\": {\"version\": \"1.0.0\", \"resolved\": \"https://registry.npmjs.org/x/-/x-1.0.0.tgz\"}}}"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "deps.no_integrity"
+    ]
+  }
+}

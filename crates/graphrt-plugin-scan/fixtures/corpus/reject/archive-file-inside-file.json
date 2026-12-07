@@ -1,0 +1,26 @@
+{
+  "name": "archive-file-inside-file",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a",
+      "kind": "file",
+      "content": "x"
+    },
+    {
+      "path": "acme/a/b.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.duplicate"
+    ]
+  }
+}

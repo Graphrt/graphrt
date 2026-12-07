@@ -1,0 +1,12 @@
+{
+  "name": "code-native-addon",
+  "files": {
+    "plugin.mjs": "const a = require('./build/addon.node');\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.native"
+    ]
+  }
+}

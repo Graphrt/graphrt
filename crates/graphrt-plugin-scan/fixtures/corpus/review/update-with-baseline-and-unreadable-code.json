@@ -1,0 +1,16 @@
+{
+  "name": "update-with-baseline-and-unreadable-code",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "export const a = `never closed\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.unparsed"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

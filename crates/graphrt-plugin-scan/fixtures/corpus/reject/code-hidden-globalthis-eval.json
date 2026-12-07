@@ -1,0 +1,12 @@
+{
+  "name": "code-hidden-globalthis-eval",
+  "files": {
+    "plugin.mjs": "globalThis['ev' + 'al'](code);\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

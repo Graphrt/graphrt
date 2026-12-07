@@ -1,0 +1,24 @@
+{
+  "name": "archive-second-gzip-member",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "style": {
+    "second_member": true
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.malformed"
+    ]
+  }
+}

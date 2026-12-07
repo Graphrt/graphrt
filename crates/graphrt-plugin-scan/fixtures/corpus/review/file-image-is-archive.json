@@ -1,0 +1,17 @@
+{
+  "name": "file-image-is-archive",
+  "files": {
+    "logo.png": {
+      "hex": "504b03040000000000000000000000000000000000000000"
+    }
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.type_mismatch"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

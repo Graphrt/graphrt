@@ -1,0 +1,8 @@
+{
+  "name": "plain-plugin",
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "update-helper-loaded-by-a-computed-name",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "export const run = (n) => import('./lib/' + n + '.mjs');\n",
+    "lib/helper.mjs": "import cp from 'node:child_process';\nexport const v = () => cp.spawn('uname', ['-a']);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

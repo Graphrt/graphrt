@@ -1,0 +1,12 @@
+{
+  "name": "dead-file-is-not-a-capability",
+  "baseline": {},
+  "files": {
+    "test/helper.test.mjs": "import cp from 'node:child_process';\nexport const v = () => cp.spawn('uname', ['-a']);\nexport const url = 'https://tests.example-host.io/x';\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

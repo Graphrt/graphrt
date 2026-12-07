@@ -1,0 +1,14 @@
+{
+  "name": "manifest-network-not-bool",
+  "manifest_patch": {
+    "permissions": {
+      "network": "yes"
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.permissions"
+    ]
+  }
+}

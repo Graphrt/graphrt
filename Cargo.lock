@@ -2109,6 +2109,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphrt-plugin-scan"
+version = "0.12.1"
+dependencies = [
+ "flate2",
+ "graphrt-plugin-scan",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+]
+
+[[package]]
 name = "graphrt-plugin-sdk"
 version = "0.12.1"
 dependencies = [

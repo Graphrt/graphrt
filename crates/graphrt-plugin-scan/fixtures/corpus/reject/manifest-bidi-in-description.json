@@ -1,0 +1,12 @@
+{
+  "name": "manifest-bidi-in-description",
+  "manifest_patch": {
+    "description": "safe \u202eevil"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.text"
+    ]
+  }
+}

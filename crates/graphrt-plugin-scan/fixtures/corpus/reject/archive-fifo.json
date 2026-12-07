@@ -1,0 +1,21 @@
+{
+  "name": "archive-fifo",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/pipe",
+      "kind": "fifo",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.link"
+    ]
+  }
+}

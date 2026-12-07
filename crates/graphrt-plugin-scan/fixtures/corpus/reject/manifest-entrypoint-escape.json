@@ -1,0 +1,14 @@
+{
+  "name": "manifest-entrypoint-escape",
+  "manifest_patch": {
+    "args": [
+      "../x.mjs"
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

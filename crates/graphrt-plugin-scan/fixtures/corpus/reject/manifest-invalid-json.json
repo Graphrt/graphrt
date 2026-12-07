@@ -1,0 +1,12 @@
+{
+  "name": "manifest-invalid-json",
+  "files": {
+    "graphrt-plugin.json": "{ not json"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.invalid"
+    ]
+  }
+}

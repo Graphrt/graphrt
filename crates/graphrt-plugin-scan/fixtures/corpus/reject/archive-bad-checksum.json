@@ -1,0 +1,24 @@
+{
+  "name": "archive-bad-checksum",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "style": {
+    "bad_checksum_at": 1
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.malformed"
+    ]
+  }
+}

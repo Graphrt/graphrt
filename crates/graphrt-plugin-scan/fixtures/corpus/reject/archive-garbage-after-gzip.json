@@ -1,0 +1,24 @@
+{
+  "name": "archive-garbage-after-gzip",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "style": {
+    "garbage_after_hex": "deadbeef"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.malformed"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "file-svg-with-script",
+  "files": {
+    "icon.svg": "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.type_mismatch"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

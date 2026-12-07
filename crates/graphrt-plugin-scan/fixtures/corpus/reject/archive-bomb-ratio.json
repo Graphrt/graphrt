@@ -1,0 +1,26 @@
+{
+  "name": "archive-bomb-ratio",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/zeros.txt",
+      "kind": "file",
+      "content": {
+        "repeat": {
+          "byte": 0,
+          "count": 8388608
+        }
+      }
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.bomb"
+    ]
+  }
+}

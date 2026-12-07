@@ -1,0 +1,12 @@
+{
+  "name": "manifest-cwd",
+  "manifest_patch": {
+    "cwd": "/"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

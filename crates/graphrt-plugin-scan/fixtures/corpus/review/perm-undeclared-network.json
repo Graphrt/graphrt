@@ -1,0 +1,15 @@
+{
+  "name": "perm-undeclared-network",
+  "files": {
+    "plugin.mjs": "export const r = await fetch('https://api.example-host.io/v1');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.undeclared_network"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

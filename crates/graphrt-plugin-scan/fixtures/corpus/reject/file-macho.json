@@ -1,0 +1,14 @@
+{
+  "name": "file-macho",
+  "files": {
+    "lib/x": {
+      "hex": "cffaedfe0c000001"
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.binary"
+    ]
+  }
+}

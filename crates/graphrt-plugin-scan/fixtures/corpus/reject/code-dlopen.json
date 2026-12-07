@@ -1,0 +1,12 @@
+{
+  "name": "code-dlopen",
+  "files": {
+    "plugin.mjs": "process.dlopen(module, '/tmp/x.so');\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.native"
+    ]
+  }
+}

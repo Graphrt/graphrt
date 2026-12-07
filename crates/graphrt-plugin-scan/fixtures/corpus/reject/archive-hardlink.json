@@ -1,0 +1,27 @@
+{
+  "name": "archive-hardlink",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "x"
+    },
+    {
+      "path": "acme/b.js",
+      "kind": "hardlink",
+      "content": "x",
+      "link": "acme/a.js"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.link"
+    ]
+  }
+}

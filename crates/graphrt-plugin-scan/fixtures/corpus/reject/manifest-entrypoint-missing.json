@@ -1,0 +1,14 @@
+{
+  "name": "manifest-entrypoint-missing",
+  "manifest_patch": {
+    "args": [
+      "gone.mjs"
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

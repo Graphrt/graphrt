@@ -1,0 +1,18 @@
+{
+  "name": "dependency-patch-bump",
+  "baseline": {
+    "files": {
+      "package.json": "{\"name\":\"acme\",\"dependencies\":{\"zod\":\"^3.0.0\"}}",
+      "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/zod\": {\"version\": \"3.23.8\", \"resolved\": \"https://registry.npmjs.org/zod/-/zod-3.23.8.tgz\", \"integrity\": \"sha512-AAAA\"}}}"
+    }
+  },
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"zod\":\"^3.0.0\"}}",
+    "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/zod\": {\"version\": \"3.23.9\", \"resolved\": \"https://registry.npmjs.org/zod/-/zod-3.23.9.tgz\", \"integrity\": \"sha512-AAAA\"}}}"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

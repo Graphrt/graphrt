@@ -1,0 +1,13 @@
+{
+  "name": "deps-link-entry",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"x\":\"1.0.0\"}}",
+    "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/x\": {\"link\": true, \"resolved\": \"../x\"}}}"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "deps.source"
+    ]
+  }
+}

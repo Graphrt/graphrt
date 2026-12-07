@@ -1,0 +1,15 @@
+{
+  "name": "code-env-enumeration",
+  "files": {
+    "plugin.mjs": "export function run() { return Object.keys(process.env); }\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.env_enum"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}
