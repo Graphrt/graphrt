@@ -1,0 +1,21 @@
+{
+  "name": "n06c-eval-name-from-substring",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "globalThis['eval'.substring(4,0)](process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

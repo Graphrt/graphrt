@@ -1,0 +1,16 @@
+{
+  "name": "q01-global-alias-eval",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const g = globalThis; g.eval(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

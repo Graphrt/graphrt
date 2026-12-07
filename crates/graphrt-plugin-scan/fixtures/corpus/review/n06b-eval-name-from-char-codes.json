@@ -1,0 +1,21 @@
+{
+  "name": "n06b-eval-name-from-char-codes",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "globalThis[String.fromCharCode(65637,65654,65633,65644)](process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

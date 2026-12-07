@@ -1,0 +1,11 @@
+{
+  "name": "r2-m02-member-by-a-name-on-an-object-the-file-built",
+  "files": {
+    "plugin.mjs": "const table = { a: 1, b: 2 };\nexport const read = (name) => table[name];\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -83,6 +83,34 @@ pub(crate) fn registered_domain(host: &str) -> String {
     labels.get(labels.len() - suffix - 1..).unwrap_or(&[]).join(".")
 }
 
+/// File extensions that are also top level domains: `README.md` is a file, not a host.
+const FILE_LIKE: [&str; 9] = ["md", "sh", "py", "rs", "pl", "rb", "cc", "so", "ps"];
+
+/// The registered domain, when `text` is nothing but a host name that ends in a public suffix (`api.example.com`,
+/// not `index.js`, not `1.2.3`, not a sentence).
+pub(crate) fn host_like(text: &str) -> Option<String> {
+    if text.len() < 4
+        || text.len() > 253
+        || !text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+    {
+        return None;
+    }
+    let labels: Vec<&str> = text.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
+    {
+        return None;
+    }
+    let last = labels.last()?.to_ascii_lowercase();
+    if last.len() < 2 || !last.bytes().all(|byte| byte.is_ascii_alphabetic()) || FILE_LIKE.contains(&last.as_str()) {
+        return None;
+    }
+    if !rules().exact.contains(&last) {
+        return None;
+    }
+    let registered = registered_domain(text);
+    registered.contains('.').then_some(registered)
+}
+
 /// Classifies the host of a URL. `raw` is the text between `://` and the next `/`, `?` or `#`, user info and port
 /// included.
 pub(crate) fn classify(raw: &str) -> Option<Host> {

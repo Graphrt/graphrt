@@ -63,6 +63,8 @@ feeds) is decided by the service, which knows the publisher. This crate reports 
 | `code.dynamic_require` | block / review | `require` or `import` with a name that is not a constant, `require` used as a value, the global object used as a value, `module.require`, `process.mainModule`, the `module` package. Block when the name is built from pieces that spell `eval` or `child_process` |
 | `code.native` | block | native addon, `process.dlopen` |
 | `code.obfuscated` | block / review | many `_0x...` identifiers, block beside a string decoder |
+| `code.dynamic_member`, `code.net_dynamic`, `code.reflection`, `code.worker` | review | a computed member on an object the file did not build, a network call to a destination that is not written in the code, `Reflect`, `Proxy`, `with`, prototypes, a worker |
+| `file.invalid`, `file.type_mismatch` | review | JSON that does not parse, data that is not what its name says |
 | `code.fs_outside` | block / review | a path outside the plugin, block for a credential or browser profile path in a file that also uses the network |
 | `code.exec`, `code.env_enum`, `code.net_host` | review | a shell command built from input, `process.env` copied or iterated (passing it on is info), an IP address in any spelling or a host with non ASCII characters |
 | `code.install_hook` | review | `preinstall`, `install`, `postinstall` or `prepare` script |
@@ -75,16 +77,48 @@ naming a host) is a recorded capability and only a growth of the capabilities is
 sure of is never clean: a file that does not parse, a module name that is not a constant, `eval` reached by an alias,
 a kind of file it cannot read are all `review`.
 
+## What `clean` means
+
+`clean` is given only when everything in the archive is inside what the scan understands. The scan does not try to
+understand tricks and conclude that they are harmless. It lists what it can prove, and what is not proven is `review`.
+
+What a `clean` verdict says:
+
+- Every file is JavaScript or TypeScript that parsed, JSON that parsed, or data whose form was checked (an image has
+  the magic bytes of its type, a text file is UTF-8 without NUL bytes). A file of any other kind, a file that does not
+  parse, a file that is too big to read, an archive inside the archive: `review`.
+- A file that a `require` or `import` names is code whatever its extension (Node runs `.txt` as JavaScript). It is
+  parsed as a script first and as a module second, because CommonJS allows what a module does not.
+- Strings are folded only for literals and their concatenation. `substring`, `fromCharCode`, `atob`, `join`, a template
+  with an expression are not computed, so what they build is unknown, never "harmless".
+- Every route to `eval`, `Function`, `require`, the global object, `process` or the module loader that is not a direct
+  call with a literal is `review`: `(0, eval)`, aliases, `.constructor` read, `Reflect`, `Proxy`, `with`, prototypes,
+  `getBuiltinModule`, `createRequire`, `import(x)`, `data:` and `blob:` modules. A worker, a `vm` module, `new Function`,
+  a command that is not a literal, an interpreter or a flag that hands it code (`node -e`, `sh -c`), and a network tool
+  are always at least `review`.
+- `object[name]` with a name that is not a constant, on an object the file did not build, is `review`
+  (`code.dynamic_member`).
+- A call to the network whose destination is not a URL or host written in the code is `review` (`code.net_dynamic`).
+  Every string that is a host name is a domain when the file uses the network, so a host in an option, a constant or a
+  setter is counted.
+- A test is set aside (its `review` findings are `info`, its capabilities are not counted) only when no file that runs
+  with the plugin can load code that is not written in it. A `block` is never set aside.
+
+What `clean` does not say: the plugin is safe. The scan reads one archive and runs nothing. It cannot see what an
+imported dependency does (the lockfile is checked, `node_modules` is not part of a submission), what a program
+that the plugin starts by name does, what a destination the code writes does with the data, or what a literal command
+line means (`spawn('curl', ...)` is flagged, `spawn('mytool', ...)` is a capability). It does not look for malware
+signatures (ClamAV, YARA) or advisories (OSV): those are the service. A clean verdict means "the scan has nothing to
+point at", and the capabilities in the report, set against the last published version, are what a person looks at.
+
 ## How the code is read
 
 The JavaScript is parsed with `oxc_parser` (the syntax tree, not text), so comments, strings, templates, regular
-expressions, unicode escapes and odd white space mean what they mean to Node. String expressions are folded first
-(`['child', 'process'].join('_')`, `'child_' + 'process'`, `String.fromCharCode(...)`, `atob(...)`,
-`Buffer.from(..., 'base64').toString()`). Every file the runtime can load is read: all source files, `node_modules`
-when it is there, and any other text file that a string constant of the code names (Node runs an unknown extension as
-JavaScript), also a `data:` module. A test (a `test` directory or a `.test.` name) that nothing else names is the one
-thing that is not counted as a capability: its `review` findings are `info` and a `block` still blocks. The parser
-needs stack in proportion to what it reads, so it runs on a thread with that stack and `max_source_bytes` is 256 KiB.
+expressions, unicode escapes and odd white space mean what they mean to Node. Every file the runtime can load is read:
+all source files, `node_modules` when it is there, files a `require` or `import` names, files of no known kind that a
+string names, and `data:` modules. The parser needs stack in proportion to what it reads, so it runs on a thread with
+that stack and `max_source_bytes` is 256 KiB (the biggest official file is 44 KiB). A parser panic or a thread that
+cannot start is a `review`.
 
 ## What is not here
 

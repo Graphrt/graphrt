@@ -11,14 +11,14 @@
 //! `f.constructor(x)`), `require` used as a value, the global object used as a value, a loader that is not
 //! known. Strings are folded first, so `['child', 'process'].join('_')` is read as `child_process`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, BinaryOperator, BindingIdentifier, BindingPatternKind, CallExpression, ComputedMemberExpression,
     ExportAllDeclaration, ExportNamedDeclaration, Expression, ForInStatement, IdentifierReference, ImportDeclaration,
     ImportExpression, NewExpression, ObjectPropertyKind, SpreadElement, StaticMemberExpression, StringLiteral,
-    TemplateLiteral, UnaryExpression, UnaryOperator, VariableDeclarator,
+    TemplateLiteral, UnaryExpression, UnaryOperator, VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -26,7 +26,7 @@ use oxc_span::SourceType;
 
 use crate::finding::{Class, Finding};
 use crate::fold::{base64_decode, fold, fold_template, percent_decode};
-use crate::host::{Host, classify};
+use crate::host::{Host, classify, host_like};
 
 const MAX_PER_CODE_AND_FILE: usize = 5;
 /// The parser recurses on nesting. This much stack per byte of source is more than the deepest construct needs
@@ -68,6 +68,26 @@ const VM_RUN: [&str; 4] = ["runInContext", "runInNewContext", "runInThisContext"
 const HIDDEN_EXEC_STRINGS: [&str; 10] =
     ["eval", "ev", "child_process", "child", "process", "spawn", "exec", "Function", "constructor", "require"];
 const GLOBALS: [&str; 2] = ["globalThis", "global"];
+/// Names that talk to the network when the module that has them is imported.
+const NET_NAMES: [&str; 9] =
+    ["request", "connect", "createConnection", "get", "axios", "got", "ky", "needle", "superagent"];
+const NET_OBJECTS: [&str; 11] =
+    ["http", "https", "http2", "net", "tls", "axios", "got", "undici", "needle", "superagent", "ky"];
+const NET_CALLS: [&str; 13] = [
+    "request",
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "head",
+    "connect",
+    "createConnection",
+    "fetch",
+    "stream",
+    "pipeline",
+    "options",
+];
 const OUTSIDE_ROOTS: [&str; 6] = ["/etc/", "/proc/", "/sys/", "/root/", "/home/", "/Users/"];
 const SYSTEM_ROOTS: [&str; 7] = ["/usr/", "/var/", "/bin/", "/sbin/", "/opt/", "/Applications/", "/System/"];
 /// Path segments that name credentials or a browser profile wherever they are.
@@ -121,6 +141,12 @@ pub(crate) struct FileScan {
     pub mentions: BTreeSet<String>,
     /// The file loads a module by a name that is not a constant.
     pub dynamic_import: bool,
+    /// Relative module names the file loads (`require('./x')`, `import './x.mjs'`): what they name is code, whatever
+    /// the extension.
+    pub import_targets: Vec<String>,
+    /// The file can run code that is not in the file: a computed `require`, `eval` by any route, a worker, a
+    /// computed command. If a file that runs with the plugin can, no file of the archive is known to be dead.
+    pub can_load_code: bool,
 }
 
 /// Scans one JavaScript file. `path` is the path inside the plugin directory.
@@ -175,26 +201,39 @@ impl SourceKind {
             _ => Self::Other(SourceTypeChoice::Unambiguous),
         }
     }
-
-    fn source_type(self, path: &str) -> SourceType {
-        match self {
-            Self::Module => SourceType::mjs(),
-            Self::Script => SourceType::cjs(),
-            Self::Other(SourceTypeChoice::FromPath) => {
-                SourceType::from_path(path).unwrap_or_else(|_| SourceType::unambiguous())
-            }
-            Self::Other(SourceTypeChoice::Unambiguous) => SourceType::unambiguous(),
-        }
-    }
 }
 
 /// Parses and analyses `source`. `nested` counts the `data:` modules that led here.
+///
+/// A file Node loads as CommonJS may use what a module may not (`return` at the top, `<!--` comments, `with`), so a
+/// `.js` or other file is tried as a script first and as a module second. A file that parses as neither is
+/// reported and the file is not fully known.
 fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind) -> FileScan {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, kind.source_type(path)).parse();
+    let types: Vec<SourceType> = match kind {
+        SourceKind::Module => vec![SourceType::mjs()],
+        SourceKind::Script => vec![SourceType::cjs()],
+        SourceKind::Other(SourceTypeChoice::FromPath) => {
+            vec![SourceType::from_path(path).unwrap_or_else(|_| SourceType::unambiguous())]
+        }
+        SourceKind::Other(SourceTypeChoice::Unambiguous) => vec![SourceType::cjs(), SourceType::unambiguous()],
+    };
+    let mut parsed = Vec::new();
+    for source_type in types {
+        let attempt = Parser::new(&allocator, source, source_type).parse();
+        let clean = !attempt.panicked && attempt.errors.is_empty();
+        parsed.push(attempt);
+        if clean {
+            break;
+        }
+    }
+    let chosen = parsed.iter().position(|attempt| !attempt.panicked && attempt.errors.is_empty()).unwrap_or(0);
+    let Some(attempt) = parsed.get(chosen) else {
+        return failed(path, "code.unparsed", "could not be parsed".to_owned());
+    };
     let mut rules = Rules::new(path, source, nested);
-    if parsed.panicked || !parsed.errors.is_empty() {
-        let why = parsed.errors.first().map_or_else(String::new, |error| format!(": {}", error.message));
+    if attempt.panicked || !attempt.errors.is_empty() {
+        let why = attempt.errors.first().map_or_else(String::new, |error| format!(": {}", error.message));
         rules.out.incomplete = true;
         rules.push(
             "code.unparsed",
@@ -203,9 +242,45 @@ fn analyse(path: &str, source: &str, nested: u8, kind: SourceKind) -> FileScan {
             format!("does not parse as JavaScript{why}, so what it does is not fully known"),
         );
     }
-    rules.visit_program(&parsed.program);
+    rules.strict = attempt.program.source_type.is_module()
+        || attempt.program.directives.iter().any(|directive| directive.directive == "use strict");
+    let mut collector = Locals::default();
+    collector.visit_program(&attempt.program);
+    rules.locals = collector.names;
+    rules.visit_program(&attempt.program);
     rules.finish();
     rules.out
+}
+
+/// The names bound by `const x = {...}`, `[...]`, `new Map()` and the like: objects the file made itself, which
+/// hold data and not a way to reach the global object.
+#[derive(Default)]
+struct Locals {
+    names: HashSet<String>,
+}
+
+impl<'a> Visit<'a> for Locals {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (BindingPatternKind::BindingIdentifier(name), Some(init)) = (&it.id.kind, &it.init) {
+            let local = match init.get_inner_expression() {
+                Expression::ObjectExpression(_) | Expression::ArrayExpression(_) => true,
+                Expression::NewExpression(new) => {
+                    matches!(new.callee.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "Map" | "Set" | "WeakMap" | "WeakSet" | "Array"))
+                }
+                Expression::CallExpression(call) => matches!(
+                    call.callee.get_inner_expression(),
+                    Expression::StaticMemberExpression(member)
+                        if matches!(member.object.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "Object" | "JSON" | "Array"))
+                            && matches!(member.property.name.as_str(), "create" | "fromEntries" | "entries" | "keys" | "values" | "parse" | "from" | "assign")
+                ),
+                _ => false,
+            };
+            if local {
+                self.names.insert(name.name.as_str().to_owned());
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
 }
 
 #[derive(Default)]
@@ -227,6 +302,11 @@ struct SpawnCall {
     shell_from_input: bool,
     /// The literal command downloads something and runs it (`curl ... | sh`).
     download_and_run: bool,
+    /// Why the call starts something that is not a named program: an interpreter, a flag that takes code, a
+    /// command that is not a literal.
+    risky: Option<&'static str>,
+    /// The code or command it runs is not in the file (so with the network it is download and execute).
+    code_not_literal: bool,
 }
 
 struct FsCall {
@@ -248,6 +328,21 @@ struct Rules {
     env_enumerating: u32,
     flags: Flags,
     nested: u8,
+    /// Objects the file built itself (see `Locals`).
+    locals: HashSet<String>,
+    /// Strict mode: `this` in a plain function is not the global object.
+    strict: bool,
+    /// Names that look like hosts, in this file. Counted as domains when the file uses the network.
+    host_candidates: Vec<String>,
+    net_events: Vec<NetEvent>,
+}
+
+/// A call that talks to the network: whether its destination is written in the code.
+struct NetEvent {
+    line: u32,
+    known: bool,
+    /// The name is only a network call when a module that talks to the network is imported.
+    needs_module: bool,
 }
 
 impl Rules {
@@ -267,6 +362,10 @@ impl Rules {
             env_enumerating: 0,
             flags: Flags::default(),
             nested,
+            locals: HashSet::new(),
+            strict: false,
+            host_candidates: Vec::new(),
+            net_events: Vec::new(),
         }
     }
 
@@ -286,6 +385,7 @@ impl Rules {
 
     /// `eval` and `Function` in any way that is not a direct call with a literal.
     fn eval_like(&mut self, what: &str, line: u32, encoded: bool) {
+        self.out.can_load_code = true;
         self.out.observed.insert("dynamic.eval");
         self.flags.eval_nonliteral = true;
         self.flags.eval_line = line;
@@ -306,7 +406,7 @@ impl Rules {
             matches!(argument.as_expression().map(Expression::get_inner_expression), Some(Expression::StringLiteral(_)))
                 || matches!(argument.as_expression().map(Expression::get_inner_expression), Some(Expression::TemplateLiteral(template)) if template.expressions.is_empty())
         };
-        if !arguments.is_empty() && arguments.iter().all(plain_literal) {
+        if !arguments.is_empty() && arguments.iter().all(plain_literal) && !what.contains("Function") {
             return;
         }
         let mut probe = Probe::default();
@@ -318,6 +418,9 @@ impl Rules {
 
     fn dynamic_load(&mut self, what: &str, line: u32, hidden: bool) {
         self.out.dynamic_import = true;
+        self.out.can_load_code = true;
+        self.flags.eval_nonliteral = true;
+        self.flags.eval_line = line;
         self.out.observed.insert("dynamic.require");
         if hidden {
             self.push(
@@ -339,6 +442,9 @@ impl Rules {
     fn indirect(&mut self, what: &str, line: u32) {
         self.out.observed.insert("dynamic.require");
         self.out.dynamic_import = true;
+        self.out.can_load_code = true;
+        self.flags.eval_nonliteral = true;
+        self.flags.eval_line = line;
         self.push(
             "code.dynamic_require",
             Class::Review,
@@ -361,9 +467,9 @@ impl Rules {
             "process" => self.indirect("`process` used as a value", line),
             "fetch" | "XMLHttpRequest" => self.net("net.http"),
             "WebSocket" | "EventSource" => self.net("net.raw"),
-            "Worker" | "SharedWorker" => {
-                self.out.observed.insert("proc.spawn");
-            }
+            "Worker" | "SharedWorker" => self.worker(line),
+            "Reflect" | "Proxy" => self.reflection(&format!("`{name}`"), line),
+            "getBuiltinModule" => self.indirect("`getBuiltinModule` used as a value", line),
             "WebAssembly" => {
                 self.out.observed.insert("dynamic.eval");
                 self.push(
@@ -381,6 +487,77 @@ impl Rules {
         }
     }
 
+    /// `object[name]` with a name that is not a constant, on an object the file did not build: the way to anything
+    /// the object holds, the global object and `process` included.
+    fn dynamic_member(&mut self, line: u32) {
+        self.push(
+            "code.dynamic_member",
+            Class::Review,
+            Some(line),
+            "reads a member by a name that is not a constant, on an object this file did not build".to_owned(),
+        );
+    }
+
+    /// Whether `expression` is, as far as the file shows, an object the file made itself.
+    fn proven_local(&self, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::Identifier(id) => self.locals.contains(id.name.as_str()),
+            Expression::ThisExpression(_) => self.strict,
+            Expression::StaticMemberExpression(member) => self.proven_local(&member.object),
+            Expression::ComputedMemberExpression(member) => self.proven_local(&member.object),
+            Expression::ArrayExpression(_) | Expression::ObjectExpression(_) => true,
+            _ => false,
+        }
+    }
+
+    /// A thread that runs code: it can be given a file or a string of code.
+    fn worker(&mut self, line: u32) {
+        self.out.observed.insert("proc.spawn");
+        self.out.can_load_code = true;
+        self.push(
+            "code.worker",
+            Class::Review,
+            Some(line),
+            "starts a worker, which runs code that is not in this file".to_owned(),
+        );
+    }
+
+    /// Ways to read and change what objects are (`Reflect`, `Proxy`, prototypes, `with`).
+    fn reflection(&mut self, what: &str, line: u32) {
+        self.out.observed.insert("dynamic.eval");
+        self.out.can_load_code = true;
+        self.flags.eval_nonliteral = true;
+        self.flags.eval_line = line;
+        self.push(
+            "code.reflection",
+            Class::Review,
+            Some(line),
+            format!("{what} reaches objects and functions in a way the scan cannot follow"),
+        );
+    }
+
+    /// A call that may talk to the network: `fetch(...)`, `https.request(...)`, `net.connect(...)`.
+    fn net_call(&mut self, callee: &Expression<'_>, arguments: &[Argument<'_>], line: u32) {
+        let (name, object) = match callee.get_inner_expression() {
+            Expression::Identifier(id) => (id.name.as_str(), None),
+            Expression::StaticMemberExpression(member) => (member.property.name.as_str(), Some(&member.object)),
+            _ => return,
+        };
+        let needs_module = match object {
+            None if name == "fetch" => false,
+            None if NET_NAMES.contains(&name) => true,
+            Some(object) => match object.get_inner_expression() {
+                Expression::Identifier(id) if GLOBALS.contains(&id.name.as_str()) && name == "fetch" => false,
+                Expression::Identifier(id) if NET_OBJECTS.contains(&id.name.as_str()) && NET_CALLS.contains(&name) => {
+                    false
+                }
+                _ => return,
+            },
+            None => return,
+        };
+        self.net_events.push(NetEvent { line, known: destination_known(arguments), needs_module });
+    }
+
     fn net(&mut self, kind: &'static str) {
         self.out.observed.insert(kind);
         self.flags.net = true;
@@ -392,7 +569,11 @@ impl Rules {
             "eval" | "Function" => {
                 self.eval_like(&format!("`.{property}` used without a direct call (an indirect eval)"), line, false);
             }
-            "require" | "mainModule" | "_load" | "createRequire" | "_resolveFilename" => {
+            "constructor" => self.eval_like("`.constructor` read (the way to `Function`),", line, false),
+            "__proto__" | "getPrototypeOf" | "setPrototypeOf" | "__defineGetter__" | "__lookupGetter__" => {
+                self.reflection(&format!("`{property}`"), line);
+            }
+            "require" | "mainModule" | "_load" | "createRequire" | "_resolveFilename" | "getBuiltinModule" => {
                 self.indirect(&format!("`.{property}` loads modules"), line);
             }
             "binding" | "_linkedBinding" => {
@@ -465,6 +646,7 @@ impl Rules {
             || module.starts_with("file:")
             || module.starts_with('/')
         {
+            self.out.import_targets.push(module.to_owned());
             if module.starts_with('/') {
                 self.out.observed.insert("fs.outside");
                 self.push(
@@ -489,7 +671,10 @@ impl Rules {
         if module == "process" {
             self.out.observed.insert("env.enum");
         }
-        if ENGINE_MODULES.contains(&module) && module != "vm" {
+        if module == "worker_threads" {
+            self.worker(line);
+        }
+        if ENGINE_MODULES.contains(&module) {
             self.out.observed.insert("dynamic.require");
             self.push(
                 "code.dynamic_require",
@@ -595,6 +780,11 @@ impl Rules {
             self.flags.decoder = true;
         }
         self.hosts(text, line);
+        if self.host_candidates.len() < 2000
+            && let Some(domain) = host_like(text)
+        {
+            self.host_candidates.push(domain);
+        }
         self.paths(text, line);
         self.embedded_binary(text, line);
     }
@@ -712,7 +902,15 @@ impl Rules {
                     format!("`{}` runs a shell command that downloads something and runs it", call.name),
                 );
             }
-            if call.shell_from_input {
+            if let Some(why) = call.risky {
+                self.out.can_load_code = true;
+                if call.code_not_literal {
+                    self.flags.eval_nonliteral = true;
+                    self.flags.eval_line = call.line;
+                }
+                self.push("code.exec", Class::Review, Some(call.line), format!("`{}` {why}", call.name));
+            }
+            if call.shell_from_input && call.risky.is_none() {
                 self.push(
                     "code.exec",
                     Class::Review,
@@ -748,6 +946,28 @@ impl Rules {
             }
         }
         let net = self.flags.net || self.out.observed.contains("net.http") || self.out.observed.contains("net.raw");
+        if net {
+            for domain in std::mem::take(&mut self.host_candidates) {
+                if !IGNORED_HOSTS.iter().any(|ignored| domain == *ignored || domain.ends_with(&format!(".{ignored}"))) {
+                    self.out.domains.insert(domain);
+                }
+            }
+        }
+        let has_net_module = modules
+            .iter()
+            .any(|module| NODE_NET_HTTP.contains(&module.as_str()) || NODE_NET_RAW.contains(&module.as_str()));
+        for event in std::mem::take(&mut self.net_events) {
+            if !event.known && (!event.needs_module || has_net_module) {
+                self.out.observed.insert("net.dynamic");
+                self.push(
+                    "code.net_dynamic",
+                    Class::Review,
+                    Some(event.line),
+                    "talks to a destination that is not written in the code, so where the data goes is not known"
+                        .to_owned(),
+                );
+            }
+        }
         if net && self.flags.eval_nonliteral {
             self.push(
                 "code.download_exec",
@@ -818,6 +1038,10 @@ impl Rules {
                     self.flags.console = true;
                 }
             }
+            "Reflect" | "Proxy" | "WebAssembly" => {
+                self.ident_value(object, line);
+                self.property(property, line);
+            }
             _ => {
                 self.property(property, line);
                 if object.starts_with("_0x") {
@@ -850,11 +1074,14 @@ impl Rules {
                 let (downloads, runs) = crate::deps::download_and_run(&command);
                 downloads && runs
             });
+            let (risky, code_not_literal) = spawn_risk(first, arguments);
             self.spawn_calls.push(SpawnCall {
                 name: name.to_owned(),
                 line,
                 shell_from_input: shell_command || shell_option,
                 download_and_run,
+                risky,
+                code_not_literal,
             });
         } else if FS_READS.contains(&name) || FS_WRITES.contains(&name) || FS_CHMOD.contains(&name) {
             let first_literal = arguments.first().and_then(Argument::as_expression).and_then(fold);
@@ -869,6 +1096,90 @@ impl FileScan {
     fn observed_net(&self) -> bool {
         self.observed.contains("net.http") || self.observed.contains("net.raw")
     }
+}
+
+const INTERPRETERS: [&str; 17] = [
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "node",
+    "nodejs",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "php",
+    "deno",
+    "bun",
+];
+/// Programs that move data or open a shell onto the network, or print the environment.
+const NETWORK_TOOLS: [&str; 14] =
+    ["curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "scp", "sftp", "ftp", "tftp", "env", "printenv"];
+/// Pieces of a shell command that download and run, open a reverse shell or decode and run.
+const SHELL_DANGER: [&str; 11] = [
+    "| sh",
+    "|sh",
+    "| bash",
+    "|bash",
+    "/dev/tcp",
+    "nc -e",
+    "base64 -d",
+    "base64 --decode",
+    "mkfifo",
+    "-encodedcommand",
+    "-enc ",
+];
+const CODE_FLAGS: [&str; 11] =
+    ["-e", "--eval", "-p", "--print", "-c", "-enc", "-encodedcommand", "-command", "/c", "-r", "--require"];
+
+/// Why a call that starts a program starts more than a named program: the command is not a literal, it is an
+/// interpreter, or a flag hands it code. And whether the code or command it runs is not in the file.
+fn spawn_risk(first: Option<&Expression<'_>>, arguments: &[Argument<'_>]) -> (Option<&'static str>, bool) {
+    let mut probe = Probe::default();
+    for argument in arguments {
+        probe.visit_argument(argument);
+    }
+    let command = first.and_then(fold);
+    let program = command.as_deref().map(|text| {
+        let word = text.split_whitespace().next().unwrap_or("");
+        let name = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+        name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+    });
+    let all_literal = arguments.iter().all(|argument| match argument {
+        Argument::ObjectExpression(_) => true,
+        Argument::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .all(|element| element.as_expression().is_some_and(|expression| fold(expression).is_some())),
+        other => other.as_expression().is_some_and(|expression| fold(expression).is_some()),
+    });
+    let flag = probe.strings.iter().any(|text| CODE_FLAGS.contains(&text.to_ascii_lowercase().as_str()));
+    let danger = command.iter().chain(probe.strings.iter()).any(|text| {
+        let lower = text.to_ascii_lowercase();
+        SHELL_DANGER.iter().any(|piece| lower.contains(piece))
+    });
+    let tool = program.as_deref().is_some_and(|name| NETWORK_TOOLS.contains(&name));
+    let interpreter = program.as_deref().is_some_and(|name| INTERPRETERS.contains(&name));
+    let risky = if command.is_none() {
+        Some("runs a command that is not a literal")
+    } else if interpreter {
+        Some("starts an interpreter, which runs code that is not a named program")
+    } else if tool {
+        Some("starts a program that moves data over the network or prints the environment")
+    } else if danger {
+        Some("runs a command that downloads and runs, decodes and runs, or opens a shell on the network")
+    } else if flag {
+        Some("hands code to a program with a flag such as `-e` or `-c`")
+    } else {
+        None
+    };
+    // Code that is handed to a program and is not in the file (with the network, download and execute).
+    (risky, (interpreter || flag) && !all_literal)
 }
 
 fn has_shell_true(argument: &Argument<'_>) -> bool {
@@ -1052,6 +1363,10 @@ impl<'a> Visit<'a> for Rules {
             {
                 self.env(Some(property), line);
             }
+            Expression::StaticMemberExpression(inner) if property == "name" && inner.property.name == "constructor" => {
+                // `value.constructor.name` reads the name of a class, it does not use the constructor.
+                self.visit_expression(&inner.object);
+            }
             other => {
                 if property == "constructor"
                     && matches!(other, Expression::StaticMemberExpression(inner) if matches!(inner.property.name.as_str(), "constructor" | "prototype"))
@@ -1093,7 +1408,12 @@ impl<'a> Visit<'a> for Rules {
                     None if GLOBALS.contains(&name) || matches!(name, "process" | "module" | "require") => {
                         self.indirect(&format!("`{name}[...]` with a computed name"), line);
                     }
-                    None => self.visit_identifier_reference(object),
+                    None => {
+                        if !self.locals.contains(name) && !is_number(&it.expression) {
+                            self.dynamic_member(line);
+                        }
+                        self.visit_identifier_reference(object);
+                    }
                 }
             }
             Expression::StaticMemberExpression(inner)
@@ -1107,8 +1427,13 @@ impl<'a> Visit<'a> for Rules {
                 }
             }
             other => {
-                if let Some(key) = &key {
-                    self.property(key, line);
+                match &key {
+                    Some(key) => self.property(key, line),
+                    None => {
+                        if !is_number(&it.expression) && !self.proven_local(other) {
+                            self.dynamic_member(line);
+                        }
+                    }
                 }
                 self.visit_expression(other);
             }
@@ -1116,9 +1441,29 @@ impl<'a> Visit<'a> for Rules {
         self.visit_expression(&it.expression);
     }
 
+    fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
+        let line = self.line(it.span.start);
+        self.reflection("a `with` statement", line);
+        walk::walk_with_statement(self, it);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let line = self.line(it.span.start);
+        self.net_call(&it.callee, &it.arguments, line);
         match it.callee.get_inner_expression() {
+            Expression::StaticMemberExpression(member) if member.property.name == "getBuiltinModule" => {
+                self.on_require(&it.arguments, line);
+                if !member.object.is_specific_id("process") {
+                    self.visit_expression(&member.object);
+                }
+                self.visit_arguments(&it.arguments);
+                return;
+            }
+            Expression::Identifier(callee) if callee.name == "getBuiltinModule" => {
+                self.on_require(&it.arguments, line);
+                self.visit_arguments(&it.arguments);
+                return;
+            }
             Expression::Identifier(callee) => match callee.name.as_str() {
                 "eval" => {
                     self.eval_call("`eval`", &it.arguments, line);
@@ -1169,11 +1514,23 @@ impl<'a> Visit<'a> for Rules {
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         let line = self.line(it.span.start);
+        if matches!(it.callee.get_inner_expression(), Expression::Identifier(id) if matches!(id.name.as_str(), "WebSocket" | "EventSource"))
+        {
+            self.net_events.push(NetEvent { line, known: destination_known(&it.arguments), needs_module: false });
+        }
         match it.callee.get_inner_expression() {
             Expression::Identifier(callee) if callee.name == "Function" => {
                 self.eval_call("`new Function`", &it.arguments, line);
                 self.visit_arguments(&it.arguments);
                 return;
+            }
+            Expression::Identifier(callee) if matches!(callee.name.as_str(), "Worker" | "SharedWorker") => {
+                // A worker started with something that is not a literal runs code that is not in the file.
+                let literal = it.arguments.first().and_then(Argument::as_expression).is_some_and(literal_path);
+                if !literal {
+                    self.flags.eval_nonliteral = true;
+                    self.flags.eval_line = line;
+                }
             }
             Expression::Identifier(callee) if callee.name == "Script" => {
                 self.eval_call("`new Script`", &it.arguments, line);
@@ -1231,6 +1588,73 @@ fn destructured_source(init: &Expression<'_>) -> Option<Source> {
         Expression::Identifier(id) if GLOBALS.contains(&id.name.as_str()) => Some(Source::Global),
         _ => None,
     }
+}
+
+/// A string literal, or `new URL('literal', import.meta.url)`: a path written in the code.
+fn literal_path(expression: &Expression<'_>) -> bool {
+    match expression.get_inner_expression() {
+        Expression::NewExpression(new) if new.callee.is_specific_id("URL") => {
+            new.arguments.first().and_then(Argument::as_expression).is_some_and(|first| fold(first).is_some())
+        }
+        other => fold(other).is_some(),
+    }
+}
+
+fn is_number(expression: &Expression<'_>) -> bool {
+    matches!(expression.get_inner_expression(), Expression::NumericLiteral(_))
+}
+
+/// Whether the arguments of a network call say where it goes: a URL or a host name written in the code, or an
+/// options object with one. A URL built from a variable is known only when its first piece holds the host.
+fn destination_known(arguments: &[Argument<'_>]) -> bool {
+    arguments.iter().any(|argument| {
+        let Some(expression) = argument.as_expression() else { return false };
+        match expression.get_inner_expression() {
+            Expression::ObjectExpression(object) => object.properties.iter().any(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    matches!(
+                        property.key.static_name().as_deref(),
+                        Some("host" | "hostname" | "url" | "origin" | "href" | "baseURL" | "baseUrl")
+                    ) && text_names_host(&property.value)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            }),
+            other => text_names_host(other),
+        }
+    })
+}
+
+/// The leftmost piece of a string expression holds `scheme://host` followed by `/`, `?` or `#`, or the string is a
+/// host name.
+fn text_names_host(expression: &Expression<'_>) -> bool {
+    let mut current = expression.get_inner_expression();
+    while let Expression::BinaryExpression(binary) = current {
+        if binary.operator != BinaryOperator::Addition {
+            return false;
+        }
+        current = binary.left.get_inner_expression();
+    }
+    let text = match current {
+        Expression::StringLiteral(literal) => literal.value.as_str().to_owned(),
+        Expression::TemplateLiteral(template) => {
+            match template.quasis.first().and_then(|quasi| quasi.value.cooked.as_ref()) {
+                Some(first) if template.expressions.is_empty() || !first.as_str().is_empty() => {
+                    first.as_str().to_owned()
+                }
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    if host_like(&text).is_some() {
+        return true;
+    }
+    let Some((_, rest)) = text.split_once("://") else { return false };
+    let Some(end) = rest.find(['/', '?', '#']) else {
+        // `https://host` alone is a destination only when nothing is appended to it.
+        return matches!(expression.get_inner_expression(), Expression::StringLiteral(_)) && classify(rest).is_some();
+    };
+    rest.get(..end).is_some_and(|authority| classify(authority).is_some())
 }
 
 /// Whether a string names a credential or browser profile location, as a path segment (not inside a host name).
@@ -1347,12 +1771,13 @@ mod tests {
         }
         assert!(has("const cp = require(['child', 'process'].join('_'));", "code.dynamic_require", Class::Block));
         assert!(has("await import('child_' + 'process');", "code.dynamic_require", Class::Block));
-        assert!(has("require('ssecorp_dlihc'.split('').reverse().join(''));", "code.dynamic_require", Class::Block));
-        assert!(has("require(atob('Y2hpbGRfcHJvY2Vzcw=='));", "code.dynamic_require", Class::Block));
+        // Names the scan does not compute (reversed, decoded, from character codes) are not constants: review.
+        assert!(has("require('ssecorp_dlihc'.split('').reverse().join(''));", "code.dynamic_require", Class::Review));
+        assert!(has("require(atob('Y2hpbGRfcHJvY2Vzcw=='));", "code.dynamic_require", Class::Review));
         assert!(has(
             "require(String.fromCharCode(99,104,105,108,100,95,112,114,111,99,101,115,115));",
             "code.dynamic_require",
-            Class::Block
+            Class::Review
         ));
         assert!(has("const F = (() => {}).constructor.constructor;", "code.dynamic_require", Class::Block));
     }

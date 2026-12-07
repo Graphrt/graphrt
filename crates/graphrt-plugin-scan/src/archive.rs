@@ -495,6 +495,13 @@ fn register_path(seen: &mut BTreeMap<String, bool>, path: &str, is_dir: bool) ->
         }
         ancestor.push_str(segment);
     }
+    // A file that comes after entries inside it: `a/b.js` and then `a`.
+    if !is_dir
+        && let Some((existing, _)) = seen.range(format!("{folded}/")..).next()
+        && existing.starts_with(&format!("{folded}/"))
+    {
+        return Err(duplicate(&format!("is a file but `{existing}` is inside it")));
+    }
     seen.insert(folded, is_dir);
     Ok(())
 }

@@ -214,10 +214,12 @@ fn check_case(file: &str, spec: &Value) -> Vec<String> {
         "reject" => Verdict::Reject,
         "review" => Verdict::Review,
         "clean" => Verdict::Clean,
+        "not_clean" => Verdict::Review,
         other => panic!("unknown verdict {other}"),
     };
+    let not_clean = expect["verdict"] == "not_clean";
     let found: Vec<String> = report.findings.iter().map(|f| format!("{}:{}", f.class.as_str(), f.code)).collect();
-    if report.verdict != wanted {
+    if (not_clean && report.verdict == Verdict::Clean) || (!not_clean && report.verdict != wanted) {
         problems.push(format!("verdict {:?}, expected {wanted:?}", report.verdict));
     }
     for code in expect["codes"].as_array().unwrap() {

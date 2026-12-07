@@ -75,8 +75,8 @@ impl Default for Limits {
             max_file_bytes: 32 * 1024 * 1024,
             max_path_bytes: 512,
             max_source_bytes: 256 * 1024,
-            max_manifest_bytes: 2 * 1024 * 1024,
-            max_package_json_bytes: 2 * 1024 * 1024,
+            max_manifest_bytes: 512 * 1024,
+            max_package_json_bytes: 512 * 1024,
             max_lockfile_bytes: 16 * 1024 * 1024,
         }
     }

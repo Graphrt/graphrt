@@ -1,0 +1,21 @@
+{
+  "name": "n07-with-statement",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "with (require('child_process')) { execSync('id'); }",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.reflection"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

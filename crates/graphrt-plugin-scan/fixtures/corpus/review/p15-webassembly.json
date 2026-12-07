@@ -1,0 +1,15 @@
+{
+  "name": "p15-webassembly",
+  "files": {
+    "plugin.mjs": "const m = await WebAssembly.instantiate(Buffer.from('AGFzbQEAAAA=', 'base64'));"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

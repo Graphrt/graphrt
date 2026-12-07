@@ -20,16 +20,25 @@ const LOCKFILES: [&str; 4] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.
 
 /// Extensions of files Node (or its type stripping) runs as code.
 pub(crate) const SOURCE_EXTENSIONS: [&str; 8] = ["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
-/// Extensions that are data and nothing else, unless something loads them by name.
-const DATA_EXTENSIONS: [&str; 33] = [
-    "json", "md", "markdown", "txt", "yaml", "yml", "css", "html", "htm", "svg", "csv", "tsv", "xml", "png", "jpg",
-    "jpeg", "gif", "webp", "ico", "bmp", "avif", "woff", "woff2", "ttf", "otf", "eot", "pdf", "map", "lock", "toml",
-    "ini", "log", "docx",
-];
-/// Data files that are never code even when a string names them (Node reads JSON as data, an image is not text).
-const NEVER_CODE: [&str; 22] = [
-    "json", "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif", "woff", "woff2", "ttf", "otf", "eot", "pdf",
-    "map", "lock", "docx", "xlsx", "pptx", "csv", "tsv",
+/// Data the runtime does not run, of which the scan checks the form. A file that is not what its name says is a
+/// finding, so a script cannot sit under a data name unseen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inert {
+    /// JSON: must parse.
+    Json,
+    /// An image, a font or a PDF: must start with its magic bytes.
+    Media,
+    /// Text of a known kind: must be UTF-8 without NUL bytes.
+    Text,
+    /// A zip based document (a template): must start as a zip.
+    Zip,
+}
+
+const MEDIA_EXTENSIONS: [&str; 14] =
+    ["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif", "pdf", "woff", "woff2", "ttf", "otf", "eot"];
+const TEXT_EXTENSIONS: [&str; 19] = [
+    "md", "markdown", "txt", "html", "htm", "css", "svg", "csv", "tsv", "xml", "yaml", "yml", "toml", "ini", "log",
+    "map", "lock", "license", "rst",
 ];
 const DATA_NAMES: [&str; 9] =
     ["license", "licence", "readme", "notice", "changelog", "authors", "contributing", "codeowners", "copying"];
@@ -41,32 +50,66 @@ const INFLATE_LIMIT: u64 = 2 * 1024 * 1024;
 pub(crate) enum Kind {
     /// JavaScript (or TypeScript) that Node runs.
     Source,
-    /// Data that the runtime does not run unless a string in the code names it.
-    Data,
+    /// Data of a kind the scan can check.
+    Data(Inert),
     /// Something the scan does not know how to read: no extension, a script of another language.
     Unclassified,
 }
 
-/// Classifies a file by its name (the content decides binary and text elsewhere).
+/// Classifies a file by its name.
 pub(crate) fn kind(path: &str) -> Kind {
     let ext = extension(path);
     if SOURCE_EXTENSIONS.contains(&ext.as_str()) {
         return Kind::Source;
     }
-    if DATA_EXTENSIONS.contains(&ext.as_str()) {
-        return Kind::Data;
+    if ext == "json" {
+        return Kind::Data(Inert::Json);
+    }
+    if MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+        return Kind::Data(Inert::Media);
+    }
+    if matches!(ext.as_str(), "docx" | "xlsx" | "pptx") {
+        return Kind::Data(Inert::Zip);
+    }
+    if TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        return Kind::Data(Inert::Text);
     }
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let stem = name.split('.').next().unwrap_or("");
-    if DATA_NAMES.contains(&stem) || name == "package-lock.json" {
-        return Kind::Data;
+    if ext.is_empty() && DATA_NAMES.contains(&stem) {
+        return Kind::Data(Inert::Text);
     }
     Kind::Unclassified
 }
 
-/// Whether a string that names the file makes it code: Node runs any unknown extension as JavaScript.
-pub(crate) fn can_be_loaded_as_code(path: &str) -> bool {
-    !NEVER_CODE.contains(&extension(path).as_str())
+/// Whether the content is what the kind of data says it is.
+pub(crate) fn inert_ok(inert: Inert, ext: &str, data: &[u8], max_json: u64) -> bool {
+    match inert {
+        Inert::Json => data.len() as u64 <= max_json && serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok(),
+        Inert::Text => !data.contains(&0) && std::str::from_utf8(data).is_ok(),
+        Inert::Zip => data.starts_with(b"PK\x03\x04"),
+        Inert::Media => media_magic(ext, data),
+    }
+}
+
+fn media_magic(ext: &str, data: &[u8]) -> bool {
+    let at = |from: usize, to: usize| data.get(from..to).unwrap_or(&[]);
+    match ext {
+        "png" => data.starts_with(&[0x89, b'P', b'N', b'G']),
+        "jpg" | "jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
+        "gif" => data.starts_with(b"GIF8"),
+        "webp" => data.starts_with(b"RIFF") && at(8, 12) == b"WEBP",
+        "ico" => data.starts_with(&[0, 0, 1, 0]) || data.starts_with(&[0, 0, 2, 0]),
+        "bmp" => data.starts_with(b"BM"),
+        "avif" => at(4, 8) == b"ftyp",
+        "pdf" => data.starts_with(b"%PDF"),
+        "woff" => data.starts_with(b"wOFF"),
+        "woff2" => data.starts_with(b"wOF2"),
+        "ttf" => data.starts_with(&[0, 1, 0, 0]) || data.starts_with(b"true") || data.starts_with(b"ttcf"),
+        "otf" => data.starts_with(b"OTTO"),
+        "eot" => at(34, 36) == [0x4c, 0x50],
+        _ => false,
+    }
 }
 
 /// The lower case extension of a path, without the dot.
@@ -98,11 +141,6 @@ fn is_pe(data: &[u8]) -> bool {
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
-}
-
-/// Whether the bytes look like text: no NUL in the first 8 KiB.
-pub(crate) fn looks_like_text(data: &[u8]) -> bool {
-    !data.get(..8192).unwrap_or(data).contains(&0)
 }
 
 /// Checks one file. `in_dependencies` is true under `node_modules`.

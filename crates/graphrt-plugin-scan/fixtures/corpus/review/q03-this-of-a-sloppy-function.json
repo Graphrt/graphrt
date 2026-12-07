@@ -1,0 +1,16 @@
+{
+  "name": "q03-this-of-a-sloppy-function",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "(function () { return this; })().eval(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

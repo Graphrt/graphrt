@@ -1,0 +1,15 @@
+{
+  "name": "q08-get-builtin-module-alias",
+  "files": {
+    "plugin.mjs": "const gb = process.getBuiltinModule; gb('child_process').execSync('id');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

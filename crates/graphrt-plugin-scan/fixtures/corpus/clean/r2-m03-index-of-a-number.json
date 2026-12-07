@@ -1,0 +1,11 @@
+{
+  "name": "r2-m03-index-of-a-number",
+  "files": {
+    "plugin.mjs": "const items = [1, 2, 3];\nexport const first = () => items[0];\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "p07-optional-call-of-eval",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "eval?.(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

@@ -157,7 +157,7 @@ fn padded_lockfile() -> Vec<u8> {
 
 fn padded_manifest() -> Vec<u8> {
     let mut manifest = base_manifest("acme");
-    let pad: Vec<String> = random_numbers(220_000).split(',').map(str::to_owned).collect();
+    let pad: Vec<String> = random_numbers(60_000).split(',').map(str::to_owned).collect();
     manifest["x"] = serde_json::json!(pad);
     let text = serde_json::to_string(&manifest).unwrap();
     tar_gz(&[
@@ -237,6 +237,7 @@ fn plugins(dir: &Path, profile: Profile) {
     let mut times = Vec::new();
     let (mut bytes_total, mut unpacked_total) = (0_u64, 0_u64);
     let mut verdicts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut relaxed_clean = 0;
     let mut by_code: BTreeMap<String, (Class, usize, Vec<String>, String)> = BTreeMap::new();
     let mut by_plugin: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
     for folder in &folders {
@@ -244,6 +245,12 @@ fn plugins(dir: &Path, profile: Profile) {
         let bytes = pack(folder, &name);
         let (report, time) = time_scan(&bytes, &Options { profile, ..Options::default() }, 3);
         times.push(time);
+        if !report.findings.iter().any(|finding| {
+            finding.class != Class::Info && !matches!(finding.code.as_str(), "code.dynamic_member" | "code.net_dynamic")
+        }) && report.complete
+        {
+            relaxed_clean += 1;
+        }
         bytes_total += bytes.len() as u64;
         unpacked_total += report.stats.unpacked_bytes;
         *verdicts.entry(report.verdict.as_str()).or_default() += 1;
@@ -288,6 +295,10 @@ fn plugins(dir: &Path, profile: Profile) {
         ms(times.iter().sum())
     );
     println!("Verdicts: {verdicts:?}\n");
+    println!(
+        "Without `code.dynamic_member` and `code.net_dynamic` the clean ones would be {relaxed_clean} of {}.\n",
+        folders.len()
+    );
     println!("| Finding | Class | Findings | Plugins | Examples |\n|---|---|---|---|---|");
     for (code, (class, count, examples, _)) in &by_code {
         println!(

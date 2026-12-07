@@ -1,0 +1,18 @@
+{
+  "name": "n06d-template-with-an-expression",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const cp = require(`child_${'process'}`.toLowerCase()); cp.execSync('id');",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

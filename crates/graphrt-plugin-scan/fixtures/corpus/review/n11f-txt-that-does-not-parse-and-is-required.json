@@ -1,0 +1,22 @@
+{
+  "name": "n11f-txt-that-does-not-parse-and-is-required",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "require('./payload.txt');",
+    "plugin.mjs": null,
+    "payload.txt": "this is not javascript at all <<<\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.unparsed"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

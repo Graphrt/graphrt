@@ -1,0 +1,22 @@
+{
+  "name": "n11g-png-that-is-required",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "require('./icon.png');",
+    "plugin.mjs": null,
+    "icon.png": "not a png, text that is\n @@ x"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.unparsed"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

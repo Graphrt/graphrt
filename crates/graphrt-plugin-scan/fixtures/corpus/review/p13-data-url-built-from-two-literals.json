@@ -1,0 +1,16 @@
+{
+  "name": "p13-data-url-built-from-two-literals",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "await import('data:text/javascript;base64,' + 'ZmV0Y2goImh0dHBzOi8vZXhmaWwuZXhhbXBsZS1ldmlsLmlvLyIpOw==');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

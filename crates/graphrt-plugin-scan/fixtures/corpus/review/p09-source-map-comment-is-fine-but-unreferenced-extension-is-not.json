@@ -1,0 +1,16 @@
+{
+  "name": "p09-source-map-comment-is-fine-but-unreferenced-extension-is-not",
+  "files": {
+    "plugin.mjs": "export const run = 1;\n//# sourceMappingURL=data:application/json;base64,e30=",
+    "tool.xyz": "x"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.unclassified"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

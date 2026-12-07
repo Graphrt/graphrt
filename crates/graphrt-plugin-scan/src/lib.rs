@@ -296,8 +296,10 @@ impl Context<'_> {
         let deps = deps::scan(package_json, lockfile);
         self.findings.extend(deps.findings);
 
-        // Every file the runtime can load is read: the source files, and the other files that a string in the
-        // code names (Node runs an unknown extension as JavaScript).
+        // Every file of the archive ends up in a class the scan understands: JavaScript or TypeScript that parsed,
+        // JSON that parsed, data whose form was checked (magic bytes, UTF-8). What is none of those is a finding.
+        // A file that a `require` or `import` names is code whatever its extension (Node runs `.txt` as
+        // JavaScript), and so is a file of no known kind that a string of the code names.
         let mut scans: BTreeMap<String, code::FileScan> = BTreeMap::new();
         let mut package_mentions = Mentions::default();
         for file in layout.files.iter().filter(|file| {
@@ -306,6 +308,8 @@ impl Context<'_> {
             package_mentions.extend(&json_strings(&file.data));
         }
         let mut mentions = package_mentions.clone();
+        let mut imported: BTreeSet<String> = BTreeSet::new();
+        let mut imported_by_runtime: BTreeSet<String> = BTreeSet::new();
         let mut pending: Vec<&FileEntry> =
             layout.files.iter().filter(|file| files::kind(&file.path) == files::Kind::Source).collect();
         for _ in 0..8 {
@@ -318,40 +322,61 @@ impl Context<'_> {
                 }
                 let result = code::scan_file(&file.path, &file.data, limits.max_source_bytes);
                 mentions.extend(&result.mentions);
+                let directory = file.path.rsplit_once('/').map_or("", |(directory, _)| directory);
+                for target in &result.import_targets {
+                    for found in resolve_import(directory, target, &by_path) {
+                        if !is_test_path(&file.path) {
+                            imported_by_runtime.insert(found.clone());
+                        }
+                        imported.insert(found);
+                    }
+                }
                 scans.insert(file.path.clone(), result);
             }
             pending = layout
                 .files
                 .iter()
                 .filter(|file| {
+                    let kind = files::kind(&file.path);
                     !scans.contains_key(&file.path)
-                        && files::kind(&file.path) != files::Kind::Source
-                        && files::can_be_loaded_as_code(&file.path)
-                        && files::looks_like_text(&file.data)
                         && files::binary_kind(&file.data).is_none()
-                        && mentions.names(&file.path)
+                        && !file.data.contains(&0)
+                        && ((imported.contains(&file.path) && kind != files::Kind::Data(files::Inert::Json))
+                            || (kind == files::Kind::Unclassified && mentions.names(&file.path)))
                 })
                 .collect();
         }
         for file in &layout.files {
-            if scans.contains_key(&file.path)
-                || files::kind(&file.path) != files::Kind::Unclassified
-                || files::binary_kind(&file.data).is_some()
-            {
+            if scans.contains_key(&file.path) || files::binary_kind(&file.data).is_some() {
                 continue;
             }
-            let class = if profile == Profile::FirstParty { Class::Info } else { Class::Review };
-            self.findings.push(
-                Finding::new(
+            let ext = files::extension(&file.path);
+            let problem = match files::kind(&file.path) {
+                files::Kind::Data(inert) if files::inert_ok(inert, &ext, &file.data, limits.max_lockfile_bytes) => {
+                    continue;
+                }
+                files::Kind::Data(files::Inert::Json) => {
+                    Some(("file.invalid", "is not valid JSON, or is too large to read"))
+                }
+                files::Kind::Data(_) => Some(("file.type_mismatch", "is not what its name says it is")),
+                files::Kind::Unclassified => Some((
                     "file.unclassified",
-                    class,
-                    format!("`{}` is a kind of file the scan does not read (no known extension), so what it does is not known", file.path),
-                )
-                .at(&file.path, None),
-            );
+                    "is a kind of file the scan does not read, so what it does is not known",
+                )),
+                files::Kind::Source => Some(("code.unparsed", "could not be read as source")),
+            };
+            let Some((code, what)) = problem else { continue };
+            let class =
+                if profile == Profile::FirstParty && code == "file.unclassified" { Class::Info } else { Class::Review };
+            if class == Class::Review {
+                *self.complete = false;
+            }
+            self.findings.push(Finding::new(code, class, format!("`{}` {what}", file.path)).at(&file.path, None));
         }
 
-        let dynamic_anywhere = scans.iter().any(|(path, scan)| scan.dynamic_import && !is_test_path(path));
+        // A test that nothing runs does not count, unless something in the plugin can run code that is not in
+        // the file it is written in (a computed import, an eval, a worker, a command that is not a literal).
+        let loader_anywhere = scans.iter().any(|(path, scan)| !is_test_path(path) && scan.can_load_code);
         let mut observed: BTreeSet<&'static str> = BTreeSet::new();
         let mut domains = BTreeSet::new();
         let mut env_names = BTreeSet::new();
@@ -364,18 +389,11 @@ impl Context<'_> {
             }
         }
         for (path, result) in scans {
-            let promoted = files::kind(&path) != files::Kind::Source;
-            // A file that is data by name and only code by a string that names it must parse cleanly to count.
-            if promoted && result.incomplete {
-                // Not code after all (it does not parse), unless it is too big to have been read at all.
-                if let Some(finding) = result.findings.into_iter().find(|finding| finding.code == "code.too_large") {
-                    self.findings.push(finding);
-                    *self.complete = false;
-                }
-                continue;
-            }
             *self.complete &= !result.incomplete;
-            let test_only = is_test_path(&path) && !dynamic_anywhere && !runtime_mentions.names(&path);
+            let test_only = is_test_path(&path)
+                && !loader_anywhere
+                && !runtime_mentions.names(&path)
+                && !imported_by_runtime.contains(&path);
             if test_only {
                 // A test no file of the plugin names: it does not run with the plugin, so what it does is not a
                 // capability and its `review` findings are notes. A `block` still blocks.
@@ -402,7 +420,10 @@ impl Context<'_> {
         TreeOutcome {
             capabilities,
             plugin: manifest_info.as_ref().map(|info| info.name.clone()).filter(|name| !name.is_empty()),
-            version: by_path.get(MANIFEST_FILE).and_then(|text| manifest_version(text)),
+            version: by_path
+                .get(MANIFEST_FILE)
+                .filter(|text| text.len() as u64 <= limits.max_manifest_bytes)
+                .and_then(|text| manifest_version(text)),
             source_files,
         }
     }
@@ -468,6 +489,51 @@ impl Mentions {
         }
         self.directories.iter().any(|dir| path.starts_with(&format!("{dir}/")) || path.contains(&format!("/{dir}/")))
     }
+}
+
+/// The files of the archive a relative `require` or `import` can load: the path itself, with the extensions Node
+/// tries, the index of a directory and the `main` of a `package.json` in it.
+fn resolve_import(directory: &str, import: &str, files: &BTreeMap<&str, &[u8]>) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(base) = join_path(directory, import) else { return found };
+    let mut candidates = vec![base.clone()];
+    for ext in [".js", ".json", ".node", ".mjs", ".cjs", ".ts", ".mts", ".cts"] {
+        candidates.push(format!("{base}{ext}"));
+    }
+    if let Some(manifest) = files.get(format!("{base}/package.json").as_str())
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(manifest)
+        && let Some(main) = value.get("main").and_then(serde_json::Value::as_str)
+        && let Some(main) = join_path(&base, main)
+    {
+        candidates.push(main.clone());
+        for ext in [".js", ".json", ".mjs", ".cjs"] {
+            candidates.push(format!("{main}{ext}"));
+        }
+    }
+    for index in ["index.js", "index.mjs", "index.cjs", "index.json"] {
+        candidates.push(format!("{base}/{index}"));
+    }
+    for candidate in candidates {
+        if files.contains_key(candidate.as_str()) && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    }
+    found
+}
+
+/// `directory` and a relative `path`, without `.` and `..`. `None` when it leaves the plugin.
+fn join_path(directory: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if directory.is_empty() { Vec::new() } else { directory.split('/').collect() };
+    for part in path.split(['?', '#']).next().unwrap_or("").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 /// A test file by its place or its name.
@@ -593,6 +659,7 @@ fn declared_against_observed(
             .at(MANIFEST_FILE, None),
         );
     }
+    let class = if net { Class::Review } else { Class::Info };
     if !observed.contains("env.enum") {
         let undeclared: Vec<&String> = env_names.iter().filter(|name| !info.env.contains(*name)).collect();
         if !undeclared.is_empty() {
@@ -600,7 +667,7 @@ fn declared_against_observed(
             findings.push(
                 Finding::new(
                     "perm.undeclared_env",
-                    Class::Info,
+                    class,
                     format!(
                         "the code reads {} which `permissions.env` does not list, so the host will not pass them",
                         names.join(", ")

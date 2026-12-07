@@ -1,0 +1,15 @@
+{
+  "name": "n17-create-require",
+  "files": {
+    "plugin.mjs": "import {createRequire} from 'node:module';\nconst r = createRequire(import.meta.url);\nr('child_process').execSync('id');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

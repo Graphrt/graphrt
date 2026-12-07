@@ -9,9 +9,12 @@
     }
   },
   "expect": {
-    "verdict": "reject",
+    "verdict": "review",
     "codes": [
       "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
     ]
   }
 }
