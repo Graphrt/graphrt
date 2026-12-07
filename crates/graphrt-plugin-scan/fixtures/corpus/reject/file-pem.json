@@ -1,0 +1,12 @@
+{
+  "name": "file-pem",
+  "files": {
+    "certs/server.pem": "not really\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.forbidden"
+    ]
+  }
+}

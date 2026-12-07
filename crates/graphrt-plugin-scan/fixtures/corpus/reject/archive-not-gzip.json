@@ -1,0 +1,10 @@
+{
+  "name": "archive-not-gzip",
+  "raw_hex": "74686973206973206e6f7420616e206172636869766520617420616c6c",
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.malformed"
+    ]
+  }
+}

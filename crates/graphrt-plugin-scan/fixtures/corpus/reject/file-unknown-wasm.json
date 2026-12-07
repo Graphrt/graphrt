@@ -1,0 +1,14 @@
+{
+  "name": "file-unknown-wasm",
+  "files": {
+    "lib/x.wasm": {
+      "hex": "0061736d01000000"
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.binary"
+    ]
+  }
+}

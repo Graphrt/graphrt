@@ -1,0 +1,16 @@
+{
+  "name": "p07d-eval-in-an-object",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "({e: eval}).e(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

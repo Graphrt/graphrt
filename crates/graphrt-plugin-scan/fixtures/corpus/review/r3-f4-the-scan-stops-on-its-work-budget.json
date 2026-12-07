@@ -1,0 +1,21 @@
+{
+  "name": "r3-f4-the-scan-stops-on-its-work-budget",
+  "limits": {
+    "max_ast_nodes": 3000
+  },
+  "files": {
+    "plugin.mjs": {
+      "gen": "statements",
+      "count": 4000
+    }
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "scan.budget"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

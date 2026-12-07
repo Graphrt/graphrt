@@ -1,0 +1,12 @@
+{
+  "name": "file-env",
+  "files": {
+    ".env": "A=1\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.forbidden"
+    ]
+  }
+}

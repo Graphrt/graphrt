@@ -1,0 +1,14 @@
+{
+  "name": "manifest-process-env",
+  "manifest_patch": {
+    "env": {
+      "NODE_OPTIONS": "--require x"
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

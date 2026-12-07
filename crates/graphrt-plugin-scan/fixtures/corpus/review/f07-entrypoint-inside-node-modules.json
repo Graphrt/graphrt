@@ -1,0 +1,22 @@
+{
+  "name": "f07-entrypoint-inside-node-modules",
+  "manifest_patch": {
+    "args": [
+      "node_modules/x/i.js"
+    ]
+  },
+  "files": {
+    "plugin.mjs": null,
+    "node_modules/x/i.js": "eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.dependencies",
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

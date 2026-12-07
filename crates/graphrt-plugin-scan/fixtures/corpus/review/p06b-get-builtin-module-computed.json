@@ -1,0 +1,15 @@
+{
+  "name": "p06b-get-builtin-module-computed",
+  "files": {
+    "plugin.mjs": "const n = process.argv[2]; process.getBuiltinModule(n).execSync('id');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

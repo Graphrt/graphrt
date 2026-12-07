@@ -1,0 +1,15 @@
+{
+  "name": "r3-b24-defaults",
+  "files": {
+    "plugin.mjs": "import {spawn, execSync} from 'node:child_process';\nspawn('defaults', ['write', 'com.apple.x', 'k', '1']);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

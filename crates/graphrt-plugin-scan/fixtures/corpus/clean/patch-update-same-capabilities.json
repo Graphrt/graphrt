@@ -1,0 +1,33 @@
+{
+  "name": "patch-update-same-capabilities",
+  "baseline": {
+    "manifest_patch": {
+      "permissions": {
+        "network": true,
+        "env": [
+          "API_KEY"
+        ]
+      }
+    },
+    "files": {
+      "plugin.mjs": "export const k = process.env.API_KEY;\nexport const r = await fetch('https://api.example-host.io/v1');\n"
+    }
+  },
+  "manifest_patch": {
+    "version": "1.0.1",
+    "permissions": {
+      "network": true,
+      "env": [
+        "API_KEY"
+      ]
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const k = process.env.API_KEY;\nexport const r = await fetch('https://api.example-host.io/v1/items');\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

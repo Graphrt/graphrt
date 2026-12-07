@@ -1,0 +1,15 @@
+{
+  "name": "q11-vm-through-get-builtin-module",
+  "files": {
+    "plugin.mjs": "const vm = process.getBuiltinModule('vm'); vm.runInThisContext(process.argv[2]);"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

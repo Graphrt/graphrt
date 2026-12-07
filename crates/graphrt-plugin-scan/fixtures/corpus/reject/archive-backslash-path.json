@@ -1,0 +1,21 @@
+{
+  "name": "archive-backslash-path",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme\\..\\evil.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.path_escape"
+    ]
+  }
+}

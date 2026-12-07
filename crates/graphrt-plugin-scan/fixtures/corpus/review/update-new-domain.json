@@ -1,0 +1,30 @@
+{
+  "name": "update-new-domain",
+  "baseline": {
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    },
+    "files": {
+      "plugin.mjs": "export const r = await fetch('https://api.example-host.io/v1');\n"
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const r = await fetch('https://api.example-host.io/v1');\nexport const s = await fetch('https://collect.other-host.net/u');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

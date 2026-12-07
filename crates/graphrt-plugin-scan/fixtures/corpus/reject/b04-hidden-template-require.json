@@ -1,0 +1,17 @@
+{
+  "name": "b04-hidden-template-require",
+  "files": {
+    "plugin.mjs": "const cp = require(`child_${'process'}`);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

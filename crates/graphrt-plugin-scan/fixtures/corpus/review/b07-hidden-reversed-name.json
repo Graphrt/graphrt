@@ -1,0 +1,20 @@
+{
+  "name": "b07-hidden-reversed-name",
+  "files": {
+    "plugin.mjs": "const cp = require('ssecorp_dlihc'.split('').reverse().join(''));"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

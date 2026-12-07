@@ -1,0 +1,26 @@
+{
+  "name": "n02-fullwidth-and-ascii-names",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/abc.js",
+      "kind": "file",
+      "content": "x"
+    },
+    {
+      "path": "acme/\uff41\uff42\uff43.js",
+      "kind": "file",
+      "content": "y"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.duplicate"
+    ]
+  }
+}

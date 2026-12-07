@@ -1,0 +1,17 @@
+{
+  "name": "b01-hidden-require-join",
+  "files": {
+    "plugin.mjs": "const cp = require(['child', 'process'].join('_')); cp.execSync('id');"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

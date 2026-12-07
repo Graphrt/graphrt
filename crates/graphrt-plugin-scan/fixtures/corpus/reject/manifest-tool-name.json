@@ -1,0 +1,17 @@
+{
+  "name": "manifest-tool-name",
+  "manifest_patch": {
+    "tools": [
+      {
+        "name": "bad name!",
+        "description": "x"
+      }
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.text"
+    ]
+  }
+}

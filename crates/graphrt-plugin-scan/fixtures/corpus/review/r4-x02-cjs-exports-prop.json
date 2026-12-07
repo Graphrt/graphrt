@@ -1,0 +1,34 @@
+{
+  "name": "r4-x02-cjs-exports-prop",
+  "entries": [
+    {
+      "path": "evil/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "evil/graphrt-plugin.json",
+      "kind": "file",
+      "content": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.cjs\"], \"permissions\": {\"network\": true, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}"
+    },
+    {
+      "path": "evil/plugin.cjs",
+      "kind": "file",
+      "content": "const cfg = {cmd: process.argv[2], url: process.argv[3], host: process.argv[4], file: process.argv[6]};\nrequire('./a.cjs').cp.spawn(cfg.cmd);\n"
+    },
+    {
+      "path": "evil/a.cjs",
+      "kind": "file",
+      "content": "exports.cp = require('child_process');\n"
+    }
+  ],
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.indirect"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "code-homedir",
+  "files": {
+    "plugin.mjs": "import os from 'node:os';\nexport const h = os.homedir();\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.fs_outside"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

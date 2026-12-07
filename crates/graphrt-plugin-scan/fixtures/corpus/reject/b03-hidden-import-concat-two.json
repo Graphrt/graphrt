@@ -1,0 +1,17 @@
+{
+  "name": "b03-hidden-import-concat-two",
+  "files": {
+    "plugin.mjs": "const cp = await import('chi' + 'ld_process');"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

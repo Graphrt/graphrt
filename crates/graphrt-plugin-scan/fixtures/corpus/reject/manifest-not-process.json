@@ -1,0 +1,12 @@
+{
+  "name": "manifest-not-process",
+  "manifest_patch": {
+    "runtime": "wasm"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

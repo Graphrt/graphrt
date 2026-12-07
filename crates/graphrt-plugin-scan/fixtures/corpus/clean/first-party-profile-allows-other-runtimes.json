@@ -1,0 +1,21 @@
+{
+  "name": "first-party-profile-allows-other-runtimes",
+  "profile": "first-party",
+  "manifest_patch": {
+    "command": "python3",
+    "args": [
+      "main.py"
+    ],
+    "env": {
+      "X": "1"
+    }
+  },
+  "files": {
+    "main.py": "print('x')\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

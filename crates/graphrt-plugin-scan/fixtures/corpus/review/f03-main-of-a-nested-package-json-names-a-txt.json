@@ -1,0 +1,23 @@
+{
+  "name": "f03-main-of-a-nested-package-json-names-a-txt",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "require('./lib');",
+    "plugin.mjs": null,
+    "lib/package.json": "{\"main\": \"../payload.txt\"}",
+    "payload.txt": "eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "deps-no-lockfile",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"x\":\"1.0.0\"}}"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "deps.no_lockfile"
+    ]
+  }
+}

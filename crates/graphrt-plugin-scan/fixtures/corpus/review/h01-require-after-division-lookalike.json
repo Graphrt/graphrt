@@ -1,0 +1,22 @@
+{
+  "name": "h01-require-after-division-lookalike",
+  "baseline": {},
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "let a = {} / 1; require('child_process').execSync('id'); let b = 1 / 2; a = b;",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

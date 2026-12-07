@@ -1,0 +1,16 @@
+{
+  "name": "n11i-png-that-is-not-a-png",
+  "files": {
+    "plugin.mjs": "export const run = 1;",
+    "logo.png": "eval(process.argv[2])\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.type_mismatch"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

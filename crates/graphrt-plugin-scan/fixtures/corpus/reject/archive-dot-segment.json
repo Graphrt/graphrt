@@ -1,0 +1,21 @@
+{
+  "name": "archive-dot-segment",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/./x.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.path_escape"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "manifest-node-flag-require",
+  "manifest_patch": {
+    "args": [
+      "--require",
+      "x.js"
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

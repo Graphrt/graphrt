@@ -1,0 +1,15 @@
+{
+  "name": "r3-c13-sibling-plugin",
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs';\nfs.readFileSync(new URL('../other-plugin/graphrt-plugin.json', import.meta.url));\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.fs_outside"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

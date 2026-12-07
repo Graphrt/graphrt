@@ -1,0 +1,18 @@
+{
+  "name": "f06-node-modules-in-a-submission",
+  "files": {
+    "plugin.mjs": "import 'x';",
+    "node_modules/x/index.js": "eval(process.argv[2]);\n",
+    "node_modules/x/package.json": "{\"name\":\"x\",\"version\":\"1.0.0\"}"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.dependencies",
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

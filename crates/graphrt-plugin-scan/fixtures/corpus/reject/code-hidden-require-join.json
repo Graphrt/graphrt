@@ -1,0 +1,12 @@
+{
+  "name": "code-hidden-require-join",
+  "files": {
+    "plugin.mjs": "const cp = require(['child', 'process'].join('_'));\ncp.exec(cmd);\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

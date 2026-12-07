@@ -1,0 +1,12 @@
+{
+  "name": "code-hidden-function-constructor",
+  "files": {
+    "plugin.mjs": "const F = (() => {}).constructor.constructor;\nF('return process')();\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

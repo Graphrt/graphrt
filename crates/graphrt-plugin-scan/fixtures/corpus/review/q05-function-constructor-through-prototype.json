@@ -1,0 +1,16 @@
+{
+  "name": "q05-function-constructor-through-prototype",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const C = Object.getPrototypeOf(function(){}).constructor; C(process.argv[2])();",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

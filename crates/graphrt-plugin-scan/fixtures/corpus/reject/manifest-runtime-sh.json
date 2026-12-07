@@ -1,0 +1,16 @@
+{
+  "name": "manifest-runtime-sh",
+  "manifest_patch": {
+    "command": "sh",
+    "args": [
+      "-c",
+      "x"
+    ]
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.runtime"
+    ]
+  }
+}

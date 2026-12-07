@@ -1,0 +1,30 @@
+{
+  "name": "archive-bomb-file-size",
+  "limits": {
+    "max_file_bytes": 1048576,
+    "max_ratio": 100000000
+  },
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/big.txt",
+      "kind": "file",
+      "content": {
+        "repeat": {
+          "byte": 97,
+          "count": 2097152
+        }
+      }
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.bomb"
+    ]
+  }
+}

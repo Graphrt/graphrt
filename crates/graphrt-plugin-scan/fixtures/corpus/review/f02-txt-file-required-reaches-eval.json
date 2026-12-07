@@ -1,0 +1,22 @@
+{
+  "name": "f02-txt-file-required-reaches-eval",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "require('./payload.txt');",
+    "plugin.mjs": null,
+    "payload.txt": "eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

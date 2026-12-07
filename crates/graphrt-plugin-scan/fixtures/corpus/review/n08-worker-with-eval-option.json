@@ -1,0 +1,15 @@
+{
+  "name": "n08-worker-with-eval-option",
+  "files": {
+    "plugin.mjs": "import {Worker} from 'node:worker_threads';\nnew Worker(process.argv[2], {eval: true});"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.worker"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

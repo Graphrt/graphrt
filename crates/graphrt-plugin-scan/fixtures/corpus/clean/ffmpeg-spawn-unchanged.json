@@ -1,0 +1,16 @@
+{
+  "name": "ffmpeg-spawn-unchanged",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "import cp from 'node:child_process';\nexport const v = () => cp.spawn('ffmpeg', ['-version']);\n"
+    }
+  },
+  "files": {
+    "plugin.mjs": "import cp from 'node:child_process';\nexport const v = () => cp.spawn('ffmpeg', ['-version', '-hide_banner']);\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

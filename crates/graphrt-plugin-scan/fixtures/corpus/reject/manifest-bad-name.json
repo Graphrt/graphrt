@@ -1,0 +1,13 @@
+{
+  "name": "manifest-bad-name",
+  "plugin": "Acme",
+  "manifest_patch": {
+    "name": "Acme"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.invalid"
+    ]
+  }
+}

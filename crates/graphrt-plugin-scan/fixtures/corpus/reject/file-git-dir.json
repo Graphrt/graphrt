@@ -1,0 +1,12 @@
+{
+  "name": "file-git-dir",
+  "files": {
+    ".git/config": "[core]\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.forbidden"
+    ]
+  }
+}

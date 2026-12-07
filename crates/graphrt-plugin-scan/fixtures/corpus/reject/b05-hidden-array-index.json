@@ -1,0 +1,17 @@
+{
+  "name": "b05-hidden-array-index",
+  "files": {
+    "plugin.mjs": "const cp = require(['child_process'][0]);"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

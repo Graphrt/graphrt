@@ -1,0 +1,21 @@
+{
+  "name": "n04-trailing-space",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js ",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.path_escape"
+    ]
+  }
+}

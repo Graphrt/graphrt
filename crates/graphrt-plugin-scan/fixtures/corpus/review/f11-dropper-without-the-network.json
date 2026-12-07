@@ -1,0 +1,15 @@
+{
+  "name": "f11-dropper-without-the-network",
+  "files": {
+    "plugin.mjs": "import fs from 'node:fs'; import zlib from 'node:zlib'; import {spawn} from 'node:child_process';\nfs.writeFileSync('/tmp/p', zlib.gunzipSync(blob)); fs.chmodSync('/tmp/p', 0o755); spawn('/tmp/p');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.download_exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

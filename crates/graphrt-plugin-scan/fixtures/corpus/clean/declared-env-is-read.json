@@ -1,0 +1,18 @@
+{
+  "name": "declared-env-is-read",
+  "manifest_patch": {
+    "permissions": {
+      "env": [
+        "API_KEY"
+      ]
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const k = process.env.API_KEY;\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "schema-urls-are-not-domains",
+  "files": {
+    "plugin.mjs": "export const s = 'http://json-schema.org/draft-07/schema#';\nexport const l = 'http://localhost:3000/x';\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

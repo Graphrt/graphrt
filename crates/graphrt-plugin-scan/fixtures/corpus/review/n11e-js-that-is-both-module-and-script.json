@@ -1,0 +1,21 @@
+{
+  "name": "n11e-js-that-is-both-module-and-script",
+  "files": {
+    "plugin.mjs": null,
+    "plugin.js": "const x = require('fs'); await 1; eval(process.argv[2]);\n"
+  },
+  "manifest_patch": {
+    "args": [
+      "plugin.js"
+    ]
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

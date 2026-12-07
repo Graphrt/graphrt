@@ -1,0 +1,30 @@
+{
+  "name": "archive-bomb-unpacked",
+  "limits": {
+    "max_unpacked_bytes": 2097152,
+    "max_ratio": 100000000
+  },
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/zeros.txt",
+      "kind": "file",
+      "content": {
+        "repeat": {
+          "byte": 0,
+          "count": 4194304
+        }
+      }
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.bomb"
+    ]
+  }
+}

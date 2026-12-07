@@ -1,0 +1,16 @@
+{
+  "name": "archive-loose-file",
+  "entries": [
+    {
+      "path": "a.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.layout"
+    ]
+  }
+}

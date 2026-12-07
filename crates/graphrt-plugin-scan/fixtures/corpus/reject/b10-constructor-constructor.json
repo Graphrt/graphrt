@@ -1,0 +1,17 @@
+{
+  "name": "b10-constructor-constructor",
+  "files": {
+    "plugin.mjs": "const F = (() => {}).constructor.constructor; F(process.argv[2])();"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.dynamic_require"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "n08b-node-dash-e",
+  "files": {
+    "plugin.mjs": "import {execFileSync} from 'node:child_process';\nexecFileSync(process.execPath, ['-e', process.argv[2]]);"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

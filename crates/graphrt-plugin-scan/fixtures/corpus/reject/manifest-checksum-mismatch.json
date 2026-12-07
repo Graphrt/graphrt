@@ -1,0 +1,14 @@
+{
+  "name": "manifest-checksum-mismatch",
+  "manifest_patch": {
+    "checksums": {
+      "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "manifest.checksum"
+    ]
+  }
+}

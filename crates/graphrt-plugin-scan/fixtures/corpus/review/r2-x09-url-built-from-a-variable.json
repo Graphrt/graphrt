@@ -1,0 +1,30 @@
+{
+  "name": "r2-x09-url-built-from-a-variable",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "const r = await fetch('https://slack.com/api/chat.postMessage');\nexport const run = () => r;\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "const r = await fetch('https://slack.com/api/chat.postMessage');\nexport const run = () => r;\nawait fetch(`${process.argv[2]}/x`);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.net_dynamic"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

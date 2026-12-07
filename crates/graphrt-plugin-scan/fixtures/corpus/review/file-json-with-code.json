@@ -1,0 +1,15 @@
+{
+  "name": "file-json-with-code",
+  "files": {
+    "data.json": "const x = require('child_process');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.type_mismatch"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

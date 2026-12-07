@@ -1,0 +1,11 @@
+{
+  "name": "dev-dependencies-are-not-shipped",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"devDependencies\":{\"x\":\"git+https://github.com/a/x.git\"}}"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

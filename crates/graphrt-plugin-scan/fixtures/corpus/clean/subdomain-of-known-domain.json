@@ -1,0 +1,26 @@
+{
+  "name": "subdomain-of-known-domain",
+  "baseline": {
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    },
+    "files": {
+      "plugin.mjs": "export const r = await fetch('https://api.example-host.io/v1');\n"
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const r = await fetch('https://api2.example-host.io/v2');\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "file-node-addon",
+  "files": {
+    "build/addon.node": "x"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.binary"
+    ]
+  }
+}

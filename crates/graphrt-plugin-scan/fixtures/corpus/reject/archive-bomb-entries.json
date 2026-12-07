@@ -1,0 +1,2519 @@
+{
+  "name": "archive-bomb-entries",
+  "limits": {
+    "max_entries": 200
+  },
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d0/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d1/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d2/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d3/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d4/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d5/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d6/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d7/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d8/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d9/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d10/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d11/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d12/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d13/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d14/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d15/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d16/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d17/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d18/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d19/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d20/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d21/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d22/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d23/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d24/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d25/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d26/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d27/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d28/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d29/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d30/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d31/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d32/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d33/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d34/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d35/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d36/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d37/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d38/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d39/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d40/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d41/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d42/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d43/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d44/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d45/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d46/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d47/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d48/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d49/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d50/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d51/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d52/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d53/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d54/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d55/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d56/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d57/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d58/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d59/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d60/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d61/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d62/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d63/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d64/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d65/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d66/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d67/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d68/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d69/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d70/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d71/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d72/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d73/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d74/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d75/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d76/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d77/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d78/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d79/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d80/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d81/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d82/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d83/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d84/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d85/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d86/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d87/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d88/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d89/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d90/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d91/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d92/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d93/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d94/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d95/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d96/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d97/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d98/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d99/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d100/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d101/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d102/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d103/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d104/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d105/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d106/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d107/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d108/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d109/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d110/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d111/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d112/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d113/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d114/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d115/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d116/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d117/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d118/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d119/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d120/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d121/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d122/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d123/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d124/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d125/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d126/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d127/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d128/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d129/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d130/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d131/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d132/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d133/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d134/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d135/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d136/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d137/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d138/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d139/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d140/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d141/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d142/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d143/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d144/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d145/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d146/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d147/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d148/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d149/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d150/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d151/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d152/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d153/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d154/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d155/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d156/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d157/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d158/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d159/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d160/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d161/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d162/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d163/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d164/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d165/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d166/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d167/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d168/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d169/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d170/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d171/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d172/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d173/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d174/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d175/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d176/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d177/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d178/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d179/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d180/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d181/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d182/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d183/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d184/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d185/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d186/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d187/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d188/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d189/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d190/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d191/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d192/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d193/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d194/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d195/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d196/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d197/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d198/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d199/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d200/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d201/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d202/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d203/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d204/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d205/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d206/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d207/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d208/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d209/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d210/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d211/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d212/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d213/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d214/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d215/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d216/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d217/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d218/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d219/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d220/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d221/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d222/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d223/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d224/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d225/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d226/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d227/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d228/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d229/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d230/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d231/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d232/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d233/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d234/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d235/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d236/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d237/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d238/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d239/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d240/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d241/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d242/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d243/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d244/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d245/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d246/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d247/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d248/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d249/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d250/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d251/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d252/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d253/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d254/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d255/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d256/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d257/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d258/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d259/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d260/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d261/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d262/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d263/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d264/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d265/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d266/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d267/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d268/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d269/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d270/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d271/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d272/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d273/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d274/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d275/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d276/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d277/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d278/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d279/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d280/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d281/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d282/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d283/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d284/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d285/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d286/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d287/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d288/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d289/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d290/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d291/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d292/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d293/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d294/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d295/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d296/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d297/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d298/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d299/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d300/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d301/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d302/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d303/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d304/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d305/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d306/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d307/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d308/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d309/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d310/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d311/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d312/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d313/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d314/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d315/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d316/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d317/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d318/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d319/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d320/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d321/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d322/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d323/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d324/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d325/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d326/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d327/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d328/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d329/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d330/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d331/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d332/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d333/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d334/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d335/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d336/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d337/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d338/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d339/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d340/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d341/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d342/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d343/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d344/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d345/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d346/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d347/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d348/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d349/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d350/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d351/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d352/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d353/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d354/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d355/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d356/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d357/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d358/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d359/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d360/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d361/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d362/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d363/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d364/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d365/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d366/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d367/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d368/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d369/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d370/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d371/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d372/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d373/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d374/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d375/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d376/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d377/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d378/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d379/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d380/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d381/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d382/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d383/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d384/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d385/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d386/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d387/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d388/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d389/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d390/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d391/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d392/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d393/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d394/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d395/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d396/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d397/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d398/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d399/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d400/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d401/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d402/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d403/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d404/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d405/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d406/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d407/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d408/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d409/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d410/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d411/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d412/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d413/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d414/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d415/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d416/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d417/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d418/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d419/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d420/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d421/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d422/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d423/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d424/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d425/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d426/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d427/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d428/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d429/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d430/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d431/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d432/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d433/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d434/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d435/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d436/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d437/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d438/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d439/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d440/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d441/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d442/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d443/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d444/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d445/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d446/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d447/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d448/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d449/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d450/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d451/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d452/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d453/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d454/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d455/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d456/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d457/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d458/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d459/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d460/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d461/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d462/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d463/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d464/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d465/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d466/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d467/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d468/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d469/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d470/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d471/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d472/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d473/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d474/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d475/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d476/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d477/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d478/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d479/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d480/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d481/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d482/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d483/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d484/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d485/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d486/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d487/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d488/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d489/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d490/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d491/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d492/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d493/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d494/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d495/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d496/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d497/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d498/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/d499/",
+      "kind": "dir",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.bomb"
+    ]
+  }
+}

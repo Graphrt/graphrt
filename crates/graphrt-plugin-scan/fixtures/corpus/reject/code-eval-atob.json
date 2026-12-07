@@ -1,0 +1,12 @@
+{
+  "name": "code-eval-atob",
+  "files": {
+    "plugin.mjs": "eval(atob(payload));\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.eval"
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "update-new-env",
+  "baseline": {},
+  "manifest_patch": {
+    "permissions": {
+      "env": [
+        "API_KEY"
+      ]
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const k = process.env.API_KEY;\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

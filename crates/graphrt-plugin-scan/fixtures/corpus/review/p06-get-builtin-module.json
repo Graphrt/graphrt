@@ -1,0 +1,16 @@
+{
+  "name": "p06-get-builtin-module",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "process.getBuiltinModule('child_process').execSync('id');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "update-network-turns-on",
+  "baseline": {},
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const r = await fetch('https://api.example-host.io/v1');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

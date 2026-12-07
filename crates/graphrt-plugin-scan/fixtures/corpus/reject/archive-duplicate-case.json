@@ -1,0 +1,26 @@
+{
+  "name": "archive-duplicate-case",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/Readme.md",
+      "kind": "file",
+      "content": "x"
+    },
+    {
+      "path": "acme/README.md",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.duplicate"
+    ]
+  }
+}

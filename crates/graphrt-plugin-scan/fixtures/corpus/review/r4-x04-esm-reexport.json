@@ -1,0 +1,34 @@
+{
+  "name": "r4-x04-esm-reexport",
+  "entries": [
+    {
+      "path": "evil/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "evil/graphrt-plugin.json",
+      "kind": "file",
+      "content": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": true, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}"
+    },
+    {
+      "path": "evil/plugin.mjs",
+      "kind": "file",
+      "content": "const cfg = {cmd: process.argv[2], url: process.argv[3], host: process.argv[4], file: process.argv[6]};\nimport {spawn} from './a.mjs'; spawn(cfg.cmd);\n"
+    },
+    {
+      "path": "evil/a.mjs",
+      "kind": "file",
+      "content": "export {spawn} from 'node:child_process';\n"
+    }
+  ],
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.indirect"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

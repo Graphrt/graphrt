@@ -1,0 +1,30 @@
+{
+  "name": "d03-tunnel-service",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "fetch('https://good-bucket.s3.amazonaws.com/x');\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "fetch('https://good-bucket.s3.amazonaws.com/x');\nfetch('https://evil.ngrok-free.app/x');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

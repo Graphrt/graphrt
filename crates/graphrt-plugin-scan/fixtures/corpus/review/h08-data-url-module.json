@@ -1,0 +1,16 @@
+{
+  "name": "h08-data-url-module",
+  "baseline": {},
+  "files": {
+    "plugin.mjs": "await import('data:text/javascript,import(\"node:child_process\").then(m=>m.execSync(\"id\"))');"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

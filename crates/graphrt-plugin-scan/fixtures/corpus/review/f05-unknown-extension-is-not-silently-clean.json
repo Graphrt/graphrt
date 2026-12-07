@@ -1,0 +1,16 @@
+{
+  "name": "f05-unknown-extension-is-not-silently-clean",
+  "files": {
+    "plugin.mjs": "export const run = () => 1;",
+    "lib/tool.xyz": "eval(process.argv[2]);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.unclassified"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

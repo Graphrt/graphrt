@@ -1,0 +1,14 @@
+{
+  "name": "archive-name-mismatch",
+  "plugin": "acme",
+  "manifest_patch": {
+    "name": "other",
+    "nodes": null
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.layout"
+    ]
+  }
+}

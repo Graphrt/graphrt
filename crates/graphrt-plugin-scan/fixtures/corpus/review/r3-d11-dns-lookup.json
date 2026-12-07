@@ -1,0 +1,33 @@
+{
+  "name": "r3-d11-dns-lookup",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "export const run = () => 1;\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "import('node:dns').then(d => d.lookup('a.example-evil.io', () => {}));\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ],
+    "added": [
+      "example-evil.io"
+    ]
+  }
+}

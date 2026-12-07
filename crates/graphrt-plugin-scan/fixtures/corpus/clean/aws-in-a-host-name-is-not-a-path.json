@@ -1,0 +1,16 @@
+{
+  "name": "aws-in-a-host-name-is-not-a-path",
+  "files": {
+    "plugin.mjs": "export const u = 'https://xyz.us-east-2.aws.cloud.example-host.io:6333';\nexport const a = 'xy12345.us-east-2.aws';\n"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

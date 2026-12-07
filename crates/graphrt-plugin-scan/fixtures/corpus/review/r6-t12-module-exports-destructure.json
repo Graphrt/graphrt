@@ -1,0 +1,30 @@
+{
+  "name": "r6-t12-module-exports-destructure",
+  "entries": [
+    {
+      "path": "evil/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "evil/graphrt-plugin.json",
+      "kind": "file",
+      "content": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.cjs\"], \"permissions\": {\"network\": true, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}"
+    },
+    {
+      "path": "evil/plugin.cjs",
+      "kind": "file",
+      "content": "function f(module) {}\nconst cfg = {cmd: process.argv[2], url: process.argv[3], code: process.argv[4], file: process.argv[5]};\nconst {_compile} = module; _compile.call(module, cfg.code, 'x');\n"
+    }
+  ],
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.indirect",
+      "code.shadow"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

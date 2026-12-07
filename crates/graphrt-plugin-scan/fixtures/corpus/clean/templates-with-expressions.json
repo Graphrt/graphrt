@@ -1,0 +1,11 @@
+{
+  "name": "templates-with-expressions",
+  "files": {
+    "plugin.mjs": "export const f = (n) => `hello ${n} // not a comment ${n.toUpperCase()}`;\nexport const re = /eval\\(/g;\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

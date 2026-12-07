@@ -1,0 +1,16 @@
+{
+  "name": "n11h-json-that-is-not-json",
+  "files": {
+    "plugin.mjs": "export const run = 1;",
+    "data.json": "{ not json"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.invalid"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

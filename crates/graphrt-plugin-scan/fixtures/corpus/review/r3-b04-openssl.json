@@ -1,0 +1,15 @@
+{
+  "name": "r3-b04-openssl",
+  "files": {
+    "plugin.mjs": "import {spawn, execSync} from 'node:child_process';\nspawn('openssl', ['s_client', '-connect', 'h:443']);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

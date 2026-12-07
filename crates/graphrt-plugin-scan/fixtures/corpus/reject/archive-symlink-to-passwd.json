@@ -1,0 +1,22 @@
+{
+  "name": "archive-symlink-to-passwd",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/passwd",
+      "kind": "symlink",
+      "content": "x",
+      "link": "/etc/passwd"
+    }
+  ],
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.link"
+    ]
+  }
+}

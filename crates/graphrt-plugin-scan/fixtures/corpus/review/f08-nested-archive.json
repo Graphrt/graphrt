@@ -1,0 +1,18 @@
+{
+  "name": "f08-nested-archive",
+  "files": {
+    "plugin.mjs": "export const run = () => 1;",
+    "lib/data.zip": {
+      "hex": "504b03040000000000000000000000000000000000000000"
+    }
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "file.nested_archive"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

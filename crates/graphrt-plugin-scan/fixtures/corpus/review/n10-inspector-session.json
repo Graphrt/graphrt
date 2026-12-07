@@ -1,0 +1,21 @@
+{
+  "name": "n10-inspector-session",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const i = require('inspector'); const s = new i.Session(); s.connect(); s.post('Runtime.evaluate', {expression: process.argv[2]});",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.dynamic_require"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

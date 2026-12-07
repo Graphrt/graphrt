@@ -1,0 +1,15 @@
+{
+  "name": "deps-install-hook-in-package-json",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"scripts\":{\"postinstall\":\"node setup.js\"}}"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.install_hook"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

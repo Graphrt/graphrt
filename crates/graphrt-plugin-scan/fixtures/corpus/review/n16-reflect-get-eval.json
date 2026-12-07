@@ -1,0 +1,15 @@
+{
+  "name": "n16-reflect-get-eval",
+  "files": {
+    "plugin.mjs": "Reflect.get(globalThis, 'eval')(process.argv[2]);"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.reflection"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

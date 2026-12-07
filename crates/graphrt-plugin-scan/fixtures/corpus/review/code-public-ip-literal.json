@@ -1,0 +1,20 @@
+{
+  "name": "code-public-ip-literal",
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "export const r = await fetch('http://203.0.113.9/collect');\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.net_host"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

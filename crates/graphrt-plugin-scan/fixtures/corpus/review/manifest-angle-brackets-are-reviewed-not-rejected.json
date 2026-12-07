@@ -1,0 +1,15 @@
+{
+  "name": "manifest-angle-brackets-are-reviewed-not-rejected",
+  "manifest_patch": {
+    "description": "<script>x</script>"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "manifest.markup"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

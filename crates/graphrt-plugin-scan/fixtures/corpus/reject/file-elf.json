@@ -1,0 +1,14 @@
+{
+  "name": "file-elf",
+  "files": {
+    "bin/tool": {
+      "hex": "7f454c46020101000000000000000000"
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "file.binary"
+    ]
+  }
+}

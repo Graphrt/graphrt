@@ -1,0 +1,16 @@
+{
+  "name": "q07-reflect-own-keys",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const k = Reflect.ownKeys(globalThis).find(x => x === 'eval'); globalThis[k](process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

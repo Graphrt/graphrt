@@ -1,0 +1,2694 @@
+{
+ "plugin": "acme",
+ "node_cf_ranges": [
+  [
+   173,
+   173
+  ],
+  [
+   1536,
+   1541
+  ],
+  [
+   1564,
+   1564
+  ],
+  [
+   1757,
+   1757
+  ],
+  [
+   1807,
+   1807
+  ],
+  [
+   2192,
+   2193
+  ],
+  [
+   2274,
+   2274
+  ],
+  [
+   6158,
+   6158
+  ],
+  [
+   8203,
+   8207
+  ],
+  [
+   8234,
+   8238
+  ],
+  [
+   8288,
+   8292
+  ],
+  [
+   8294,
+   8303
+  ],
+  [
+   65279,
+   65279
+  ],
+  [
+   65529,
+   65531
+  ],
+  [
+   69821,
+   69821
+  ],
+  [
+   69837,
+   69837
+  ],
+  [
+   78896,
+   78911
+  ],
+  [
+   113824,
+   113827
+  ],
+  [
+   119155,
+   119162
+  ],
+  [
+   917505,
+   917505
+  ],
+  [
+   917536,
+   917631
+  ]
+ ],
+ "cases": [
+  {
+   "name": "accepts-a-plain-node-plugin",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "accepts-empty-env-and-false-flags",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "env": {},
+    "inherit_env": false,
+    "allow_unprefixed_kinds": false
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "accepts-cjs-and-js-entrypoints",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "lib/main.cjs"
+    ],
+    "checksums": {
+     "lib/main.cjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-other-runtime",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "wasm",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-missing-runtime",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-command-sh",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "sh",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-command-python",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "python3",
+    "args": [
+     "main.py"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-two-args",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "--require",
+     "x.js",
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-no-args",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-non-array-args",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": "plugin.mjs",
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-non-string-arg",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     1
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-node-flag",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "-e"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-absolute-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "/etc/x.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-parent-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "../x.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-dot-segment-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "./x.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-backslash-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "a\\b.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-empty-segment-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "a//b.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-typescript-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "x.ts"
+    ],
+    "checksums": {
+     "x.ts": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-unpinned-entrypoint",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "other.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "unpinned-manifest-is-fine-before-the-rebuild",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   },
+   "node_expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   },
+   "divergence": "the marketplace rebuild writes the pins, so a raw submission has none; the Rust side accepts it, the release script does not"
+  },
+  {
+   "name": "rejects-process-env",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "env": {
+     "NODE_OPTIONS": "--require x"
+    }
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-inherit-env",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "inherit_env": true
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-cwd",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "cwd": "."
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-unprefixed-kinds",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "allow_unprefixed_kinds": true
+   },
+   "expect": {
+    "runtime_ok": false,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-bidi-override-in-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "fine \u202e evil",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-zero-width-space",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\u200bb",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-bom-in-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "\ufeffx",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-soft-hyphen",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\u00adb",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-line-separator",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\u2028b",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-newline-in-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\nb",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-c1-control",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\u0085b",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-angle-brackets",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "<b>x</b>",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-only-the-arrow-sign",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A -> B",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-comparison-in-a-schema-text",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string",
+         "description": "Total>1000000"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-invisible-and-angle-together-as-invisible",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "<b>\u202e</b>",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "block"
+  },
+  {
+   "name": "rejects-arabic-number-sign-cf",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "a\u0890b",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "block"
+  },
+  {
+   "name": "accepts-emoji-and-cjk",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "\u5929\u6c17 \ud83c\udf24 forecast",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "accepts-150-astral-characters",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-151-astral-characters",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24\ud83c\udf24",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "accepts-300-characters",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-301-characters",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-description-not-a-string",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": 5,
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "accepts-missing-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-nodes-missing",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    }
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-nodes-not-array",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": {}
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-node-not-object",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     "x"
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-kind-without-prefix",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "other.hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-kind-only-prefix",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme."
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-kind-too-long",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "accepts-kind-at-limit",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-long-node-title",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-long-node-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "description": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-markup-in-schema-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "string",
+         "description": "<img>"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-markup-70-levels-deep-in-a-schema",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "properties": {
+        "properties": {
+         "properties": {
+          "properties": {
+           "properties": {
+            "properties": {
+             "properties": {
+              "properties": {
+               "properties": {
+                "properties": {
+                 "properties": {
+                  "properties": {
+                   "properties": {
+                    "properties": {
+                     "properties": {
+                      "properties": {
+                       "properties": {
+                        "properties": {
+                         "properties": {
+                          "properties": {
+                           "properties": {
+                            "properties": {
+                             "properties": {
+                              "properties": {
+                               "properties": {
+                                "properties": {
+                                 "properties": {
+                                  "properties": {
+                                   "properties": {
+                                    "properties": {
+                                     "properties": {
+                                      "properties": {
+                                       "properties": {
+                                        "properties": {
+                                         "properties": {
+                                          "properties": {
+                                           "properties": {
+                                            "properties": {
+                                             "properties": {
+                                              "properties": {
+                                               "properties": {
+                                                "properties": {
+                                                 "properties": {
+                                                  "properties": {
+                                                   "properties": {
+                                                    "properties": {
+                                                     "properties": {
+                                                      "properties": {
+                                                       "properties": {
+                                                        "properties": {
+                                                         "properties": {
+                                                          "properties": {
+                                                           "properties": {
+                                                            "properties": {
+                                                             "properties": {
+                                                              "properties": {
+                                                               "properties": {
+                                                                "properties": {
+                                                                 "properties": {
+                                                                  "properties": {
+                                                                   "properties": {
+                                                                    "properties": {
+                                                                     "properties": {
+                                                                      "properties": {
+                                                                       "properties": {
+                                                                        "properties": {
+                                                                         "properties": {
+                                                                          "properties": {
+                                                                           "properties": {
+                                                                            "properties": {
+                                                                             "description": "<script>x</script>"
+                                                                            }
+                                                                           }
+                                                                          }
+                                                                         }
+                                                                        }
+                                                                       }
+                                                                      }
+                                                                     }
+                                                                    }
+                                                                   }
+                                                                  }
+                                                                 }
+                                                                }
+                                                               }
+                                                              }
+                                                             }
+                                                            }
+                                                           }
+                                                          }
+                                                         }
+                                                        }
+                                                       }
+                                                      }
+                                                     }
+                                                    }
+                                                   }
+                                                  }
+                                                 }
+                                                }
+                                               }
+                                              }
+                                             }
+                                            }
+                                           }
+                                          }
+                                         }
+                                        }
+                                       }
+                                      }
+                                     }
+                                    }
+                                   }
+                                  }
+                                 }
+                                }
+                               }
+                              }
+                             }
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   },
+   "rust_text_class": "review"
+  },
+  {
+   "name": "rejects-long-schema-title",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "accepts-schema-property-named-description",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.x",
+      "config_schema": {
+       "type": "object",
+       "properties": {
+        "description": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "accepts-tools",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "tools": [
+     {
+      "name": "get_weather-1",
+      "description": "Gets weather",
+      "parameters": {
+       "type": "object"
+      }
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-tool-name-with-space",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "tools": [
+     {
+      "name": "get weather"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-tool-name-too-long",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "tools": [
+     {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-tool-name-missing",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "tools": [
+     {
+      "description": "x"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-tools-not-array",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": false,
+     "secrets": false,
+     "env": []
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ],
+    "tools": "x"
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-network-not-bool",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "network": "yes"
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-secrets-not-bool",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "secrets": 1
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "accepts-valid-env-names",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "env": [
+      "API_KEY",
+      "X1",
+      "A_B_C"
+     ]
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-lower-case-env-name",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "env": [
+      "api_key"
+     ]
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-env-name-starting-with-digit",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "env": [
+      "1KEY"
+     ]
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-env-not-array",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "env": "API_KEY"
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "rejects-65-env-names",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "env": [
+      "K0",
+      "K1",
+      "K2",
+      "K3",
+      "K4",
+      "K5",
+      "K6",
+      "K7",
+      "K8",
+      "K9",
+      "K10",
+      "K11",
+      "K12",
+      "K13",
+      "K14",
+      "K15",
+      "K16",
+      "K17",
+      "K18",
+      "K19",
+      "K20",
+      "K21",
+      "K22",
+      "K23",
+      "K24",
+      "K25",
+      "K26",
+      "K27",
+      "K28",
+      "K29",
+      "K30",
+      "K31",
+      "K32",
+      "K33",
+      "K34",
+      "K35",
+      "K36",
+      "K37",
+      "K38",
+      "K39",
+      "K40",
+      "K41",
+      "K42",
+      "K43",
+      "K44",
+      "K45",
+      "K46",
+      "K47",
+      "K48",
+      "K49",
+      "K50",
+      "K51",
+      "K52",
+      "K53",
+      "K54",
+      "K55",
+      "K56",
+      "K57",
+      "K58",
+      "K59",
+      "K60",
+      "K61",
+      "K62",
+      "K63",
+      "K64"
+     ]
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  },
+  {
+   "name": "accepts-64-env-names",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": {
+     "env": [
+      "K0",
+      "K1",
+      "K2",
+      "K3",
+      "K4",
+      "K5",
+      "K6",
+      "K7",
+      "K8",
+      "K9",
+      "K10",
+      "K11",
+      "K12",
+      "K13",
+      "K14",
+      "K15",
+      "K16",
+      "K17",
+      "K18",
+      "K19",
+      "K20",
+      "K21",
+      "K22",
+      "K23",
+      "K24",
+      "K25",
+      "K26",
+      "K27",
+      "K28",
+      "K29",
+      "K30",
+      "K31",
+      "K32",
+      "K33",
+      "K34",
+      "K35",
+      "K36",
+      "K37",
+      "K38",
+      "K39",
+      "K40",
+      "K41",
+      "K42",
+      "K43",
+      "K44",
+      "K45",
+      "K46",
+      "K47",
+      "K48",
+      "K49",
+      "K50",
+      "K51",
+      "K52",
+      "K53",
+      "K54",
+      "K55",
+      "K56",
+      "K57",
+      "K58",
+      "K59",
+      "K60",
+      "K61",
+      "K62",
+      "K63"
+     ]
+    },
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": true
+   }
+  },
+  {
+   "name": "rejects-permissions-not-object",
+   "plugin": "acme",
+   "manifest": {
+    "name": "acme",
+    "version": "1.0.0",
+    "description": "A test plugin",
+    "runtime": "process",
+    "command": "node",
+    "args": [
+     "plugin.mjs"
+    ],
+    "checksums": {
+     "plugin.mjs": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "permissions": [],
+    "nodes": [
+     {
+      "kind": "acme.hello",
+      "title": "Hello",
+      "description": "Says hello"
+     }
+    ]
+   },
+   "expect": {
+    "runtime_ok": true,
+    "text_ok": false
+   }
+  }
+ ]
+}

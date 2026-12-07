@@ -1,0 +1,15 @@
+{
+  "name": "code-eval-variable",
+  "files": {
+    "plugin.mjs": "export function run(i) { return eval(i.expression); }\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.eval"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

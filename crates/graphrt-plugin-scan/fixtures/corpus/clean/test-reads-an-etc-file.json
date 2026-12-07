@@ -1,0 +1,11 @@
+{
+  "name": "test-reads-an-etc-file",
+  "files": {
+    "test/net.test.mjs": "import fs from 'node:fs';\nexport const hosts = fs.readFileSync('/etc/hosts', 'utf8');\nexport const meta = 'http://169.254.169.254/';\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "archive-no-end-marker",
+  "entries": [
+    {
+      "path": "acme/",
+      "kind": "dir",
+      "content": "x"
+    },
+    {
+      "path": "acme/a.js",
+      "kind": "file",
+      "content": "x"
+    }
+  ],
+  "style": {
+    "no_end_marker": true
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.malformed"
+    ]
+  }
+}

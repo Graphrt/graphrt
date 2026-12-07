@@ -1,0 +1,18 @@
+{
+  "name": "fewer-capabilities-than-before",
+  "baseline": {
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    },
+    "files": {
+      "plugin.mjs": "export const r = await fetch('https://api.example-host.io/v1');\n"
+    }
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

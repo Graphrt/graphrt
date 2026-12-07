@@ -1,0 +1,16 @@
+{
+  "name": "q06-property-descriptor-of-eval",
+  "manifest_patch": {
+    "args": [
+      "plugin.cjs"
+    ]
+  },
+  "files": {
+    "plugin.cjs": "const d = Object.getOwnPropertyDescriptor(globalThis, 'eval'); d.value(process.argv[2]);",
+    "plugin.mjs": null
+  },
+  "expect": {
+    "verdict": "not_clean",
+    "codes": []
+  }
+}

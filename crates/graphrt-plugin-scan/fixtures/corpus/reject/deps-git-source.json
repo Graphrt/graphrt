@@ -1,0 +1,13 @@
+{
+  "name": "deps-git-source",
+  "files": {
+    "package.json": "{\"name\":\"acme\",\"dependencies\":{\"x\":\"git+https://github.com/a/x.git\"}}",
+    "package-lock.json": "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, \"node_modules/x\": {\"version\": \"1.2.3\", \"resolved\": \"https://registry.npmjs.org/x/-/x-1.2.3.tgz\", \"integrity\": \"sha512-AAAA\"}}}"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "deps.source"
+    ]
+  }
+}

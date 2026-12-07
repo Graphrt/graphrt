@@ -1,0 +1,15 @@
+{
+  "name": "r3-b22-launchctl",
+  "files": {
+    "plugin.mjs": "import {spawn, execSync} from 'node:child_process';\nspawn('launchctl', ['load', '/tmp/x.plist']);\n"
+  },
+  "expect": {
+    "verdict": "review",
+    "codes": [
+      "code.exec"
+    ],
+    "absent_classes": [
+      "block"
+    ]
+  }
+}

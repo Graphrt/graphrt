@@ -1,0 +1,26 @@
+{
+  "name": "d10-subdomain-of-an-owned-domain",
+  "baseline": {
+    "files": {
+      "plugin.mjs": "fetch('https://api.slack.com/x');\n"
+    },
+    "manifest_patch": {
+      "permissions": {
+        "network": true
+      }
+    }
+  },
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "fetch('https://files.slack.com/x');\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}

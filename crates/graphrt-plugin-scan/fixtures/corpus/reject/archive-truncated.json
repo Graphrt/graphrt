@@ -1,0 +1,10 @@
+{
+  "name": "archive-truncated",
+  "truncate": 40,
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "archive.malformed"
+    ]
+  }
+}

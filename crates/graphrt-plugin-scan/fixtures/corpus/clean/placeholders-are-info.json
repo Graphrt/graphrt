@@ -1,0 +1,17 @@
+{
+  "name": "placeholders-are-info",
+  "files": {
+    "README.md": [
+      "Set `",
+      "AKIA",
+      "IOSFODNN7EXAMPLE",
+      "` and `sk-xxxxxxxx` in your config.\n"
+    ],
+    "plugin.mjs": "export const hint = 'sk-your-key-here';\n"
+  },
+  "expect": {
+    "verdict": "clean",
+    "codes": [],
+    "no_added": true
+  }
+}
