@@ -1,6 +1,10 @@
 //! Hosts named in a plugin's code: registered domains, IP addresses in every spelling a URL parser accepts, and
 //! host names that are not plain ASCII.
 
+use std::collections::HashSet;
+use std::io::Read;
+use std::sync::OnceLock;
+
 /// What a host in a URL is.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Host {
@@ -13,10 +17,70 @@ pub(crate) enum Host {
     NonAscii(String),
 }
 
-/// The registered domain of a host name (see [`Host::Name`]).
+/// The public suffix list, ICANN and private sections (`com`, `co.uk`, `s3.amazonaws.com`, `github.io`), as the
+/// `rules.txt` of the `psl` crate at 2.1.274 (data of publicsuffix.org, MPL-2.0), deflated: 45 KiB against the
+/// 640 KiB the `psl` crate compiles to. The test `matches_the_psl_crate` compares the two.
+const RULES: &[u8] = include_bytes!("../data/public_suffix_rules.txt.gz");
+
+struct Rules {
+    exact: HashSet<String>,
+    wildcard: HashSet<String>,
+    exception: HashSet<String>,
+}
+
+fn rules() -> &'static Rules {
+    static RULES_ONCE: OnceLock<Rules> = OnceLock::new();
+    RULES_ONCE.get_or_init(|| {
+        let mut text = String::new();
+        // The data is part of the binary: if it cannot be read the list is empty and every host stands for itself
+        // plus its last label, which is the rule of a list without entries.
+        let _ = flate2::read::GzDecoder::new(RULES).read_to_string(&mut text);
+        let mut rules = Rules { exact: HashSet::new(), wildcard: HashSet::new(), exception: HashSet::new() };
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("*.") {
+                rules.wildcard.insert(rest.to_owned());
+            } else if let Some(rest) = line.strip_prefix('!') {
+                rules.exception.insert(rest.to_owned());
+            } else if !line.is_empty() {
+                rules.exact.insert(line.to_owned());
+            }
+        }
+        rules
+    })
+}
+
+/// How many labels of `labels` (the host split at dots) are its public suffix.
+fn suffix_labels(labels: &[&str]) -> usize {
+    let rules = rules();
+    let count = labels.len();
+    let mut longest = 1;
+    for start in 0..count {
+        let candidate = labels.get(start..).unwrap_or(&[]).join(".");
+        if rules.exception.contains(&candidate) {
+            // An exception rule prevails: its suffix is the rule without its first label.
+            return count - start - 1;
+        }
+        if rules.exact.contains(&candidate) {
+            longest = longest.max(count - start);
+        }
+        let parent = labels.get(start + 1..).unwrap_or(&[]).join(".");
+        if start + 1 < count && rules.wildcard.contains(&parent) {
+            longest = longest.max(count - start);
+        }
+    }
+    longest
+}
+
+/// The registered domain of a host name (see [`Host::Name`]): its public suffix and one more label. A host that is
+/// itself a public suffix stands for itself.
 pub(crate) fn registered_domain(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    psl::domain_str(&host).map_or(host.clone(), str::to_owned)
+    let labels: Vec<&str> = host.split('.').collect();
+    let suffix = suffix_labels(&labels);
+    if labels.len() <= suffix {
+        return host;
+    }
+    labels.get(labels.len() - suffix - 1..).unwrap_or(&[]).join(".")
 }
 
 /// Classifies the host of a URL. `raw` is the text between `://` and the next `/`, `?` or `#`, user info and port
@@ -153,6 +217,50 @@ mod tests {
             classify("user:pw@api.slack.com/x".split('/').next().unwrap_or("")),
             Some(Host::Name("slack.com".into()))
         );
+    }
+
+    #[test]
+    fn matches_the_psl_crate() {
+        // Every rule, with and without a label in front and behind, gives what the psl crate gives.
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/data/public_suffix_rules.txt")).unwrap();
+        let mut checked = 0;
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            let rule = line.trim_start_matches(['*', '!']).trim_start_matches('.');
+            // The bare name behind a wildcard (`ex.futurecms.at` for `*.ex.futurecms.at`) is where the psl crate
+            // departs from the algorithm of publicsuffix.org, which this follows.
+            let bare = (!line.starts_with('*')).then(|| rule.to_owned());
+            for host in bare.into_iter().chain([format!("a.{rule}"), format!("b.a.{rule}"), format!("x.y.b.a.{rule}")])
+            {
+                let expected = psl::domain_str(&host).map_or(host.clone(), str::to_owned);
+                assert_eq!(registered_domain(&host), expected, "{host}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 40_000, "{checked}");
+        for host in [
+            "localhost",
+            "example",
+            "a.b.c.d.e",
+            "www.ck",
+            "www.www.ck",
+            "foo.ck",
+            "a.foo.ck",
+            "city.kobe.jp",
+            "x.city.kobe.jp",
+            "co.uk",
+            "uk",
+        ] {
+            assert_eq!(registered_domain(host), psl::domain_str(host).map_or(host.to_owned(), str::to_owned), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_embedded_list_is_the_text_next_to_it() {
+        let text = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/data/public_suffix_rules.txt")).unwrap();
+        let mut inflated = Vec::new();
+        flate2::read::GzDecoder::new(RULES).read_to_end(&mut inflated).unwrap();
+        assert_eq!(inflated, text);
     }
 
     #[test]

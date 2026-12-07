@@ -100,3 +100,11 @@ rules of Graphrt/graphrt-plugins (`fixtures/parity`, the Node side is `fixtures/
 `cargo run --release -p graphrt-plugin-scan --features testkit --example bench_corpus -- <plugins dir>` measures time.
 
 Licensed under the Apache License, Version 2.0.
+
+## Public suffix list
+
+Registered domains (`slack.com` for `api.slack.com`, `evil.s3.amazonaws.com` kept whole) come from the public suffix
+list with its private section, embedded deflated in `data/public_suffix_rules.txt.gz` (45 KiB). The text next to it is
+the `rules.txt` of the `psl` crate 2.1.274 (data of publicsuffix.org, MPL-2.0). The tests compare the matcher with that
+crate for every rule and check that the deflated copy is the text, so updating the list is: replace the text, deflate
+it with `gzip -9n`, bump the `psl` dev dependency.
