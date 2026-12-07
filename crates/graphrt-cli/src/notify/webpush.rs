@@ -534,6 +534,47 @@ fn payload_of(notice: &Notice) -> Vec<u8> {
     .into_bytes()
 }
 
+impl WebPush {
+    /// Send `message` (one JSON document the service worker of the page understands) to every
+    /// subscription, and forget the ones whose push service says they are gone. For hosts that
+    /// have their own kinds of notices (`Notifier` carries run notices only).
+    ///
+    /// @param is_urgent - Ask the push service to wake a sleeping device at once.
+    /// @returns How many subscriptions took the message (0 when there are none).
+    /// @throws NotifyError - Every delivery failed: the last reason.
+    pub async fn broadcast(&self, message: &serde_json::Value, is_urgent: bool) -> Result<usize, NotifyError> {
+        let subscriptions = self.subscriptions.read(Clone::clone).map_err(NotifyError)?;
+        if subscriptions.is_empty() {
+            return Ok(0);
+        }
+        let payload = message.to_string().into_bytes();
+        let urgency = if is_urgent { "high" } else { "normal" };
+        let sends = subscriptions.iter().map(|subscription| self.send(subscription, &payload, urgency));
+        let outcomes = futures::future::join_all(sends).await;
+        let mut sent = 0;
+        let mut last_error = None;
+        for (subscription, outcome) in subscriptions.iter().zip(outcomes) {
+            match outcome {
+                Delivery::Sent => sent += 1,
+                Delivery::Gone => {
+                    if let Err(error) = self.unsubscribe(&subscription.endpoint, None) {
+                        eprintln!("warning: cannot remove a push subscription that is gone: {error}");
+                    }
+                }
+                Delivery::Failed(error) => last_error = Some(error),
+            }
+        }
+        match last_error {
+            Some(error) if sent == 0 => Err(NotifyError(error)),
+            Some(error) => {
+                eprintln!("warning: a push notification was not delivered to every subscription: {error}");
+                Ok(sent)
+            }
+            None => Ok(sent),
+        }
+    }
+}
+
 impl Notifier for WebPush {
     fn name(&self) -> &'static str {
         "web-push"
@@ -541,39 +582,11 @@ impl Notifier for WebPush {
 
     fn notify<'a>(&'a self, notice: &'a Notice) -> BoxFuture<'a, Result<(), NotifyError>> {
         Box::pin(async move {
-            let subscriptions = self.subscriptions.read(Clone::clone).map_err(NotifyError)?;
-            if subscriptions.is_empty() {
-                return Ok(());
-            }
-            let payload = payload_of(notice);
+            let message: serde_json::Value =
+                serde_json::from_slice(&payload_of(notice)).map_err(|e| NotifyError(e.to_string()))?;
             // A person is waiting on an approval; a failure can wait for the phone to wake.
-            let urgency = match notice.kind {
-                NoticeKind::ApprovalNeeded => "high",
-                NoticeKind::RunFailed => "normal",
-            };
-            let sends = subscriptions.iter().map(|subscription| self.send(subscription, &payload, urgency));
-            let outcomes = futures::future::join_all(sends).await;
-            let mut sent = 0;
-            let mut last_error = None;
-            for (subscription, outcome) in subscriptions.iter().zip(outcomes) {
-                match outcome {
-                    Delivery::Sent => sent += 1,
-                    Delivery::Gone => {
-                        if let Err(error) = self.unsubscribe(&subscription.endpoint, None) {
-                            eprintln!("warning: cannot remove a push subscription that is gone: {error}");
-                        }
-                    }
-                    Delivery::Failed(error) => last_error = Some(error),
-                }
-            }
-            match last_error {
-                Some(error) if sent == 0 => Err(NotifyError(error)),
-                Some(error) => {
-                    eprintln!("warning: run {}: a push notification was not delivered: {error}", notice.run_id);
-                    Ok(())
-                }
-                None => Ok(()),
-            }
+            let is_urgent = matches!(notice.kind, NoticeKind::ApprovalNeeded);
+            self.broadcast(&message, is_urgent).await.map(|_sent| ())
         })
     }
 }

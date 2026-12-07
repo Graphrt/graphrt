@@ -509,6 +509,39 @@ async fn wait_for_pushes(received: &Mutex<Vec<Pushed>>, count: usize) -> Vec<Pus
 }
 
 #[tokio::test]
+async fn a_host_can_broadcast_its_own_message_to_every_subscription() {
+    let dir = TempDir::new("push-broadcast");
+    let (service, received) = push_service().await;
+    let push = Arc::new(WebPush::open(None, "mailto:ops@example.com", true).unwrap());
+    let app = app(&dir, Setup { push: Some(Arc::clone(&push)), ..Setup::default() }).await;
+    let message = json!({ "title": "Maps leads is online", "body": "", "target": { "kind": "none" } });
+
+    // Nobody subscribed: nothing is sent, and that is not an error.
+    assert_eq!(push.broadcast(&message, false).await.unwrap(), 0);
+
+    let (_, token) = pair(&app, "phone", &[]).await;
+    let subscribe = subscription(&format!("{service}/push/phone"));
+    assert_eq!(
+        call(&app, "POST", "/v1/push/subscriptions", As::Device(&token), Some(&subscribe)).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(push.broadcast(&message, false).await.unwrap(), 1);
+    assert_eq!(push.broadcast(&message, true).await.unwrap(), 1);
+    let pushed = wait_for_pushes(&received, 2).await;
+    assert_eq!(pushed[0].headers["urgency"], "normal");
+    assert_eq!(pushed[1].headers["urgency"], "high");
+    assert_eq!(pushed[0].headers["content-encoding"], "aes128gcm");
+    let text = String::from_utf8_lossy(&pushed[0].body);
+    assert!(!text.contains("online"), "the push service cannot read the message");
+
+    // A subscription the push service no longer knows is dropped; the others still count.
+    let gone = subscription(&format!("{service}/push/gone"));
+    assert_eq!(call(&app, "POST", "/v1/push/subscriptions", As::Key, Some(&gone)).await.0, StatusCode::CREATED);
+    assert_eq!(push.broadcast(&message, false).await.unwrap(), 1);
+    assert_eq!(push.subscription_count(), 1);
+}
+
+#[tokio::test]
 async fn subscribed_browsers_hear_of_failures_and_of_runs_that_wait() {
     let dir = TempDir::new("push");
     let (service, received) = push_service().await;
