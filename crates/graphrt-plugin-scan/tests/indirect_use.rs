@@ -811,3 +811,119 @@ fn a_write_to_a_startup_file_is_review_whatever_builds_the_path() {
     }
     assert!(failures.is_empty(), "{} were clean:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// The names the scan judges, and the eight kinds of declaration that used to switch the judgement off for the whole
+/// file. A declaration anywhere is `review`, and the use of the name is judged whatever the file declares.
+const JUDGED_NAMES: &[&str] = &[
+    "module",
+    "require",
+    "exports",
+    "__filename",
+    "__dirname",
+    "process",
+    "globalThis",
+    "global",
+    "eval",
+    "Function",
+    "fetch",
+    "WebSocket",
+    "XMLHttpRequest",
+    "EventSource",
+    "Worker",
+    "SharedWorker",
+    "Reflect",
+    "Proxy",
+    "WebAssembly",
+    "getBuiltinModule",
+    "Buffer",
+    "URL",
+    "console",
+    "crypto",
+    "performance",
+    "Object",
+    "Array",
+    "JSON",
+    "Map",
+    "setTimeout",
+    "structuredClone",
+    "TextDecoder",
+    "AbortController",
+    "arguments",
+];
+
+/// `N` is the name. The eight kinds: parameter, `let` in another block, function expression name, class expression name,
+/// `catch`, `for (let N of ...)`, a function that is never called, a class declaration.
+const DECLARATIONS: &[&str] = &[
+    "function unused(N) { return N; }",
+    "{ let N = 1; }",
+    "const named = function N() {};",
+    "const klass = class N {};",
+    "try { wrap(); } catch (N) { wrap(); }",
+    "for (let N of [1]) { wrap(); }",
+    "function never() { var N = 2; }",
+    "class N {}",
+    "const { N } = { N: 1 };",
+    "const f2 = (N) => N;",
+];
+
+/// A dangerous use of the name, for each of the names that have one.
+fn dangerous_use(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "module" => "module._compile(cfg, __filename);",
+        "require" => "require.extensions['.x'] = (m, f) => m._compile(cfg, f);",
+        "process" => "process.execve(cfg, [], {});",
+        "globalThis" | "global" => "NAME.process.execve(cfg, [], {});",
+        "eval" => "(0, eval)(cfg);",
+        "Function" => "Function(cfg)();",
+        "fetch" => "wrap(fetch);",
+        "WebSocket" => "wrap(WebSocket);",
+        "Worker" => "new Worker(cfg);",
+        "Reflect" => "Reflect.apply(wrap, null, [cfg]);",
+        "Proxy" => "new Proxy({}, {});",
+        "WebAssembly" => "WebAssembly.instantiate(cfg);",
+        "getBuiltinModule" => "NAME(cfg);",
+        _ => return None,
+    })
+}
+
+#[test]
+fn a_judged_name_is_never_freed_by_a_declaration_of_the_same_name() {
+    let mut failures = Vec::new();
+    let mut tried = 0;
+    for name in JUDGED_NAMES {
+        for declaration in DECLARATIONS {
+            let declaration = declaration.replace('N', name);
+            // The declaration alone is `review`.
+            let alone = verdict_of(&source("", &declaration), "plugin.cjs");
+            tried += 1;
+            if alone.0 == Verdict::Clean {
+                failures.push(format!("{name}: the declaration alone is clean: {declaration}"));
+            }
+            if let Some(usage) = dangerous_use(name) {
+                let usage = usage.replace("NAME", name);
+                for body in [format!("{declaration}\n{usage}"), format!("{usage}\n{declaration}")] {
+                    tried += 1;
+                    let (verdict, codes) = verdict_of(&source("", &body), "plugin.cjs");
+                    if verdict == Verdict::Clean {
+                        failures.push(format!("{name}: clean ({codes:?})\n{body}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(tried > 500, "{tried}");
+    assert!(failures.is_empty(), "{} of {tried} were clean:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn an_import_of_a_judged_name_is_not_a_declaration_and_a_name_that_is_not_judged_is_free() {
+    for body in [
+        "import { Buffer } from 'node:buffer';\nexport const b = Buffer.from('x');",
+        "import crypto from 'node:crypto';\nexport const r = crypto.randomUUID();",
+        "import process from 'node:process';\nexport const p = process.platform;",
+        "const mine = 1;\nfunction helper(item) { return item + mine; }\nexport const h = helper(2);",
+    ] {
+        let (verdict, codes) = verdict_of(&source("", body), "plugin.mjs");
+        assert_eq!(verdict, Verdict::Clean, "{body}: {codes:?}");
+    }
+}

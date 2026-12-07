@@ -991,6 +991,8 @@ struct Rules {
     process_aliases: HashSet<String>,
     /// How many plain functions the visitor is in (an arrow function uses the `arguments` of the one around it).
     function_depth: u32,
+    /// The visitor is in an import declaration (its names are not declarations of the kind `code.shadow` is about).
+    in_import: bool,
 }
 
 /// A call that talks to the network: whether its destination is written in the code.
@@ -1035,6 +1037,7 @@ impl Rules {
             declared: HashSet::new(),
             process_aliases: HashSet::new(),
             function_depth: 0,
+            in_import: false,
         }
     }
 
@@ -1195,6 +1198,22 @@ impl Rules {
         );
     }
 
+    /// A member of `module` or `require` (or `module` itself): the loader of CommonJS. It is always judged, whatever the
+    /// file declares. When the file also declares the name, the object may be an ordinary variable (`const module = await
+    /// import(...)` is a common spelling), so it is `review` and not the way to `block` that the loader is.
+    fn loader_member(&mut self, object: &str, member: &str, line: u32) {
+        let what = if member.is_empty() {
+            format!("`{object}` used as a value")
+        } else {
+            format!("`{object}.{member}` reaches the loader")
+        };
+        if self.declared.contains(object) {
+            self.indirect_use(&what, line, true);
+        } else {
+            self.indirect(&what, line);
+        }
+    }
+
     /// A global name that is not declared in the file: `review` unless it is on the list of safe ones or has a rule of
     /// its own. `member` is the name read from `globalThis`, which is declared nowhere.
     fn global_name(&mut self, name: &str, member: bool, line: u32) {
@@ -1223,7 +1242,7 @@ impl Rules {
                 self.eval_like(&format!("`{name}` used without a direct call (an indirect eval)"), line, false);
             }
             "require" => self.indirect("`require` used as a value", line),
-            "module" if !self.declared.contains("module") => self.indirect("`module` used as a value", line),
+            "module" => self.loader_member("module", "", line),
             "arguments" if self.function_depth == 0 => {
                 // At the top of a CommonJS file `arguments` holds `(exports, require, module, ...)`.
                 self.indirect("`arguments` at the top of a file (it holds `require` and `module`)", line);
@@ -2034,13 +2053,9 @@ impl Rules {
             },
             // CommonJS: `require` and `module` are objects of the loader, and only a few members are safe.
             "require" if property == "resolve" => {}
-            "require" if !self.declared.contains("require") => {
-                self.indirect(&format!("`require.{property}` reaches the loader"), line);
-            }
+            "require" => self.loader_member("require", property, line),
             "module" if property == "exports" => {}
-            "module" if !self.declared.contains("module") => {
-                self.indirect(&format!("`module.{property}` reaches the loader"), line);
-            }
+            "module" => self.loader_member("module", property, line),
             "console" => {
                 if matches!(property, "log" | "info") {
                     self.flags.console = true;
@@ -2395,6 +2410,22 @@ impl<'a> Visit<'a> for Rules {
             "secrets" => self.out.uses_secrets = true,
             "fileOut" => self.out.uses_files = true,
             _ => {}
+        }
+        // A name the scan judges (`module`, `require`, `process`, every safe global) declared again, anywhere in the
+        // file: parameter, `let` of another block, `catch`, class, function. Which scope it covers is not worked out, so
+        // the use of the name is judged all the same (the set of declared names never frees a use) and the
+        // declaration itself is `review`. An import of the name is the one thing that cannot be the object of the
+        // runtime, and is left.
+        if !self.in_import && is_judged_name(name) {
+            let line = self.line(it.span.start);
+            self.push(
+                "code.shadow",
+                Class::Review,
+                Some(line),
+                format!(
+                    "declares `{name}` again, a name the scan judges, so a use of it cannot be told from the real one"
+                ),
+            );
         }
     }
 
@@ -2820,7 +2851,9 @@ impl<'a> Visit<'a> for Rules {
                 }
             }
         }
+        self.in_import = true;
         walk::walk_import_declaration(self, it);
+        self.in_import = false;
     }
 
     fn visit_export_named_declaration(&mut self, it: &ExportNamedDeclaration<'a>) {
@@ -2870,6 +2903,13 @@ fn new_name(callee: &Expression<'_>) -> Option<String> {
         Expression::Identifier(id) => Some(id.name.as_str().to_owned()),
         _ => member_callee(callee).map(|(_, name)| name),
     }
+}
+
+/// The names the scan judges: the CommonJS ones, `process`, `globalThis`, and every global on the list of safe ones or
+/// with a rule of its own. A declaration of one of them is `code.shadow`.
+fn is_judged_name(name: &str) -> bool {
+    matches!(name, "module" | "require" | "exports" | "__filename" | "__dirname" | "process" | "globalThis" | "global")
+        || (GLOBAL_SAFE.contains(&name) || HANDLED_GLOBALS.contains(&name)) && !matches!(name, "secrets" | "fileOut")
 }
 
 /// Whether an import names a module of Node: with the `node:` prefix, or a name Node answers to without it.

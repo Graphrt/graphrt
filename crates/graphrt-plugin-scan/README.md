@@ -139,6 +139,13 @@ What a `clean` verdict says:
     web streams, `crypto`, ...) or have a rule of its own (`fetch`, `process`, `eval`, `Worker`, `WebAssembly`, ...).
     Anything else (`Deno`, `Bun`, `navigator`, `localStorage`, `BroadcastChannel`, a global Node adds later) is `review`
     (`code.global`). It holds for `globalThis.name` and a destructuring of `globalThis` too. Types are not read.
+- No scope analysis, one rule: declaring again a name the scan judges (`module`, `require`, `exports`, `__filename`,
+  `__dirname`, `process`, `globalThis`, `global`, and every name on the lists of safe globals or with a rule of their
+  own) anywhere in a file, as a parameter, `let` of another block, `catch`, class or function, is `review`
+  (`code.shadow`), and the set of names a file declares is never used to free a use of those names: `module._compile`
+  is judged whatever the file declares. An import of the name is not a declaration of this kind. When the file declares
+  `module` or `require` too, a use of its members is `review` and not the way to `block` (an ordinary variable called
+  `module` is a spelling some code uses).
 - An import or `require` of a file that is not in the archive (after the extensions and the index of a directory), an
   absolute path or a `file:` URL is `review` (`code.import_missing`) and counts as code that is not written in the
   archive: the plugin can write the file while it runs, from its input or from the network, and load it.
