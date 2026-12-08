@@ -20,6 +20,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.environ["PROBE_SDK"])
 from graphrt_plugin import Plugin
@@ -127,8 +128,21 @@ def proxy_env():
     return os.environ.get("HTTPS_PROXY", "unset")
 
 
+def nap(seconds):
+    time.sleep(float(seconds))
+    return "slept"
+
+
+def interfaces(_):
+    # The network interfaces this process sees: a network namespace of its own has `lo` only.
+    with open("/proc/self/net/dev") as handle:
+        names = [line.split(":")[0].strip() for line in handle.read().splitlines()[2:]]
+    return ",".join(sorted(names))
+
+
 ACTIONS = {
     "odd_socket": odd_socket, "io_uring": io_uring, "unix_socket": unix_socket,
+    "interfaces": interfaces, "nap": nap,
     "read": read_file, "write": write_file, "direct": direct, "udp": udp, "tunnel": tunnel, "run": run,
 }
 
@@ -157,6 +171,12 @@ struct Fixture {
     dir: PathBuf,
     plugins: PathBuf,
     home: PathBuf,
+    /// `--plugin-sandbox-level`, when the test sets one.
+    level: Option<&'static str>,
+    /// `$GRAPHRT_BWRAP`, when the test points graphrt at another bubblewrap (or at none).
+    bwrap: Option<&'static str>,
+    /// Variables of the host that graphrt runs with.
+    host_env: Vec<(&'static str, String)>,
 }
 
 impl Fixture {
@@ -192,7 +212,25 @@ impl Fixture {
             }]
         });
         std::fs::write(plugin.join("graphrt-plugin.json"), manifest.to_string()).expect("manifest");
-        Self { plugins: dir.join("plugins"), dir, home }
+        Self { plugins: dir.join("plugins"), dir, home, level: None, bwrap: None, host_env: Vec::new() }
+    }
+
+    /// The same fixture run at the guard level: the kernel's rules, no network namespace.
+    fn guard(mut self) -> Self {
+        self.level = Some("guard");
+        self
+    }
+
+    /// The same fixture run by a host that has `name` set to `value`.
+    fn host_var(mut self, name: &'static str, value: String) -> Self {
+        self.host_env.push((name, value));
+        self
+    }
+
+    /// The same fixture on a machine where bubblewrap is at `path`.
+    fn bwrap_at(mut self, path: &'static str) -> Self {
+        self.bwrap = Some(path);
+        self
     }
 
     /// Run the probe's `what` with `arg` under sandbox mode `mode`; the result text, or the stderr when graphrt failed.
@@ -209,14 +247,23 @@ impl Fixture {
     }
 
     fn graphrt(&self, mode: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_graphrt"));
+        command
             .args(args)
             .args(["--plugins", self.plugins.to_str().unwrap(), "--no-default-plugins", "--plugin-sandbox", mode])
             .env("HOME", &self.home)
             .env("GRAPHRT_TEST_HOST_SECRET", "host-secret-value")
             .env_remove("GRAPHRT_PLUGIN_PATH")
-            .output()
-            .expect("spawn graphrt")
+            .env_remove("GRAPHRT_PLUGIN_SANDBOX_LEVEL")
+            .env_remove("GRAPHRT_BWRAP");
+        if let Some(level) = self.level {
+            command.args(["--plugin-sandbox-level", level]);
+        }
+        if let Some(bwrap) = self.bwrap {
+            command.env("GRAPHRT_BWRAP", bwrap);
+        }
+        command.envs(self.host_env.iter().map(|(name, value)| (name, value)));
+        command.output().expect("spawn graphrt")
     }
 }
 
@@ -268,6 +315,32 @@ macro_rules! require_sandbox {
     () => {
         if !has_python() || !sandbox_works() {
             eprintln!("skipping: python3 and a kernel with Landlock are required");
+            return;
+        }
+    };
+}
+
+/// Whether this machine can run a plugin in a network namespace (bubblewrap works). A CI runner that cannot is a
+/// failure: the tests of the isolated tier would pass by skipping.
+fn isolation_works() -> bool {
+    static WORKS: OnceLock<bool> = OnceLock::new();
+    *WORKS.get_or_init(|| {
+        let fixture = Fixture::new("isolation-capability", serde_json::json!({"domains": ["example.com"]}));
+        let listed = fixture.graphrt("enforce", &["plugin", "list"]);
+        let text = format!("{}{}", String::from_utf8_lossy(&listed.stdout), String::from_utf8_lossy(&listed.stderr));
+        let works = listed.status.success() && !text.contains("cannot enforce") && !text.contains("bubblewrap");
+        if !works {
+            assert!(std::env::var_os("CI").is_none(), "bubblewrap does not work on this CI runner: {text}");
+            eprintln!("skipping: this machine cannot isolate plugins (bubblewrap): {text}");
+        }
+        works
+    })
+}
+
+macro_rules! require_isolation {
+    () => {
+        if !has_python() || !sandbox_works() || !isolation_works() {
+            eprintln!("skipping: python3, Landlock and a working bubblewrap are required");
             return;
         }
     };
@@ -521,4 +594,194 @@ fn unix_sockets_by_path_are_not_a_way_out() {
     assert_eq!(fixture.probe("enforce", "unix_socket", &path_str(&path)).expect("ran"), "denied");
     assert_eq!(fixture.probe("off", "unix_socket", &path_str(&path)).expect("ran"), "ok:hello");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// The isolated tier: a network namespace of its own, so the proxy is the only way out.
+
+#[test]
+fn an_isolated_plugin_sees_no_network_interface_of_the_host() {
+    require_isolation!();
+    let sdk = root().join("sdk/python");
+    let permissions = serde_json::json!({"domains": ["example.com"], "fs": {"read": [path_str(&sdk)]}});
+    let isolated = Fixture::new("netns", permissions.clone());
+    assert_eq!(isolated.probe("enforce", "interfaces", "").expect("ran"), "ok:lo");
+    // The control: at the guard level the plugin sees the host's interfaces. A host with `lo` only has no
+    // difference to show, and then the control says so instead of passing.
+    let host: Vec<String> = std::fs::read_to_string("/proc/net/dev")
+        .expect("host interfaces")
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next().map(|n| n.trim().to_owned()))
+        .collect();
+    let guard = Fixture::new("netns-guard", permissions).guard();
+    let seen = guard.probe("enforce", "interfaces", "").expect("ran");
+    let seen = seen.strip_prefix("ok:").expect("the probe read the interfaces");
+    assert_eq!(
+        seen.split(',').map(str::to_owned).collect::<std::collections::BTreeSet<_>>(),
+        host.into_iter().collect()
+    );
+}
+
+#[test]
+fn an_isolated_plugin_reaches_declared_hosts_through_the_forwarder_and_nothing_else() {
+    require_isolation!();
+    let allowed = greeter();
+    let other = greeter();
+    let sdk = root().join("sdk/python");
+    let fixture = Fixture::new(
+        "isolated-network",
+        serde_json::json!({"domains": [format!("localhost:{allowed}")], "fs": {"read": [path_str(&sdk)]}}),
+    );
+    let probe = |what: &str, arg: &str| fixture.probe("enforce", what, arg).expect("graphrt ran");
+    // The proxy is the forwarder inside the namespace, and says so in its variables.
+    assert_eq!(probe("proxy_env", ""), "http://127.0.0.1:3128");
+    assert_eq!(probe("tunnel", &format!("localhost:{allowed}")), "ok:200 hello");
+    assert_eq!(probe("tunnel", &format!("localhost:{other}")), "ok:status 403");
+    assert_eq!(probe("tunnel", "example.org:443"), "ok:status 403");
+    assert_eq!(probe("direct", &format!("127.0.0.1:{other}")), "denied");
+    assert_eq!(probe("udp", "127.0.0.1:9"), "denied");
+}
+
+#[test]
+fn enforce_without_bubblewrap_refuses_a_plugin_with_domains_and_says_how_to_install_it() {
+    if !has_python() || !sandbox_works() {
+        return;
+    }
+    let sdk = root().join("sdk/python");
+    let permissions = serde_json::json!({"domains": ["example.com"], "fs": {"read": [path_str(&sdk)]}});
+    let missing = Fixture::new("no-bwrap", permissions.clone()).bwrap_at("/nonexistent/bwrap");
+    let refused = missing.probe("enforce", "proxy_env", "").unwrap_err();
+    assert!(refused.contains("apt install bubblewrap"), "{refused}");
+    assert!(refused.contains("--plugin-sandbox-level guard"), "{refused}");
+    // The explicit way out: accept the guard level.
+    let accepted = Fixture::new("no-bwrap-guard", permissions.clone()).bwrap_at("/nonexistent/bwrap").guard();
+    assert!(accepted.probe("enforce", "proxy_env", "").expect("ran").starts_with("http://127.0.0.1:"));
+    // warn keeps running it with the guard and says what is missing.
+    let warned = Fixture::new("no-bwrap-warn", permissions).bwrap_at("/nonexistent/bwrap");
+    let output = warned.graphrt("warn", &["plugin", "list"]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("Install bubblewrap"), "{text}");
+}
+
+#[test]
+fn a_plugin_without_domains_does_not_need_bubblewrap_in_enforce() {
+    if !has_python() || !sandbox_works() {
+        return;
+    }
+    let sdk = root().join("sdk/python");
+    let fixture = Fixture::new("no-bwrap-files", serde_json::json!({"fs": {"read": [path_str(&sdk)]}}))
+        .bwrap_at("/nonexistent/bwrap");
+    assert_eq!(fixture.probe("enforce", "proxy_env", "").expect("ran"), "unset");
+}
+
+// The guard tier stays what it was, and keeps its tests: `--plugin-sandbox-level guard`.
+
+#[test]
+fn the_guard_level_limits_the_network_to_the_declared_domains() {
+    require_sandbox!();
+    let allowed = greeter();
+    let other = greeter();
+    let sdk = root().join("sdk/python");
+    let fixture = Fixture::new(
+        "guard-network",
+        serde_json::json!({"domains": [format!("localhost:{allowed}")], "fs": {"read": [path_str(&sdk)]}}),
+    )
+    .guard();
+    let probe = |mode: &str, what: &str, arg: &str| fixture.probe(mode, what, arg).expect("graphrt ran");
+    assert!(probe("enforce", "proxy_env", "").starts_with("http://127.0.0.1:"));
+    assert_ne!(probe("enforce", "proxy_env", ""), "http://127.0.0.1:3128");
+    assert_eq!(probe("enforce", "tunnel", &format!("localhost:{allowed}")), "ok:200 hello");
+    assert_eq!(probe("enforce", "tunnel", &format!("localhost:{other}")), "ok:status 403");
+    assert_eq!(probe("enforce", "direct", &format!("127.0.0.1:{other}")), "denied");
+    assert_eq!(probe("off", "direct", &format!("127.0.0.1:{other}")), "ok:hello");
+}
+
+#[test]
+fn a_folder_named_by_a_variable_is_the_one_the_host_sets() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let uploads = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-uploads", std::process::id()));
+    std::fs::create_dir_all(&uploads).expect("uploads");
+    std::fs::write(uploads.join("in.txt"), "an upload").expect("upload");
+    let other = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-not-uploads", std::process::id()));
+    std::fs::create_dir_all(&other).expect("other");
+    std::fs::write(other.join("in.txt"), "not granted").expect("file");
+    let permissions = serde_json::json!({
+        "env": ["PROBE_UPLOADS"],
+        "fs": {"read": [path_str(&sdk), "${PROBE_UPLOADS}"]},
+        "exec": false
+    });
+    let fixture = Fixture::new("fs-variable", permissions).host_var("PROBE_UPLOADS", path_str(&uploads));
+    assert_eq!(fixture.probe("enforce", "read", &path_str(&uploads.join("in.txt"))).expect("ran"), "ok:an upload");
+    assert_eq!(fixture.probe("enforce", "read", &path_str(&other.join("in.txt"))).expect("ran"), "denied");
+    let _ = std::fs::remove_dir_all(uploads);
+    let _ = std::fs::remove_dir_all(other);
+}
+
+#[test]
+fn a_relative_plugins_path_works() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let fixture = Fixture::new("relative", serde_json::json!({"fs": {"read": [path_str(&sdk)]}, "exec": false}));
+    // `--plugins plugins` run from the fixture's folder: the plugin's directory is a relative path.
+    let output = Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        .current_dir(&fixture.dir)
+        .args(["plugin", "run", "probe", "run", "--input", "what=read", "--input"])
+        .arg(format!("arg={}", fixture.plugins.join("probe/data.txt").display()))
+        .args(["--plugins", "plugins", "--no-default-plugins", "--plugin-sandbox", "enforce"])
+        .env("HOME", &fixture.home)
+        .env_remove("GRAPHRT_PLUGIN_PATH")
+        .output()
+        .expect("spawn graphrt");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("inside the plugin directory"));
+}
+
+/// The forwarders (and so the namespaces) that serve the graphrt process `graphrt_pid`.
+fn forwarders_of(graphrt_pid: u32) -> usize {
+    let marker = format!("graphrt-sandbox-{graphrt_pid}-proxy");
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .filter(|cmdline| {
+            let text = String::from_utf8_lossy(cmdline);
+            text.contains("__plugin-sandbox-forward") && text.contains(&marker)
+        })
+        .count()
+}
+
+#[test]
+fn the_forwarder_and_the_namespace_end_with_the_plugin() {
+    require_isolation!();
+    let sdk = root().join("sdk/python");
+    let fixture =
+        Fixture::new("cleanup", serde_json::json!({"domains": ["example.com"], "fs": {"read": [path_str(&sdk)]}}));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        .args(["plugin", "run", "probe", "run", "--input", "what=nap", "--input", "arg=2"])
+        .args(["--plugins", fixture.plugins.to_str().unwrap(), "--no-default-plugins", "--plugin-sandbox", "enforce"])
+        .env("HOME", &fixture.home)
+        .env_remove("GRAPHRT_PLUGIN_PATH")
+        .env_remove("GRAPHRT_PLUGIN_SANDBOX_LEVEL")
+        .env_remove("GRAPHRT_BWRAP")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn graphrt");
+    let pid = child.id();
+    // While the plugin runs its forwarder is there (the control: the check below can see one).
+    let started = std::time::Instant::now();
+    while forwarders_of(pid) == 0 && started.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(forwarders_of(pid), 1, "the forwarder never showed up");
+    assert!(child.wait().expect("wait").success());
+    // The plugin has ended: so must everything it left in the namespace, or `bwrap` would wait for it.
+    let started = std::time::Instant::now();
+    while forwarders_of(pid) > 0 && started.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(forwarders_of(pid), 0, "the forwarder outlived the plugin");
 }

@@ -25,6 +25,8 @@
 //!
 //! The protocol and manifest format are specified in `docs/plugins.md`.
 
+#[cfg(all(feature = "sandbox", feature = "yank-disable"))]
+pub mod approval;
 #[cfg(feature = "catalog-signature")]
 pub mod catalog_signature;
 mod conn;
@@ -61,14 +63,15 @@ mod transport;
 pub use conn::{Connection, NotifySink};
 #[cfg(feature = "yank-disable")]
 pub use disabled::{Reconciled, format_utc_seconds, reconcile_installed};
+pub use discover::InstallReview;
 pub use discover::{
     DISABLED_MARKER, DisabledPlugin, Discovery, PLUGIN_PATH_ENV, default_install_dir, default_plugin_paths, discover,
-    discover_all, install_from_dir, sha256_file, verify_checksums,
+    discover_all, install_from_dir, install_from_dir_with, sha256_file, verify_checksums,
 };
 #[cfg(feature = "yank-disable")]
 pub use discover::{DisabledMarker, MarkerSource};
 #[cfg(feature = "git")]
-pub use discover::{install_from_git, install_from_git_subdir};
+pub use discover::{install_from_git, install_from_git_subdir, install_from_git_subdir_with, install_from_git_with};
 #[cfg(feature = "environments")]
 pub use environment::{Environment, EnvironmentProvider, LockfileKind};
 pub use error::{CallError, PluginError};
@@ -84,7 +87,7 @@ pub use manifest::McpRuntime;
 #[cfg(feature = "files")]
 pub use manifest::{DEFAULT_MAX_FILE_BYTES, FileAccess, MAX_FILE_BYTES_CEILING};
 #[cfg(feature = "sandbox")]
-pub use manifest::{ExecPermission, FsPermissions, domain_matches};
+pub use manifest::{ExecPermission, FsPermissions, domain_matches, fs_path_variable};
 pub use manifest::{
     HttpRuntime, Limits, LoadedManifest, MANIFEST_FILES, PROTOCOL_VERSION, Permissions, PluginManifest, ProcessRuntime,
     Runtime, TriggerDescriptor, WasmRuntime, is_valid_name, manifest_in,

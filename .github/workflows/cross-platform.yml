@@ -143,6 +143,14 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152
+      # The isolated level of the plugin sandbox tests runs plugins in a network namespace made by bubblewrap
+      # (as the Linux job of ci.yml: Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor).
+      - name: Bubblewrap for the plugin sandbox tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-net --unshare-pid --bind / / --proc /proc --dev /dev true
       # Every failing test is reported, not only the first one. On Windows the failover
       # simulation is left to `failover-windows`. nextest does not run doctests: the next step does.
       - name: Test

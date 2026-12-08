@@ -651,8 +651,9 @@ Manifest permissions are **requests**; the operator grants them:
   runs with the privileges of the graphrt process and can read anything the
   process can, **unless it declares a sandbox**. A process plugin that lists
   `permissions.domains`, `fs` or `exec` runs under a sandbox on Linux: its files and
-  secrets (`secret_names`) are confined by the kernel, and `domains` and `exec` keep an
-  honest plugin to what it declared without being a boundary against a hostile one. See
+  secrets (`secret_names`) are confined by the kernel, `domains` is a boundary when
+  bubblewrap is installed (a network namespace) and a guard for honest plugins otherwise, and
+  `exec` keeps an honest plugin to what it declared without being a boundary. See
   [plugin-sandbox.md](plugin-sandbox.md). `--plugin-sandbox off|warn|enforce`
   chooses whether hosts only warn about plugins that declare nothing (`warn`, the
   default) or refuse them (`enforce`).

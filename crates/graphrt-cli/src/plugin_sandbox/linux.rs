@@ -15,6 +15,8 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 
+use std::path::Path;
+
 use super::plan::{Net, Plan};
 
 /// File rules need Landlock 1 (Linux 5.13). The newest rights this crate version knows
@@ -99,6 +101,32 @@ pub fn apply(plan: &Plan) -> Result<(), String> {
     }
     restrict_with_landlock(plan, &support)?;
     install_seccomp(&plan.net, support.landlock)
+}
+
+/// Confine the network forwarder of an isolated plugin: from now on it may use what is in `socket_dir` (the
+/// proxy's Unix socket) and nothing else, no new TCP connection or listener either. It keeps the listener
+/// it already has.
+///
+/// @throws String - The confinement could not be fully applied.
+pub fn apply_forwarder(socket_dir: &Path) -> Result<(), String> {
+    let support = Support::detect();
+    support.files()?;
+    let mut ruleset =
+        Ruleset::default().handle_access(AccessFs::from_all(FS_ABI)).map_err(|e| format!("landlock: {e}"))?;
+    if support.landlock >= NET_ABI as u8 {
+        ruleset = ruleset.handle_access(AccessNet::from_all(NET_ABI)).map_err(|e| format!("landlock: {e}"))?;
+    }
+    let ruleset = ruleset.create().map_err(|e| format!("landlock: {e}"))?;
+    let fd = PathFd::new(socket_dir).map_err(|e| format!("landlock: {}: {e}", socket_dir.display()))?;
+    let status = ruleset
+        .add_rule(PathBeneath::new(fd, AccessFs::from_all(FS_ABI)))
+        .map_err(|e| format!("landlock: {e}"))?
+        .restrict_self()
+        .map_err(|e| format!("landlock: {e}"))?;
+    match status.ruleset {
+        RulesetStatus::NotEnforced => Err("landlock: the kernel did not enforce the forwarder's rules".to_owned()),
+        RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced => Ok(()),
+    }
 }
 
 fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> {

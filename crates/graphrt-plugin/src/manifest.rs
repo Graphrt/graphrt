@@ -632,6 +632,15 @@ fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<
             if path.trim().is_empty() || path.contains('\0') || path.split(['/', '\\']).any(|segment| segment == "..") {
                 return Err(format!("`permissions.fs` path `{}` must not be blank or use `..`", path.escape_debug()));
             }
+            if let Some(variable) = fs_path_variable(path)?
+                && !permissions.env.iter().any(|name| name == variable)
+            {
+                return Err(format!(
+                    "`permissions.fs` path `{}` names `${{{variable}}}`, which must be listed in `permissions.env` \
+                     (the plugin is told the folder it may use the same way)",
+                    path.escape_debug()
+                ));
+            }
         }
     }
     if let Some(ExecPermission::Programs(programs)) = &permissions.exec
@@ -640,6 +649,29 @@ fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<
         return Err(format!("`permissions.exec` entry `{}` must not be blank", blank.escape_debug()));
     }
     Ok(())
+}
+
+/// The variable a `permissions.fs` path starts with, `${NAME}` or `${NAME}/rest`: the folder is the value that
+/// variable has in the environment of the host, for plugins whose folders are chosen by the person who runs them
+/// (an upload folder). `None` for a plain path.
+///
+/// @throws String - The path starts with `${` but is not `${NAME}` followed by nothing or a `/`.
+#[cfg(feature = "sandbox")]
+pub fn fs_path_variable(path: &str) -> Result<Option<&str>, String> {
+    let Some(rest) = path.strip_prefix("${") else { return Ok(None) };
+    let (name, after) = rest
+        .split_once('}')
+        .ok_or_else(|| format!("`permissions.fs` path `{}` has no closing `}}`", path.escape_debug()))?;
+    let valid_name = !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit());
+    if !valid_name || !(after.is_empty() || after.starts_with('/')) {
+        return Err(format!(
+            "`permissions.fs` path `{}` must be `${{NAME}}` or `${{NAME}}/sub`, with a variable name of letters, digits and `_`",
+            path.escape_debug()
+        ));
+    }
+    Ok(Some(name))
 }
 
 /// One entry of `permissions.files`.
@@ -1535,6 +1567,12 @@ mod tests {
         assert!(with_permissions(serde_json::json!({"domains": ["*.acme.com", "bucket.s3.amazonaws.com"]})).is_ok());
         assert!(bad(serde_json::json!({"domains": ["a.com/path"]})).contains("domains"));
         assert!(bad(serde_json::json!({"fs": {"read": ["../x"]}})).contains("fs"));
+        // A folder named by a variable must be a variable the plugin is told about.
+        assert!(bad(serde_json::json!({"fs": {"read": ["${UPLOADS}"]}})).contains("permissions.env"));
+        assert!(bad(serde_json::json!({"env": ["UPLOADS"], "fs": {"read": ["${UPLOADS"]}})).contains("closing"));
+        assert!(bad(serde_json::json!({"env": ["UPLOADS"], "fs": {"read": ["${UPLOADS}x"]}})).contains("${NAME}"));
+        assert_eq!(fs_path_variable("${UPLOADS}/in"), Ok(Some("UPLOADS")));
+        assert_eq!(fs_path_variable("/srv/in"), Ok(None));
         assert!(bad(serde_json::json!({"fs": {"write": [" "]}})).contains("fs"));
         assert!(bad(serde_json::json!({"fs": {"scratch": []}})).contains("scratch"));
         assert!(bad(serde_json::json!({"exec": [""]})).contains("exec"));

@@ -87,7 +87,7 @@ impl InstallRecord {
 }
 
 /// The content of one state file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PluginRecord {
     #[serde(default)]
     schema: String,
@@ -97,10 +97,25 @@ pub struct PluginRecord {
     /// Why the plugin is not loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<DisabledMarker>,
+    /// The permissions a person approved for the installed version, which an update is compared to.
+    #[cfg(feature = "sandbox")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<crate::approval::ApprovedPermissions>,
+}
+
+impl PluginRecord {
+    /// There is nothing to keep in the file.
+    fn is_empty(&self) -> bool {
+        #[cfg(feature = "sandbox")]
+        if self.approved.is_some() {
+            return false;
+        }
+        self.install.is_none() && self.disabled.is_none()
+    }
 }
 
 /// A state file as it was found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Stored {
     /// There is none.
     Missing,
@@ -188,7 +203,7 @@ impl PluginState {
         let path = self
             .file(folder)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a plugin folder name"))?;
-        if record.install.is_none() && record.disabled.is_none() {
+        if record.is_empty() {
             return match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -210,6 +225,42 @@ impl PluginState {
         record.install = Some(install);
         record.disabled = record.disabled.filter(|marker| marker.source == crate::discover::MarkerSource::User);
         self.write(folder, &record)
+    }
+
+    /// Records the permissions a person approved for the plugin in `folder`: an update is compared to them.
+    ///
+    /// # Errors
+    /// As [`Self::write`].
+    #[cfg(feature = "sandbox")]
+    pub fn record_approval(&self, folder: &str, approved: crate::approval::ApprovedPermissions) -> std::io::Result<()> {
+        let mut record = self.read_or_default(folder);
+        record.approved = Some(approved);
+        self.write(folder, &record)
+    }
+
+    /// Forgets the permissions approved for the plugin in `folder` (it was removed).
+    ///
+    /// # Errors
+    /// As [`Self::write`].
+    #[cfg(feature = "sandbox")]
+    pub fn forget_approval(&self, folder: &str) -> std::io::Result<()> {
+        match self.read(folder) {
+            Stored::Missing | Stored::Unreadable(_) => Ok(()),
+            Stored::Record(record) => {
+                let mut record = *record;
+                record.approved = None;
+                self.write(folder, &record)
+            }
+        }
+    }
+
+    /// The permissions approved for the plugin in `folder`, if a person approved any.
+    #[cfg(feature = "sandbox")]
+    pub fn approved(&self, folder: &str) -> Option<crate::approval::ApprovedPermissions> {
+        match self.read(folder) {
+            Stored::Record(record) => record.approved,
+            Stored::Missing | Stored::Unreadable(_) => None,
+        }
     }
 
     /// Forgets what was installed into `folder` (another install replaced it, or it was removed): the install record

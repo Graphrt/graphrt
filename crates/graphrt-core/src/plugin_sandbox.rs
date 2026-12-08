@@ -48,6 +48,47 @@ impl FromStr for SandboxMode {
     }
 }
 
+/// How strong a sandbox a host settles for when a plugin declares `permissions.domains`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SandboxLevel {
+    /// The strongest the machine offers: the plugin runs in a network namespace (bubblewrap on Linux)
+    /// where the only way out is graphrt's proxy. A host that cannot do that runs the plugin with the
+    /// guard (kernel file rules, a port rule) in `warn`, and refuses it in `enforce`.
+    #[default]
+    Auto,
+    /// The guard only (no namespaces): `domains` keeps an honest plugin to its hosts and is not a
+    /// boundary against a hostile one. Choosing it is how `enforce` accepts that.
+    Guard,
+}
+
+impl SandboxLevel {
+    /// The name used on the command line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Guard => "guard",
+        }
+    }
+}
+
+impl fmt::Display for SandboxLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SandboxLevel {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "guard" => Ok(Self::Guard),
+            other => Err(format!("unknown sandbox level `{other}`: use auto or guard")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +101,15 @@ mod tests {
         assert_eq!(" ENFORCE ".parse::<SandboxMode>(), Ok(SandboxMode::Enforce));
         assert!("strict".parse::<SandboxMode>().is_err());
         assert_eq!(SandboxMode::default(), SandboxMode::Warn);
+    }
+
+    #[test]
+    fn levels_parse_and_print_their_names() {
+        for level in [SandboxLevel::Auto, SandboxLevel::Guard] {
+            assert_eq!(level.to_string().parse::<SandboxLevel>(), Ok(level));
+        }
+        assert_eq!(" GUARD ".parse::<SandboxLevel>(), Ok(SandboxLevel::Guard));
+        assert!("wall".parse::<SandboxLevel>().is_err());
+        assert_eq!(SandboxLevel::default(), SandboxLevel::Auto);
     }
 }
