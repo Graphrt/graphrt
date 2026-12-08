@@ -901,6 +901,7 @@ impl SseDecoder for GeminiDecoder {
                 completion_tokens: completion,
                 total_tokens: total,
                 cost_micros: 0,
+                ..Default::default()
             }));
         }
         // Keep reading after `finishReason`: a later chunk may still carry the final
@@ -1171,7 +1172,10 @@ mod tests {
         assert_eq!(r.tool_calls[0].arguments_json().unwrap()["city"], "Oslo");
         assert_eq!(r.tool_calls[1].name, "time");
         assert_eq!(r.finish_reason, Some(FinishReason::ToolCalls));
-        assert_eq!(r.usage, Usage { prompt_tokens: 5, completion_tokens: 10, total_tokens: 15, cost_micros: 0 });
+        assert_eq!(
+            r.usage,
+            Usage { prompt_tokens: 5, completion_tokens: 10, total_tokens: 15, cost_micros: 0, ..Default::default() }
+        );
         let state = r.provider_state.clone().unwrap();
         let parts = state[STATE_KEY].as_array().unwrap();
         assert_eq!(parts[0]["text"], "Hello");

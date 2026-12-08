@@ -651,6 +651,7 @@ impl BedrockDecoder {
                         completion_tokens: completion,
                         total_tokens: total,
                         cost_micros: 0,
+                        ..Default::default()
                     }));
                 }
                 // Metadata is the last event of a response.
@@ -923,7 +924,10 @@ mod tests {
             r.tool_calls,
             vec![ToolCall { id: "tu_1".into(), name: "get".into(), arguments: "{\"a\":2}".into() }]
         );
-        assert_eq!(r.usage, Usage { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost_micros: 0 });
+        assert_eq!(
+            r.usage,
+            Usage { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost_micros: 0, ..Default::default() }
+        );
         assert_eq!(r.finish_reason, Some(FinishReason::ToolCalls));
         let state = r.provider_state.clone().unwrap();
         assert_eq!(state[STATE_KEY][0]["reasoningContent"]["reasoningText"]["signature"], "sig");

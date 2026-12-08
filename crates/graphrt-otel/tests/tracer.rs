@@ -47,7 +47,13 @@ impl Node for Secretive {
             Ok(NodeOutput::new()
                 .with("token", Value::Secret(Arc::from("sk-super-secret")))
                 .with("text", "visible")
-                .usage(graphrt_core::Usage { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10, cost_micros: 0 })
+                .usage(graphrt_core::Usage {
+                    prompt_tokens: 7,
+                    completion_tokens: 3,
+                    total_tokens: 10,
+                    cost_micros: 0,
+                    ..Default::default()
+                })
                 .into())
         })
     }

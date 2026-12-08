@@ -61,7 +61,13 @@ mod tests {
     fn latency_and_token_budgets() {
         let capture = RunCapture {
             latency_ms: 120,
-            usage: Usage { prompt_tokens: 900, completion_tokens: 100, total_tokens: 1000, cost_micros: 0 },
+            usage: Usage {
+                prompt_tokens: 900,
+                completion_tokens: 100,
+                total_tokens: 1000,
+                cost_micros: 0,
+                ..Default::default()
+            },
             ..RunCapture::default()
         };
         assert!(eval(json!({"type": "latency", "threshold": 200}), &capture).pass);

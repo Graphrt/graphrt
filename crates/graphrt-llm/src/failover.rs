@@ -515,8 +515,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_cut_before_its_first_token_moves_on() {
-        let usage =
-            graphrt_core::event::Usage { prompt_tokens: 3, completion_tokens: 0, total_tokens: 3, cost_micros: 0 };
+        let usage = graphrt_core::event::Usage {
+            prompt_tokens: 3,
+            completion_tokens: 0,
+            total_tokens: 3,
+            cost_micros: 0,
+            ..Default::default()
+        };
         let primary = broken_after(vec![ChatDelta::Usage(usage)]);
         let backup = Arc::new(MockModel::new(vec![MockModel::text("b")]));
         let breakers = Arc::new(Breakers::default());

@@ -553,6 +553,7 @@ impl SseDecoder for OpenAiDecoder {
                 completion_tokens: as_u64(usage.get("completion_tokens")),
                 total_tokens: as_u64(usage.get("total_tokens")),
                 cost_micros: 0,
+                ..Default::default()
             }));
         }
         Ok(Decoded::deltas(deltas))
@@ -788,7 +789,13 @@ mod tests {
         assert_eq!(deltas[5], ChatDelta::Finish(FinishReason::ToolCalls));
         assert_eq!(
             deltas[6],
-            ChatDelta::Usage(Usage { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, cost_micros: 0 })
+            ChatDelta::Usage(Usage {
+                prompt_tokens: 5,
+                completion_tokens: 2,
+                total_tokens: 7,
+                cost_micros: 0,
+                ..Default::default()
+            })
         );
     }
 

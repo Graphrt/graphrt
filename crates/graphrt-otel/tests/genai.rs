@@ -34,7 +34,13 @@ impl Node for FakeLlm {
             Ok(NodeOutput::new()
                 .with("text", "the answer")
                 .with("finish_reason", "stop")
-                .usage(graphrt_core::Usage { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, cost_micros: 0 })
+                .usage(graphrt_core::Usage {
+                    prompt_tokens: 5,
+                    completion_tokens: 2,
+                    total_tokens: 7,
+                    cost_micros: 0,
+                    ..Default::default()
+                })
                 .meta("model", "gpt-test")
                 .meta("provider", "openai")
                 .into())

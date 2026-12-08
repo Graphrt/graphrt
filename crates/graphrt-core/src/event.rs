@@ -28,6 +28,12 @@ pub struct Usage {
     /// `per_image` price). Zero, and left out of JSON, when nothing was priced.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_micros: u64,
+    /// Prompt tokens a provider served from its prompt cache (counted in `prompt_tokens`), when it says so.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read_tokens: u64,
+    /// Prompt tokens a provider wrote to its prompt cache on this call (counted in `prompt_tokens`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -40,6 +46,8 @@ impl Usage {
         self.completion_tokens = self.completion_tokens.saturating_add(other.completion_tokens);
         self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
         self.cost_micros = self.cost_micros.saturating_add(other.cost_micros);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
     }
 
     /// Each count less `other`'s, not below zero.
@@ -50,6 +58,8 @@ impl Usage {
             completion_tokens: self.completion_tokens.saturating_sub(other.completion_tokens),
             total_tokens: self.total_tokens.saturating_sub(other.total_tokens),
             cost_micros: self.cost_micros.saturating_sub(other.cost_micros),
+            cache_read_tokens: self.cache_read_tokens.saturating_sub(other.cache_read_tokens),
+            cache_write_tokens: self.cache_write_tokens.saturating_sub(other.cache_write_tokens),
         }
     }
 
@@ -61,6 +71,8 @@ impl Usage {
             completion_tokens: self.completion_tokens.max(other.completion_tokens),
             total_tokens: self.total_tokens.max(other.total_tokens),
             cost_micros: self.cost_micros.max(other.cost_micros),
+            cache_read_tokens: self.cache_read_tokens.max(other.cache_read_tokens),
+            cache_write_tokens: self.cache_write_tokens.max(other.cache_write_tokens),
         }
     }
 

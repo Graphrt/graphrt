@@ -759,6 +759,7 @@ mod tests {
                 completion_tokens: 20,
                 total_tokens: 520,
                 cost_micros: 0,
+                ..Default::default()
             }),
             ChatDelta::Finish(crate::types::FinishReason::Stop),
         ]);
@@ -1372,6 +1373,7 @@ mod tests {
                 completion_tokens: 5,
                 total_tokens: 15,
                 cost_micros: 0,
+                ..Default::default()
             }),
             ChatDelta::Finish(crate::types::FinishReason::Stop),
         ]

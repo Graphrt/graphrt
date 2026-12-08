@@ -121,7 +121,8 @@ async fn main() {
         per_turn(engine.saturating_sub(plain))
     );
     let budget = RunBudget::limited(Some(u64::MAX / 2), Some(u64::MAX / 2));
-    let usage = Usage { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cost_micros: 0 };
+    let usage =
+        Usage { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cost_micros: 0, ..Default::default() };
     let charges = 1_000_000;
     let started = Instant::now();
     for _ in 0..charges {

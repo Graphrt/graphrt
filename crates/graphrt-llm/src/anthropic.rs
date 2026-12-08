@@ -43,6 +43,10 @@ pub struct AnthropicConfig {
     pub credentials: Option<Arc<dyn CredentialSource>>,
     /// Provider name passed to the credential source (default `anthropic`).
     pub credential_name: String,
+    /// Mark a long system prompt for the provider's prompt cache (`cache_control`), so the same instructions
+    /// sent on every call of a conversation are read from the cache (default on). The provider caches only
+    /// above its own minimum length and ignores the mark below it; usage then reports `cache_read_tokens`.
+    pub cache_system: bool,
 }
 
 impl fmt::Debug for AnthropicConfig {
@@ -66,6 +70,7 @@ impl Default for AnthropicConfig {
             connect_timeout: Duration::from_secs(10),
             credentials: None,
             credential_name: "anthropic".to_owned(),
+            cache_system: true,
         }
     }
 }
@@ -144,7 +149,7 @@ impl ChatModel for AnthropicModel {
     fn chat(&self, mut request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
             let warning = crate::params::fit_claude_sampling(&mut request);
-            let body = build_body(&request)?;
+            let body = build_body_with(&request, self.config.cache_system)?;
             let name = self.config.credential_name.as_str();
             let mut retried = false;
             loop {
@@ -198,7 +203,16 @@ fn tool_result_content(m: &Message) -> Json {
 }
 
 /// Build the JSON request body.
+/// A system prompt shorter than this many characters is not marked for the cache: the provider would not keep it.
+pub const MIN_CACHED_SYSTEM_CHARS: usize = 4_000;
+
+#[cfg(test)]
 pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
+    build_body_with(req, false)
+}
+
+/// [`build_body`], marking a long system prompt for the provider's prompt cache when `cache_system` is set.
+pub(crate) fn build_body_with(req: &ChatRequest, cache_system: bool) -> Result<Json, LlmError> {
     check_extra(req)?;
     let mut system_parts: Vec<String> = Vec::new();
     // (role, blocks); consecutive messages with the same role are merged, as the API requires alternation.
@@ -262,7 +276,15 @@ pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
     let system: Vec<&String> = system_parts.iter().filter(|s| !s.is_empty()).collect();
     if !system.is_empty() {
         let joined: Vec<&str> = system.iter().map(|s| s.as_str()).collect();
-        body.insert("system".into(), json!(joined.join("\n\n")));
+        let text = joined.join("\n\n");
+        if cache_system && text.chars().count() >= MIN_CACHED_SYSTEM_CHARS {
+            body.insert(
+                "system".into(),
+                json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]),
+            );
+        } else {
+            body.insert("system".into(), json!(text));
+        }
     }
     let messages: Vec<Json> =
         turns.into_iter().map(|(role, blocks)| json!({"role": role, "content": blocks})).collect();
@@ -315,6 +337,8 @@ pub(crate) struct AnthropicDecoder {
     blocks: HashMap<u64, Block>,
     tool_calls: usize,
     usage: Usage,
+    /// The `input_tokens` of the call: what the cache neither served nor stored.
+    uncached_input: u64,
     /// Completed thinking blocks, replayed as provider state.
     thinking: Vec<Json>,
 }
@@ -335,8 +359,24 @@ fn stop_reason(s: &str) -> FinishReason {
 
 impl AnthropicDecoder {
     fn usage_delta(&mut self, usage: &Json) -> ChatDelta {
+        // The input of a call is what was read from the cache and written to it, plus the rest.
+        let read = usage.get("cache_read_input_tokens").and_then(Json::as_u64);
+        let written = usage.get("cache_creation_input_tokens").and_then(Json::as_u64);
+        if let Some(n) = read {
+            self.usage.cache_read_tokens = n;
+        }
+        if let Some(n) = written {
+            self.usage.cache_write_tokens = n;
+        }
         if let Some(n) = usage.get("input_tokens").and_then(Json::as_u64) {
             self.usage.prompt_tokens = n;
+            self.uncached_input = n;
+        }
+        if read.is_some() || written.is_some() || usage.get("input_tokens").is_some() {
+            self.usage.prompt_tokens = self
+                .uncached_input
+                .saturating_add(self.usage.cache_read_tokens)
+                .saturating_add(self.usage.cache_write_tokens);
         }
         if let Some(n) = usage.get("output_tokens").and_then(Json::as_u64) {
             self.usage.completion_tokens = n;
@@ -581,7 +621,10 @@ mod tests {
             r.tool_calls,
             vec![ToolCall { id: "tu_1".into(), name: "get".into(), arguments: "{\"a\":2}".into() }]
         );
-        assert_eq!(r.usage, Usage { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost_micros: 0 });
+        assert_eq!(
+            r.usage,
+            Usage { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, cost_micros: 0, ..Default::default() }
+        );
         assert_eq!(r.finish_reason, Some(FinishReason::ToolCalls));
         assert_eq!(r.provider_state, Some(json!([{"type": "thinking", "thinking": "hmm", "signature": "sig"}])));
         // The provider state is replayed into the next request.
@@ -671,5 +714,42 @@ mod tests {
         assert_eq!(body["tool_choice"]["type"], "none");
         assert_eq!(body["tools"][0]["name"], "get_weather");
         let _ = crate::nodes::common::FINAL_TURN_INSTRUCTION;
+    }
+
+    #[test]
+    fn a_long_system_prompt_is_marked_for_the_cache_and_a_short_one_is_not() {
+        let long = "rule. ".repeat(1_000);
+        let mut req = ChatRequest::new("m", vec![Message::user("hi")]);
+        req.messages.insert(0, Message::system(long.clone()));
+
+        let cached = build_body_with(&req, true).unwrap();
+        assert_eq!(cached["system"][0]["type"], "text");
+        assert_eq!(cached["system"][0]["text"].as_str().unwrap().trim_end(), long.trim_end());
+        assert_eq!(cached["system"][0]["cache_control"]["type"], "ephemeral");
+
+        assert!(build_body_with(&req, false).unwrap()["system"].is_string(), "off: one string as before");
+        let mut short = ChatRequest::new("m", vec![Message::user("hi")]);
+        short.messages.insert(0, Message::system("be brief"));
+        assert_eq!(build_body_with(&short, true).unwrap()["system"], "be brief");
+    }
+
+    #[test]
+    fn cache_tokens_are_counted_in_the_prompt_and_reported_apart() {
+        let mut d = AnthropicDecoder::default();
+        let start = SseEvent {
+            data: "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":120,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":23000}}}".into(),
+            ..SseEvent::default()
+        };
+        d.decode(start).unwrap();
+        let end = SseEvent {
+            data: "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":300}}".into(),
+            ..SseEvent::default()
+        };
+        d.decode(end).unwrap();
+        assert_eq!(d.usage.prompt_tokens, 23_120);
+        assert_eq!(d.usage.cache_read_tokens, 23_000);
+        assert_eq!(d.usage.cache_write_tokens, 0);
+        assert_eq!(d.usage.completion_tokens, 300);
+        assert_eq!(d.usage.total_tokens, 23_420);
     }
 }
