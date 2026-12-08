@@ -16,11 +16,11 @@ pub type Recording<'a> = Option<&'a Arc<graphrt_record::Session>>;
 #[cfg(not(feature = "record"))]
 pub type Recording<'a> = Option<&'a std::convert::Infallible>;
 
-#[cfg(feature = "record")]
+#[cfg(all(feature = "record", any(feature = "rag", feature = "memory")))]
 fn recording_of(options: &ServiceOptions) -> Recording<'_> {
     options.recording.as_ref()
 }
-#[cfg(not(feature = "record"))]
+#[cfg(all(not(feature = "record"), any(feature = "rag", feature = "memory")))]
 fn recording_of(_options: &ServiceOptions) -> Recording<'_> {
     None
 }
@@ -497,7 +497,7 @@ fn install_workspace(
     vars: &[(String, String)],
     #[cfg(feature = "image")] image_prices: Option<graphrt_image::ImagePrices>,
     #[cfg(not(feature = "image"))] _image_prices: (),
-    replay: bool,
+    #[cfg_attr(not(feature = "image"), allow(unused_variables))] replay: bool,
     tools: &mut graphrt_core::tool::ToolRegistry,
 ) -> Result<(ServedWorkspace, Arc<dyn graphrt_core::file::FileResolver>), CliError> {
     use graphrt_files::{FileTools, PROVIDER, Workspace, WorkspaceLimits, WorkspaceResolver};
@@ -665,6 +665,7 @@ impl graphrt_image::ImageGenerator for NoImageGenerator {
 }
 
 /// Whether the run is served from a recording (a call it makes is not made for real).
+#[cfg(feature = "files")]
 fn replays(options: &ServiceOptions) -> bool {
     #[cfg(feature = "record")]
     {
