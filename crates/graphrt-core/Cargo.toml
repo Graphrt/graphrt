@@ -36,7 +36,6 @@ tokio = ["dep:tokio", "tokio/time", "tokio/rt"]
 # `options` of a `human-input` field (`type: select`), reported in the pause data so that a
 # chat can ask the choices one at a time. Builds with messaging channels; left out of the others.
 human-input-options = []
-
 # `Registry::wrap_kind`: decorate the nodes a kind builds (recording and replaying a run,
 # graphrt-record). Left out of the other builds.
 node-wrap = []
