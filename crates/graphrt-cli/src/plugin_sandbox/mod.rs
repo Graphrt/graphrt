@@ -61,8 +61,9 @@ pub struct ProcessSandbox {
 enum Tier {
     /// In a network namespace (bubblewrap): the proxy is the only way out, whatever the plugin does.
     Isolated(&'static isolate::Bwrap),
-    /// Landlock's port rule: keeps an honest plugin to its hosts.
-    Guard,
+    /// Landlock's port rule: keeps an honest plugin to its hosts. `why` is what stopped the better level when it
+    /// was wanted and did not work (bubblewrap installed, user namespaces off).
+    Guard { why: Option<String> },
     /// Needed and not there (`enforce` without bubblewrap): the reason, with how to fix it.
     Missing(String),
 }
@@ -93,12 +94,12 @@ impl ProcessSandbox {
     #[cfg(target_os = "linux")]
     fn tier(&self) -> Tier {
         if self.level == SandboxLevel::Guard {
-            return Tier::Guard;
+            return Tier::Guard { why: None };
         }
         match isolate::detect() {
             Ok(bwrap) => Tier::Isolated(bwrap),
             Err(why) if self.mode == SandboxMode::Enforce => Tier::Missing(why.clone()),
-            Err(_) => Tier::Guard,
+            Err(why) => Tier::Guard { why: Some(why.clone()) },
         }
     }
 }
@@ -114,7 +115,7 @@ impl PluginSandbox for ProcessSandbox {
             match self.tier() {
                 // The namespace is the boundary: the kernel's port rule is not needed for it.
                 Tier::Isolated(_) => support.files(),
-                Tier::Guard => support.proxy(),
+                Tier::Guard { .. } => support.proxy(),
                 Tier::Missing(why) => Err(why),
             }
         }
@@ -140,16 +141,22 @@ impl PluginSandbox for ProcessSandbox {
     fn limits(&self, permissions: &Permissions) -> Vec<String> {
         let mut limits = Vec::new();
         #[cfg(target_os = "linux")]
-        let isolated = matches!(self.tier(), Tier::Isolated(_));
+        let (isolated, why_not) = match self.tier() {
+            Tier::Isolated(_) => (true, None),
+            Tier::Guard { why } => (false, why),
+            Tier::Missing(why) => (false, Some(why)),
+        };
         #[cfg(not(target_os = "linux"))]
-        let isolated = false;
+        let (isolated, why_not): (bool, Option<String>) = (false, None);
         if !permissions.domains.is_empty() && !isolated {
-            limits.push(
+            let advice = why_not.unwrap_or_else(|| {
+                "install bubblewrap (`bwrap`) to run the plugin in a network namespace, where the proxy is its only way out"
+                    .to_owned()
+            });
+            limits.push(format!(
                 "`domains` keeps an honest plugin to its hosts, it does not stop a hostile one: Landlock limits \
-                 connections to the proxy's port, not to its address. Install bubblewrap (`bwrap`) to run the plugin \
-                 in a network namespace, where the proxy is its only way out"
-                    .to_owned(),
-            );
+                 connections to the proxy's port, not to its address. The network namespace was not used: {advice}"
+            ));
         }
         #[cfg(target_os = "linux")]
         if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
@@ -188,7 +195,7 @@ impl ProcessSandbox {
                     Tier::Isolated(bwrap) => {
                         // The proxy listens on a Unix socket in a directory the plugin cannot reach, and a
                         // forwarder inside the plugin's network namespace carries its 127.0.0.1 port there.
-                        let dir = Scratch::create("proxy")
+                        let dir = Scratch::create_short("proxy")
                             .map_err(|e| format!("cannot create a directory for its proxy: {e}"))?;
                         let socket = dir.path().join("p.sock");
                         let proxy =
@@ -206,7 +213,7 @@ impl ProcessSandbox {
                         forward = Some(plan::Forward { socket });
                     }
                     Tier::Missing(why) => return Err(why),
-                    Tier::Guard => {
+                    Tier::Guard { .. } => {
                         let proxy = proxy::Proxy::start(request.plugin, request.permissions.domains.clone())
                             .await
                             .map_err(|e| format!("cannot start its network proxy: {e}"))?;
@@ -260,12 +267,28 @@ struct Scratch {
 
 #[cfg(target_os = "linux")]
 impl Scratch {
+    /// Like [`Self::create`], in a place whose path is short enough for a Unix socket (108 bytes): the temp
+    /// directory, or `/tmp` when a long `TMPDIR` would make `<dir>/p.sock` too long.
+    fn create_short(label: &str) -> std::io::Result<Self> {
+        let mut scratch = Self::create_in(&std::env::temp_dir(), label)?;
+        if scratch.path.join("p.sock").as_os_str().len() >= 100 {
+            // Remove the one made in the long place (Drop does it) and make another in `/tmp`.
+            drop(scratch);
+            scratch = Self::create_in(std::path::Path::new("/tmp"), label)?;
+        }
+        Ok(scratch)
+    }
+
     fn create(label: &str) -> std::io::Result<Self> {
+        Self::create_in(&std::env::temp_dir(), label)
+    }
+
+    fn create_in(base: &std::path::Path, label: &str) -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!("graphrt-sandbox-{}-{label}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let path = std::env::temp_dir().join(name);
+        let path = base.join(name);
         // Fails when the name exists, so nobody else's directory is used.
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self { path, kept: std::sync::Mutex::new(Vec::new()) })

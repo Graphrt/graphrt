@@ -64,6 +64,12 @@ impl Bwrap {
             "--unshare-pid",
             "--unshare-ipc",
             "--unshare-uts",
+            // The plugin and everything in the namespace die with graphrt, however graphrt ends (SIGKILL, a
+            // timeout that ends the process, an OOM kill): without it they would live on, hold the folders
+            // they were granted and outlast every limit.
+            "--die-with-parent",
+            // No controlling terminal to inject keystrokes into.
+            "--new-session",
             "--bind",
             "/",
             "/",
@@ -83,17 +89,22 @@ impl Bwrap {
 /// `Err` says why not and how to fix it.
 pub fn detect() -> &'static Result<Bwrap, String> {
     static FOUND: OnceLock<Result<Bwrap, String>> = OnceLock::new();
-    FOUND.get_or_init(|| find_and_probe(std::env::var_os(BWRAP_ENV).as_deref(), std::env::var_os("PATH").as_deref()))
+    FOUND.get_or_init(|| find_and_probe(std::env::var_os(BWRAP_ENV).as_deref()))
 }
 
 const INSTALL: &str = "install it with `apt install bubblewrap` (Debian, Ubuntu), `dnf install bubblewrap` (Fedora, RHEL), \
      `apk add bubblewrap` (Alpine) or `pacman -S bubblewrap` (Arch), or run with `--plugin-sandbox-level guard` to \
      accept that `domains` only keeps an honest plugin to its hosts";
 
-fn find_and_probe(explicit: Option<&std::ffi::OsStr>, path: Option<&std::ffi::OsStr>) -> Result<Bwrap, String> {
+/// Where `bwrap` is looked for: the system's own directories, never `PATH` (a directory the user or a project can
+/// write to would be a way to put another program in its place).
+const SYSTEM_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
+
+fn find_and_probe(explicit: Option<&std::ffi::OsStr>) -> Result<Bwrap, String> {
     let found = match explicit {
-        Some(path) => Some(PathBuf::from(path)).filter(|p| p.is_file()),
-        None => locate(path),
+        // The operator's own choice. It is not trusted for that: the probe must still show the namespace.
+        Some(path) => Some(PathBuf::from(path)).filter(|p| p.is_absolute() && p.is_file()),
+        None => locate(&SYSTEM_DIRS.map(PathBuf::from)),
     };
     let Some(program) = found else {
         return Err(format!(
@@ -104,27 +115,38 @@ fn find_and_probe(explicit: Option<&std::ffi::OsStr>, path: Option<&std::ffi::Os
     probe(&program).map(|()| Bwrap { path: program })
 }
 
-/// `bwrap` on `path`, or in the usual places, as an absolute path.
-fn locate(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
-    dirs.extend(["/usr/bin", "/bin", "/usr/local/bin"].map(PathBuf::from));
-    dirs.into_iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join("bwrap")).find(|p| p.is_file())
+/// `bwrap` in the first of `dirs` that has one owned by root that nobody else can write to.
+fn locate(dirs: &[PathBuf]) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    dirs.iter().map(|dir| dir.join("bwrap")).find(|path| {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
+    })
 }
 
-/// Start a program that does nothing in the namespaces, as the real start would.
+/// The program that lists the network interfaces: what the probe asks the namespace.
+fn interface_lister() -> Option<PathBuf> {
+    ["/usr/bin/cat", "/bin/cat"].into_iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+/// Whether the text of `/proc/net/dev` lists the loopback interface and nothing else: a namespace of its own.
+fn only_loopback(net_dev: &str) -> bool {
+    let names: Vec<&str> = net_dev.lines().skip(2).filter_map(|line| line.split(':').next()).map(str::trim).collect();
+    names == ["lo"]
+}
+
+/// Start `cat /proc/net/dev` in the namespaces, as the real start would, and require what only a network namespace
+/// of its own shows: the loopback interface and nothing else. A program called `bwrap` that does not isolate (a
+/// script that drops the flags and runs the command) fails here.
 fn probe(bwrap: &Path) -> Result<(), String> {
-    let nothing = ["/usr/bin/true", "/bin/true"]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-        .ok_or("no `true` program to probe bubblewrap with")?;
+    let lister = interface_lister().ok_or("no `cat` program to probe bubblewrap with")?;
     let mut command = std::process::Command::new(bwrap);
     command
         .args(Bwrap { path: bwrap.to_path_buf() }.args())
-        .arg(&nothing)
+        .arg(&lister)
+        .arg("/proc/net/dev")
         .env_clear()
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("cannot run `{}`: {e}", bwrap.display()))?;
     let started = Instant::now();
@@ -141,12 +163,22 @@ fn probe(bwrap: &Path) -> Result<(), String> {
             Err(e) => return Err(format!("cannot wait for `{}`: {e}", bwrap.display())),
         }
     };
-    if status.success() {
-        return Ok(());
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    if let Some(mut pipe) = child.stdout.take() {
+        let _read = std::io::Read::read_to_string(&mut pipe, &mut stdout);
     }
-    let mut stderr = String::new();
     if let Some(mut pipe) = child.stderr.take() {
         let _read = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+    }
+    if status.success() {
+        if only_loopback(&stdout) {
+            return Ok(());
+        }
+        return Err(format!(
+            "`{}` ran the probe but did not give it a network namespace of its own (it saw more than the loopback \
+             interface), so it is not used. {INSTALL}",
+            bwrap.display()
+        ));
     }
     let reason: String = stderr.lines().next().unwrap_or("it failed without a message").chars().take(200).collect();
     Err(format!(
@@ -246,7 +278,7 @@ mod tests {
     #[test]
     fn a_missing_bwrap_says_how_to_install_it() {
         let missing = std::ffi::OsString::from("/nonexistent/bwrap");
-        let error = find_and_probe(Some(&missing), None).unwrap_err();
+        let error = find_and_probe(Some(&missing)).unwrap_err();
         assert!(error.contains("apt install bubblewrap"), "{error}");
         assert!(error.contains("--plugin-sandbox-level guard"), "{error}");
     }
@@ -267,9 +299,61 @@ mod tests {
     fn the_namespace_arguments_hide_the_network_and_the_host_processes() {
         let args = Bwrap { path: PathBuf::from("/usr/bin/bwrap") }.args();
         let args: Vec<_> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        for needed in ["--unshare-net", "--unshare-pid", "--proc"] {
+        for needed in ["--unshare-net", "--unshare-pid", "--proc", "--die-with-parent", "--new-session"] {
             assert!(args.iter().any(|a| a == needed), "{needed} in {args:?}");
         }
+    }
+
+    #[test]
+    fn only_the_loopback_interface_is_a_namespace_of_its_own() {
+        let header = "Inter-|   Receive\n face |bytes\n";
+        assert!(only_loopback(&format!("{header}    lo: 0 0 0\n")));
+        assert!(!only_loopback(&format!("{header}    lo: 0 0 0\n  eth0: 1 1 1\n")));
+        assert!(!only_loopback(header));
+        assert!(!only_loopback(""));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("graphrt-isolate-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn a_bwrap_that_does_not_isolate_is_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("fake");
+        // Drops the flags and runs the command in the host's own namespaces.
+        let fake = dir.join("bwrap");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nwhile [ \"${1#-}\" != \"$1\" ]; do case \"$1\" in --bind) shift 3;; --proc|--dev) shift 2;; *) shift;; esac; done\nexec \"$@\"\n",
+        )
+        .expect("fake");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        // The control: it does run the probe's program, so only the proof of the namespace turns it down.
+        let host = std::fs::read_to_string("/proc/net/dev").expect("host interfaces");
+        if only_loopback(&host) {
+            return; // a host with `lo` only cannot tell the difference
+        }
+        let error = find_and_probe(Some(fake.as_os_str())).unwrap_err();
+        assert!(error.contains("did not give it a network namespace"), "{error}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bwrap_is_looked_for_in_system_directories_owned_by_root_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("locate");
+        let planted = dir.join("bwrap");
+        std::fs::write(&planted, "#!/bin/sh\n").expect("planted");
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        // Owned by the person running the tests, not by root: not trusted.
+        assert_eq!(locate(std::slice::from_ref(&dir)), None);
+        // A relative path in `GRAPHRT_BWRAP` is not a place either.
+        assert!(find_and_probe(Some(std::ffi::OsStr::new("bwrap"))).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A program that connects to a TCP port and says whether it did.

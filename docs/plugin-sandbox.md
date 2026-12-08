@@ -46,8 +46,12 @@ machine.
 
 `${NAME}` (or `${NAME}/sub`) in `fs.read` and `fs.write` is a folder chosen by the person who runs
 the plugin: the value of the variable `NAME` in graphrt's own environment. `NAME` must be listed in
-`env`, so the plugin is told the same folder it may use (an upload folder, a download folder). A
-variable that is not set, or is not an absolute path, grants nothing.
+`env`, so the plugin is told the same folder it may use (an upload folder, a download folder), and it
+must end in `_DIR` (`ACME_UPLOAD_DIR`): `HOME`, `PWD`, `TMPDIR`, `PATH`, `SSH_AUTH_SOCK`, `XDG_*` and
+the like are not accepted, because they would let a manifest grant what the person owns. A variable that
+is not set, or is not an absolute path, grants nothing, and a value that is the root, your home or a folder
+above it stops the start with a message (a subfolder of your home is fine). A relative `fs` entry that is
+a symlink leading out of the plugin's folder is refused for the same reason.
 
 A plugin always has, without declaring them: read access to its own directory
 and to the system's libraries, certificates and name resolution files, write
@@ -112,7 +116,12 @@ RHEL), `apk add bubblewrap` (Alpine), `pacman -S bubblewrap` (Arch). It needs un
 namespaces. On Ubuntu 24.04 AppArmor restricts them (`kernel.apparmor_restrict_unprivileged_userns`).
 The `bubblewrap` package ships a profile that allows `bwrap`, or set the sysctl to `0`. In a
 container they need a seccomp profile that allows them. graphrt tries `bwrap` once, the way it will
-start a plugin, and prints what failed. `GRAPHRT_BWRAP` names another `bwrap`.
+start a plugin, and prints what failed. The probe must see what only a namespace of its own shows (the
+loopback interface and nothing else), so a program called `bwrap` that does not isolate is not used.
+`bwrap` is looked for in `/usr/bin`, `/bin` and `/usr/local/bin`, owned by root and not writable by others, never
+on `PATH`. `GRAPHRT_BWRAP` names another one by absolute path and goes through the same probe.
+`bwrap` runs with `--die-with-parent`: the plugin, its forwarder and the namespace end with graphrt, also when
+graphrt is killed or a timeout ends the call.
 
 ## Modes
 
@@ -269,6 +278,11 @@ the installed version stays. Review the changes, and if you accept them install 
   was one: that plugin runs unconfined in `warn`. Domains and folders are compared as written, not
   by prefix or wildcard: being asked once too often costs less than missing a widening.
 - A plugin installed **before** this record exists is compared to what is installed now.
+- It covers `graphrt plugin install` (catalog, git, folder). A program that installs plugins through the
+  `graphrt-plugin` crate functions without the `_with` review (the Desktop app, an embedder) is not covered until
+  it passes one, and plugins loaded straight from `--plugins` or `GRAPHRT_PLUGIN_PATH` are never installed, so a
+  changed manifest there is not compared. `--approve-permissions` is one switch for the whole command, and the diff
+  is always printed first.
 - `graphrt plugin remove` forgets the approval.
 
 This is the data the marketplace review can use too: the permissions of a version against the

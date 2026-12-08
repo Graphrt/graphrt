@@ -136,8 +136,12 @@ pub fn build(
         }
     }
     if let Some(fs) = &permissions.fs {
-        read.extend(fs.read.iter().filter_map(|p| resolve(p, &dir, host_env)));
-        write.extend(fs.write.iter().filter_map(|p| resolve(p, &dir, host_env)));
+        for path in &fs.read {
+            read.extend(resolve(path, &dir, host_env)?);
+        }
+        for path in &fs.write {
+            write.extend(resolve(path, &dir, host_env)?);
+        }
     }
 
     // The plugin's own program, and what it needs to start: its shebang
@@ -169,15 +173,52 @@ fn absolute(path: &Path) -> PathBuf {
 /// A path of `permissions.fs`: absolute, inside the plugin directory, or `${NAME}` (with an optional `/sub`): the
 /// folder the host's variable `NAME` names, which the manifest lists in `permissions.env`. A variable that is not set,
 /// or is not an absolute path, grants nothing: the plugin was not told a folder either.
-fn resolve(path: &str, dir: &Path, host_env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+///
+/// @throws String - The variable names the root, or the person's home or a folder that holds it: a folder variable
+///   is for a folder of the plugin, not for everything the person owns.
+fn resolve(path: &str, dir: &Path, host_env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
     if let Ok(Some(name)) = graphrt_plugin::fs_path_variable(path) {
-        let value = host_env(name).filter(|value| Path::new(value).is_absolute())?;
+        let Some(value) = host_env(name).filter(|value| Path::new(value).is_absolute()) else { return Ok(None) };
         let rest = path.strip_prefix("${").and_then(|p| p.split_once('}')).map_or("", |(_, after)| after);
-        let base = PathBuf::from(value);
-        return Some(if rest.is_empty() { base } else { base.join(rest.trim_start_matches('/')) });
+        let base = PathBuf::from(&value);
+        let folder = if rest.is_empty() { base } else { base.join(rest.trim_start_matches('/')) };
+        refuse_wide_folder(name, &folder, host_env)?;
+        return Ok(Some(folder));
     }
     let path = Path::new(path);
-    Some(if path.is_absolute() { path.to_path_buf() } else { dir.join(path) })
+    if path.is_absolute() {
+        return Ok(Some(path.to_path_buf()));
+    }
+    // A relative entry is inside the plugin's folder. A symlink in that folder must not lead out of it: the rule would
+    // follow it, and the entry that reads `data` would grant what `data` points to.
+    let inside = dir.join(path);
+    if let (Ok(real), Ok(home)) = (std::fs::canonicalize(&inside), std::fs::canonicalize(dir))
+        && !real.starts_with(&home)
+    {
+        return Err(format!(
+            "`permissions.fs` entry `{}` is a symlink that leads to `{}`, outside the plugin's folder",
+            path.display(),
+            real.display()
+        ));
+    }
+    Ok(Some(inside))
+}
+
+/// Refuse the root, the person's home and the folders above it, as the value of a folder variable.
+fn refuse_wide_folder(name: &str, folder: &Path, host_env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut homes: Vec<PathBuf> =
+        ["HOME", "USERPROFILE"].iter().filter_map(|v| host_env(v)).map(PathBuf::from).collect();
+    homes.extend(homes.clone().iter().filter_map(|home| std::fs::canonicalize(home).ok()));
+    let wide = |candidate: &Path| candidate.parent().is_none() || homes.iter().any(|home| home.starts_with(candidate));
+    if wide(folder) || wide(&real) {
+        return Err(format!(
+            "`${{{name}}}` is `{}`, which is the root, your home or a folder above it: a folder variable must name a \
+             folder made for the plugin (a subfolder of your home is fine)",
+            folder.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The file `program` names: itself when it has a directory part, else the
@@ -449,6 +490,25 @@ mod tests {
         // Not set: nothing is granted, and the literal text is never taken for a path.
         let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
         assert!(!plan.read.iter().chain(&plan.write).any(|p| p.to_string_lossy().contains("UPLOAD_DIR")));
+        // Neither is the root, the home, or a folder above it.
+        for wide in ["/", "/home", "/home/someone"] {
+            let env = |name: &str| match name {
+                "UPLOAD_DIR" => Some(wide.to_owned()),
+                "HOME" => Some("/home/someone".to_owned()),
+                _ => None,
+            };
+            let error =
+                build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
+            assert!(error.contains("your home"), "{wide}: {error}");
+        }
+        // A subfolder of the home is the normal case, and works.
+        let sub = |name: &str| match name {
+            "UPLOAD_DIR" => Some("/home/someone/uploads".to_owned()),
+            "HOME" => Some("/home/someone".to_owned()),
+            _ => None,
+        };
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &sub).unwrap();
+        assert!(plan.read.contains(&PathBuf::from("/home/someone/uploads")));
         // A relative value is not a folder to grant.
         let relative = |_: &str| Some("uploads".to_owned());
         let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &relative).unwrap();

@@ -665,6 +665,17 @@ pub fn fs_path_variable(path: &str) -> Result<Option<&str>, String> {
     let valid_name = !name.is_empty()
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.starts_with(|c: char| c.is_ascii_digit());
+    // Only a variable that names a folder for the plugin (`ACME_UPLOAD_DIR`): not `HOME`, `PWD`, `TMPDIR`, `PATH`,
+    // `SSH_AUTH_SOCK` or the `XDG_*` ones, which would let a manifest grant the person's home or a socket.
+    let names_a_folder =
+        name.ends_with("_DIR") && !["XDG_", "LD_", "HOME", "PWD", "OLDPWD"].iter().any(|p| name.starts_with(p));
+    if valid_name && !names_a_folder {
+        return Err(format!(
+            "`permissions.fs` path `{}` names `${{{name}}}`, which is not a folder variable of the plugin: it must \
+             end in `_DIR` (like `ACME_UPLOAD_DIR`) and not be a system one (`XDG_*`, `LD_*`)",
+            path.escape_debug()
+        ));
+    }
     if !valid_name || !(after.is_empty() || after.starts_with('/')) {
         return Err(format!(
             "`permissions.fs` path `{}` must be `${{NAME}}` or `${{NAME}}/sub`, with a variable name of letters, digits and `_`",
@@ -1568,10 +1579,19 @@ mod tests {
         assert!(bad(serde_json::json!({"domains": ["a.com/path"]})).contains("domains"));
         assert!(bad(serde_json::json!({"fs": {"read": ["../x"]}})).contains("fs"));
         // A folder named by a variable must be a variable the plugin is told about.
-        assert!(bad(serde_json::json!({"fs": {"read": ["${UPLOADS}"]}})).contains("permissions.env"));
-        assert!(bad(serde_json::json!({"env": ["UPLOADS"], "fs": {"read": ["${UPLOADS"]}})).contains("closing"));
-        assert!(bad(serde_json::json!({"env": ["UPLOADS"], "fs": {"read": ["${UPLOADS}x"]}})).contains("${NAME}"));
-        assert_eq!(fs_path_variable("${UPLOADS}/in"), Ok(Some("UPLOADS")));
+        assert!(bad(serde_json::json!({"fs": {"read": ["${UPLOADS_DIR}"]}})).contains("permissions.env"));
+        assert!(
+            bad(serde_json::json!({"env": ["UPLOADS_DIR"], "fs": {"read": ["${UPLOADS_DIR"]}})).contains("closing")
+        );
+        assert!(
+            bad(serde_json::json!({"env": ["UPLOADS_DIR"], "fs": {"read": ["${UPLOADS_DIR}x"]}})).contains("${NAME}")
+        );
+        for wide in
+            ["${HOME}", "${PWD}", "${TMPDIR}", "${PATH}", "${SSH_AUTH_SOCK}", "${XDG_CONFIG_DIR}", "${USERPROFILE}"]
+        {
+            assert!(fs_path_variable(wide).is_err(), "{wide}");
+        }
+        assert_eq!(fs_path_variable("${UPLOADS_DIR}/in"), Ok(Some("UPLOADS_DIR")));
         assert_eq!(fs_path_variable("/srv/in"), Ok(None));
         assert!(bad(serde_json::json!({"fs": {"write": [" "]}})).contains("fs"));
         assert!(bad(serde_json::json!({"fs": {"scratch": []}})).contains("scratch"));
