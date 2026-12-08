@@ -82,6 +82,9 @@ pub struct App {
     pub on_version: Option<VersionHook>,
     /// Gateway-wide wake gate (for `/metrics`).
     pub wake_gate: Option<Arc<crate::warm::WakeGate>>,
+    /// HTTP client of the callback outbox, built by [`crate::app::build`] where a failure is an error.
+    #[cfg(feature = "gw-local")]
+    pub callback_client: Option<reqwest::Client>,
     started: tokio::time::Instant,
     /// Frozen-agent gauges of the local provider (`pool.idle_mode: freeze`).
     pub frozen_stats: Option<FrozenStatsFn>,
@@ -103,6 +106,8 @@ impl App {
             hooks: HashMap::new(),
             on_version: None,
             wake_gate: None,
+            #[cfg(feature = "gw-local")]
+            callback_client: None,
             frozen_stats: None,
             started: tokio::time::Instant::now(),
         }

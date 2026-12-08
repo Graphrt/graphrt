@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_reqwest_error_becomes_a_client_error_without_its_url() {
-        let source = reqwest::Client::new().get("http://[bad").build().err();
+        let source = ClientOptions::new().build().ok().and_then(|client| client.get("http://[bad").build().err());
         let error = source.map(ClientError::from);
         assert!(error.is_some_and(|e| !e.message().contains("[bad") && e.to_string().starts_with("cannot build")));
     }

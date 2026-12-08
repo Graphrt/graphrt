@@ -38,8 +38,6 @@ pub struct Built {
     pub backup: Option<crate::store::backup::BackupPolicy>,
     /// TTL of finished runs.
     pub ttl: Duration,
-    /// HTTP client of the callback outbox (built once in [`build`], where a failure is an error).
-    pub callback_client: reqwest::Client,
 }
 
 fn env_value(name: &str) -> Result<String, String> {
@@ -155,6 +153,7 @@ pub async fn build_on(config: &GatewayConfig, store: SqliteStore) -> Result<Buil
     let client =
         reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|error| error.to_string())?;
     let mut app = App::new(gateway.clone());
+    app.callback_client = Some(client.clone());
     let wake_gate = Arc::new(WakeGate::new(config.wake_storm));
     app.wake_gate = Some(wake_gate.clone());
     let frozen = Arc::clone(&provider);
@@ -241,7 +240,6 @@ pub async fn build_on(config: &GatewayConfig, store: SqliteStore) -> Result<Buil
         callback_secrets,
         backup,
         ttl: Duration::from_secs(config.store_ttl_days * 86_400),
-        callback_client: client,
     })
 }
 
@@ -366,7 +364,10 @@ pub async fn maintenance(gateway: Arc<Gateway>, ttl: Duration) {
 
 /// Starts the background loops of `built`.
 pub fn spawn_background(built: &Built) {
-    let callback_client = built.callback_client.clone();
+    let Some(callback_client) = built.app.callback_client.clone() else {
+        eprintln!("gateway: no callback client, callbacks are not delivered");
+        return;
+    };
     let gateway = built.app.gateway.clone();
     graphrt_core::task::spawn(crate::outbox::run_outbox(
         gateway.clone(),
