@@ -110,6 +110,8 @@ pub mod skill_cmd;
 pub mod skills_api;
 #[cfg(feature = "serve")]
 pub mod sse_ids;
+#[cfg(feature = "plugin-publish")]
+pub mod terminal_text;
 // Only the gateway starts standby agents, and only of its own binary.
 #[cfg(feature = "gateway")]
 pub mod standby;

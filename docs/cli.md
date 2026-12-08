@@ -505,7 +505,7 @@ finding stops the publish with the findings, and nothing is sent. A `review` fin
 the version and why, and the upload goes on. The check is a convenience: the marketplace scans every upload again, with
 ClamAV and OSV, and decides. `graphrt plugin publish --status` shows, under each submission, what the marketplace scan
 found: `scanning` while it reads the archive, the findings (`block` first, with the file and line), the reasons a person
-reads it, the capabilities it adds to the last published version, and the note of a rejection. Both come with the same
+reads it, the capabilities it adds to the last published version, and the note of a rejection. Everything the marketplace or the archive sends is printed through one cleaner (`terminal_text`): escape sequences, control, bidi and zero width characters and line breaks become `?` or a space, a value is one line of at most 300 characters, a status or class that is not one of the known values is `unknown`, a review address is shown only when it is `https://github.com/...`, and the whole is cut. An error of the upload never names the signed address. Both come with the same
 `plugin-check` feature (the `plugin-publish` build without it prints the table only).
 
 The `plugin-check` feature builds it (about 0.9 MiB of the binary, mostly the JavaScript parser and the scan rules). The slim agent builds leave it out.

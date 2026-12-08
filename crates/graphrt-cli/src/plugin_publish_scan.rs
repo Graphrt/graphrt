@@ -18,6 +18,7 @@ use graphrt_plugin_scan::{Class, Finding, Options, Profile, Report, Verdict, sca
 use serde_json::Value;
 
 use crate::error::CliError;
+use crate::terminal_text::{MAX_TOTAL, clean, code, known, total};
 
 /// How many findings are listed before "and N more".
 const LISTED: usize = 20;
@@ -29,7 +30,7 @@ const LISTED: usize = 20;
 /// sent anywhere.
 pub fn preflight(archive: &[u8], out: &mut impl Write) -> Result<(), CliError> {
     let report = scan(archive, &Options { profile: Profile::Publish, ..Options::default() });
-    let text = render_preflight(&report);
+    let text = total(render_preflight(&report), MAX_TOTAL);
     write!(out, "{text}").map_err(|error| CliError::failed(error.to_string()))?;
     if report.verdict == Verdict::Reject {
         return Err(CliError::failed(
@@ -73,16 +74,16 @@ fn findings_of<'a>(report: &'a Report, classes: &[Class]) -> Vec<&'a Finding> {
 fn list(text: &mut String, findings: &[&Finding]) {
     for finding in findings.iter().take(LISTED) {
         let place = match (&finding.file, finding.line) {
-            (Some(file), Some(line)) => format!("{file}:{line} "),
-            (Some(file), None) => format!("{file} "),
+            (Some(file), Some(line)) => format!("{}:{line} ", clean(file)),
+            (Some(file), None) => format!("{} ", clean(file)),
             _ => String::new(),
         };
         let _ = writeln!(
             text,
             "  {:<6} {:<26} {place}{}",
             finding.class.as_str(),
-            finding.code,
-            one_line(&finding.message)
+            code(&finding.code),
+            clean(&finding.message)
         );
     }
     if findings.len() > LISTED {
@@ -90,12 +91,24 @@ fn list(text: &mut String, findings: &[&Finding]) {
     }
 }
 
+/// The classes, verdicts, outcomes and groups of the marketplace API (`docs/api.md`); another value is shown as `unknown`.
+const CLASSES: [&str; 3] = ["block", "review", "info"];
+const VERDICTS: [&str; 3] = ["reject", "review", "clean"];
+const OUTCOMES: [&str; 2] = ["rejected", "review"];
+const GROUPS: [&str; 6] = ["manifest", "exec", "observed", "domain", "command", "dependency"];
+
 /// The text of the submission `--status` prints below its row: what the scan found and why it waits, from the record
-/// the marketplace keeps. Empty for a submission that has nothing to add.
+/// the marketplace keeps. Every value in it is the marketplace's (and some are the archive's), so every value is cleaned,
+/// a value that should be one of a list is checked against it, and the lists are cut. Empty for a submission that has
+/// nothing to add.
 #[must_use]
 pub fn render_submission(submission: &Value) -> String {
-    let text = |value: &Value, field: &str| value.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let status = text(submission, "status");
+    let str_of = |value: &Value, field: &str| value.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let text = |value: &Value, field: &str| clean(&str_of(value, field));
+    let list_of = |value: Option<&Value>| -> Vec<Value> {
+        value.and_then(Value::as_array).map(|list| list.iter().take(LISTED + 1).cloned().collect()).unwrap_or_default()
+    };
+    let status = str_of(submission, "status");
     let mut out = String::new();
     let note = text(submission, "note");
     match status.as_str() {
@@ -103,11 +116,7 @@ pub fn render_submission(submission: &Value) -> String {
             let _ = writeln!(out, "  scanning: the marketplace is reading the archive, ask again in a minute");
         }
         "rejected" => {
-            let _ = writeln!(
-                out,
-                "  rejected{}",
-                if note.is_empty() { String::new() } else { format!(": {}", one_line(&note)) }
-            );
+            let _ = writeln!(out, "  rejected{}", if note.is_empty() { String::new() } else { format!(": {note}") });
         }
         "pending" => {
             let _ = writeln!(out, "  pending: scanned, waiting for a person to review it");
@@ -117,75 +126,55 @@ pub fn render_submission(submission: &Value) -> String {
     let Some(scan) = submission.get("scan").filter(|scan| scan.is_object()) else {
         return out;
     };
-    let verdict = text(scan, "verdict");
+    let verdict = known(&str_of(scan, "verdict"), &VERDICTS);
     let complete = scan.get("complete").and_then(Value::as_bool).unwrap_or(false);
     let _ = writeln!(
         out,
-        "  scan: {}{}",
-        if verdict.is_empty() { "unknown" } else { &verdict },
+        "  scan: {verdict}{}",
         if complete { "" } else { " (the scan did not read everything, so it is never clean)" }
     );
-    let findings: Vec<&Value> =
-        scan.get("findings").and_then(Value::as_array).map(|list| list.iter().collect()).unwrap_or_default();
     // Block first, then review, then info.
-    let order = |class: &str| match class {
-        "block" => 0,
-        "review" => 1,
-        _ => 2,
-    };
-    let mut sorted = findings;
-    sorted.sort_by_key(|finding| order(finding.get("class").and_then(Value::as_str).unwrap_or_default()));
-    for finding in sorted.iter().take(LISTED) {
-        let place = match (finding.get("file").and_then(Value::as_str), finding.get("line").and_then(Value::as_u64)) {
-            (Some(file), Some(line)) => format!("{file}:{line} "),
-            (Some(file), None) => format!("{file} "),
+    let order = |class: &str| CLASSES.iter().position(|known| *known == class).unwrap_or(CLASSES.len());
+    let mut findings = list_of(scan.get("findings"));
+    findings.sort_by_key(|finding| order(&str_of(finding, "class")));
+    for finding in findings.iter().take(LISTED) {
+        let file = text(finding, "file");
+        let place = match (file.is_empty(), finding.get("line").and_then(Value::as_u64)) {
+            (false, Some(line)) => format!("{file}:{line} "),
+            (false, None) => format!("{file} "),
             _ => String::new(),
         };
         let _ = writeln!(
             out,
-            "    {:<6} {:<26} {place}{}",
-            text(finding, "class"),
-            text(finding, "code"),
-            one_line(&text(finding, "message"))
+            "    {:<7} {:<26} {place}{}",
+            known(&str_of(finding, "class"), &CLASSES),
+            code(&str_of(finding, "code")),
+            text(finding, "message")
         );
     }
-    if sorted.len() > LISTED {
-        let _ = writeln!(out, "    and {} more", sorted.len() - LISTED);
+    if findings.len() > LISTED {
+        let _ = writeln!(out, "    and more");
     }
-    let reasons: Vec<&Value> = scan
-        .pointer("/decision/reasons")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().collect())
-        .unwrap_or_default();
+    let reasons = list_of(scan.pointer("/decision/reasons"));
     if !reasons.is_empty() {
-        let heading = if text(&Value::clone(scan.pointer("/decision").unwrap_or(&Value::Null)), "outcome") == "rejected"
-        {
-            "  rejected because:"
-        } else {
-            "  waits for a person because:"
-        };
-        let _ = writeln!(out, "{heading}");
+        let outcome = known(&str_of(scan.get("decision").unwrap_or(&Value::Null), "outcome"), &OUTCOMES);
+        let _ = writeln!(
+            out,
+            "  {}:",
+            if outcome == "rejected" { "rejected because" } else { "waits for a person because" }
+        );
         for reason in reasons.iter().take(LISTED) {
-            let _ = writeln!(out, "    {}: {}", text(reason, "code"), one_line(&text(reason, "detail")));
+            let _ = writeln!(out, "    {}: {}", code(&str_of(reason, "code")), text(reason, "detail"));
         }
     }
-    let added: Vec<&Value> = scan
-        .pointer("/permissions/added")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().collect())
-        .unwrap_or_default();
+    let added = list_of(scan.pointer("/permissions/added"));
     if !added.is_empty() {
         let _ = writeln!(out, "  adds to the last published version:");
         for item in added.iter().take(LISTED) {
-            let _ = writeln!(out, "    {} {}", text(item, "group"), one_line(&text(item, "item")));
+            let _ = writeln!(out, "    {} {}", known(&str_of(item, "group"), &GROUPS), text(item, "item"));
         }
     }
     out
-}
-
-/// A text on one line, without control characters (it comes from the archive).
-fn one_line(text: &str) -> String {
-    text.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>().trim().to_owned()
 }
 
 #[cfg(test)]
@@ -246,6 +235,24 @@ mod tests {
     }
 
     #[test]
+    fn what_the_archive_says_is_cleaned_before_the_preflight_prints_it() {
+        // A path in a string of the code, with bidi, a line separator, an escape and zero width characters.
+        let source = "import fs from 'node:fs';\nfs.readFileSync('/etc/\u{202e}\u{2028}\u{200b}\\u001b[2Jpasswd');\nexport const run = () => 1;\n";
+        let mut out = Vec::new();
+        preflight(&archive(&[("plugin.mjs", source)]), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for ch in text.chars() {
+            assert!(ch == '\n' || !crate::terminal_text::unsafe_char(ch), "U+{:04X} in {text}", u32::from(ch));
+        }
+        assert!(text.contains("/etc/"), "{text}");
+        // And the whole is cut.
+        let many: String = (0..5000).map(|n| format!("eval(x{n});\n")).collect();
+        let mut out = Vec::new();
+        let _ = preflight(&archive(&[("plugin.mjs", &many)]), &mut out);
+        assert!(out.len() < 40_000, "{}", out.len());
+    }
+
+    #[test]
     fn a_long_list_is_cut_and_the_text_of_an_archive_has_no_control_characters() {
         let many: String = (0..40).map(|n| format!("eval(x{n});\n")).collect();
         let bytes = archive(&[("plugin.mjs", &many)]);
@@ -253,7 +260,7 @@ mod tests {
         let _ = preflight(&bytes, &mut out);
         let text = String::from_utf8(out).unwrap();
         assert!(text.lines().count() < 40, "{text}");
-        assert_eq!(one_line("a\u{1b}[31mb\nc"), "a [31mb c");
+        assert_eq!(clean("a\u{1b}[31mb\nc"), "a?[31mb c");
     }
 
     #[test]
