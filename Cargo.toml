@@ -18,6 +18,7 @@ members = [
     "crates/graphrt-plugin-scan",
     "crates/graphrt-skill",
     "crates/graphrt-learn",
+    "crates/graphrt-heal",
     "crates/graphrt-memory",
     "crates/graphrt-wasm",
     "crates/graphrt-otel",
@@ -66,6 +67,7 @@ graphrt-plugin-sdk = { path = "crates/graphrt-plugin-sdk", version = "0.12.1", d
 graphrt-plugin-scan = { path = "crates/graphrt-plugin-scan", version = "0.12.1", default-features = false }
 graphrt-skill = { path = "crates/graphrt-skill", version = "0.12.1", default-features = false }
 graphrt-learn = { path = "crates/graphrt-learn", version = "0.12.1", default-features = false }
+graphrt-heal = { path = "crates/graphrt-heal", version = "0.12.1", default-features = false }
 graphrt-memory = { path = "crates/graphrt-memory", version = "0.12.1", default-features = false }
 graphrt-wasm = { path = "crates/graphrt-wasm", version = "0.12.1", default-features = false }
 graphrt-otel = { path = "crates/graphrt-otel", version = "0.12.1", default-features = false }

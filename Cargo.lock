@@ -1737,6 +1737,7 @@ dependencies = [
  "graphrt-files",
  "graphrt-gateway",
  "graphrt-gcp",
+ "graphrt-heal",
  "graphrt-http",
  "graphrt-image",
  "graphrt-learn",
@@ -2021,6 +2022,17 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "graphrt-heal"
+version = "0.12.1"
+dependencies = [
+ "futures",
+ "graphrt-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

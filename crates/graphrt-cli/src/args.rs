@@ -31,6 +31,11 @@ pub enum Command {
     Schema(SchemaArgs),
     /// Show nodes, inputs, env variables and build compatibility of a workflow.
     Inspect(WorkflowArg),
+    /// Propose a fix for a workflow that broke because something outside it changed (a renamed
+    /// column, a new date format, a moved endpoint): a small diff of the YAML, proved against the
+    /// recording of the failed run (`graphrt run --record`) and shown for you to approve.
+    #[cfg(feature = "heal")]
+    Heal(Box<HealArgs>),
     /// Trace a figure of a report back to the query, file or node it came from, from the
     /// provenance file of a run (`graphrt run --provenance-out`).
     #[cfg(feature = "provenance")]
@@ -305,6 +310,63 @@ pub enum RecordingCommand {
         #[arg(long)]
         exit_code: bool,
     },
+}
+
+/// Options of `graphrt heal`.
+#[cfg(feature = "heal")]
+#[derive(Debug, Args)]
+pub struct HealArgs {
+    /// The workflow that failed (.yaml, .yml or .json).
+    pub workflow: PathBuf,
+    /// Recording of the failed run (`graphrt run --record FILE`) [default: `recording.file` of
+    /// the project config].
+    #[arg(long, value_name = "FILE")]
+    pub recording: Option<PathBuf>,
+    /// Recording of an earlier run that finished. The fix must keep it finishing. Its start inputs
+    /// are read from `FILE.inputs.json` next to it (the same JSON object `graphrt run
+    /// --inputs-json` takes), if there is one. Repeatable.
+    #[arg(long = "also", value_name = "FILE")]
+    pub also: Vec<PathBuf>,
+    /// Start input of the failed run as `key=value` (string) or `key:=json`. Repeatable.
+    #[arg(short, long = "input", value_name = "KEY=VALUE")]
+    pub inputs: Vec<String>,
+    /// JSON object of start inputs of the failed run: inline when it starts with `{`, else a
+    /// file, or `-` for stdin.
+    #[arg(long, value_name = "JSON|FILE|-")]
+    pub inputs_json: Option<String>,
+    /// System variable (`sys.*`) as `key=value` or `key:=json`. Repeatable.
+    #[arg(long = "sys", value_name = "KEY=VALUE")]
+    pub sys: Vec<String>,
+    /// The model that proposes the fix, as `provider/name`. A cheap one is enough. Only asked
+    /// when an edit can fix the failure.
+    #[arg(long, value_name = "PROVIDER/NAME")]
+    pub propose_model: Option<String>,
+    /// Most proposals asked for.
+    #[arg(long, value_name = "N", default_value_t = 3)]
+    pub max_rounds: u32,
+    /// Most tokens the model may use for the whole healing (estimated from the length of what is
+    /// sent and received).
+    #[arg(long, value_name = "N", default_value_t = 40_000)]
+    pub max_tokens: u64,
+    /// A fix that changes a call the recording has no answer for (a new URL or parameter) cannot
+    /// be proved offline. With this flag that call of the failed run is made for real, on a copy
+    /// of the recording. The earlier runs are always replayed.
+    #[arg(long)]
+    pub live: bool,
+    /// Write the fix to the workflow file without asking.
+    #[arg(long)]
+    pub apply: bool,
+    /// After the fix is written, run the workflow again with the same inputs: what the recording
+    /// has is replayed, the rest is made for real and added to the recording.
+    #[arg(long = "continue", requires = "apply")]
+    pub resume: bool,
+    /// Print the result as one JSON object.
+    #[arg(long)]
+    pub json: bool,
+    #[command(flatten)]
+    pub services: ServiceArgs,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// Options of `graphrt trace`.
@@ -1162,6 +1224,10 @@ pub enum OutputMode {
     Json,
     /// Every event as newline-delimited JSON.
     Events,
+    /// Nothing is printed: for commands that run a workflow to learn how it went.
+    #[cfg(feature = "heal")]
+    #[value(skip)]
+    Quiet,
 }
 
 /// Options shared by `run` and `serve` for host services.

@@ -100,8 +100,50 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
     })
 }
 
+#[cfg(feature = "heal")]
+/// A node that failed during a run that was not printed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeFailure {
+    /// The node.
+    pub node_id: String,
+    /// The error category (`http_status`, `code_error`...).
+    pub kind: String,
+    /// The error message.
+    pub message: String,
+    /// Whether the node's error strategy kept the run going.
+    pub handled: bool,
+}
+
+#[cfg(feature = "heal")]
+/// What a run that was not printed did (see [`observe`]).
+#[derive(Debug, Default)]
+pub struct Observation {
+    /// The exit code `graphrt run` would end with.
+    pub code: u8,
+    /// Every node that failed, in order.
+    pub failures: Vec<NodeFailure>,
+    /// Calls a replay asked for that the recording does not have.
+    pub misses: Vec<String>,
+    /// Why the run itself failed, when it did.
+    pub error: Option<String>,
+}
+
+#[cfg(feature = "heal")]
+/// Run like `graphrt run` does, and print nothing: what the run did is returned.
+///
+/// Used by commands that run a workflow to learn something about it (`graphrt heal`).
+pub async fn observe(mut args: RunArgs) -> Result<Observation, CliError> {
+    args.output = OutputMode::Quiet;
+    let mut observation = Observation::default();
+    observation.code = run(args, Some(&mut observation)).await?;
+    Ok(observation)
+}
+
 /// Execute `graphrt run`. Returns the process exit code.
-pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError> {
+pub async fn run(
+    #[allow(unused_mut)] mut args: RunArgs,
+    #[cfg(feature = "heal")] mut observation: Option<&mut Observation>,
+) -> Result<u8, CliError> {
     // The cost is shown instead of the run.
     #[cfg(feature = "cost")]
     if args.cost.estimate {
@@ -346,6 +388,10 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     let mut code = EXIT_FAILED;
     let mut chunks = Vec::new();
     while let Some(event) = stream.next().await {
+        #[cfg(feature = "heal")]
+        if let Some(observation) = observation.as_deref_mut() {
+            observe_event(observation, &event);
+        }
         tracer.on_event(&event);
         #[cfg(feature = "provenance")]
         if let Some(recorder) = provenance.as_mut() {
@@ -374,9 +420,39 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     }
     #[cfg(feature = "record")]
     if let Some(session) = &recording {
-        code = crate::recording::finish(session, code);
+        #[cfg(feature = "heal")]
+        {
+            code = match observation {
+                Some(observation) => {
+                    let (code, misses) = crate::recording::finish_quietly(session, code);
+                    observation.misses = misses;
+                    code
+                }
+                None => crate::recording::finish(session, code),
+            };
+        }
+        #[cfg(not(feature = "heal"))]
+        {
+            code = crate::recording::finish(session, code);
+        }
     }
     Ok(code)
+}
+
+#[cfg(feature = "heal")]
+/// Keep what a caller of [`observe`] needs of one event.
+fn observe_event(observation: &mut Observation, event: &Event) {
+    match event {
+        Event::NodeFailed { node_id, error, error_type, handled, .. } => observation.failures.push(NodeFailure {
+            node_id: node_id.to_string(),
+            kind: error_type.clone(),
+            message: error.clone(),
+            handled: *handled,
+        }),
+        Event::RunFailed { error, .. } => observation.error = Some(error.clone()),
+        Event::RunAborted { reason, .. } => observation.error = Some(reason.clone()),
+        _ => {}
+    }
 }
 
 /// `sys.workflow_dir` (the absolute folder of the workflow file) and
@@ -481,8 +557,19 @@ impl Printer {
         Self { mode, printed_text: false, run_id: String::new() }
     }
 
+    /// Nothing is printed (`graphrt heal` runs workflows this way).
+    #[cfg(feature = "heal")]
+    fn quiet(&self) -> bool {
+        self.mode == OutputMode::Quiet
+    }
+
+    #[cfg(not(feature = "heal"))]
+    fn quiet(&self) -> bool {
+        false
+    }
+
     fn text(&mut self, text: &str) -> Result<(), CliError> {
-        if text.is_empty() {
+        if text.is_empty() || self.quiet() {
             return Ok(());
         }
         self.printed_text = true;
@@ -491,6 +578,9 @@ impl Printer {
     }
 
     fn line(&self, line: &str) -> Result<(), CliError> {
+        if self.quiet() {
+            return Ok(());
+        }
         let mut out = std::io::stdout().lock();
         writeln!(out, "{line}").map_err(io_error)
     }
@@ -535,6 +625,8 @@ impl Printer {
                         self.line(&pretty(&result)?)?;
                     }
                     OutputMode::Events => {}
+                    #[cfg(feature = "heal")]
+                    OutputMode::Quiet => {}
                 }
                 Ok(Some(EXIT_OK))
             }
@@ -547,6 +639,8 @@ impl Printer {
                         });
                         self.line(&pretty(&result)?)?;
                     }
+                    #[cfg(feature = "heal")]
+                    OutputMode::Quiet => {}
                     _ => {
                         if self.printed_text {
                             self.line("")?;
@@ -560,7 +654,7 @@ impl Printer {
                 if self.mode == OutputMode::Json {
                     let result = serde_json::json!({"run_id": self.run_id, "status": "aborted", "reason": reason});
                     self.line(&pretty(&result)?)?;
-                } else {
+                } else if !self.quiet() {
                     eprintln!("run aborted: {reason}");
                 }
                 Ok(Some(EXIT_ABORTED))
@@ -578,6 +672,8 @@ impl Printer {
                         });
                         self.line(&pretty(&result)?)?;
                     }
+                    #[cfg(feature = "heal")]
+                    OutputMode::Quiet => {}
                     _ => {
                         if self.printed_text {
                             self.line("")?;

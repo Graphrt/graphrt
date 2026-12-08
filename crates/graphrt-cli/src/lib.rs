@@ -50,6 +50,8 @@ pub mod gateway_agent;
 pub mod gateway_cmd;
 #[cfg(feature = "serve")]
 pub mod header_inputs;
+#[cfg(feature = "heal")]
+pub mod heal_cmd;
 #[cfg(any(feature = "serve", feature = "telemetry"))]
 pub mod hex;
 #[cfg(feature = "serve")]
@@ -320,7 +322,12 @@ pub fn execute(cli: Cli) -> Result<u8, CliError> {
                 .map_err(|e| CliError::failed(e.to_string()))?;
             Ok(EXIT_OK)
         }
+        #[cfg(feature = "heal")]
+        Command::Run(args) => block_on_current_thread(run::run(*args, None)),
+        #[cfg(not(feature = "heal"))]
         Command::Run(args) => block_on_current_thread(run::run(*args)),
+        #[cfg(feature = "heal")]
+        Command::Heal(args) => block_on_current_thread(heal_cmd::heal(*args)),
         #[cfg(feature = "eval")]
         Command::Eval(args) => block_on_current_thread(eval::eval(*args)),
         #[cfg(feature = "rag")]
