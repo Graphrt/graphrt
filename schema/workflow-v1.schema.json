@@ -1652,6 +1652,174 @@
       },
       "additionalProperties": false
     },
+    "node:fact-set": {
+      "title": "Fact Set",
+      "description": "Collects the figures of a report as facts: an id, the value and where it came from (node, query, file, row, column, time). A model's narrative cites the ids and `graphrt trace` follows them back.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "fact-set"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What a narrative cites: letters, digits, `_`, `-`, `.`"
+              },
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 2
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                  }
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "source": {
+                "type": "object",
+                "properties": {
+                  "node": {
+                    "type": "string",
+                    "description": "The node the value came from (default: the node of `value`)"
+                  },
+                  "query": {
+                    "type": "string",
+                    "description": "The query that produced it, a template"
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "The file it was read from, a template"
+                  },
+                  "row": {
+                    "type": [
+                      "integer",
+                      "string"
+                    ],
+                    "description": "The row in the result or file"
+                  },
+                  "column": {
+                    "type": "string",
+                    "description": "The column in the result or file"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "value"
+            ]
+          },
+          "minItems": 1
+        },
+        "on_missing": {
+          "type": "string",
+          "enum": [
+            "error",
+            "skip"
+          ],
+          "default": "error"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "facts"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:http-request": {
       "title": "HTTP Request",
       "description": "Sends an HTTP request through the egress policy (private networks blocked by default, redirects re-checked, credentials stripped on cross-origin redirects). Non-2xx responses fail the node unless `fail_on_error_status` is false.",
@@ -4144,6 +4312,38 @@
               },
               "required": [
                 "entities"
+              ]
+            },
+            "cite": {
+              "type": "object",
+              "properties": {
+                "facts": {
+                  "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                  "oneOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "minItems": 2
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                    }
+                  ]
+                },
+                "allow": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Figures, as written, that need no source (a year)"
+                }
+              },
+              "required": [
+                "facts"
               ]
             },
             "on_fail": {
@@ -7439,6 +7639,7 @@
             "code",
             "document-extractor",
             "end",
+            "fact-set",
             "http-request",
             "human-input",
             "if-else",
@@ -7484,6 +7685,9 @@
         },
         {
           "$ref": "#/$defs/node:end"
+        },
+        {
+          "$ref": "#/$defs/node:fact-set"
         },
         {
           "$ref": "#/$defs/node:http-request"

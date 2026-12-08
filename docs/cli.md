@@ -182,6 +182,21 @@ calling a model, for deterministic, offline runs; `mode: record` or `auto`
 records them from an `upstream` provider. See
 [evals.md](evals.md#replay-deterministic-model-responses).
 
+## `graphrt trace`
+
+```
+graphrt run report.yaml --provenance-out report.provenance.json
+graphrt trace report.provenance.json                 # every fact, what each narrative cited and could not source
+graphrt trace report.provenance.json won_value       # one fact: its value, where it came from, who cited it
+graphrt trace report.provenance.json --number "245.5 million"   # the fact that holds a figure of the report
+graphrt trace report.provenance.json --json          # the file itself
+```
+
+`--provenance-out FILE` of `graphrt run` writes the facts of the run's `fact-set` nodes and the
+citations of its `llm` nodes (`grounding.cite`) as JSON, also when the run fails. A figure no
+fact holds exits with code 2. See [Provenance](provenance.md). Behind the `provenance` feature
+(the default CLI has it).
+
 ## `graphrt eval`
 
 Runs a workflow against the test cases of an eval file (Promptfoo-shaped

@@ -127,6 +127,11 @@ impl Figures {
         }
     }
 
+    /// Adds the numbers `other` holds.
+    pub fn merge(&mut self, other: &Figures) {
+        self.values.extend_from_slice(&other.values);
+    }
+
     /// Adds the numbers of a JSON value: its numbers as they are, its strings as texts.
     pub fn add_json(&mut self, value: &serde_json::Value) {
         match value {

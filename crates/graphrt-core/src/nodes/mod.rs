@@ -35,6 +35,8 @@ mod answer;
 mod assigner;
 mod descriptors;
 mod end;
+#[cfg(feature = "fact-set")]
+pub mod fact_set;
 mod human_input;
 mod if_else;
 mod iteration;
@@ -104,6 +106,10 @@ pub fn register_builtins(registry: &mut Registry) {
     #[cfg(feature = "jinja")]
     registry.register_lazily_described("template-transform", descriptors::template_transform, |doc| {
         Ok(Arc::new(template_transform::TemplateTransformNode::new(doc, parse_config(doc)?)?))
+    });
+    #[cfg(feature = "fact-set")]
+    registry.register_lazily_described("fact-set", descriptors::fact_set, |doc| {
+        Ok(Arc::new(fact_set::FactSetNode::new(doc, parse_config(doc)?)?))
     });
     #[cfg(feature = "rule-check")]
     registry.register_lazily_described("rule-check", descriptors::rule_check, |doc| {

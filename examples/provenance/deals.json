@@ -1,0 +1,12 @@
+{
+  "deals": [
+    { "id": "D-101", "stage": "won", "value": 120000000 },
+    { "id": "D-102", "stage": "lost", "value": 30000000 },
+    { "id": "D-103", "stage": "won", "value": 45500000 },
+    { "id": "D-104", "stage": "open", "value": 60000000 },
+    { "id": "D-105", "stage": "lost", "value": 15000000 },
+    { "id": "D-106", "stage": "won", "value": 80000000 },
+    { "id": "D-107", "stage": "open", "value": 22000000 }
+  ],
+  "month": "November 2026"
+}

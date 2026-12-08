@@ -12,6 +12,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 
 ## Writing workflows
 
+- [Provenance](provenance.md): every figure of a report traced to its query, file or node (`fact-set`, `grounding.cite`, `graphrt trace`)
 - [Workflow format](workflow-format.md): nodes, variables, templates, edges, conversation history
 - [Model providers](providers.md): OpenAI-compatible, Anthropic, Gemini, Bedrock and more; live provider tests
 - [TypeSafe System One (Jev)](typesafe.md): the fast classification model

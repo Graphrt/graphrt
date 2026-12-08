@@ -23,6 +23,10 @@ pub enum Command {
     Schema(SchemaArgs),
     /// Show nodes, inputs, env variables and build compatibility of a workflow.
     Inspect(WorkflowArg),
+    /// Trace a figure of a report back to the query, file or node it came from, from the
+    /// provenance file of a run (`graphrt run --provenance-out`).
+    #[cfg(feature = "provenance")]
+    Trace(TraceArgs),
     /// List the node kinds available in this build (the node catalog).
     Nodes(NodesArgs),
     /// Evaluate a workflow against the test cases of an eval file and gate CI on the
@@ -260,6 +264,23 @@ pub enum KbCommand {
         #[arg(long = "source")]
         source: Vec<String>,
     },
+}
+
+/// Options of `graphrt trace`.
+#[cfg(feature = "provenance")]
+#[derive(Debug, Args)]
+pub struct TraceArgs {
+    /// Provenance file written by `graphrt run --provenance-out`.
+    pub file: PathBuf,
+    /// The id of a fact to trace (all the facts and what the narratives could not source
+    /// when left out).
+    pub id: Option<String>,
+    /// A figure as the report writes it (`1,234,567`, `13.2%`): the facts that hold it.
+    #[arg(long, value_name = "FIGURE", conflicts_with = "id")]
+    pub number: Option<String>,
+    /// Print the provenance file itself.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// A workflow path.
@@ -1242,6 +1263,11 @@ pub struct RunArgs {
     /// Where to write the snapshot if the run pauses [default: <workflow>.snapshot.json].
     #[arg(long, value_name = "FILE")]
     pub snapshot_out: Option<PathBuf>,
+    /// Write the provenance of the run's figures (the facts of `fact-set` nodes, what each
+    /// narrative cited and could not source) to this JSON file. See `graphrt trace`.
+    #[cfg(feature = "provenance")]
+    #[arg(long, value_name = "FILE")]
+    pub provenance_out: Option<PathBuf>,
     /// Session / conversation id stamped on the run's OpenTelemetry spans.
     #[arg(long, value_name = "ID")]
     pub session_id: Option<String>,
