@@ -174,14 +174,16 @@ impl Marketplace {
         Ok(Self { base_url: base_url.to_owned(), keys, head })
     }
 
-    /// Applies the head that verified to the plugins installed in `install_dir`: a version yanked as malware is disabled
-    /// (in graphrt's own state, outside the plugin's folder, and the folder is moved to quarantine), and a plugin that a
-    /// rule disabled is enabled again when the head no longer yanks that version. One that the user disabled is never
-    /// touched. Says what it did on stderr.
+    /// Applies the head that verified to what is installed: see [`apply_head`]. Skills of the default skill store too.
     #[cfg(feature = "plugin-yank")]
     pub fn apply_to_installed(&self, install_dir: &std::path::Path) {
-        let done = graphrt_plugin::reconcile_installed(install_dir, &self.head, now_unix_seconds());
-        print_reconciled(&done);
+        apply_head(&self.head, install_dir, &default_skill_roots());
+    }
+
+    /// The head that verified.
+    #[cfg(feature = "plugin-yank")]
+    pub fn head(&self) -> &VerifiedHead {
+        &self.head
     }
 
     /// The base URL as an index location (tarball URLs must be https://).
@@ -426,6 +428,113 @@ fn percent_encode(text: &str) -> String {
         .collect()
 }
 
+/// The skill stores that are checked besides the ones a command names: `~/.graphrt/skills`.
+#[cfg(feature = "plugin-yank")]
+pub fn default_skill_roots() -> Vec<PathBuf> {
+    #[cfg(feature = "skills")]
+    {
+        graphrt_skill::SkillStore::default_root().into_iter().collect()
+    }
+    #[cfg(not(feature = "skills"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Applies a head that verified to the plugins installed in `install_dir` and the catalog skills in `skill_roots`: a
+/// version yanked as malware is disabled (a plugin in graphrt's own state, outside its folder, and its folder is moved to
+/// quarantine; a skill is turned off with the reason), and one that a rule disabled is enabled again when the head no
+/// longer yanks that version. What a person disabled is never touched. Says what it did on stderr.
+#[cfg(feature = "plugin-yank")]
+pub fn apply_head(head: &VerifiedHead, install_dir: &Path, skill_roots: &[PathBuf]) {
+    let now = now_unix_seconds();
+    print_reconciled(&graphrt_plugin::reconcile_installed(install_dir, head, now));
+    #[cfg(feature = "skills")]
+    for root in skill_roots {
+        if root.join("index.json").is_file() {
+            print_skills_reconciled(&reconcile_skills(&graphrt_skill::SkillStore::open(root), head, now));
+        }
+    }
+    #[cfg(not(feature = "skills"))]
+    let _ = skill_roots;
+}
+
+/// What [`reconcile_skills`] did, as `name@version`.
+#[cfg(all(feature = "plugin-yank", feature = "skills"))]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SkillsReconciled {
+    /// Skills turned off now.
+    pub disabled: Vec<String>,
+    /// Skills that a rule had turned off and are on again.
+    pub recovered: Vec<String>,
+    /// A skill that could not be changed.
+    pub errors: Vec<String>,
+}
+
+/// The skills of `store` that came from the catalog, against a head that verified (the class of a yank is read only
+/// from it): a version yanked as malware is turned off with the reason (`disabled_by_rule`); a skill that a rule turned
+/// off is turned on again only by a head that has an entry for it, is not older than the one that turned it off, and
+/// no longer yanks that version. A skill that a person turned off is left as it is.
+#[cfg(all(feature = "plugin-yank", feature = "skills"))]
+pub fn reconcile_skills(store: &graphrt_skill::SkillStore, head: &VerifiedHead, now_unix: i64) -> SkillsReconciled {
+    let mut done = SkillsReconciled::default();
+    let Ok(entries) = store.list() else { return done };
+    for entry in entries {
+        if entry.origin.kind != graphrt_skill::OriginKind::Catalog {
+            continue;
+        }
+        let Some(version) = entry.origin.version.clone() else { continue };
+        let label = format!("{}@{version}", entry.name);
+        let malware =
+            head.yank(ReleaseKind::Skill, &entry.name, &version).is_some_and(|yank| yank.class == YankClass::Malware);
+        if malware {
+            if entry.disabled_by_rule.as_ref().is_some_and(|why| why.version == version) {
+                continue;
+            }
+            let why = graphrt_skill::DisabledByRule {
+                class: "malware".to_owned(),
+                version,
+                head_seq: head.head.seq,
+                time: graphrt_plugin::format_utc_seconds(now_unix),
+            };
+            match store.disable_by_rule(&entry.name, why) {
+                Ok(changed) if changed.disabled_by_rule.is_some() => done.disabled.push(label),
+                Ok(_) => {}
+                Err(error) => done.errors.push(format!("skill {label}: cannot turn it off: {error}")),
+            }
+            continue;
+        }
+        let Some(why) = &entry.disabled_by_rule else { continue };
+        if head.head.entry(ReleaseKind::Skill, &entry.name).is_some() && head.head.seq >= why.head_seq {
+            match store.enable_after_rule(&entry.name) {
+                Ok(_) => done.recovered.push(label),
+                Err(error) => done.errors.push(format!("skill {label}: cannot turn it on: {error}")),
+            }
+        }
+    }
+    done
+}
+
+#[cfg(all(feature = "plugin-yank", feature = "skills"))]
+fn print_skills_reconciled(done: &SkillsReconciled) {
+    for label in &done.disabled {
+        eprintln!(
+            "WARNING: skill {} was yanked as MALWARE by the marketplace and is turned off now. Agents that list it fail \
+             with that reason; remove it with `graphrt skill remove`; it is turned on again if the marketplace lifts the yank.",
+            printable(label)
+        );
+    }
+    for label in &done.recovered {
+        eprintln!(
+            "note: the marketplace no longer yanks skill {} as malware: it is turned on again.",
+            printable(label)
+        );
+    }
+    for error in &done.errors {
+        eprintln!("WARNING: {}", printable(error));
+    }
+}
+
 /// Says on stderr what [`graphrt_plugin::reconcile_installed`] did. Every name is text of an install record or a
 /// manifest, so it goes through the terminal cleaner.
 #[cfg(feature = "plugin-yank")]
@@ -530,22 +639,7 @@ fn store_cache(path: &Path, cache: &HeadCache) {
     }
 }
 
-/// Checks what is installed in `install_dir` against the last head that verified, without the network. The head must
-/// verify again now (signature, not expired, `seq` not older than the highest one seen), so a cache that was edited,
-/// expired or rolled back does nothing. `None` when there is nothing usable.
-#[cfg(feature = "plugin-yank")]
-pub fn check_cached(base_url: &str, keys: &CatalogKeys, install_dir: &Path) -> Option<graphrt_plugin::Reconciled> {
-    check_cached_at(
-        &default_cache_path()?,
-        default_state_path().as_deref(),
-        base_url,
-        keys,
-        install_dir,
-        now_unix_seconds(),
-    )
-}
-
-#[cfg(feature = "plugin-yank")]
+#[cfg(all(test, feature = "plugin-yank"))]
 fn check_cached_at(
     cache_path: &Path,
     state_path: Option<&Path>,
@@ -554,6 +648,26 @@ fn check_cached_at(
     install_dir: &Path,
     now: i64,
 ) -> Option<graphrt_plugin::Reconciled> {
+    let head = cached_head_at(cache_path, state_path, base_url, keys, now)?;
+    Some(graphrt_plugin::reconcile_installed(install_dir, &head, now))
+}
+
+/// The last head that verified (kept so that the runtime can check what is installed without the network), verified
+/// again now: signature, not expired, `seq` not older than the highest one seen, so a cache that was edited, expired or
+/// rolled back gives nothing.
+#[cfg(feature = "plugin-yank")]
+pub fn cached_head(base_url: &str, keys: &CatalogKeys) -> Option<VerifiedHead> {
+    cached_head_at(&default_cache_path()?, default_state_path().as_deref(), base_url, keys, now_unix_seconds())
+}
+
+#[cfg(feature = "plugin-yank")]
+fn cached_head_at(
+    cache_path: &Path,
+    state_path: Option<&Path>,
+    base_url: &str,
+    keys: &CatalogKeys,
+    now: i64,
+) -> Option<VerifiedHead> {
     let cache = read_cache(cache_path)?;
     if cache.base_url != base_url || cache.head.is_empty() {
         return None;
@@ -561,8 +675,7 @@ fn check_cached_at(
     let signed = SignedHead { head: cache.head, signature: cache.signature };
     let public_key = keys.verify(signed.head.as_bytes(), &signed.signature).ok()?.public_key;
     let highest_seen = state_path.map(read_state).and_then(|state| state.highest_seq(base_url, &public_key));
-    let head = verify_head(keys, &signed, now, highest_seen).ok()?;
-    Some(graphrt_plugin::reconcile_installed(install_dir, &head, now))
+    verify_head(keys, &signed, now, highest_seen).ok()
 }
 
 /// Whether the runtime may ask the marketplace for a head now (the last request was 6 hours ago or more), and if so
@@ -898,7 +1011,8 @@ mod tests {
                     "schema": "graphrt.head/1", "seq": seq, "generated_at": "2026-12-01T20:00:00Z", "expires_at": expires_at,
                     "plugins": {"acme": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "aa", "1.3.0": "bb"},
                                          "yanked": {"1.2.0": reason}, "deprecated": null}},
-                    "skills": {}
+                    "skills": {"notes": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "cc", "1.3.0": "dd"},
+                                         "yanked": {"1.2.0": reason}, "deprecated": null}}
                 })
             );
             let digest: String = Sha256::digest(head.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
@@ -995,6 +1109,67 @@ mod tests {
             std::fs::write(home.cache(), "not json").unwrap();
             assert!(check(&home, None).is_none());
             assert_eq!(home.loadable(), 1);
+        }
+
+        #[cfg(feature = "skills")]
+        #[test]
+        fn a_catalog_skill_yanked_as_malware_is_turned_off_with_the_reason_and_on_again_when_the_yank_is_lifted() {
+            use graphrt_skill::{InstallOptions, OriginKind, SkillOrigin, SkillStore};
+            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let home = Home::new("skills");
+            let source = home.root.join("src/notes");
+            std::fs::create_dir_all(&source).unwrap();
+            std::fs::write(source.join("SKILL.md"), "---\nname: notes\ndescription: Takes notes.\n---\nWrite them.\n")
+                .unwrap();
+            let store = SkillStore::open(home.root.join("skills"));
+            let origin = |kind, version: &str| SkillOrigin {
+                kind,
+                detail: None,
+                publisher: None,
+                verified: true,
+                version: Some(version.to_owned()),
+            };
+            store
+                .install(
+                    &source,
+                    InstallOptions { origin: origin(OriginKind::Catalog, "1.2.0"), ..InstallOptions::default() },
+                )
+                .unwrap();
+            // A local skill with the same name is not the catalog's.
+            let local = SkillStore::open(home.root.join("local-skills"));
+            local
+                .install(
+                    &source,
+                    InstallOptions { origin: origin(OriginKind::Local, "1.2.0"), ..InstallOptions::default() },
+                )
+                .unwrap();
+            let verified = |head: SignedHead| cached_head_from(&home, &pair, head);
+            let yanked = verified(signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE)).unwrap();
+            assert_eq!(reconcile_skills(&local, &yanked, NOW), SkillsReconciled::default());
+            assert!(local.get("notes").unwrap().enabled);
+            let done = reconcile_skills(&store, &yanked, NOW);
+            assert_eq!(done.disabled, vec!["notes@1.2.0".to_owned()], "{done:?}");
+            let error = store.load("notes").unwrap_err().to_string();
+            assert!(error.contains("yanked version 1.2.0 as malware") && error.contains("head 9"), "{error}");
+            // The same head again changes nothing, and a head that is older does not turn it on.
+            assert_eq!(reconcile_skills(&store, &yanked, NOW), SkillsReconciled::default());
+            let older = verified(signed(&pair, 8, "2099-01-01T00:00:00Z", "data loss")).unwrap();
+            assert!(reconcile_skills(&store, &older, NOW).recovered.is_empty());
+            let lifted = verified(signed(&pair, 10, "2099-01-01T00:00:00Z", "data loss")).unwrap();
+            assert_eq!(reconcile_skills(&store, &lifted, NOW).recovered, vec!["notes@1.2.0".to_owned()]);
+            assert!(store.get("notes").unwrap().enabled && store.load("notes").is_ok());
+            // A skill that a person turned off stays off, whatever a head says.
+            store.set_enabled("notes", false).unwrap();
+            assert_eq!(reconcile_skills(&store, &yanked, NOW), SkillsReconciled::default());
+            assert!(!store.get("notes").unwrap().enabled && store.get("notes").unwrap().disabled_by_rule.is_none());
+            assert_eq!(reconcile_skills(&store, &lifted, NOW), SkillsReconciled::default());
+        }
+
+        /// `head` as a verified head, the way the runtime reads one from its cache.
+        #[cfg(feature = "skills")]
+        fn cached_head_from(home: &Home, pair: &minisign::KeyPair, head: SignedHead) -> Option<VerifiedHead> {
+            write_cache_at(&home.cache(), "https://m", &head, NOW);
+            cached_head_at(&home.cache(), None, "https://m", &keys(pair), NOW)
         }
 
         #[test]

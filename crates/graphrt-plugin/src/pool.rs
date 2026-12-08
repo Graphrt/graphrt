@@ -85,6 +85,8 @@ struct Inner {
     epoch: Instant,
     signals: Arc<Signals>,
     keeper_started: AtomicBool,
+    /// The pool was stopped for good (the plugin is disabled): the keeper starts nothing more.
+    stopped: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -129,6 +131,7 @@ impl ProcessPool {
                 epoch: Instant::now(),
                 signals: Arc::default(),
                 keeper_started: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
             }),
         }
     }
@@ -258,6 +261,16 @@ impl Transport for ProcessPool {
         })
     }
 
+    fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.inner.stopped.store(true, Ordering::SeqCst);
+            self.inner.signals.stop.notify_one();
+            for member in &self.inner.members {
+                member.transport.stop(reason).await;
+            }
+        })
+    }
+
     fn note_timeout_of(&self, id: &str) {
         if let Some(member) = self.member_of(id) {
             member.transport.note_timeout();
@@ -302,9 +315,20 @@ async fn keep(pool: Weak<Inner>, signals: Arc<Signals>) {
     let mut failures = 0u64;
     loop {
         let Some(inner) = pool.upgrade() else { return };
+        if inner.stopped.load(Ordering::SeqCst) {
+            return;
+        }
         let fills = inner.members.iter().map(|member| member.transport.started(&clock));
         let started: Vec<Arc<Connection>> =
             futures::future::join_all(fills).await.into_iter().filter_map(Result::ok).collect();
+        if inner.stopped.load(Ordering::SeqCst) {
+            // Stopped while it was filling: what started in the meantime goes too.
+            drop(started);
+            for member in &inner.members {
+                member.transport.stop("plugin is disabled").await;
+            }
+            return;
+        }
         let complete = started.len() == inner.members.len();
         let idle_timeout = inner.idle_timeout;
         let epoch = inner.epoch;

@@ -86,6 +86,8 @@ pub struct PluginHost {
     pool: crate::pool::PoolConfig,
     #[cfg(feature = "environments")]
     environments: Option<Arc<dyn crate::environment::EnvironmentProvider>>,
+    #[cfg(feature = "yank-disable")]
+    revoker: crate::revoke::Revoker,
 }
 
 impl fmt::Debug for PluginHost {
@@ -214,6 +216,8 @@ impl PluginHost {
         #[cfg(feature = "environments")]
         self.prepare_environment(&mut plugin)?;
         let transport = self.make_transport(&plugin)?;
+        #[cfg(feature = "yank-disable")]
+        let transport = transport.map(|t| self.revoker.wrap(&name, t));
         let shared = transport.map(|t| Arc::new(PluginShared::new(&plugin.manifest, t)));
         let entry = Entry { plugin, shared, trusted, warnings };
         let summary = info(&entry);
@@ -234,11 +238,19 @@ impl PluginHost {
             return Err(PluginError::DuplicatePlugin(name));
         }
         let (trusted, warnings) = self.apply_policy(&mut plugin)?;
+        #[cfg(feature = "yank-disable")]
+        let transport = self.revoker.wrap(&name, transport);
         let shared = Some(Arc::new(PluginShared::new(&plugin.manifest, transport)));
         let entry = Entry { plugin, shared, trusted, warnings };
         let summary = info(&entry);
         self.entries.push(entry);
         Ok(summary)
+    }
+
+    /// What disables a plugin of this host while it runs (see [`crate::Revoker`]).
+    #[cfg(feature = "yank-disable")]
+    pub fn revoker(&self) -> crate::revoke::Revoker {
+        self.revoker.clone()
     }
 
     /// Loaded plugins.

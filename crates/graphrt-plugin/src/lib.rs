@@ -52,6 +52,8 @@ mod process;
 mod protocol;
 mod render;
 #[cfg(feature = "yank-disable")]
+mod revoke;
+#[cfg(feature = "yank-disable")]
 mod state;
 mod trace;
 mod transport;
@@ -92,6 +94,8 @@ pub use pool::{MAX_POOL_SIZE, PoolConfig, ProcessPool};
 pub use process::{DEFAULT_PASS_ENV, MAX_CONSECUTIVE_TIMEOUTS, ProcessTransport};
 pub use protocol::Notification;
 pub use render::{collect_selectors, render_config};
+#[cfg(feature = "yank-disable")]
+pub use revoke::Revoker;
 #[cfg(feature = "yank-disable")]
 pub use state::{
     InstallRecord, InstallSource, PluginRecord, PluginState, QUARANTINE_DIR_SUFFIX, STATE_DIR_SUFFIX, Stored,

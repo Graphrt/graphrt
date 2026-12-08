@@ -133,6 +133,18 @@ pub struct PluginSummary {
     pub environment: Option<String>,
 }
 
+/// A loaded plugin that can be disabled while the command runs.
+#[cfg(feature = "plugin-yank")]
+#[derive(Clone, Debug)]
+pub struct WatchedPlugin {
+    /// The plugin's name.
+    pub name: String,
+    /// Its folder.
+    pub dir: PathBuf,
+    /// What stops it.
+    pub revoker: graphrt_plugin::Revoker,
+}
+
 /// Node kinds and tools available to one command.
 #[derive(Debug, Default)]
 pub struct Extensions {
@@ -197,6 +209,22 @@ impl Extensions {
             return Err(CliError::usage("`--plugins` requires a build with the `plugins` or `wasm` feature"));
         }
         Ok(ext)
+    }
+
+    /// The loaded plugins that a check of the marketplace's yanks can disable while the command runs (`graphrt serve`).
+    #[cfg(feature = "plugin-yank")]
+    pub fn watched(&self) -> Vec<WatchedPlugin> {
+        self.hosts
+            .iter()
+            .flat_map(|host| {
+                let revoker = host.revoker();
+                host.plugins().into_iter().map(move |info| WatchedPlugin {
+                    name: info.name,
+                    dir: info.dir,
+                    revoker: revoker.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Starts every loaded process / HTTP plugin now, each on its own task,

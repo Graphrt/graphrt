@@ -80,6 +80,29 @@ pub struct SkillOrigin {
     pub version: Option<String>,
 }
 
+/// Why a rule (not a person) turned a skill off: the marketplace yanked the installed version as malware.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisabledByRule {
+    /// What it was turned off for: `malware`.
+    pub class: String,
+    /// The version that was yanked.
+    pub version: String,
+    /// `seq` of the verified head that said so.
+    pub head_seq: u64,
+    /// When, UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub time: String,
+}
+
+impl DisabledByRule {
+    /// The sentence that says why a skill is off.
+    pub fn explain(&self) -> String {
+        format!(
+            "the marketplace yanked version {} as {} (head {}, {}); it is turned on again when a later head no longer yanks it",
+            self.version, self.class, self.head_seq, self.time
+        )
+    }
+}
+
 /// How calls of a granted tool are handled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +156,9 @@ pub struct SkillEntry {
     pub installed_at_ms: u64,
     /// Whether agents may use it.
     pub enabled: bool,
+    /// Set when a rule turned it off (see [`SkillStore::disable_by_rule`]); turning it on or off by hand clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_by_rule: Option<DisabledByRule>,
     /// Identity of the installed content (see [`SkillPackage::digest`]).
     pub digest: String,
     /// Every installed file with its pinned hash.
@@ -180,6 +206,7 @@ impl SkillEntry {
             origin: SkillOrigin::default(),
             installed_at_ms: 0,
             enabled: false,
+            disabled_by_rule: None,
             digest: package.digest.clone(),
             files: package.files.clone(),
             requested_tools: package.requested_tools.clone(),
@@ -458,6 +485,35 @@ impl SkillStore {
     pub fn set_enabled(&self, name: &str, enabled: bool) -> Result<SkillEntry, Error> {
         self.update(name, |entry| {
             entry.enabled = enabled;
+            entry.disabled_by_rule = None;
+            Ok(())
+        })
+    }
+
+    /// Turn a skill off because of a rule (the marketplace yanked it as malware), saying why. Only a skill that is on
+    /// or was turned off by a rule is touched: one that a person turned off stays as it is.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`] when it is not installed.
+    pub fn disable_by_rule(&self, name: &str, why: DisabledByRule) -> Result<SkillEntry, Error> {
+        self.update(name, |entry| {
+            if entry.enabled || entry.disabled_by_rule.is_some() {
+                entry.enabled = false;
+                entry.disabled_by_rule = Some(why);
+            }
+            Ok(())
+        })
+    }
+
+    /// Turn a skill on again that a rule turned off. One that a person turned off (or never turned off by a rule) stays.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`] when it is not installed.
+    pub fn enable_after_rule(&self, name: &str) -> Result<SkillEntry, Error> {
+        self.update(name, |entry| {
+            if entry.disabled_by_rule.take().is_some() {
+                entry.enabled = true;
+            }
             Ok(())
         })
     }
@@ -547,7 +603,10 @@ impl SkillStore {
     fn enabled_entry(&self, name: &str) -> Result<SkillEntry, Error> {
         let entry = self.get(name)?;
         if !entry.enabled {
-            return Err(Error::Disabled(name.to_owned()));
+            return Err(match &entry.disabled_by_rule {
+                Some(why) => Error::DisabledByRule(name.to_owned(), why.explain()),
+                None => Error::Disabled(name.to_owned()),
+            });
         }
         Ok(entry)
     }

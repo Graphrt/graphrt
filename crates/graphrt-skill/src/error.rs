@@ -37,6 +37,9 @@ pub enum Error {
     /// The skill is installed but turned off.
     #[error("skill `{0}` is turned off")]
     Disabled(String),
+    /// The skill is installed and a rule turned it off (the marketplace yanked it as malware).
+    #[error("skill `{0}` is turned off: {1}")]
+    DisabledByRule(String, String),
     /// The scan found something that must be accepted before installing.
     #[error("skill `{skill}` has findings that must be accepted before it is installed: {}", summarize(.findings))]
     Blocked {

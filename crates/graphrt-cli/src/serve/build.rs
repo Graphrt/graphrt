@@ -48,7 +48,7 @@ pub async fn build_state(
     api_key: Option<String>,
 ) -> Result<AppState, CliError> {
     #[cfg(feature = "plugin-yank")]
-    crate::plugin_guard::check_at_start(&options.plugins);
+    crate::plugin_guard::check_at_start(&options.plugins, options.skills_dir.as_deref(), false);
     #[cfg(feature = "plugin-env")]
     let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
     #[cfg(not(feature = "plugin-env"))]
@@ -60,6 +60,9 @@ pub async fn build_state(
             extensions.add_bundle_plugins(path, &options.trust_keys, &options.plugins)?;
         }
     }
+    // From here on the plugins that run are checked against the marketplace's yanks every 6 hours at most.
+    #[cfg(feature = "plugin-yank")]
+    crate::plugin_guard::watch(&options.plugins, options.skills_dir.as_deref(), extensions.watched());
     let services = Arc::new(setup::services(options, extensions.tools.clone()).await?);
     let mut workflows = IndexMap::new();
     #[cfg(feature = "skills")]

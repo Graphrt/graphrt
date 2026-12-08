@@ -532,6 +532,10 @@ impl Transport for ProcessTransport {
     fn is_warm(&self) -> bool {
         self.is_ready()
     }
+
+    fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(ProcessTransport::stop(self, reason))
+    }
 }
 
 #[cfg(test)]

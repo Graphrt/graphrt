@@ -18,7 +18,8 @@
 use crate::extensions::PluginOptions;
 use crate::plugin_catalog::index::printable;
 use crate::plugin_catalog::marketplace::{
-    CatalogChoice, Marketplace, OpenError, START_LIMITS, begin_refresh, check_cached, choose, print_reconciled,
+    CatalogChoice, Marketplace, OpenError, START_LIMITS, apply_head, begin_refresh, cached_head, choose,
+    default_skill_roots,
 };
 use crate::plugin_catalog::{TrustOptions, trust_keys};
 
@@ -36,43 +37,144 @@ fn enabled_with(options: &PluginOptions, variable: Option<&str>) -> bool {
     !options.no_default && !off
 }
 
-/// Applies the cached head now, and asks for a new one in the background when it is due. Says what it did on stderr.
-pub fn check_at_start(options: &PluginOptions) {
+/// What a check needs: where the plugins are, which marketplace, and the keys its head is verified with.
+#[derive(Clone)]
+struct Setup {
+    install_dir: std::path::PathBuf,
+    /// The skill stores to check: the default one, and the one `--skills-dir` names.
+    skill_roots: Vec<std::path::PathBuf>,
+    base_url: String,
+    keys: graphrt_plugin::catalog_signature::CatalogKeys,
+}
+
+/// `None` when there is nothing to check (off, no plugins installed, no marketplace, no usable keys).
+fn setup(options: &PluginOptions, skills_dir: Option<&std::path::Path>) -> Option<Setup> {
     if !enabled(options) {
-        return;
+        return None;
     }
-    let Some(install_dir) = graphrt_plugin::default_install_dir() else { return };
-    if !has_plugins(&install_dir) {
-        return;
+    let install_dir = graphrt_plugin::default_install_dir()?;
+    let mut skill_roots = default_skill_roots();
+    skill_roots.extend(skills_dir.map(std::path::Path::to_path_buf).filter(|dir| !skill_roots.contains(dir)));
+    if !has_plugins(&install_dir) && !skill_roots.iter().any(|root| root.join("index.json").is_file()) {
+        return None;
     }
-    let CatalogChoice::Marketplace { base_url, .. } = choose(None, None) else { return };
-    let keys = match trust_keys(&base_url, TrustOptions::default()) {
-        Ok(keys) => keys,
+    let CatalogChoice::Marketplace { base_url, .. } = choose(None, None) else { return None };
+    match trust_keys(&base_url, TrustOptions::default()) {
+        Ok(keys) => Some(Setup { install_dir, skill_roots, base_url, keys }),
         Err(error) => {
             eprintln!("warning: the plugin yank check is off: {error}");
-            return;
+            None
         }
-    };
-    if let Some(done) = check_cached(&base_url, &keys, &install_dir) {
-        print_reconciled(&done);
     }
-    if !begin_refresh(&base_url, &keys) {
+}
+
+/// Asks the marketplace for a head when that is due (see [`begin_refresh`]) and applies it. Waits for the network, 2
+/// seconds at most.
+fn refresh_if_due(setup: &Setup) {
+    if !begin_refresh(&setup.base_url, &setup.keys) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("graphrt-plugin-yank-check".to_owned()).spawn(move || {
-        match Marketplace::open_with(&base_url, keys, START_LIMITS) {
-            Ok(marketplace) => marketplace.apply_to_installed(&install_dir),
-            // No network, an error answer, an expired head: go on with what there is.
-            Err(OpenError::Unavailable(_)) => {}
-            // A head that does not verify or goes back is worth saying, and changes nothing.
-            Err(OpenError::Refused(error)) => {
-                eprintln!("warning: the plugin yank check was refused: {}", printable(&error.to_string()));
-            }
+    match Marketplace::open_with(&setup.base_url, setup.keys.clone(), START_LIMITS) {
+        Ok(marketplace) => apply_head(marketplace.head(), &setup.install_dir, &setup.skill_roots),
+        // No network, an error answer, an expired head: go on with what there is.
+        Err(OpenError::Unavailable(_)) => {}
+        // A head that does not verify or goes back is worth saying, and changes nothing.
+        Err(OpenError::Refused(error)) => {
+            eprintln!("warning: the plugin yank check was refused: {}", printable(&error.to_string()));
         }
-    });
+    }
+}
+
+fn apply_cached(setup: &Setup) {
+    if let Some(head) = cached_head(&setup.base_url, &setup.keys) {
+        apply_head(&head, &setup.install_dir, &setup.skill_roots);
+    }
+}
+
+/// Applies the cached head now. With `refresh`, asks for a new one in a background thread when it is due (a command that
+/// runs for a short time; `serve` has [`watch`]). Says what it did on stderr.
+pub fn check_at_start(options: &PluginOptions, skills_dir: Option<&std::path::Path>, refresh: bool) {
+    let Some(setup) = setup(options, skills_dir) else { return };
+    apply_cached(&setup);
+    if !refresh {
+        return;
+    }
+    let spawned =
+        std::thread::Builder::new().name("graphrt-plugin-yank-check".to_owned()).spawn(move || refresh_if_due(&setup));
     if let Err(error) = spawned {
         eprintln!("warning: cannot start the plugin yank check: {error}");
     }
+}
+
+/// How often `serve` checks again: at most every 6 hours, which is also what `GRAPHRT_PLUGIN_YANK_CHECK_EVERY` (seconds,
+/// at least 1) lowers for the offline check of the cached head (a request to the marketplace is still spaced by
+/// [`begin_refresh`]).
+const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+/// See [`CHECK_EVERY`].
+pub const CHECK_EVERY_ENV: &str = "GRAPHRT_PLUGIN_YANK_CHECK_EVERY";
+
+fn check_every(variable: Option<&str>) -> std::time::Duration {
+    variable
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .map_or(CHECK_EVERY, |seconds| std::time::Duration::from_secs(seconds.max(1)))
+}
+
+/// For `graphrt serve`: checks the installed plugins now and every 6 hours while the process lives, and disables a
+/// plugin that is running and turns out to be yanked as malware: its process is stopped, a request in flight to it fails
+/// with the reason, and so does every later one. Needs a Tokio runtime. Says what it did on stderr.
+pub fn watch(
+    options: &PluginOptions,
+    skills_dir: Option<&std::path::Path>,
+    plugins: Vec<crate::extensions::WatchedPlugin>,
+) {
+    let Some(setup) = setup(options, skills_dir) else { return };
+    let watched: Vec<_> =
+        plugins.into_iter().filter(|plugin| plugin.dir.parent() == Some(setup.install_dir.as_path())).collect();
+    // A skill is checked each time it is used, so there is nothing to stop; the check still turns it off, with the reason.
+    let every = check_every(std::env::var(CHECK_EVERY_ENV).ok().as_deref());
+    graphrt_core::task::spawn(async move {
+        loop {
+            let for_check = setup.clone();
+            let _checked = graphrt_core::task::spawn_blocking(move || {
+                apply_cached(&for_check);
+                refresh_if_due(&for_check);
+            })
+            .await;
+            for plugin in &watched {
+                let Some(reason) = disabled_reason(&setup.install_dir, &plugin.dir) else { continue };
+                if plugin.revoker.revoke(&plugin.name, &reason).await {
+                    eprintln!(
+                        "WARNING: plugin `{}` was disabled while serving ({}). Its process was stopped, and requests to it fail with that reason.",
+                        printable(&plugin.name),
+                        printable(&reason)
+                    );
+                }
+            }
+            tokio::time::sleep(every).await;
+        }
+    });
+}
+
+/// Why the plugin in `dir` (a folder of `install_dir`) is disabled now, `None` when it is not. Its folder may have
+/// been moved to quarantine: what graphrt recorded says so.
+fn disabled_reason(install_dir: &std::path::Path, dir: &std::path::Path) -> Option<String> {
+    use graphrt_plugin::Stored;
+    let folder = dir.file_name()?.to_str()?;
+    if let Some(state) = graphrt_plugin::PluginState::beside(install_dir) {
+        match state.read(folder) {
+            Stored::Record(record) => {
+                if let Some(marker) = record.disabled {
+                    return Some(marker.explain());
+                }
+            }
+            Stored::Unreadable(why) => return Some(format!("its state file cannot be read ({why})")),
+            Stored::Missing => {}
+        }
+    }
+    dir.join(graphrt_plugin::DISABLED_MARKER)
+        .symlink_metadata()
+        .is_ok()
+        .then(|| format!("it has a `{}` file", graphrt_plugin::DISABLED_MARKER))
 }
 
 /// Something is installed (or waits in quarantine for a yank to be lifted).
@@ -88,6 +190,14 @@ fn has_plugins(install_dir: &std::path::Path) -> bool {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interval_is_six_hours_unless_the_variable_lowers_it_to_seconds() {
+        assert_eq!(check_every(None), CHECK_EVERY);
+        assert_eq!(check_every(Some("garbage")), CHECK_EVERY);
+        assert_eq!(check_every(Some(" 30 ")), std::time::Duration::from_secs(30));
+        assert_eq!(check_every(Some("0")), std::time::Duration::from_secs(1));
+    }
 
     #[test]
     fn the_check_is_off_with_no_default_plugins_the_project_setting_or_the_variable() {

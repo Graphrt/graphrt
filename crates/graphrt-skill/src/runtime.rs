@@ -73,7 +73,15 @@ impl SkillSet {
             let entry = index.skills.get(name).ok_or_else(|| {
                 SkillError::new("skill_not_found", format!("skill `{}` is not installed", shorten(name, 80)))
             })?;
-            // A skill that is turned off is left out, not listed and then refused.
+            // A skill that a rule turned off (the marketplace yanked it as malware) fails the run, saying why: an agent
+            // that lists it must not go on without it unnoticed.
+            if let Some(why) = &entry.disabled_by_rule {
+                return Err(SkillError::new(
+                    "skill_disabled",
+                    format!("skill `{}` is turned off: {}", shorten(name, 80), shorten(&why.explain(), 300)),
+                ));
+            }
+            // A skill that a person turned off is left out, not listed and then refused.
             if entry.enabled && !entries.iter().any(|known| known.name == entry.name) {
                 entries.push(entry);
             }

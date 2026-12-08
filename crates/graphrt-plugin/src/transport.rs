@@ -72,6 +72,13 @@ pub trait Transport: Send + Sync + fmt::Debug {
         None
     }
 
+    /// Stops what runs for this plugin now (its process, a pool of processes), for good: used when the plugin is
+    /// disabled while the host runs. Requests in flight fail. Default: nothing to stop.
+    fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
+        let _ = reason;
+        Box::pin(async {})
+    }
+
     /// Whether a request would be served without starting anything (a process
     /// plugin whose process is up). Default: `true`.
     fn is_warm(&self) -> bool {
