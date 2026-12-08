@@ -24,6 +24,8 @@ pub mod channels;
 pub mod collab_cmd;
 #[cfg(feature = "conversations")]
 pub mod conversations;
+#[cfg(feature = "cost")]
+pub mod cost;
 #[cfg(any(feature = "gateway", feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
 pub mod deploy_capabilities;
 #[cfg(any(feature = "gateway", feature = "deploy-fly", feature = "deploy-cloud-run", feature = "deploy-aws"))]
@@ -274,6 +276,10 @@ pub fn execute(cli: Cli) -> Result<u8, CliError> {
             };
             inspect::validate(&arg.workflow, arg.format, &arg.plugins.options())
         }
+        #[cfg(feature = "cost")]
+        Command::Estimate(args) => block_on_current_thread(cost::estimate(*args)),
+        #[cfg(feature = "cost")]
+        Command::Savings(args) => block_on_current_thread(cost::savings(*args)),
         Command::Schema(args) => catalog::schema(&args),
         #[cfg(feature = "provenance")]
         Command::Trace(args) => trace_cmd::trace(&args),
