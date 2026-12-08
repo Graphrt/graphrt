@@ -218,10 +218,22 @@ Unknown keys are errors.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `network` | boolean | `false` | Process and HTTP plugins: informational (they make network calls). WebAssembly plugins: grants the `graphrt::http` import through graphrt's egress policy ([wasm-plugins.md](wasm-plugins.md#outbound-http)); without it a module importing `http` does not load. |
+| `network` | boolean | `false` | Process and HTTP plugins: informational, unless the plugin declares a sandbox (`domains`, `fs` or `exec`): then a process plugin has no network without `domains` or `network: true`. WebAssembly plugins: grants the `graphrt::http` import through graphrt's egress policy ([wasm-plugins.md](wasm-plugins.md#outbound-http)); without it a module importing `http` does not load. |
 | `env` | array of strings | `[]` | Host environment variables passed to a process plugin. Lists `bearer_token_env` for HTTP plugins. |
 | `secrets` | boolean | `false` | Plaintext secrets in node config, resume input and `tool.call` `context` (an `agent` node's `tool_context`). Granted only to trusted plugins; others receive `******`. |
+| `secret_names` | array of strings | `[]` | Like `secrets`, but only the secrets with these names arrive in plaintext (`user_jwt` for `{{#start.user_jwt#}}`, and the keys of a tool call `context`). Others stay `******`. Names are `A-Za-z0-9_.-`. Not together with `secrets: true`. Resume input stays masked. Granted only to trusted plugins like `secrets`. |
+| `domains` | array of strings | `[]` | Process plugins: the hosts the plugin may connect to, `host` (port 443), `host:port` or `*.suffix`. Enforced by a [sandbox](plugin-sandbox.md): TCP goes through a local proxy that only tunnels these, and HTTPS is the only protocol. With `network: true` the list wins. |
+| `fs` | object | none | Process plugins: `read` and `write`, lists of folders or files (absolute, or relative to the plugin directory, no `..`). Enforced by a [sandbox](plugin-sandbox.md). The plugin's own directory is always readable and a private scratch directory writable. |
+| `exec` | boolean or array of strings | none | Process plugins: `false` no other program, a list of program names or absolute paths, or `true` any program. Enforced by a [sandbox](plugin-sandbox.md). |
 | `files` | array of `read`, `write` | `[]` | File access of the plugin's nodes ([Files](plugins.md#files)). `read`: file values in a node's config arrive with their bytes (a read only copy for process plugins, inline base64 for HTTP and WebAssembly plugins), images after the host's image check. `write`: a node may return `{"$file_out": ...}` values, which the host keeps in its workspace and turns into file values. Builds without the `files` feature refuse the key. |
+
+`domains`, `fs` and `exec` are what a [plugin sandbox](plugin-sandbox.md) enforces:
+a manifest that has any of them *declares* a sandbox. They need `runtime: process`
+and a manifest with them cannot set `inherit_env`. Hosts that cannot enforce them
+(macOS, Windows, a kernel without Landlock) warn that they are not enforced, and refuse the
+plugin with `--plugin-sandbox enforce`. The slim builds (`serve,llm,plugins`) leave
+the keys out and refuse such a manifest as having unknown fields. Manifests without them keep working.
+graphrt 0.x before the sandbox refuses the keys, as it does any unknown key.
 
 ## `limits`
 

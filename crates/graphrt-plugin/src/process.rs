@@ -18,6 +18,15 @@ use crate::conn::{Connection, NotifySink};
 use crate::discover::verify_checksums;
 use crate::error::CallError;
 use crate::manifest::{LoadedManifest, ProcessRuntime};
+#[cfg(feature = "sandbox")]
+use crate::sandbox::{SandboxLaunch, SandboxRequest};
+
+/// How a sandbox starts the process, when the host has one.
+#[cfg(feature = "sandbox")]
+type Launch = SandboxLaunch;
+/// Without the `sandbox` feature no process is started through a sandbox.
+#[cfg(not(feature = "sandbox"))]
+type Launch = ();
 use crate::transport::{INITIALIZE_TIMEOUT, Transport, check_initialize, initialize_params, with_timeout_diagnosed};
 
 /// Host variables always passed to plugin processes (shared with stdio MCP
@@ -188,8 +197,12 @@ impl ProcessTransport {
     async fn start(&self, clock: &Arc<dyn Clock>) -> Result<Live, CallError> {
         verify_checksums(&self.plugin).map_err(|e| CallError::Start(e.to_string()))?;
         let program = self.program()?;
+        #[cfg(feature = "sandbox")]
+        let launch = self.sandbox_launch(&program).await?;
+        #[cfg(not(feature = "sandbox"))]
+        let launch: Option<Launch> = None;
         let mut child = self
-            .command(&program)
+            .command(&program, launch.as_ref())
             .spawn()
             .map_err(|e| CallError::Start(format!("cannot run `{}`: {e}", self.runtime.command)))?;
         let pid = child.id();
@@ -205,14 +218,14 @@ impl ProcessTransport {
         }
         // The guard owns the child: dropping the connection kills the process group.
         let kill_tx = supervise(child, pid, self.exit_status.clone());
+        // The sandbox's proxy and scratch directory live as long as the process.
+        #[cfg(feature = "sandbox")]
+        let guard: Box<dyn std::any::Any + Send + Sync> = Box::new((kill_tx, launch.map(|launch| launch.guard)));
+        #[cfg(not(feature = "sandbox"))]
+        let guard: Box<dyn std::any::Any + Send + Sync> = Box::new(kill_tx);
         let max_message_bytes = self.plugin.manifest.limits.max_message_bytes;
-        let conn = Arc::new(Connection::with_guard(
-            stdout,
-            stdin,
-            max_message_bytes,
-            Some(Box::new(kill_tx)),
-            Some(self.crash_detail()),
-        ));
+        let conn =
+            Arc::new(Connection::with_guard(stdout, stdin, max_message_bytes, Some(guard), Some(self.crash_detail())));
         conn.set_label(&self.plugin.manifest.name);
         let init = initialize(&conn, clock, max_message_bytes, |id| self.diagnosis(&conn, id)).await?;
         Ok(Live { conn, init })
@@ -277,13 +290,57 @@ impl ProcessTransport {
 
     /// The configured command: arguments, working directory, environment,
     /// piped stdio and its own process group.
-    fn command(&self, program: &Path) -> tokio::process::Command {
-        self.command_with(program, host_env_fixes())
+    fn command(&self, program: &Path, launch: Option<&Launch>) -> tokio::process::Command {
+        self.command_with(program, launch, host_env_fixes())
+    }
+
+    /// Prepare the sandbox of this start, when the host confines the plugin.
+    /// A sandbox that cannot be set up stops the start: the plugin never runs
+    /// without the confinement it was loaded with.
+    #[cfg(feature = "sandbox")]
+    async fn sandbox_launch(&self, program: &Path) -> Result<Option<SandboxLaunch>, CallError> {
+        let Some(setup) = &self.runtime.sandbox else { return Ok(None) };
+        let name = &self.plugin.manifest.name;
+        let cwd = match &self.runtime.cwd {
+            Some(rel) => self.plugin.resolve(rel),
+            None => self.plugin.dir.clone(),
+        };
+        #[cfg(feature = "files")]
+        let (files_dir, files_write) = {
+            match crate::files::FilePolicy::of(&self.plugin.manifest).local_dir() {
+                Some(write) => {
+                    let dir = crate::files::ensure_exchange_base(name).map_err(|e| {
+                        CallError::Start(format!("plugin `{name}`: cannot create its file directory: {e}"))
+                    })?;
+                    (Some(dir), write)
+                }
+                None => (None, false),
+            }
+        };
+        #[cfg(not(feature = "files"))]
+        let (files_dir, files_write) = (None, false);
+        let request = SandboxRequest {
+            plugin: name,
+            dir: &self.plugin.dir,
+            cwd: &cwd,
+            program,
+            args: &self.runtime.args,
+            permissions: &self.plugin.manifest.permissions,
+            files_dir,
+            files_write,
+        };
+        setup
+            .backend()
+            .launch(&request)
+            .await
+            .map(Some)
+            .map_err(|e| CallError::Start(format!("plugin `{name}`: cannot set up its sandbox: {e}")))
     }
 
     /// [`Self::command`] with explicit AppImage `fixes` (see `graphrt_core::child_env`).
-    fn command_with(&self, program: &Path, fixes: &[EnvFix]) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(program);
+    fn command_with(&self, program: &Path, launch: Option<&Launch>, fixes: &[EnvFix]) -> tokio::process::Command {
+        // Through a sandbox the helper starts first, confines itself, then runs the plugin.
+        let mut cmd = base_command(launch, program);
         cmd.args(&self.runtime.args);
         let cwd = match &self.runtime.cwd {
             Some(rel) => self.plugin.resolve(rel),
@@ -299,6 +356,8 @@ impl ProcessTransport {
             cmd.env("PYTHONPATH", python_path);
         }
         cmd.envs(&self.runtime.env);
+        // After the manifest's own: a plugin cannot point its proxy elsewhere.
+        add_launch_env(&mut cmd, launch);
         cmd.env("GRAPHRT_PLUGIN", &self.plugin.manifest.name);
         cmd.env("GRAPHRT_PLUGIN_PROTOCOL", crate::manifest::PROTOCOL_VERSION.to_string());
         cmd.stdin(std::process::Stdio::piped());
@@ -351,6 +410,36 @@ impl ProcessTransport {
         })
     }
 }
+
+/// The command to start: the program, or the sandbox's helper that confines
+/// itself and then runs the program.
+#[cfg(feature = "sandbox")]
+fn base_command(launch: Option<&Launch>, program: &Path) -> tokio::process::Command {
+    match launch {
+        Some(launch) => {
+            let mut cmd = tokio::process::Command::new(&launch.program);
+            cmd.args(&launch.args).arg(program);
+            cmd
+        }
+        None => tokio::process::Command::new(program),
+    }
+}
+
+#[cfg(not(feature = "sandbox"))]
+fn base_command(_launch: Option<&Launch>, program: &Path) -> tokio::process::Command {
+    tokio::process::Command::new(program)
+}
+
+/// The sandbox's own variables (proxy, scratch directory), set after the manifest's.
+#[cfg(feature = "sandbox")]
+fn add_launch_env(cmd: &mut tokio::process::Command, launch: Option<&Launch>) {
+    if let Some(launch) = launch {
+        cmd.envs(launch.env.iter().map(|(name, value)| (name, value)));
+    }
+}
+
+#[cfg(not(feature = "sandbox"))]
+fn add_launch_env(_cmd: &mut tokio::process::Command, _launch: Option<&Launch>) {}
 
 /// Delay before the next start after `failures` consecutive failed starts or
 /// crashes: none for the first start, then 200 ms doubling up to [`MAX_BACKOFF`].
@@ -590,7 +679,7 @@ mod tests {
 
     #[test]
     fn an_inheriting_plugin_gets_the_host_env_without_the_appimage() {
-        let command = transport(true).command_with(Path::new("node"), &appimage_fixes());
+        let command = transport(true).command_with(Path::new("node"), None, &appimage_fixes());
         let env = env_of(command.as_std());
         assert!(env.contains(&("LD_LIBRARY_PATH".into(), None)), "{env:?}");
         assert!(env.contains(&("PATH".into(), Some("/usr/bin".into()))), "{env:?}");
@@ -599,7 +688,7 @@ mod tests {
 
     #[test]
     fn a_minimal_plugin_gets_the_fixed_path() {
-        let command = transport(false).command_with(Path::new("node"), &appimage_fixes());
+        let command = transport(false).command_with(Path::new("node"), None, &appimage_fixes());
         let env = env_of(command.as_std());
         assert!(env.contains(&("PATH".into(), Some("/usr/bin".into()))), "{env:?}");
         assert!(env.iter().all(|(name, _)| name != "LD_LIBRARY_PATH"), "{env:?}");

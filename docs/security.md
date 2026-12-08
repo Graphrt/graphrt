@@ -379,7 +379,12 @@ They honour standard proxy environment variables, except the OTel exporter and
 
   Treat installing one like installing any program: the manifest's own
   requests are honoured, and only plaintext secrets and bearer tokens need
-  `--trust-plugin`.
+  `--trust-plugin`. A plugin that declares `permissions.domains`, `fs` or `exec`
+  is the exception: on Linux it runs confined to them with Landlock and seccomp,
+  its network goes through a local proxy that only tunnels the declared hosts
+  and `secret_names` limits the secrets it receives. Elsewhere, and for a plugin
+  that declares nothing, `--plugin-sandbox` (default `warn`) says that nothing
+  is enforced, and `enforce` refuses the plugin ([plugin-sandbox.md](plugin-sandbox.md)).
 - **Bundles.**
   - **Signatures:** the Ed25519 signature (strict verification) covers the
     manifest, which pins the SHA-256 of every file. Extra, missing or changed

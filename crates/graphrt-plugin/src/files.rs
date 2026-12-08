@@ -25,13 +25,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use futures::future::BoxFuture;
 use graphrt_core::file::{FileError, FileResolver, ImagePreparer, base64_decode, base64_encode, decode_data_url};
 use graphrt_core::node::{NodeContext, NodeError};
-use graphrt_core::pool::VariablePool;
+use graphrt_core::pool::{Selector, VariablePool};
 use graphrt_core::value::{File, FileKind, Value};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
 use crate::manifest::{FileAccess, PluginManifest, Runtime};
-use crate::render::{ToJson, render_config, render_with};
+use crate::render::{SecretExposure, ToJson, plain_json, render_config, render_with};
 
 /// Key of a file a plugin returns: `{"$file_out": {...}}`.
 pub const FILE_OUT_KEY: &str = "$file_out";
@@ -73,6 +73,13 @@ pub(crate) struct FilePolicy {
 }
 
 impl FilePolicy {
+    /// Whether requests of this plugin use a directory on this machine, and
+    /// whether the plugin writes in it.
+    #[cfg(feature = "sandbox")]
+    pub(crate) fn local_dir(self) -> Option<bool> {
+        (self.local && (self.read || self.write)).then_some(self.write)
+    }
+
     pub(crate) fn of(manifest: &PluginManifest) -> Self {
         Self {
             read: manifest.permissions.allows_files(FileAccess::Read),
@@ -97,9 +104,9 @@ pub(crate) async fn prepare(
     plugin: &str,
     config: &serde_json::Map<String, serde_json::Value>,
     ctx: &NodeContext,
-    expose_secrets: bool,
+    expose_secrets: &SecretExposure,
 ) -> Result<PreparedRequest, NodeError> {
-    let mut found = FindFiles { expose: expose_secrets, files: Vec::new() };
+    let mut found = FindFiles { expose: expose_secrets.clone(), files: Vec::new() };
     if policy.read {
         render_with(config, &ctx.pool, &mut found);
     }
@@ -116,7 +123,7 @@ pub(crate) async fn prepare(
     let dir =
         if policy.local && (policy.write || !files.is_empty()) { Some(RequestDir::create(plugin)?) } else { None };
     if files.is_empty() {
-        return Ok(PreparedRequest { config: render_config(config, &ctx.pool, expose_secrets), dir });
+        return Ok(PreparedRequest { config: render_config(config, &ctx.pool, expose_secrets.clone()), dir });
     }
     let mut sent = Vec::with_capacity(files.len());
     for (index, file) in files.iter().enumerate() {
@@ -126,7 +133,7 @@ pub(crate) async fn prepare(
         })?;
         sent.push(json);
     }
-    let mut replace = ReplaceFiles { expose: expose_secrets, files: &files, sent: &sent };
+    let mut replace = ReplaceFiles { expose: expose_secrets.clone(), files: &files, sent: &sent };
     Ok(PreparedRequest { config: render_with(config, &ctx.pool, &mut replace), dir })
 }
 
@@ -140,7 +147,7 @@ pub(crate) fn with_output_dir(mut params: serde_json::Value, dir: Option<&Reques
 
 /// Collects the file values a config refers to (first pass of [`prepare`]).
 struct FindFiles {
-    expose: bool,
+    expose: SecretExposure,
     files: Vec<Arc<File>>,
 }
 
@@ -156,8 +163,8 @@ impl FindFiles {
 }
 
 impl ToJson for FindFiles {
-    fn exposes_secrets(&self) -> bool {
-        self.expose
+    fn exposure(&self) -> &SecretExposure {
+        &self.expose
     }
 
     fn to_json(&mut self, value: &Value) -> serde_json::Value {
@@ -168,28 +175,42 @@ impl ToJson for FindFiles {
 
 /// Writes every file value as the JSON that was prepared for it.
 struct ReplaceFiles<'a> {
-    expose: bool,
+    expose: SecretExposure,
     files: &'a [Arc<File>],
     sent: &'a [serde_json::Value],
 }
 
 impl ToJson for ReplaceFiles<'_> {
-    fn exposes_secrets(&self) -> bool {
-        self.expose
+    fn exposure(&self) -> &SecretExposure {
+        &self.expose
     }
 
     fn to_json(&mut self, value: &Value) -> serde_json::Value {
+        let exposed = self.expose == SecretExposure::All;
+        self.convert(value, exposed)
+    }
+
+    fn to_json_at(&mut self, value: &Value, selector: &Selector) -> serde_json::Value {
+        let exposed = self.expose.allows(selector.name());
+        self.convert(value, exposed)
+    }
+}
+
+impl ReplaceFiles<'_> {
+    /// `value` as JSON: file values as what was sent for them, secrets in plaintext when `exposed`.
+    fn convert(&self, value: &Value, exposed: bool) -> serde_json::Value {
         match value {
             Value::File(file) => {
                 let index = self.files.iter().position(|seen| seen == file);
                 index.and_then(|index| self.sent.get(index)).cloned().unwrap_or(serde_json::Value::Null)
             }
-            Value::Array(items) => serde_json::Value::Array(items.iter().map(|item| self.to_json(item)).collect()),
-            Value::Object(map) => {
-                serde_json::Value::Object(map.iter().map(|(key, item)| (key.clone(), self.to_json(item))).collect())
+            Value::Array(items) => {
+                serde_json::Value::Array(items.iter().map(|item| self.convert(item, exposed)).collect())
             }
-            other if self.expose => other.to_json_exposed(),
-            other => other.to_json(),
+            Value::Object(map) => serde_json::Value::Object(
+                map.iter().map(|(key, item)| (key.clone(), self.convert(item, exposed))).collect(),
+            ),
+            other => plain_json(other, exposed),
         }
     }
 }
@@ -430,6 +451,27 @@ async fn read_output(
     }
 }
 
+/// The directory under which the request directories of `plugin` live, one per
+/// host process and plugin. A sandbox grants the plugin this directory
+/// instead of each request's, which does not exist yet when the process starts.
+pub(crate) fn exchange_base(plugin: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("graphrt-plugin-{}-{plugin}", std::process::id()))
+}
+
+/// [`exchange_base`], created owner-only when it is missing.
+pub(crate) fn ensure_exchange_base(plugin: &str) -> std::io::Result<PathBuf> {
+    let base = exchange_base(plugin);
+    match private_dir(&base) {
+        Ok(()) => Ok(base),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Ours from an earlier request, not a link somebody planted.
+            let metadata = std::fs::symlink_metadata(&base)?;
+            if metadata.is_dir() { Ok(base) } else { Err(e) }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The temporary directory of one request of a process plugin: `in/` holds
 /// the input files (read only), `out/` is where the plugin writes files it
 /// returns. Removed when dropped.
@@ -450,7 +492,7 @@ impl RequestDir {
             .unwrap_or_default();
         let unique =
             format!("graphrt-plugin-{}-{}-{nanos:08x}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let root = std::env::temp_dir().join(unique);
+        let root = ensure_exchange_base(plugin).map_err(fail)?.join(unique);
         // `create` fails when the name exists, so nobody else's directory is used.
         private_dir(&root).map_err(fail)?;
         let dir = Self { root };

@@ -13,7 +13,11 @@ use crate::discover::discover;
 use crate::error::PluginError;
 use crate::manifest::{LoadedManifest, Runtime, manifest_in};
 use crate::node::{PluginShared, PluginTools, build_node};
+#[cfg(feature = "sandbox")]
+use crate::sandbox::{PluginSandbox, SandboxDecision, SandboxSetup};
 use crate::transport::Transport;
+#[cfg(feature = "sandbox")]
+use graphrt_core::plugin_sandbox::SandboxMode;
 
 /// What a [`PluginLoader`] produces for one plugin.
 #[derive(Default)]
@@ -86,6 +90,11 @@ pub struct PluginHost {
     pool: crate::pool::PoolConfig,
     #[cfg(feature = "environments")]
     environments: Option<Arc<dyn crate::environment::EnvironmentProvider>>,
+    /// `None`: not set, which is [`SandboxMode::Off`] (the mode's own default is for the CLI).
+    #[cfg(feature = "sandbox")]
+    sandbox_mode: Option<SandboxMode>,
+    #[cfg(feature = "sandbox")]
+    sandbox: Option<Arc<dyn PluginSandbox>>,
 }
 
 impl fmt::Debug for PluginHost {
@@ -144,6 +153,18 @@ impl PluginHost {
         Ok(())
     }
 
+    /// Set what the host does with the permissions process plugins declare
+    /// (see [`SandboxMode`]) and the backend that enforces them. Without a
+    /// backend, a plugin that declares permissions loads with a warning, or is
+    /// refused in [`SandboxMode::Enforce`]. Call before loading. The default
+    /// is [`SandboxMode::Off`]: a library host opts in.
+    #[cfg(feature = "sandbox")]
+    pub fn with_sandbox(mut self, mode: SandboxMode, backend: Option<Arc<dyn PluginSandbox>>) -> Self {
+        self.sandbox_mode = Some(mode);
+        self.sandbox = backend;
+        self
+    }
+
     /// Trust the plugin named `name`: it may receive plaintext secrets and HTTP
     /// bearer tokens when its manifest requests them. Call before loading.
     pub fn trust(mut self, name: impl Into<String>) -> Self {
@@ -166,13 +187,17 @@ impl PluginHost {
         let name = plugin.manifest.name.clone();
         let trusted = self.trusted.contains(&name);
         let mut warnings = Vec::new();
-        if plugin.manifest.permissions.secrets && !trusted {
+        if plugin.manifest.permissions.wants_plaintext_secrets() && !trusted {
             plugin.manifest.permissions.secrets = false;
+            #[cfg(feature = "sandbox")]
+            plugin.manifest.permissions.secret_names.clear();
             warnings.push(format!(
                 "plugin `{name}` requests plaintext secrets; they stay masked unless the plugin is trusted \
                  (e.g. `--trust-plugin {name}`)"
             ));
         }
+        #[cfg(feature = "sandbox")]
+        self.apply_sandbox(plugin, &mut warnings)?;
         if let Runtime::Http(h) = &plugin.manifest.runtime
             && let Some(var) = &h.bearer_token_env
             && !trusted
@@ -183,6 +208,28 @@ impl PluginHost {
             )));
         }
         Ok((trusted, warnings))
+    }
+
+    /// Decide how the process of `plugin` is started under the host's sandbox
+    /// mode: through the backend, unconfined with a warning, or not at all.
+    #[cfg(feature = "sandbox")]
+    fn apply_sandbox(&self, plugin: &mut LoadedManifest, warnings: &mut Vec<String>) -> Result<(), PluginError> {
+        let Runtime::Process(process) = &mut plugin.manifest.runtime else { return Ok(()) };
+        let name = &plugin.manifest.name;
+        let decision = crate::sandbox::decide(
+            self.sandbox_mode.unwrap_or(SandboxMode::Off),
+            self.sandbox.as_deref(),
+            name,
+            &plugin.manifest.permissions,
+        );
+        match decision {
+            SandboxDecision::Refuse(message) => return Err(PluginError::Manifest(message)),
+            SandboxDecision::Unconfined(warning) => warnings.extend(warning),
+            SandboxDecision::Confined => {
+                process.sandbox = self.sandbox.clone().map(SandboxSetup::new);
+            }
+        }
+        Ok(())
     }
 
     /// Load the plugin whose manifest is at `manifest_path`.

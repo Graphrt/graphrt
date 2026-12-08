@@ -19,9 +19,9 @@ use crate::conn::NotifySink;
 use crate::error::CallError;
 use crate::manifest::PluginManifest;
 use crate::protocol::{RunResultMsg, ToolResultMsg};
-use crate::render::collect_selectors;
 #[cfg(not(feature = "files"))]
 use crate::render::render_config;
+use crate::render::{SecretExposure, collect_selectors};
 use crate::transport::{Transport, with_timeout, with_timeout_diagnosed};
 
 /// State shared by every node and tool of one plugin.
@@ -29,7 +29,7 @@ pub(crate) struct PluginShared {
     pub name: String,
     pub transport: Arc<dyn Transport>,
     pub timeout: Duration,
-    pub expose_secrets: bool,
+    pub expose_secrets: SecretExposure,
     pub semaphore: Arc<Semaphore>,
     pub tools: Vec<ToolSpec>,
     /// What the plugin's nodes may do with files (`permissions.files`).
@@ -52,7 +52,7 @@ impl PluginShared {
             name: manifest.name.clone(),
             transport,
             timeout: Duration::from_millis(manifest.limits.timeout_ms),
-            expose_secrets: manifest.permissions.secrets,
+            expose_secrets: SecretExposure::of(&manifest.permissions),
             semaphore: Arc::new(Semaphore::new(manifest.limits.max_concurrency)),
             tools: manifest.tools.clone(),
             #[cfg(feature = "files")]
@@ -133,16 +133,17 @@ impl Node for PluginNode {
                 .map_err(|_| NodeError::new("plugin_closed", format!("plugin `{plugin}` is shutting down")))?;
 
             #[cfg(not(feature = "files"))]
-            let config = render_config(&self.config, &ctx.pool, self.shared.expose_secrets);
+            let config = render_config(&self.config, &ctx.pool, self.shared.expose_secrets.clone());
             // File values become paths or inline bytes; the request's directory
             // lives until the result is read.
             #[cfg(feature = "files")]
             let crate::files::PreparedRequest { config, dir: files_dir } =
-                crate::files::prepare(self.shared.files, plugin, &self.config, &ctx, self.shared.expose_secrets)
+                crate::files::prepare(self.shared.files, plugin, &self.config, &ctx, &self.shared.expose_secrets)
                     .await?;
             let id = self.shared.transport.next_id();
             // Resume input follows the same secret policy as the config.
-            let expose = self.shared.expose_secrets;
+            // A resume input has no selector to name its secrets by: only `secrets: true` sends them.
+            let expose = self.shared.expose_secrets == SecretExposure::All;
             let resume = ctx.resume.as_ref().map(|r| {
                 let input = match r.input.as_ref() {
                     Some(v) if expose => v.to_json_exposed(),
@@ -395,7 +396,7 @@ impl ToolRuntime for PluginTools {
             // `context` is only sent when there is something in it, and only to plugins
             // granted plaintext secrets: older plugins never see the new field.
             if !context.is_empty() {
-                if !self.shared.expose_secrets {
+                if !self.shared.expose_secrets.any() {
                     return Err(ToolError {
                         tool: name.to_owned(),
                         message: format!(
@@ -405,7 +406,13 @@ impl ToolRuntime for PluginTools {
                         ),
                     });
                 }
-                params.insert("context".into(), serde_json::json!({"secrets": context.secrets}));
+                // Only the secrets the manifest names, when it names some (`secret_names`).
+                #[cfg(feature = "sandbox")]
+                let secrets: std::collections::BTreeMap<_, _> =
+                    context.secrets.iter().filter(|(name, _)| self.shared.expose_secrets.allows(name)).collect();
+                #[cfg(not(feature = "sandbox"))]
+                let secrets = &context.secrets;
+                params.insert("context".into(), serde_json::json!({"secrets": secrets}));
             }
             self.shared.transport.ready_for(&id, &clock).await.map_err(|e| self.error(name, e))?;
             let call = self.shared.transport.call(
@@ -433,6 +440,6 @@ impl ToolRuntime for PluginTools {
 
     /// Only plugins granted plaintext secrets (`permissions.secrets` + trusted).
     fn accepts_secrets(&self) -> bool {
-        self.shared.expose_secrets
+        self.shared.expose_secrets.any()
     }
 }

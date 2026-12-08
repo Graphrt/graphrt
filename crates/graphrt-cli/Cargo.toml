@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-run", "plugin-check", "text-check", "rule-check", "compare-numbers"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "text-check", "rule-check", "compare-numbers"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
@@ -106,6 +106,11 @@ plugins = [
     "graphrt-plugin/catalog-signature",
     "dep:reqwest", "dep:rustls", "dep:flate2", "dep:sha2", "graphrt-core/tool-context",
 ]
+# Sandboxes for process plugins that declare `permissions.domains`, `fs` or `exec` (`--plugin-sandbox`):
+# on Linux the plugin is confined with Landlock and seccomp, and its network goes through a local proxy that
+# lets the declared domains through. Other systems load such plugins with a warning, or refuse them with
+# `--plugin-sandbox enforce`. Not in the slim builds.
+plugin-sandbox = ["plugins", "http", "graphrt-plugin/sandbox", "dep:landlock", "dep:seccompiler", "dep:libc"]
 # `graphrt plugin publish`: submit a plugin version to the plugin marketplace for review, signed in with a
 # graphrt collab account (the collab client: sign in in the browser, as Graphrt Desktop).
 plugin-publish = ["plugins", "dep:graphrt-collab", "graphrt-collab/client"]
@@ -322,6 +327,12 @@ thiserror = { workspace = true, optional = true }
 axum ={ version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 # Already linked through axum/hyper; named for `Frame` in the body drain of `serve`.
 http-body = { version = "1", optional = true }
+
+# The Linux sandbox of process plugins (`plugin-sandbox`): file and TCP rules, and syscall filters.
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = { version = "0.4", optional = true }
+libc = { version = "0.2", optional = true }
+seccompiler = { version = "0.5", optional = true, default-features = false }
 
 [dev-dependencies]
 # The fake Fly Machines API for the `graphrt deploy --direct` contract tests.

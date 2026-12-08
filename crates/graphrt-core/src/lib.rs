@@ -34,6 +34,7 @@ pub mod learning;
 pub mod memory;
 pub mod node;
 pub mod nodes;
+pub mod plugin_sandbox;
 pub mod pool;
 pub mod private_fs;
 pub mod prompt_files;

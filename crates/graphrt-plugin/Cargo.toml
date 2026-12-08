@@ -13,7 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature", "timeout-diagnosis"]
+default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature", "timeout-diagnosis", "sandbox"]
 # Plugins running as child processes speaking JSON-RPC over stdio.
 process = ["tokio/process"]
 # A request to a process plugin that gets no answer in time says why it may
@@ -37,6 +37,10 @@ environments = ["process"]
 # `catalog_signature`: check the minisign signature of a plugin catalog index
 # against trusted public keys (verification only, one crate without dependencies).
 catalog-signature = ["dep:minisign-verify"]
+# `permissions.domains`, `fs`, `exec` and `secret_names` in manifests, and the sandbox a host starts
+# process plugins through (`PluginHost::with_sandbox`, `PluginSandbox`). Without it those keys are
+# unknown manifest fields. Off in the slim CLI builds.
+sandbox = []
 # `permissions.files`: file values in a node's config reach the plugin (a read
 # only copy for process plugins, inline base64 for the others, images through
 # the host's image check), and files a plugin returns (`$file_out`) are kept by

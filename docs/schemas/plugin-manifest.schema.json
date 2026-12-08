@@ -307,6 +307,35 @@
           "type": "boolean",
           "default": false
         },
+        "secret_names": {
+          "description": "Like `secrets`, but only the secrets with these names arrive in plaintext. Granted only to trusted plugins. Not together with `secrets: true`.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$" },
+          "uniqueItems": true,
+          "default": []
+        },
+        "domains": {
+          "description": "Process plugins: hosts the plugin may connect to, as `host` (port 443), `host:port` or `*.suffix`. Enforced by a sandbox through a local proxy.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        },
+        "fs": {
+          "description": "Process plugins: folders or files the plugin may read and write, absolute or relative to the plugin directory. Enforced by a sandbox.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "read": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] },
+            "write": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [] }
+          }
+        },
+        "exec": {
+          "description": "Process plugins: `false` no other program, a list of program names or absolute paths, or `true` any program. Enforced by a sandbox.",
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          ]
+        },
         "files": {
           "description": "File access of the plugin's nodes. `read`: file values in a node's config arrive with their bytes (a read only `path` for process plugins, `data_base64` otherwise). `write`: nodes may return `{\"$file_out\": {...}}` values the host keeps in its workspace.",
           "type": "array",

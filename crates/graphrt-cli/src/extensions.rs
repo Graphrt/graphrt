@@ -36,6 +36,9 @@ pub struct PluginOptions {
     /// Plugins the operator trusts (`--trust-plugin`, `$GRAPHRT_TRUSTED_PLUGINS`): only
     /// these may receive plaintext secrets or send host variables as bearer tokens.
     pub trusted: Vec<String>,
+    /// What to do with the permissions a process plugin declares (`--plugin-sandbox`,
+    /// `$GRAPHRT_PLUGIN_SANDBOX`). `None`: `warn`. Builds without the `plugin-sandbox` feature have no sandbox and ignore it.
+    pub sandbox: Option<graphrt_core::plugin_sandbox::SandboxMode>,
     /// Warm process pool of each process plugin (`serve --plugin-pool`).
     pub pool: PluginPool,
     /// WebAssembly plugins with `permissions.network` may reach private
@@ -65,10 +68,27 @@ pub struct PluginPool {
     pub idle_timeout: Option<std::time::Duration>,
 }
 
+/// The sandbox mode when `--plugin-sandbox` is not given: `off`, `warn` or `enforce`.
+pub const PLUGIN_SANDBOX_ENV: &str = "GRAPHRT_PLUGIN_SANDBOX";
+
 /// Comma-separated plugin names trusted in addition to `--trust-plugin`.
 pub const TRUSTED_PLUGINS_ENV: &str = "GRAPHRT_TRUSTED_PLUGINS";
 
 impl PluginOptions {
+    /// The sandbox mode: the flag, else `$GRAPHRT_PLUGIN_SANDBOX`, else `warn`.
+    pub fn sandbox_mode(&self) -> graphrt_core::plugin_sandbox::SandboxMode {
+        use graphrt_core::plugin_sandbox::SandboxMode;
+        if let Some(mode) = self.sandbox {
+            return mode;
+        }
+        match std::env::var(PLUGIN_SANDBOX_ENV).map(|value| value.parse::<SandboxMode>()) {
+            Ok(Ok(mode)) => return mode,
+            Ok(Err(message)) => eprintln!("graphrt: ${PLUGIN_SANDBOX_ENV}: {message}"),
+            Err(_) => {}
+        }
+        SandboxMode::Warn
+    }
+
     /// Trusted plugin names from the options and the environment.
     pub fn trusted_names(&self) -> Vec<String> {
         let mut names = self.trusted.clone();
@@ -274,6 +294,10 @@ impl Extensions {
         // One host per plugin: a failing plugin never leaves another half-registered.
         #[allow(unused_mut)]
         let mut host = graphrt_plugin::PluginHost::new().with_trusted(trusted.iter().cloned());
+        #[cfg(feature = "plugin-sandbox")]
+        {
+            host = host.with_sandbox(options.sandbox_mode(), sandbox_backend());
+        }
         #[cfg(feature = "plugins")]
         {
             host = host.with_pool(graphrt_plugin::PoolConfig { size: pool.size, idle_timeout: pool.idle_timeout });
@@ -492,4 +516,10 @@ mod tests {
         assert!(bare_wasm_modules(&[plugin]).is_empty(), "the module belongs to the manifest");
         std::fs::remove_dir_all(&root).unwrap();
     }
+}
+
+/// The backend that confines process plugins on this machine, if the executable can be its own helper.
+#[cfg(feature = "plugin-sandbox")]
+fn sandbox_backend() -> Option<std::sync::Arc<dyn graphrt_plugin::PluginSandbox>> {
+    crate::plugin_sandbox::ProcessSandbox::new().ok().map(|s| std::sync::Arc::new(s) as _)
 }

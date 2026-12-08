@@ -165,6 +165,7 @@ async fn serve_loads_bundles_from_a_directory() {
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),

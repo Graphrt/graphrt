@@ -10,6 +10,11 @@ use graphrt_cli::args::Cli;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
+    // A sandboxed plugin is started through this binary, which confines itself and runs the plugin.
+    #[cfg(feature = "plugin-sandbox")]
+    if let Some(code) = graphrt_cli::plugin_sandbox::run_helper() {
+        return ExitCode::from(code);
+    }
     let cli = Cli::parse();
     // Opt-in usage telemetry lives here, in the binary only (never in the library).
     #[cfg(feature = "telemetry")]
