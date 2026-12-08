@@ -77,8 +77,13 @@ async fn publish_async(request: &PublishRequest, out: &mut impl Write) -> Result
             && path.exists()
         {
             {
-                std::fs::remove_file(&path)
-                    .map_err(|error| CliError::failed(format!("cannot remove {}: {error}", path.display())))?;
+                std::fs::remove_file(&path).map_err(|error| {
+                    CliError::failed(format!(
+                        "cannot remove {}: {}",
+                        crate::terminal_text::path(&path),
+                        crate::terminal_text::message(&error)
+                    ))
+                })?;
             }
         }
         writeln!(out, "signed out of the plugin marketplace").map_err(write_error)?;
@@ -114,11 +119,12 @@ async fn publish_async(request: &PublishRequest, out: &mut impl Write) -> Result
     })?;
     writeln!(
         out,
-        "submitting {} {} ({} bytes, {} files) as publisher `{publisher}`",
-        packed.name,
-        packed.version,
+        "submitting {} {} ({} bytes, {} files) as publisher `{}`",
+        clean(&packed.name),
+        clean(&packed.version),
         packed.bytes.len(),
-        packed.files
+        packed.files,
+        clean(&publisher)
     )
     .map_err(write_error)?;
     let mut body = json!({
@@ -330,7 +336,11 @@ fn save_session(session: &Session) {
         options.open(&path)?.write_all(&bytes)
     })();
     if let Err(error) = result {
-        eprintln!("warning: cannot keep the marketplace sign in in {}: {error}", path.display());
+        eprintln!(
+            "warning: cannot keep the marketplace sign in in {}: {}",
+            crate::terminal_text::path(&path),
+            crate::terminal_text::message(&error)
+        );
     }
 }
 
@@ -388,8 +398,9 @@ pub struct Packed {
 /// # Errors
 /// A usage error when the folder is not a valid plugin, holds no files, or the tarball is too large.
 pub fn pack(dir: &Path) -> Result<Packed, CliError> {
-    let loaded = graphrt_plugin::LoadedManifest::from_dir(dir)
-        .map_err(|error| CliError::usage(format!("{}: {error}", dir.display())))?;
+    let loaded = graphrt_plugin::LoadedManifest::from_dir(dir).map_err(|error| {
+        CliError::usage(format!("{}: {}", crate::terminal_text::path(dir), crate::terminal_text::message(&error)))
+    })?;
     let name = loaded.manifest.name.clone();
     let version = loaded.manifest.version.clone();
     let packed = crate::plugin_pack::pack_dir(dir, &name)?;
@@ -664,6 +675,46 @@ mod tests {
         let message = runtime().block_on(send_upload(&client(), &upload, b"bytes")).unwrap_err().to_string();
         assert!(message.contains("403"), "{message}");
         assert!(!message.contains('\u{1b}') && !message.contains('\n'), "{message:?}");
+    }
+
+    #[test]
+    fn what_the_files_of_the_user_say_is_cleaned_in_the_errors_of_pack_and_publish() {
+        // A name in the manifest with an escape sequence and a bidi control, in a folder with the same in its name.
+        for (label, name) in [
+            ("esc", "acme\u{1b}[2J\u{1b}]0;pwned\u{7}x"),
+            ("bidi", "acme\u{202e}gnp\u{2066}\u{2028}x"),
+            ("c1", "acme\u{85}\u{9b}31mx"),
+        ] {
+            let dir = std::env::temp_dir()
+                .join(format!("graphrt-publish-name-{label}-{}-\u{1b}[31m\u{202e}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let manifest = format!(
+                r#"{{"name": {}, "version": "1.0.0\u202e", "runtime": "process", "command": "node", "args": ["plugin.mjs"], "nodes": [{{"kind": "x.ping", "title": "Ping"}}]}}"#,
+                serde_json::to_string(name).unwrap()
+            );
+            std::fs::write(dir.join("graphrt-plugin.json"), manifest).unwrap();
+            std::fs::write(dir.join("plugin.mjs"), "1\n").unwrap();
+            let error = pack(&dir).unwrap_err().to_string();
+            assert!(!error.chars().any(crate::terminal_text::unsafe_char), "{label}: {error:?}");
+            assert!(error.contains("acme"), "{label}: the message is still there: {error:?}");
+            // `publish` reaches it before any sign in or request.
+            let request = PublishRequest {
+                dir: Some(dir.clone()),
+                publisher: Some("acme".to_owned()),
+                ..PublishRequest::default()
+            };
+            let error = publish(&request, &mut Vec::new()).unwrap_err().to_string();
+            assert!(!error.chars().any(crate::terminal_text::unsafe_char), "{label}: {error:?}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        // A folder that holds nothing to pack, with a name of the kind.
+        let empty = std::env::temp_dir().join(format!("graphrt-publish-empty-\u{1b}[2J-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        let error = crate::plugin_pack::pack_dir(&empty, "acme").unwrap_err().to_string();
+        assert!(!error.chars().any(crate::terminal_text::unsafe_char), "{error:?}");
+        std::fs::remove_dir_all(&empty).unwrap();
     }
 
     #[test]

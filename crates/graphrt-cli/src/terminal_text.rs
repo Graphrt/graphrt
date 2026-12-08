@@ -64,6 +64,18 @@ pub fn clean_max(text: &str, max: usize) -> String {
     out.trim_end().to_owned()
 }
 
+/// A path, cleaned: the names in it are the user's, and a name can hold anything.
+#[must_use]
+pub fn path(path: &std::path::Path) -> String {
+    clean(&path.display().to_string())
+}
+
+/// The message of an error, cleaned: it can quote what a file holds (a name in a manifest, a key in a JSON).
+#[must_use]
+pub fn message(error: &dyn std::fmt::Display) -> String {
+    clean_max(&error.to_string(), 600)
+}
+
 /// `value` when it is in `list`, else `unknown`.
 #[must_use]
 pub fn known(value: &str, list: &[&str]) -> String {

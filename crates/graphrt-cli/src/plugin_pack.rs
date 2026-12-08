@@ -31,7 +31,7 @@ pub(crate) fn pack_dir(dir: &Path, name: &str) -> Result<PackedDir, CliError> {
     paths.sort();
     paths.dedup();
     if paths.is_empty() {
-        return Err(CliError::usage(format!("{}: no files to pack", dir.display())));
+        return Err(CliError::usage(format!("{}: no files to pack", crate::terminal_text::path(dir))));
     }
     let mut tar = Vec::new();
     let mut directories = std::collections::BTreeSet::new();
@@ -47,7 +47,9 @@ pub(crate) fn pack_dir(dir: &Path, name: &str) -> Result<PackedDir, CliError> {
             }
         }
         let full = dir.join(path);
-        let content = std::fs::read(&full).map_err(|error| CliError::usage(format!("{}: {error}", full.display())))?;
+        let content = std::fs::read(&full).map_err(|error| {
+            CliError::usage(format!("{}: {}", crate::terminal_text::path(&full), crate::terminal_text::message(&error)))
+        })?;
         let executable = is_executable(&full);
         write_header(&mut tar, &format!("{name}/{path}"), content.len(), false, executable)?;
         tar.extend_from_slice(&content);
@@ -55,8 +57,8 @@ pub(crate) fn pack_dir(dir: &Path, name: &str) -> Result<PackedDir, CliError> {
     }
     tar.extend_from_slice(&[0u8; 2 * BLOCK]);
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder.write_all(&tar).map_err(|error| CliError::failed(error.to_string()))?;
-    let bytes = encoder.finish().map_err(|error| CliError::failed(error.to_string()))?;
+    encoder.write_all(&tar).map_err(|error| CliError::failed(crate::terminal_text::message(&error)))?;
+    let bytes = encoder.finish().map_err(|error| CliError::failed(crate::terminal_text::message(&error)))?;
     Ok(PackedDir { files: paths.len(), bytes })
 }
 
@@ -83,18 +85,21 @@ fn tracked_files(dir: &Path) -> Result<Vec<String>, CliError> {
 }
 
 fn walk(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<(), CliError> {
-    let entries = std::fs::read_dir(dir).map_err(|error| CliError::usage(format!("{}: {error}", dir.display())))?;
+    let entries = std::fs::read_dir(dir).map_err(|error| {
+        CliError::usage(format!("{}: {}", crate::terminal_text::path(dir), crate::terminal_text::message(&error)))
+    })?;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name == "node_modules" {
             continue;
         }
-        let kind = entry.file_type().map_err(|error| CliError::usage(error.to_string()))?;
+        let kind = entry.file_type().map_err(|error| CliError::usage(crate::terminal_text::message(&error)))?;
         if kind.is_dir() {
             walk(root, &path, files)?;
         } else if kind.is_file() {
-            let relative = path.strip_prefix(root).map_err(|error| CliError::failed(error.to_string()))?;
+            let relative =
+                path.strip_prefix(root).map_err(|error| CliError::failed(crate::terminal_text::message(&error)))?;
             files.push(
                 relative
                     .components()
@@ -152,7 +157,7 @@ fn split_path(path: &str) -> Result<(&str, &str), CliError> {
             return Ok((&path[..index], &path[index + 1..]));
         }
     }
-    Err(CliError::usage(format!("the path `{path}` is too long to pack")))
+    Err(CliError::usage(format!("the path `{}` is too long to pack", crate::terminal_text::clean(path))))
 }
 
 /// Copies `bytes` into `header` at `offset` (split_path keeps them within their fields).
