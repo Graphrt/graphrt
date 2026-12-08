@@ -92,7 +92,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    # Windows takes about 10 minutes with a warm cache and 25 without one.
+    # Windows: about 6 minutes to build and link the test binaries (the cache holds the
+    # dependencies, not the workspace crates), then the tests. The failover chaos
+    # simulation takes 10 minutes on a Windows runner (27 s on Linux), so it runs in
+    # `failover-windows`, in shards, next to this job.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -137,8 +140,51 @@ jobs:
           }
           python3 --version
           node --version
-      # Every failing test binary is reported, not only the first one.
-      - run: cargo test --workspace --all-features --locked --no-fail-fast
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      # Every failing test is reported, not only the first one. On Windows the failover
+      # simulation is left to `failover-windows`. nextest does not run doctests: the next step does.
+      - name: Test
+        shell: bash
+        run: |
+          filter='all()'
+          if [ "$RUNNER_OS" = Windows ]; then filter='not binary(failover_simulation)'; fi
+          cargo nextest run --workspace --all-features --locked --no-fail-fast -E "$filter"
+      - run: cargo test --workspace --all-features --locked --doc
+
+  # The failover chaos simulation (crates/graphrt-gateway/tests/failover_simulation.rs) of
+  # `test (windows-latest)`, split by seed range. Its seeds are independent worlds, so four
+  # shards of 250 seeds are the 1000 seeds of the default run (GRAPHRT_SIM_SEEDS, default 1000).
+  # The cache is the one of `test`: this job restores it and never saves it.
+  failover-windows:
+    name: failover simulation (Windows, seeds ${{ matrix.start }}+250)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [0, 250, 500, 750]
+    env:
+      GRAPHRT_SIM_SEEDS: 250
+      GRAPHRT_SIM_SEED_START: ${{ matrix.start }}
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cross-platform
+          save-if: false
+      - run: cargo test --workspace --all-features --locked --test failover_simulation -- --nocapture
 
   # The same suite on macOS, outside the gate (see the top of this file).
   test-macos:
@@ -174,7 +220,7 @@ jobs:
   cross-platform-ok:
     name: cross-platform-ok
     if: always()
-    needs: [changes, test]
+    needs: [changes, test, failover-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

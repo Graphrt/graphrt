@@ -51,7 +51,9 @@ jobs:
         # fetch of ziglang.org's index.json, a single point of failure.
         with:
           version: 0.17.1
-      - run: cargo install cargo-zigbuild --locked
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-zigbuild@0.24.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
