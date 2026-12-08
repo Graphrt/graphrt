@@ -374,6 +374,26 @@ pub enum ChatDelta {
     /// The call failed over: the model that answers and the ones left before
     /// it (first delta of a [`crate::failover::FailoverModel`] stream).
     Failover(crate::failover::FailoverReport),
+    /// Who really answered, when a router in front of the model says so (the `x_graphrt` field of the Graphrt
+    /// router's answer): the tier, the model that served and the one it was priced as, and why a backup answered.
+    Served(ServedBy),
+}
+
+/// What a routing service tells about how it served a call (see [`ChatDelta::Served`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedBy {
+    /// The tier the request was stamped with (`lite`, `standard`, `pro`).
+    pub tier: Option<String>,
+    pub served_model: Option<String>,
+    pub served_provider: Option<String>,
+    /// The model the request is priced as, which may not be the one that served it.
+    pub priced_model: Option<String>,
+    /// A backup answered.
+    pub fallback: bool,
+    /// `model:reason[/detail]`, comma separated, as the router words it.
+    pub fallback_reason: Option<String>,
+    /// The call was redone one tier up.
+    pub escalated: bool,
 }
 
 /// Stream of deltas returned by [`ChatModel::chat`].
@@ -414,6 +434,8 @@ pub struct ChatResponse {
     pub warnings: Vec<String>,
     /// Set when a fallback model answered (see [`ChatDelta::Failover`]).
     pub failover: Option<crate::failover::FailoverReport>,
+    /// How a router in front of the model says it served the call (see [`ChatDelta::Served`]).
+    pub served: Option<ServedBy>,
 }
 
 impl ChatResponse {
@@ -493,6 +515,7 @@ pub async fn collect(mut stream: ChatStream, mut on_delta: impl FnMut(ChatDelta)
             ChatDelta::ProviderState(s) => response.provider_state = Some(s.clone()),
             ChatDelta::Warning(w) => response.warnings.push(w.clone()),
             ChatDelta::Failover(report) => response.failover = Some(report.clone()),
+            ChatDelta::Served(served) => response.served = Some(served.clone()),
         }
         on_delta(delta);
     }

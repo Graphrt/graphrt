@@ -104,7 +104,7 @@ impl CassetteDelta {
             ChatDelta::Finish(f) => Self::Finish(f.clone()),
             ChatDelta::ProviderState(s) => Self::ProviderState(s.clone()),
             ChatDelta::Warning(w) => Self::Warning(w.clone()),
-            ChatDelta::Failover(_) => return None,
+            ChatDelta::Failover(_) | ChatDelta::Served(_) => return None,
         })
     }
 

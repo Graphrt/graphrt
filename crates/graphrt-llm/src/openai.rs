@@ -556,6 +556,20 @@ impl SseDecoder for OpenAiDecoder {
                 ..Default::default()
             }));
         }
+        // A router in front of the model says how it served the call (the Graphrt router's `x_graphrt`).
+        if let Some(served) = chunk.get("x_graphrt").and_then(Json::as_object) {
+            let text = |key: &str| served.get(key).and_then(Json::as_str).map(str::to_owned);
+            let flag = |key: &str| served.get(key).and_then(Json::as_bool).unwrap_or(false);
+            deltas.push(ChatDelta::Served(crate::types::ServedBy {
+                tier: text("tier"),
+                served_model: text("served_model"),
+                served_provider: text("served_provider"),
+                priced_model: text("priced_model"),
+                fallback: flag("fallback"),
+                fallback_reason: text("fallback_reason"),
+                escalated: flag("escalated"),
+            }));
+        }
         Ok(Decoded::deltas(deltas))
     }
 
@@ -758,6 +772,37 @@ mod tests {
         assert_eq!(r.tool_calls[0].arguments_json().unwrap()["x"], 1);
         assert_eq!(r.tool_calls[1].name, "two");
         assert_eq!(r.tool_calls[1].arguments_json().unwrap()["y"], 2);
+    }
+
+    #[tokio::test]
+    async fn the_router_says_who_served_the_call_and_why_a_backup_did() {
+        // The usage chunk of the Graphrt router's stream (docs/routing.md of graphrt-router, "What the answer says").
+        let fixture = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7},",
+            "\"x_graphrt\":{\"tier\":\"standard\",\"served_model\":\"gemini-3.1-pro-preview\",\"served_provider\":\"gemini\",",
+            "\"priced_model\":\"claude-sonnet-5-5\",\"fallback\":true,",
+            "\"fallback_reason\":\"claude-sonnet-5-5:unavailable/timeout\"}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (deltas, end) = decode_all(fixture);
+        assert!(end.unwrap());
+        let r =
+            crate::types::collect(Box::pin(futures::stream::iter(deltas.into_iter().map(Ok))), |_| {}).await.unwrap();
+        let served = r.served.expect("the router said how it served the call");
+        assert_eq!(served.tier.as_deref(), Some("standard"));
+        assert_eq!(served.served_model.as_deref(), Some("gemini-3.1-pro-preview"));
+        assert_eq!(served.priced_model.as_deref(), Some("claude-sonnet-5-5"));
+        assert!(served.fallback && !served.escalated);
+        assert_eq!(served.fallback_reason.as_deref(), Some("claude-sonnet-5-5:unavailable/timeout"));
+    }
+
+    #[test]
+    fn a_stream_with_no_router_has_no_served_by() {
+        let (deltas, _) = decode_all(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+        );
+        assert!(!deltas.iter().any(|d| matches!(d, ChatDelta::Served(_))));
     }
 
     #[test]
