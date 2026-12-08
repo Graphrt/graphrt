@@ -229,6 +229,25 @@ fn a_payment_approval_waits_for_a_chat_answer_and_says_what_to_do_when_nobody_an
     assert_eq!(resume("reject")["answer"], "Ditolak atau tidak dijawab: invoice INV-077 tidak dibayar.");
 }
 
+/// `examples/approval-chat/expense-claim.yaml`: the pause data carries the typed fields
+/// (and the options of a choice) that a chat asks one at a time.
+#[test]
+fn an_expense_claim_pauses_with_typed_fields_for_a_chat_form() {
+    let scratch = Scratch::new("expense-claim");
+    let snapshot = scratch.path("expense.snapshot.json");
+    let snapshot = snapshot.to_str().unwrap();
+    let workflow = "examples/approval-chat/expense-claim.yaml";
+    let (code, paused) = run(&scratch, workflow, &["--snapshot-out", snapshot], &[]);
+    assert_eq!(code, Some(3), "{paused:#}");
+    let fields = paused["reasons"][0]["data"]["fields"].as_array().unwrap();
+    let kinds: Vec<&str> = fields.iter().map(|field| field["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["number", "date", "select", "text"]);
+    assert_eq!(fields[2]["options"][0]["value"], "travel", "{paused:#}");
+    let input = r#"ask={"action":"submit","values":{"amount":150000,"date":"2026-04-30","category":"meals"}}"#;
+    let done = succeeded(&scratch, workflow, &["--resume", snapshot, "--resume-input", input], &[]);
+    assert_eq!(done["answer"], "Klaim meals Rp150000 tanggal 2026-04-30 dikirim.");
+}
+
 // ---------------------------------------------------------------- branching
 
 /// `examples/branching.yaml`: each priority band reaches its own branch, and
