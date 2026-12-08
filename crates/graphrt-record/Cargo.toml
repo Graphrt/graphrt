@@ -1,0 +1,42 @@
+[package]
+name = "graphrt-record"
+description = "Record the outgoing calls of a graphrt run (models, tools, plugins, HTTP) to one file and replay them offline."
+readme = "README.md"
+documentation = "https://docs.rs/graphrt-record"
+homepage = "https://github.com/Graphrt/graphrt"
+keywords = ["testing", "replay", "workflow", "agent", "llm"]
+categories = ["development-tools::testing", "asynchronous"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Model calls (`RecordingModel`, `instrument_models`) on the `replay` types of graphrt-llm.
+llm = ["dep:graphrt-llm", "graphrt-llm/replay"]
+# Keep the machine readable type of a tool error (`limit_exceeded`) in recordings.
+tool-error-types = ["graphrt-core/tool-error-types"]
+
+[dependencies]
+graphrt-core = { workspace = true, features = ["node-wrap", "tokio"] }
+graphrt-llm = { workspace = true, optional = true }
+futures.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+sha2 = { version = "0.11", default-features = false }
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+graphrt-llm = { workspace = true, features = ["mock", "replay"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "replay"
+required-features = ["llm"]

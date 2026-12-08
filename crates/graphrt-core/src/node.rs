@@ -973,6 +973,20 @@ impl Registry {
         kinds.into_iter().filter_map(|k| self.descriptor(k)).collect()
     }
 
+    /// Decorate every node `kind` builds: `wrap` receives the document and the
+    /// node the factory made, and returns the node to use instead. Returns
+    /// whether `kind` is registered. An alias is a kind of its own: wrap it too.
+    #[cfg(feature = "node-wrap")]
+    pub fn wrap_kind<F>(&mut self, kind: &str, wrap: F) -> bool
+    where
+        F: Fn(&NodeDoc, Arc<dyn Node>) -> Arc<dyn Node> + Send + Sync + 'static,
+    {
+        let Some(inner) = self.factories.get(kind).cloned() else { return false };
+        let factory: NodeFactory = Arc::new(move |doc: &NodeDoc| inner(doc).map(|node| wrap(doc, node)));
+        self.factories.insert(kind.to_owned(), factory);
+        true
+    }
+
     /// Register an alias resolving to an already-registered kind.
     pub fn alias(&mut self, alias: &str, kind: &str) -> &mut Self {
         if let Some(f) = self.factories.get(kind).cloned() {

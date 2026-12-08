@@ -145,6 +145,10 @@ mcp = ["dep:graphrt-mcp"]
 # `kind: replay` model providers in providers files: record responses to
 # cassette files and replay them offline (deterministic runs, evals, CI).
 replay = ["llm", "graphrt-llm/replay"]
+# `graphrt run --record FILE` and `--replay FILE` (and `recording:` in `graphrt.yaml`): every call that
+# leaves a run (models, tools, plugins, HTTP) is kept in one file, and replayed offline later, with the
+# same answers and no cost. Pulls in `replay`. Not in the slim builds. See docs/recording.md.
+record = ["replay", "dep:graphrt-record", "graphrt-record/llm", "graphrt-record/tool-error-types"]
 # Agent skills: `graphrt skill` and the `skills` field of `agent` nodes, served
 # from the skill store in `$GRAPHRT_SKILLS_DIR` or `~/.graphrt/skills`. Opt-in
 # (`--features skills`): the release binaries and the GHCR image are built with
@@ -307,6 +311,7 @@ graphrt-wasm = { workspace = true, optional = true }
 graphrt-otel = { workspace = true, optional = true, features = ["http"] }
 graphrt-bundle = { workspace = true, optional = true }
 graphrt-eval = { workspace = true, optional = true }
+graphrt-record = { workspace = true, optional = true }
 graphrt-channel = { workspace = true, optional = true }
 graphrt-ui = { workspace = true, optional = true }
 graphrt-gateway = { workspace = true, optional = true }

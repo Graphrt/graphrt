@@ -101,9 +101,15 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
 /// Execute `graphrt run`. Returns the process exit code.
 pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError> {
     // The project config fills what the flags left out.
+    #[cfg(all(feature = "project", feature = "record"))]
+    let mut project_recording = None;
     #[cfg(feature = "project")]
     if let Some(project) = crate::project::find(&args.workflow, &args.project.lookup())? {
         project.apply(&mut args.services);
+        #[cfg(feature = "record")]
+        {
+            project_recording.clone_from(&project.recording);
+        }
         #[cfg(feature = "subagents")]
         if args.workflows.is_none() && !crate::bundle_cmd::is_bundle(&args.workflow) {
             args.workflows.clone_from(&project.workflows);
@@ -116,6 +122,20 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
     #[cfg(not(feature = "plugin-env"))]
     let mut extensions = Extensions::load(&options.plugins)?;
+    // Recording or replaying the run's outgoing calls: wrap the nodes before the graph is built.
+    #[cfg(feature = "record")]
+    let recording = {
+        #[cfg(not(feature = "project"))]
+        let project_recording = None;
+        match crate::recording::plan(&args.recording, project_recording.as_ref(), &args.workflow)? {
+            Some(config) => {
+                let session = crate::recording::open(&config, &options)?;
+                crate::recording::instrument_registry(&mut extensions.registry, &session);
+                Some(session)
+            }
+            None => None,
+        }
+    };
     // A bundle brings the workflows of its subagents and the budgets of its runs.
     #[cfg(feature = "bundle")]
     let mut bundled: Option<crate::bundle_cmd::BundleParts> = None;
@@ -197,6 +217,10 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     options.capture_content = crate::otel::captures_content(telemetry.as_ref());
     #[allow(unused_mut)]
     let mut services = setup::services(&options, extensions.tools.clone()).await?;
+    #[cfg(feature = "record")]
+    if let Some(session) = &recording {
+        crate::recording::instrument_services(&mut services, session);
+    }
     #[cfg(feature = "memory")]
     {
         let stem = args.workflow.file_stem().and_then(|s| s.to_str()).unwrap_or("workflow").to_owned();
@@ -346,6 +370,10 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     }
     if let Some(telemetry) = &telemetry {
         telemetry.shutdown().await;
+    }
+    #[cfg(feature = "record")]
+    if let Some(session) = &recording {
+        code = crate::recording::finish(session, code);
     }
     Ok(code)
 }

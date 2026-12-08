@@ -100,6 +100,8 @@ pub mod plugin_run;
 pub mod plugin_sandbox;
 #[cfg(feature = "project")]
 pub mod project;
+#[cfg(feature = "record")]
+pub mod recording;
 pub mod run;
 #[cfg(feature = "scores")]
 pub mod scores;

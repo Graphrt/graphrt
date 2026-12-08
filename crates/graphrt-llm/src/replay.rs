@@ -93,7 +93,7 @@ pub enum CassetteDelta {
 impl CassetteDelta {
     /// `None` for a [`ChatDelta::Failover`] report: it tells how this process
     /// reached a provider, not what the provider answered.
-    fn from_delta(delta: &ChatDelta) -> Option<Self> {
+    pub fn from_delta(delta: &ChatDelta) -> Option<Self> {
         Some(match delta {
             ChatDelta::Text(t) => Self::Text(t.clone()),
             ChatDelta::Reasoning(t) => Self::Reasoning(t.clone()),
@@ -108,7 +108,7 @@ impl CassetteDelta {
         })
     }
 
-    fn into_delta(self) -> ChatDelta {
+    pub fn into_delta(self) -> ChatDelta {
         match self {
             Self::Text(t) => ChatDelta::Text(t),
             Self::Reasoning(t) => ChatDelta::Reasoning(t),
