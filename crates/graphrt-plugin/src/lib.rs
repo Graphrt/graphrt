@@ -89,7 +89,7 @@ pub use manifest::McpRuntime;
 #[cfg(feature = "files")]
 pub use manifest::{DEFAULT_MAX_FILE_BYTES, FileAccess, MAX_FILE_BYTES_CEILING};
 #[cfg(feature = "sandbox")]
-pub use manifest::{ExecPermission, FsPermissions, domain_matches, fs_path_variable};
+pub use manifest::{ExecPermission, FS_VARIABLE_PREFIX, FsPermissions, domain_matches, fs_path_variable};
 pub use manifest::{
     HttpRuntime, Limits, LoadedManifest, MANIFEST_FILES, PROTOCOL_VERSION, Permissions, PluginManifest, ProcessRuntime,
     Runtime, TriggerDescriptor, WasmRuntime, is_valid_name, manifest_in,

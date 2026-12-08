@@ -277,46 +277,84 @@ impl ProcessSandbox {
 struct Scratch {
     path: PathBuf,
     kept: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
+    /// Where the lock is: next to the directory, never inside it (the plugin writes in the directory).
+    lock_path: PathBuf,
     _lock: std::fs::File,
 }
 
-/// The file of a scratch directory that its process holds a lock on while it lives.
-#[cfg(target_os = "linux")]
-const LOCK_FILE: &str = ".graphrt-lock";
-
 /// Remove the scratch and proxy directories (`graphrt-sandbox-*`) in `base` that a process left when it was killed:
-/// the ones that belong to this user, are real directories, and whose lock nobody holds any more. A live process
-/// (of this machine or another container that shares the folder) holds its lock, so its directory stays. Once per
-/// folder and run.
+/// the ones that belong to this user, are real directories, and whose lock file (`<directory>.lock`) nobody holds any
+/// more. A live process (of this machine or another container that shares the folder) holds its lock, so its directory
+/// stays. Once per folder and run.
+///
+/// Nothing here can wait for a plugin: what a plugin may have put in place of a lock (a FIFO, a link) is not opened
+/// as a file to wait on. The lock is opened without blocking and without following a link, and only a regular file of
+/// this user counts.
 #[cfg(target_os = "linux")]
 fn sweep_stale(base: &std::path::Path) {
-    use std::os::unix::fs::MetadataExt;
     static SWEPT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     let Ok(mut swept) = SWEPT.lock() else { return };
     if swept.iter().any(|done| done == base) {
         return;
     }
     swept.push(base.to_path_buf());
-    let Ok(me) = std::fs::metadata("/proc/self").map(|meta| meta.uid()) else { return };
+    drop(swept);
     let Ok(entries) = std::fs::read_dir(base) else { return };
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("graphrt-sandbox-") {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("graphrt-sandbox-") {
             continue;
         }
         let path = entry.path();
+        if let Some(directory) = name.strip_suffix(".lock") {
+            // A lock whose directory is gone (the process ended between the two removals).
+            let directory = base.join(directory);
+            if matches!(std::fs::symlink_metadata(&directory), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                && unheld_lock(&path)
+            {
+                let _removed = std::fs::remove_file(&path);
+            }
+            continue;
+        }
         // `symlink_metadata`: a link is never followed, and what is not a directory of ours is not ours to remove.
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.is_dir() || meta.uid() != me {
+        if !meta.is_dir() || !is_mine(&meta) {
             continue;
         }
-        let Ok(lock) = std::fs::File::open(path.join(LOCK_FILE)) else { continue };
-        if lock.try_lock().is_err() {
+        let lock_path = base.join(format!("{name}.lock"));
+        if !unheld_lock(&lock_path) {
             continue;
         }
-        if let Err(e) = std::fs::remove_dir_all(&path) {
-            eprintln!("graphrt: cannot remove the left over sandbox directory `{}`: {e}", path.display());
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {
+                let _removed = std::fs::remove_file(&lock_path);
+            }
+            Err(e) => eprintln!("graphrt: cannot remove the left over sandbox directory `{}`: {e}", path.display()),
         }
     }
+}
+
+/// Whether `meta` is of a file of the user that runs this process.
+#[cfg(target_os = "linux")]
+fn is_mine(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == meta.uid())
+}
+
+/// Whether `path` is a lock file of this user that no process holds. Opened without blocking (a FIFO would wait for a
+/// writer) and without following a link; anything but a regular file is not a lock, and so not unheld.
+#[cfg(target_os = "linux")]
+fn unheld_lock(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else { return false };
+    meta.is_file() && is_mine(&meta) && file.try_lock().is_ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -338,19 +376,37 @@ impl Scratch {
     }
 
     fn create_in(base: &std::path::Path, label: &str) -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = format!("graphrt-sandbox-{}-{label}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let path = base.join(name);
         sweep_stale(base);
-        // Fails when the name exists, so nobody else's directory is used.
-        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
-        // Held while this process lives (the kernel drops it when the process ends, killed or not): the mark that
-        // tells a later start that the directory is left over and may go.
-        let lock = std::fs::OpenOptions::new().create_new(true).write(true).open(path.join(LOCK_FILE))?;
-        lock.lock()?;
-        Ok(Self { path, kept: std::sync::Mutex::new(Vec::new()), _lock: lock })
+        // The lock first, held from the moment it exists: a directory that can be seen has its lock held, so a
+        // sweep never takes a directory that is being made for one. It is a file next to the directory and not in it,
+        // because the plugin writes in the directory and could put anything there. A name that is taken (a file put
+        // there on purpose, a leftover) is skipped.
+        let mut last = None;
+        for _ in 0..100 {
+            let name =
+                format!("graphrt-sandbox-{}-{label}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let (path, lock_path) = (base.join(&name), base.join(format!("{name}.lock")));
+            let lock = match std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&lock_path) {
+                Ok(lock) => lock,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last = Some(e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            // Held while this process lives (the kernel drops it when the process ends, killed or not).
+            lock.lock()?;
+            // Fails when the name exists, so nobody else's directory is used.
+            if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                let _unlocked = std::fs::remove_file(&lock_path);
+                return Err(e);
+            }
+            return Ok(Self { path, kept: std::sync::Mutex::new(Vec::new()), lock_path, _lock: lock });
+        }
+        Err(last.unwrap_or_else(|| std::io::Error::other("no free sandbox directory name")))
     }
 
     fn path(&self) -> &std::path::Path {
@@ -370,6 +426,12 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_dir_all(&self.path) {
             eprintln!("graphrt: cannot remove the sandbox scratch directory `{}`: {e}", self.path.display());
+        }
+        // The lock goes after the directory: a sweep that sees the lock held leaves the directory alone.
+        if let Err(e) = std::fs::remove_file(&self.lock_path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("graphrt: cannot remove the sandbox lock `{}`: {e}", self.lock_path.display());
         }
     }
 }

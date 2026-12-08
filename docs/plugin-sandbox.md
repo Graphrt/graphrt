@@ -45,12 +45,14 @@ declared. For plugins of people you do not trust, add a container or a virtual
 machine.
 
 `${NAME}` (or `${NAME}/sub`) in `fs.read` and `fs.write` is a folder chosen by the person who runs
-the plugin: the value of the variable `NAME` in graphrt's own environment. `NAME` must be listed in
-`env`, so the plugin is told the same folder it may use (an upload folder, a download folder), and it
-must end in `_DIR` and start with the first word of the plugin name (`ACME_UPLOAD_DIR` for `acme` and `acme-files`),
-so that it is the plugin's own. `HOME`, `PWD`, `TMPDIR`, `PATH`, `SSH_AUTH_SOCK` and the variables of other programs
-(`XDG_*`, `NVM_DIR`, `CLAUDE_*`, `GIT_*`, `AWS_*`, `GNUPG*`, `DOCKER_*`, `KUBE*`) are refused, because they would let a
-manifest grant what the person owns. `graphrt plugin list` shows the folder each variable resolves to here. A variable that
+the plugin: the value of the variable `NAME` in graphrt's own environment. `NAME` is in graphrt's
+namespace, `GRAPHRT_PLUGIN_<PLUGIN>_<WHAT>_DIR` (`GRAPHRT_PLUGIN_ACME_UPLOAD_DIR` for the plugin `acme`,
+`GRAPHRT_PLUGIN_ACME_FILES_OUTPUT_DIR` for `acme-files`), and it must be listed in `env`, so the plugin is told the
+same folder it may use. Nothing else is accepted: any other name is something another program or the system defined
+(`HOME`, `NVM_DIR`, `AZURE_CONFIG_DIR`, `GH_CONFIG_DIR`, `SSH_AUTH_SOCK`) that the author of the manifest picked, and
+the person never decided that it names a folder for this plugin. Setting `GRAPHRT_PLUGIN_ACME_UPLOAD_DIR` is that
+decision. The variables graphrt itself reads (`GRAPHRT_PLUGIN_PATH`, `GRAPHRT_PLUGIN_INDEX`, ...) do not end in `_DIR`.
+`graphrt plugin list` shows the folder each variable resolves to here. A variable that
 is not set, or is not an absolute path, grants nothing, and a value that is the root, your home or a folder
 above it stops the start with a message (a subfolder of your home is fine). A relative `fs` entry that is
 a symlink leading out of the plugin's folder is refused for the same reason.
@@ -122,7 +124,8 @@ start a plugin, and prints what failed. The probe must see what only a namespace
 loopback interface and nothing else), so a program called `bwrap` that does not isolate is not used.
 `bwrap` is looked for in `/usr/bin`, `/bin` and `/usr/local/bin`, owned by root and not writable by others, never
 on `PATH`. `GRAPHRT_BWRAP` names another one by absolute path and is held to the same rule (a file owned by root that no one else
-can write) and the same probe. A `bwrap` in a home directory or a project is not accepted, whoever sets the variable:
+can write, in folders that are root's and closed too, found through any link once and used as that real file) and the
+same probe. A `bwrap` in a home directory or a project is not accepted, whoever sets the variable:
 put it where root owns it, or use `--plugin-sandbox-level guard`.
 `bwrap` runs with `--die-with-parent`: the plugin, its forwarder and the namespace end with graphrt, also when
 graphrt is killed or a timeout ends the call.
@@ -187,9 +190,10 @@ then keeps only the right to use the proxy's socket (Landlock), and says `ready`
 seccomp then apply to the plugin as at the guard level, so the isolated level is the guard plus the
 namespace, never less. The namespace ends with the plugin and takes the forwarder with it.
 
-The scratch directory and the proxy live as long as the process. Each of their directories holds a lock while its
-process lives, so the directories a killed graphrt left behind are removed by the next start (once per run, only those
-of the same user whose lock nobody holds).
+The scratch directory and the proxy live as long as the process. Each of them has a lock file next to it
+(`<directory>.lock`, outside what the plugin can write) that its process holds while it lives, so the directories a killed graphrt left behind are removed by the next start (once per run, only those
+of the same user whose lock nobody holds). The lock is opened without waiting and without following a link, and
+only a regular file counts, so nothing a plugin puts in place of it can stop a start.
 
 ### Why this and not another way
 

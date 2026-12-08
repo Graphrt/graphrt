@@ -107,14 +107,19 @@ fn find_and_probe(explicit: Option<&std::ffi::OsStr>) -> Result<Bwrap, String> {
         // decides whether a plugin is confined, and a probe that passes once proves nothing about the next start.
         Some(path) => {
             let path = PathBuf::from(path);
-            if !path.is_absolute() || !trusted_file(&path) {
-                return Err(format!(
-                    "`{BWRAP_ENV}` is `{}`, which is not an absolute path to a file owned by root that nobody else can \
-                     write: it is not used. {INSTALL}",
-                    path.display()
-                ));
+            // The real file, found once and used as it is: a link in a folder the person can write could be pointed
+            // elsewhere between the probe and a start. Every folder above it must be root's and closed too.
+            let real = if path.is_absolute() { std::fs::canonicalize(&path).ok() } else { None };
+            match real {
+                Some(real) if trusted_file(&real) && ancestors_trusted(&real) => Some(real),
+                _ => {
+                    return Err(format!(
+                        "`{BWRAP_ENV}` is `{}`, which is not an absolute path to a file owned by root that nobody else \
+                         can write, in folders that are root's and closed too: it is not used. {INSTALL}",
+                        path.display()
+                    ));
+                }
             }
-            Some(path)
         }
         None => locate(&SYSTEM_DIRS.map(PathBuf::from)),
     };
@@ -125,6 +130,14 @@ fn find_and_probe(explicit: Option<&std::ffi::OsStr>) -> Result<Bwrap, String> {
         ));
     };
     probe(&program).map(|()| Bwrap { path: program })
+}
+
+/// Every folder above `path` is owned by root and cannot be written by others.
+fn ancestors_trusted(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors().skip(1).all(|dir| {
+        std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
+    })
 }
 
 /// A regular file owned by root that no one but root can write.
@@ -372,9 +385,19 @@ mod tests {
         // A relative path in `GRAPHRT_BWRAP` is not a place either, and neither is a file of the person's own.
         assert!(find_and_probe(Some(std::ffi::OsStr::new("bwrap"))).is_err());
         assert!(find_and_probe(Some(planted.as_os_str())).unwrap_err().contains("owned by root"));
-        // The control: root's own bwrap (when there is one) is accepted by the same rule.
+        // A link in the person's folder to a file of the person's own is refused as well.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&planted, &link).expect("link");
+        assert!(find_and_probe(Some(link.as_os_str())).unwrap_err().contains("owned by root"));
+        // The control: root's own bwrap (when there is one) is accepted by the same rule, also through a link, and what
+        // is kept is the real file and not the link.
         if let Some(system) = locate(&SYSTEM_DIRS.map(PathBuf::from)) {
             assert!(trusted_file(&system));
+            let to_system = dir.join("to-system");
+            std::os::unix::fs::symlink(&system, &to_system).expect("link");
+            if let Ok(found) = find_and_probe(Some(to_system.as_os_str())) {
+                assert_eq!(found.program(), std::fs::canonicalize(&system).expect("real"));
+            }
         }
         let _ = std::fs::remove_dir_all(dir);
     }
