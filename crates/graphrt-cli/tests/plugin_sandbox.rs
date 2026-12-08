@@ -725,12 +725,12 @@ fn a_folder_named_by_a_variable_is_the_one_the_host_sets() {
     std::fs::create_dir_all(&other).expect("other");
     std::fs::write(other.join("in.txt"), "not granted").expect("file");
     let permissions = serde_json::json!({
-        "env": ["GRAPHRT_PLUGIN_PROBE_UPLOADS_DIR"],
-        "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE_UPLOADS_DIR}"]},
+        "env": ["GRAPHRT_PLUGIN_PROBE__UPLOADS_DIR"],
+        "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE__UPLOADS_DIR}"]},
         "exec": false
     });
     let fixture =
-        Fixture::new("fs-variable", permissions).host_var("GRAPHRT_PLUGIN_PROBE_UPLOADS_DIR", path_str(&uploads));
+        Fixture::new("fs-variable", permissions).host_var("GRAPHRT_PLUGIN_PROBE__UPLOADS_DIR", path_str(&uploads));
     assert_eq!(fixture.probe("enforce", "read", &path_str(&uploads.join("in.txt"))).expect("ran"), "ok:an upload");
     assert_eq!(fixture.probe("enforce", "read", &path_str(&other.join("in.txt"))).expect("ran"), "denied");
     let _ = std::fs::remove_dir_all(uploads);
@@ -968,10 +968,10 @@ fn a_folder_variable_cannot_grant_the_home_or_the_root() {
     let refused = home_variable.probe("enforce", "proxy_env", "").unwrap_err();
     assert!(refused.contains("not a folder variable"), "{refused}");
     // A well named variable whose value is the home (the graphrt run has HOME=fixture.home) is refused at start.
-    let permissions = serde_json::json!({"env": ["GRAPHRT_PLUGIN_PROBE_DIR"], "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE_DIR}"]}, "exec": false});
+    let permissions = serde_json::json!({"env": ["GRAPHRT_PLUGIN_PROBE__WIDE_DIR"], "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE__WIDE_DIR}"]}, "exec": false});
     let probe = Fixture::new("var-wide", permissions);
     let wide = probe.dir.join("home");
-    let fixture = probe.host_var("GRAPHRT_PLUGIN_PROBE_DIR", path_str(&wide));
+    let fixture = probe.host_var("GRAPHRT_PLUGIN_PROBE__WIDE_DIR", path_str(&wide));
     let refused = fixture.probe("enforce", "read", &path_str(&fixture.home.join(".ssh/id_rsa"))).unwrap_err();
     assert!(refused.contains("your home"), "{refused}");
     // The control: a subfolder of that home is the normal case and works, and the key next to it stays unreadable.
@@ -979,7 +979,7 @@ fn a_folder_variable_cannot_grant_the_home_or_the_root() {
     std::fs::create_dir_all(&uploads).expect("uploads");
     std::fs::write(uploads.join("in.txt"), "an upload").expect("upload");
     let mut fixture = fixture;
-    fixture.host_env = vec![("GRAPHRT_PLUGIN_PROBE_DIR".to_owned(), path_str(&uploads))];
+    fixture.host_env = vec![("GRAPHRT_PLUGIN_PROBE__WIDE_DIR".to_owned(), path_str(&uploads))];
     assert_eq!(fixture.probe("enforce", "read", &path_str(&uploads.join("in.txt"))).expect("ran"), "ok:an upload");
     assert_eq!(fixture.probe("enforce", "read", &path_str(&fixture.home.join(".ssh/id_rsa"))).expect("ran"), "denied");
 }
@@ -1056,7 +1056,11 @@ fn another_programs_folder_variable_is_not_a_folder_variable_of_the_plugin() {
         ("CLAUDE_CONFIG_DIR", "not a folder variable of graphrt"),
         ("AZURE_CONFIG_DIR", "not a folder variable of graphrt"),
         ("PROBE_UPLOADS_DIR", "not a folder variable of graphrt"),
-        ("GRAPHRT_PLUGIN_OTHER_UPLOADS_DIR", "must start with"),
+        ("GRAPHRT_PLUGIN_OTHER__UPLOADS_DIR", "must start with"),
+        // The folder variable of `probe-files` is not the one of `probe`, which it begins with.
+        ("GRAPHRT_PLUGIN_PROBE_FILES__UPLOADS_DIR", "must start with"),
+        // The old shape, with one `_` after the name.
+        ("GRAPHRT_PLUGIN_PROBE_UPLOADS_DIR", "not a folder variable of graphrt"),
     ] {
         let permissions =
             serde_json::json!({"env": [name], "fs": {"read": [path_str(&sdk), format!("${{{name}}}")]}, "exec": false});
@@ -1066,8 +1070,8 @@ fn another_programs_folder_variable_is_not_a_folder_variable_of_the_plugin() {
         assert!(refused.contains(why), "{name}: {refused}");
     }
     // The control: graphrt's namespace with the plugin's name grants the same folder.
-    let permissions = serde_json::json!({"env": ["GRAPHRT_PLUGIN_PROBE_DATA_DIR"], "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE_DATA_DIR}"]}, "exec": false});
-    let fixture = Fixture::new("own-var", permissions).host_var("GRAPHRT_PLUGIN_PROBE_DATA_DIR", path_str(&nvm));
+    let permissions = serde_json::json!({"env": ["GRAPHRT_PLUGIN_PROBE__DATA_DIR"], "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE__DATA_DIR}"]}, "exec": false});
+    let fixture = Fixture::new("own-var", permissions).host_var("GRAPHRT_PLUGIN_PROBE__DATA_DIR", path_str(&nvm));
     assert_eq!(
         fixture.probe("enforce", "read", &path_str(&nvm.join("secret.txt"))).expect("ran"),
         "ok:not for the plugin"

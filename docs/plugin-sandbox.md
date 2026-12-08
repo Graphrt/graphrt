@@ -46,11 +46,16 @@ machine.
 
 `${NAME}` (or `${NAME}/sub`) in `fs.read` and `fs.write` is a folder chosen by the person who runs
 the plugin: the value of the variable `NAME` in graphrt's own environment. `NAME` is in graphrt's
-namespace, `GRAPHRT_PLUGIN_<PLUGIN>_<WHAT>_DIR` (`GRAPHRT_PLUGIN_ACME_UPLOAD_DIR` for the plugin `acme`,
-`GRAPHRT_PLUGIN_ACME_FILES_OUTPUT_DIR` for `acme-files`), and it must be listed in `env`, so the plugin is told the
+namespace, `GRAPHRT_PLUGIN_<PLUGIN>__<WHAT>_DIR` with a **double** `_` after the plugin name
+(`GRAPHRT_PLUGIN_ACME__UPLOAD_DIR` for the plugin `acme`, `GRAPHRT_PLUGIN_ACME_FILES__OUTPUT_DIR` for `acme-files`).
+`<PLUGIN>` is the plugin name in capitals with each `-` as `_`. The `__` ends the name, so a name that begins with
+another's (`openai` and `openai-audio`, `dropbox` and `dropbox-sign`, `replicate` and `replicate-video`) never
+reaches the other's folder: `GRAPHRT_PLUGIN_OPENAI__UPLOAD_DIR` is `openai`'s and `GRAPHRT_PLUGIN_OPENAI_AUDIO__UPLOAD_DIR`
+is `openai-audio`'s, and graphrt reads the owner back from the name and requires it to be the plugin that asks. For that
+to map one to one, a plugin that uses a folder variable cannot have a `_` or two `-` in a row in its name. The variable must be listed in `env`, so the plugin is told the
 same folder it may use. Nothing else is accepted: any other name is something another program or the system defined
 (`HOME`, `NVM_DIR`, `AZURE_CONFIG_DIR`, `GH_CONFIG_DIR`, `SSH_AUTH_SOCK`) that the author of the manifest picked, and
-the person never decided that it names a folder for this plugin. Setting `GRAPHRT_PLUGIN_ACME_UPLOAD_DIR` is that
+the person never decided that it names a folder for this plugin. Setting `GRAPHRT_PLUGIN_ACME__UPLOAD_DIR` is that
 decision. The variables graphrt itself reads (`GRAPHRT_PLUGIN_PATH`, `GRAPHRT_PLUGIN_INDEX`, ...) do not end in `_DIR`.
 `graphrt plugin list` shows the folder each variable resolves to here. A variable that
 is not set, or is not an absolute path, grants nothing, and a value that is the root, your home or a folder
