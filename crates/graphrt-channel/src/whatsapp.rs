@@ -216,6 +216,8 @@ fn message_event(message: &Json, name_of: &dyn Fn(&str) -> Option<String>) -> In
         attachments,
         choice,
         reference: Some(id.to_owned()),
+        // The message this one answers, when the sender used "reply" on it.
+        reply_to: message.get("context").and_then(|context| text_of(context, "id")).map(str::to_owned),
         timestamp_ms: timestamp_ms(message),
         unsupported,
     }))
@@ -752,6 +754,18 @@ mod tests {
         assert_eq!(message.text, "Halo");
         assert_eq!(message.reference.as_deref(), Some("wamid.A1"));
         assert_eq!(message.timestamp_ms, Some(1_700_000_000_000));
+    }
+
+    #[test]
+    fn a_reply_names_the_message_it_answers() {
+        let reply =
+            delivery(json!({"messages": [{"from": "6281234567890", "id": "wamid.A2", "timestamp": "1700000000",
+            "type": "text", "text": {"body": "1"}, "context": {"from": "15550001111", "id": "wamid.OUT7"}}]}));
+        assert_eq!(only_message(&reply).reply_to.as_deref(), Some("wamid.OUT7"));
+        let plain =
+            delivery(json!({"messages": [{"from": "6281234567890", "id": "wamid.A3", "timestamp": "1700000000",
+            "type": "text", "text": {"body": "1"}}]}));
+        assert_eq!(only_message(&plain).reply_to, None);
     }
 
     #[test]

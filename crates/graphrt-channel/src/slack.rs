@@ -291,6 +291,9 @@ pub fn parse_event_callback(payload: &Json) -> InboundEvent {
         attachments,
         choice: None,
         reference: None,
+        // A reply in a thread names the message that started it. The first message of a thread is
+        // its own thread: it replies to nothing.
+        reply_to: thread_ts.filter(|thread| *thread != ts).map(str::to_owned),
         timestamp_ms: ts_ms(ts),
         unsupported: None,
     }))
@@ -341,6 +344,7 @@ pub fn parse_interaction(payload: &Json) -> InboundEvent {
         attachments: Vec::new(),
         choice: Some(value.to_owned()),
         reference,
+        reply_to: None,
         timestamp_ms: ts_ms(action_ts),
         unsupported: None,
     }))
@@ -1098,6 +1102,22 @@ mod tests {
 
     fn callback(event: Json) -> Json {
         json!({ "type": "event_callback", "team_id": "T1", "event_id": "Ev1", "event": event })
+    }
+
+    #[test]
+    fn a_reply_in_a_thread_names_the_message_that_started_it_and_the_first_message_names_nothing() {
+        let direct = |extra: Json| {
+            let mut event = json!({"type": "message", "channel": "D1", "channel_type": "im", "user": "U7",
+                "text": "1", "ts": "1700000002.000100"});
+            if let (Some(event), Some(extra)) = (event.as_object_mut(), extra.as_object()) {
+                event.extend(extra.clone());
+            }
+            message(parse_event_callback(&callback(event)))
+        };
+        assert_eq!(direct(json!({"thread_ts": "1700000001.000100"})).reply_to.as_deref(), Some("1700000001.000100"));
+        assert_eq!(direct(json!({})).reply_to, None);
+        // The first message of a thread is its own thread: it replies to nothing.
+        assert_eq!(direct(json!({"thread_ts": "1700000002.000100"})).reply_to, None);
     }
 
     #[test]

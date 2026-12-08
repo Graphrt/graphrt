@@ -411,6 +411,7 @@ pub fn parse_activity(activity: &Json) -> ParsedActivity {
         // The card message a tap came from, to mark it as answered.
         reference: choice.as_ref().and_then(|_| text_of(activity, "replyToId")).map(str::to_owned),
         choice,
+        reply_to: None,
         timestamp_ms: None,
         unsupported: None,
     })))

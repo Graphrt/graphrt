@@ -125,6 +125,7 @@ fn message_event(message: &Json) -> InboundEvent {
         attachments,
         choice: None,
         reference: None,
+        reply_to: None,
         timestamp_ms: message.get("date").and_then(Json::as_u64).map(|seconds| seconds.saturating_mul(1000)),
         unsupported,
     }))
@@ -185,6 +186,7 @@ fn callback_event(query: &Json) -> InboundEvent {
         attachments: Vec::new(),
         choice: Some(data.to_owned()),
         reference: Some(format!("cb:{query_id}")),
+        reply_to: None,
         timestamp_ms: None,
         unsupported: None,
     }))

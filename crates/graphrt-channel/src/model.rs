@@ -156,6 +156,10 @@ pub struct InboundMessage {
     /// The channel's own handle of this message, for [`crate::Channel::typing`]
     /// (WhatsApp marks it as read; Telegram answers a button tap).
     pub reference: Option<String>,
+    /// The channel's id of the message this one replies to, as the id a send call
+    /// returned (WhatsApp `context.id`, the `thread_ts` of a Slack thread reply).
+    /// `None` when it replies to nothing, or the channel does not say.
+    pub reply_to: Option<String>,
     /// When the customer sent it, as the channel reports.
     pub timestamp_ms: Option<u64>,
     /// Set when the message is of a type that carries nothing an agent can read

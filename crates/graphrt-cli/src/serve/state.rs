@@ -64,6 +64,10 @@ pub struct AppState {
     pub(super) store: Arc<dyn RunStore>,
     /// Recent write latency of `store` (the drain sizes its reserve with it).
     pub(super) store_writes: Arc<WriteLatency>,
+    /// Small shared objects of the same backend as `store`: what a chat keeps
+    /// across a restart (a form an approver is filling in).
+    #[cfg(feature = "channels")]
+    pub(super) coordination: Arc<dyn graphrt_core::coordination::CoordinationStore>,
     /// Evaluation scores, kept by the same backend as `store`.
     #[cfg(feature = "scores")]
     pub(super) scores: Arc<dyn crate::scores::ScoreStore>,
@@ -185,6 +189,8 @@ impl AppState {
             stop: Arc::new(tokio::sync::Notify::new()),
             store: Arc::new(TimedStore::new(memory.clone(), Arc::clone(&store_writes))),
             store_writes,
+            #[cfg(feature = "channels")]
+            coordination: memory.clone(),
             #[cfg(feature = "scores")]
             scores: memory,
             api_key,
@@ -915,6 +921,10 @@ impl AppState {
     /// Record runs, and their scores, in these stores.
     pub fn with_stores(mut self, stores: crate::store::Stores) -> Self {
         self.store = Arc::new(TimedStore::new(stores.runs, Arc::clone(&self.store_writes)));
+        #[cfg(feature = "channels")]
+        {
+            self.coordination = stores.coordination;
+        }
         #[cfg(feature = "scores")]
         {
             self.scores = stores.scores;
@@ -942,6 +952,19 @@ impl AppState {
     /// The run store.
     pub fn store(&self) -> &Arc<dyn RunStore> {
         &self.store
+    }
+
+    /// The shared objects of the store's backend.
+    #[cfg(feature = "channels")]
+    pub fn coordination(&self) -> &Arc<dyn graphrt_core::coordination::CoordinationStore> {
+        &self.coordination
+    }
+
+    /// Keep shared objects in this store (a restart of a test server keeps what the first one stored).
+    #[cfg(feature = "channels")]
+    pub fn with_coordination(mut self, coordination: Arc<dyn graphrt_core::coordination::CoordinationStore>) -> Self {
+        self.coordination = coordination;
+        self
     }
 
     /// After a restart: mark runs that were executing as failed. Returns how many.

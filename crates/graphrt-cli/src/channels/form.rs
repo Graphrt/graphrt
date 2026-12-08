@@ -203,6 +203,8 @@ pub enum Step {
     Done(Json),
     /// The person left the form. The request stays open.
     Cancelled,
+    /// The request's time limit passed: nothing is taken any more.
+    TimedOut,
 }
 
 /// A form being filled in by one person.
@@ -217,6 +219,26 @@ pub struct FormRun {
 impl FormRun {
     pub fn new(form: Form) -> Self {
         Self { form, values: Map::new(), index: 0 }
+    }
+
+    /// What is kept of the form while it waits for the next message: the values so
+    /// far and the index of the field asked now.
+    pub fn progress(&self) -> (&Map<String, Json>, usize) {
+        (&self.values, self.index)
+    }
+
+    /// The form of `form` again from what [`FormRun::progress`] kept, or `None`
+    /// when it does not fit the form (the form changed, or the record is not
+    /// one this code wrote): a value of a field not yet asked, a field before
+    /// the one asked without a value, or an index past the end.
+    pub fn resume(form: Form, values: Map<String, Json>, index: usize) -> Option<Self> {
+        if index > form.fields.len() {
+            return None;
+        }
+        // Every field before the one asked has a value, and no other has.
+        let given_before = form.fields.iter().take(index).all(|field| values.contains_key(&field.name));
+        let known = values.keys().all(|name| form.fields.iter().take(index).any(|field| &field.name == name));
+        (given_before && known).then_some(Self { form, values, index })
     }
 
     /// What is asked first, with how to leave.
@@ -301,6 +323,29 @@ mod tests {
             {"name": "note", "label": "Note", "default": "none"}]});
         Form::from_data(&data, actions.iter().map(|(id, title)| ((*id).to_owned(), (*title).to_owned())).collect())
             .unwrap()
+    }
+
+    #[test]
+    fn a_form_left_halfway_continues_where_it_was_and_a_record_that_does_not_fit_is_refused() {
+        let mut run = FormRun::new(form(&[("send", "Send")]));
+        ask(run.reply("12,5"));
+        ask(run.reply("31/03/2026"));
+        let (values, index) = run.progress();
+        let (values, index) = (values.clone(), index);
+        assert_eq!(index, 2);
+        let mut again = FormRun::resume(form(&[("send", "Send")]), values.clone(), index).unwrap();
+        assert_eq!(again.question(), run.question());
+        assert!(ask(again.reply("1")).starts_with("(4/5) paid"));
+        // A field before the one asked has no value: not a record of this form.
+        let mut missing = values.clone();
+        missing.remove("due");
+        assert!(FormRun::resume(form(&[("send", "Send")]), missing, index).is_none());
+        // A value of a field that was not asked yet.
+        let mut early = values.clone();
+        early.insert("paid".to_owned(), json!(true));
+        assert!(FormRun::resume(form(&[("send", "Send")]), early, index).is_none());
+        // An index past the end.
+        assert!(FormRun::resume(form(&[("send", "Send")]), values, 9).is_none());
     }
 
     fn ask(step: Step) -> String {
