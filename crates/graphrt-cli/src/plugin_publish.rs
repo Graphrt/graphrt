@@ -677,6 +677,12 @@ mod tests {
         assert!(!message.contains('\u{1b}') && !message.contains('\n'), "{message:?}");
     }
 
+    /// A folder name with an escape sequence and a bidi control, where the system allows one (Windows does not).
+    #[cfg(unix)]
+    const HOSTILE_DIR: &str = "-\u{1b}[31m\u{202e}-";
+    #[cfg(not(unix))]
+    const HOSTILE_DIR: &str = "-";
+
     #[test]
     fn what_the_files_of_the_user_say_is_cleaned_in_the_errors_of_pack_and_publish() {
         // A name in the manifest with an escape sequence and a bidi control, in a folder with the same in its name.
@@ -685,8 +691,8 @@ mod tests {
             ("bidi", "acme\u{202e}gnp\u{2066}\u{2028}x"),
             ("c1", "acme\u{85}\u{9b}31mx"),
         ] {
-            let dir = std::env::temp_dir()
-                .join(format!("graphrt-publish-name-{label}-{}-\u{1b}[31m\u{202e}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("graphrt-publish-name-{label}-{}{HOSTILE_DIR}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let manifest = format!(
@@ -709,7 +715,7 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         // A folder that holds nothing to pack, with a name of the kind.
-        let empty = std::env::temp_dir().join(format!("graphrt-publish-empty-\u{1b}[2J-{}", std::process::id()));
+        let empty = std::env::temp_dir().join(format!("graphrt-publish-empty{HOSTILE_DIR}{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&empty);
         std::fs::create_dir_all(&empty).unwrap();
         let error = crate::plugin_pack::pack_dir(&empty, "acme").unwrap_err().to_string();
