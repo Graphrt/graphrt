@@ -245,7 +245,7 @@ with its bytes, in place of the reference the host keeps:
 
 ```json
 "config": {"image": {"$file": true, "name": "shirt.jpg", "kind": "image", "mime_type": "image/jpeg",
-  "size": 482113, "extension": "jpg", "path": "/tmp/graphrt-plugin-4121-7-1c9a33f0/in/0-shirt.jpg"}}
+  "size": 482113, "extension": "jpg", "path": "/tmp/graphrt-plugin-4121-garment/graphrt-plugin-4121-7-1c9a33f0/in/0-shirt.jpg"}}
 ```
 
 - A process plugin gets `path`: a read only copy in a directory of that
@@ -270,7 +270,7 @@ reference and no bytes.
 in its `outputs`:
 
 ```json
-{"outputs": {"cutout": {"$file_out": {"path": "/tmp/graphrt-plugin-4121-7-1c9a33f0/out/shirt.png", "name": "shirt.png", "mime": "image/png"}}}}
+{"outputs": {"cutout": {"$file_out": {"path": "/tmp/graphrt-plugin-4121-garment/graphrt-plugin-4121-7-1c9a33f0/out/shirt.png", "name": "shirt.png", "mime": "image/png"}}}}
 ```
 
 | Field | Meaning |
@@ -649,7 +649,13 @@ Manifest permissions are **requests**; the operator grants them:
   `permissions.env` variables in `plugin_env` of `graphrt.yaml` (see
   [cli](cli.md#project-config-graphrtyaml)). This is hygiene, not a sandbox: native plugin code
   runs with the privileges of the graphrt process and can read anything the
-  process can.
+  process can, **unless it declares a sandbox**. A process plugin that lists
+  `permissions.domains`, `fs` or `exec` runs under a sandbox on Linux: its files and
+  secrets (`secret_names`) are confined by the kernel, and `domains` and `exec` keep an
+  honest plugin to what it declared without being a boundary against a hostile one. See
+  [plugin-sandbox.md](plugin-sandbox.md). `--plugin-sandbox off|warn|enforce`
+  chooses whether hosts only warn about plugins that declare nothing (`warn`, the
+  default) or refuse them (`enforce`).
 - Plugin node kinds never replace built-in nodes or another plugin's nodes, and
   a plugin cannot claim another plugin's `<name>.` namespace.
 - `checksums` detect corrupted or partially modified files. They are **not** a

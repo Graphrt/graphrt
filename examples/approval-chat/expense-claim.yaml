@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Graphrt/graphrt/main/schema/workflow-v1.schema.json
+# Fill in an expense claim in WhatsApp or Slack, one field at a time. See docs/approval-chat.md.
+#
+# The workflow stops at `ask`. The person in `approvers` gets the question with a
+# `Fill in the form` button. The chat asks the amount, the date and the category
+# one by one, says what is wrong with a value that does not fit, and the run goes
+# on when the last answer is in. The same step can be answered in the approvals inbox.
+#
+#   graphrt serve examples/approval-chat/expense-claim.yaml \
+#     --channels examples/approval-chat/channels.yaml --expire-approvals --store ./runs
+version: "1"
+name: expense-claim
+graph:
+  nodes:
+    - { id: start, type: start }
+
+    - id: ask
+      type: human-input
+      prompt: "Klaim biaya baru. Isi datanya ya."
+      inputs:
+        - { name: amount, label: Jumlah (Rp), type: number, required: true }
+        - { name: date, label: Tanggal nota, type: date, required: true }
+        - name: category
+          label: Kategori
+          type: select
+          options: [{ value: travel, label: Perjalanan }, { value: meals, label: Makan }, { value: other, label: Lainnya }]
+          required: true
+        - { name: note, label: Catatan, type: text }
+      actions:
+        - { id: submit, title: Kirim }
+        - { id: discard, title: Buang }
+      expire_after_ms: 86400000          # 1 day
+      on_expire: stop
+
+    - id: sent
+      type: answer
+      answer: "Klaim {{#ask.category#}} Rp{{#ask.amount#}} tanggal {{#ask.date#}} dikirim."
+
+    - id: dropped
+      type: answer
+      answer: "Klaim dibuang."
+
+  edges:
+    - { source: start, target: ask }
+    - { source: ask, target: sent, handle: submit }
+    - { source: ask, target: dropped, handle: discard }

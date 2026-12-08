@@ -46,6 +46,7 @@ async fn runs_beyond_the_active_limit_are_refused() {
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),

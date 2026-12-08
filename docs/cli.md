@@ -565,7 +565,7 @@ class is read only from a head that verified (signature, not expired, `seq` not 
   control of such a plugin). Only `~/.graphrt/plugins` is checked; a folder you name with `--plugins` or a project's `plugins:`
   is not (a state file next to it is honoured, but nothing writes one).
 
-**What this protects, and what it does not.** Plugins run as you, without a sandbox. A malicious plugin that has run once can
+**What this protects, and what it does not.** Plugins run as you, and unless a plugin declares `permissions` that put it under the Linux sandbox (see [plugin-sandbox.md](plugin-sandbox.md)) nothing confines them. A malicious plugin that has run once can
 write anything you can: the state and cache files in `~/.graphrt`, your shell profile (`GRAPHRT_PLUGIN_YANK_CHECK=off`), a
 cron job. The check does not defend against that. It does two things: a plugin that was yanked as malware is **not loaded
 at the next start** (it does not run again from the folder graphrt manages), and a yanked version **cannot be installed anew**

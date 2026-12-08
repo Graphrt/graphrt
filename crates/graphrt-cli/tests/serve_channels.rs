@@ -233,6 +233,34 @@ impl FakeWhatsApp {
             .collect()
     }
 
+    /// Everything said to `to`, as text, in order: plain messages, the text of a message with buttons, templates.
+    fn said_to(&self, to: &str) -> Vec<String> {
+        self.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message["to"] == to)
+            .filter_map(|message| match message["type"].as_str()? {
+                "text" => message["text"]["body"].as_str().map(str::to_owned),
+                "interactive" => message["interactive"]["body"]["text"].as_str().map(str::to_owned),
+                "template" => message["template"]["components"][0]["parameters"][0]["text"].as_str().map(str::to_owned),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The ids of the reply buttons of the last message with buttons sent to `to`.
+    fn last_buttons_to(&self, to: &str) -> Vec<String> {
+        let messages = self.messages.lock().unwrap();
+        let Some(last) = messages.iter().rev().find(|m| m["to"] == to && m["type"] == "interactive") else {
+            return Vec::new();
+        };
+        last["interactive"]["action"]["buttons"]
+            .as_array()
+            .map(|buttons| buttons.iter().map(|b| b["reply"]["id"].as_str().unwrap_or_default().to_owned()).collect())
+            .unwrap_or_default()
+    }
+
     fn of_type(&self, kind: &str) -> Vec<Json> {
         self.messages.lock().unwrap().iter().filter(|message| message["type"] == kind).cloned().collect()
     }
@@ -388,6 +416,38 @@ graph:
     - { source: ask, target: kept, handle: reject }
 "#,
     );
+    // A form of three fields: a number, a date and a choice.
+    for (name, required, expire) in
+        [("expense", "true", ""), ("expense_timeout", "true", "      expire_after_ms: 1000\n      on_expire: stop\n")]
+    {
+        write(
+            name,
+            &format!(
+                r#"version: "1"
+name: {name}
+graph:
+  nodes:
+    - {{ id: start, type: start }}
+    - id: ask
+      type: human-input
+      prompt: "Approve this expense claim?"
+{expire}      inputs:
+        - {{ name: amount, label: Amount, type: number, required: {required} }}
+        - {{ name: due, label: Due date, type: date, required: {required} }}
+        - {{ name: size, label: Size, type: select, options: [{{ value: s, label: Small }}, large], required: {required} }}
+      actions:
+        - {{ id: approve, title: Approve }}
+        - {{ id: reject, title: Reject }}
+    - {{ id: paid, type: answer, answer: "claim {{{{#ask.amount#}}}} due {{{{#ask.due#}}}} size {{{{#ask.size#}}}}" }}
+    - {{ id: kept, type: answer, answer: "not paid" }}
+  edges:
+    - {{ source: start, target: ask }}
+    - {{ source: ask, target: paid, handle: approve }}
+    - {{ source: ask, target: kept, handle: reject }}
+"#
+            ),
+        );
+    }
     // A question nobody may answer in time: the node answers `reject` itself.
     write(
         "refund_timeout",
@@ -517,6 +577,17 @@ fn lookup(name: &str) -> Option<String> {
 }
 
 async fn start(tag: &str, setup: Setup, telegram: &str, whatsapp: &str) -> Server {
+    start_with_store(tag, setup, telegram, whatsapp, None).await
+}
+
+/// `start`, over the run store of another server: what a restart of the process is.
+async fn start_with_store(
+    tag: &str,
+    setup: Setup,
+    telegram: &str,
+    whatsapp: &str,
+    store: Option<Arc<dyn graphrt_core::store::RunStore>>,
+) -> Server {
     let dir = TempDir::new(tag);
     let flows = write_workflows(&dir);
     let files = discover(&flows).expect("discover");
@@ -525,6 +596,7 @@ async fn start(tag: &str, setup: Setup, telegram: &str, whatsapp: &str) -> Serve
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),
@@ -543,6 +615,10 @@ async fn start(tag: &str, setup: Setup, telegram: &str, whatsapp: &str) -> Serve
         .unwrap();
     let configs = config::load(&[], Some(&channels_file), Defaults::default(), &lookup).expect("channels file");
     let state = build_state(&files, &options, EngineLimits::default(), Some(API_KEY.into())).await.expect("state");
+    let state = match store {
+        Some(store) => state.with_store(store),
+        None => state,
+    };
     let channels =
         Channels::new(configs, |name| state.channel_start_inputs(name), setup.public_url, setup.customer_answers)
             .expect("channels")
@@ -1323,6 +1399,233 @@ async fn a_question_nobody_answers_in_time_takes_the_node_s_own_way_out() {
     until("the late tap", || whatsapp.texts_to(APPROVER).iter().any(|text| text.contains("already answered"))).await;
     let (_, run) = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
     assert_eq!(run["answer"], "not paid");
+}
+
+/// The approver writes `text`.
+async fn wa_say(server: &Server, from: &str, id: &str, text: &str) {
+    assert_eq!(server.whatsapp(wa_from(from, id, "text", json!({"body": text}))).await, StatusCode::OK);
+}
+
+/// The codes in the question list of an approver who has several requests waiting, in order.
+fn codes_in(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("- `"))
+        .filter_map(|rest| rest.split_once('`').map(|(code, _)| code.to_owned()))
+        .collect()
+}
+
+async fn said(whatsapp: &FakeWhatsApp, to: &str, what: &str) {
+    until(what, || whatsapp.said_to(to).iter().any(|text| text.contains(what))).await;
+}
+
+async fn answer_of_run(server: &Server, run_id: &str) -> Json {
+    server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await.1["answer"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_answer_goes_to_one_request_when_two_wait_for_the_same_approver() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-two", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    // Nothing waits yet: a message tells how to answer, and opens the 24 hour window.
+    wa_say(&server, APPROVER, "wamid.Z0", "hello").await;
+    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+
+    let first = server.start_run("refund").await;
+    let second = server.start_run("refund").await;
+    until("the first question", || !whatsapp.of_type("interactive").is_empty()).await;
+    let shown = whatsapp.said_to(APPROVER).iter().rev().find(|text| text.contains("Refund 40 EUR")).cloned().unwrap();
+    assert!(shown.contains("(code "), "the question carries its code: {shown}");
+
+    // A bare "1" could mean either request: the bot asks, and answers none.
+    wa_say(&server, APPROVER, "wamid.Z1", "1").await;
+    said(&whatsapp, APPROVER, "Several requests wait for you").await;
+    let asked = whatsapp.said_to(APPROVER).into_iter().find(|text| text.contains("Several requests")).unwrap();
+    let codes = codes_in(&asked);
+    assert_eq!(codes.len(), 2, "{asked}");
+    assert_eq!((server.run_status(&first).await, server.run_status(&second).await), ("paused".into(), "paused".into()));
+
+    // Someone who is not an approver cannot answer with a code.
+    wa_say(&server, STRANGER, "wamid.Z2", &format!("{} 1", codes[0])).await;
+    settle().await;
+    assert_eq!(server.run_status(&first).await, "paused");
+    assert!(whatsapp.said_to(STRANGER).is_empty());
+
+    // A reply that names the second request answers it, and the first stays open.
+    wa_say(&server, APPROVER, "wamid.Z3", &format!("#{} 2", codes[1].to_uppercase())).await;
+    assert_eq!(server.run_ends(&second).await, "succeeded");
+    assert_eq!(answer_of_run(&server, &second).await, "rejected");
+    assert_eq!(server.run_status(&first).await, "paused");
+
+    // The code is used up with its request.
+    wa_say(&server, APPROVER, "wamid.Z4", &format!("{} 1", codes[1])).await;
+    said(&whatsapp, APPROVER, "already answered").await;
+
+    // One request left: a bare answer is clear again.
+    wa_say(&server, APPROVER, "wamid.Z5", "1").await;
+    assert_eq!(server.run_ends(&first).await, "succeeded");
+    assert_eq!(answer_of_run(&server, &first).await, "refunded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_code_still_finds_its_request_after_a_restart() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let setup = || Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() };
+    let before = start("wa-restart-code", setup(), "", &base).await;
+    wa_say(&before, APPROVER, "wamid.R0", "hello").await;
+    let run_id = before.start_run("refund").await;
+    until("the question", || whatsapp.said_to(APPROVER).iter().any(|text| text.contains("Refund 40 EUR"))).await;
+    let question = whatsapp.said_to(APPROVER).into_iter().find(|text| text.contains("Refund 40 EUR")).unwrap();
+    let code = question.split("(code ").nth(1).and_then(|rest| rest.split(')').next()).unwrap().to_owned();
+
+    // The process restarts: memory is empty, the store holds the paused run.
+    let after = start_with_store("wa-restart-code-2", setup(), "", &base, Some(Arc::clone(before.state.store()))).await;
+    assert_eq!(after.run_status(&run_id).await, "paused");
+    wa_say(&after, STRANGER, "wamid.R1", &format!("{code} 1")).await;
+    settle().await;
+    assert_eq!(after.run_status(&run_id).await, "paused");
+    wa_say(&after, APPROVER, "wamid.R2", &format!("{code} 1")).await;
+    assert_eq!(after.run_ends(&run_id).await, "succeeded");
+    assert_eq!(answer_of_run(&after, &run_id).await, "refunded");
+    // A second time it is used up.
+    wa_say(&after, APPROVER, "wamid.R3", &format!("{code} 1")).await;
+    said(&whatsapp, APPROVER, "already answered").await;
+}
+
+/// The id of the button that starts the form, from the last question with buttons.
+fn fill_in_button(whatsapp: &FakeWhatsApp) -> String {
+    let buttons = whatsapp.last_buttons_to(APPROVER);
+    assert_eq!(buttons.len(), 1, "one button: fill in the form");
+    buttons[0].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_is_filled_in_the_chat_one_field_at_a_time_and_the_run_continues() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-form", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    wa_say(&server, APPROVER, "wamid.F0", "hello").await;
+    let run_id = server.start_run("expense").await;
+    until("the form question", || !whatsapp.last_buttons_to(APPROVER).is_empty()).await;
+    assert!(whatsapp.said_to(APPROVER).iter().any(|text| text.contains("This form has 3 fields")));
+    let start_button = fill_in_button(&whatsapp);
+
+    // A stranger tapping a copy of the button starts nothing.
+    assert_eq!(server.whatsapp(wa_reply_tap(STRANGER, "wamid.F1", &start_button)).await, StatusCode::OK);
+    settle().await;
+    assert!(whatsapp.said_to(STRANGER).is_empty());
+
+    assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.F2", &start_button)).await, StatusCode::OK);
+    said(&whatsapp, APPROVER, "(1/3) Amount (a number)").await;
+    // A value that does not fit is asked again, in words.
+    wa_say(&server, APPROVER, "wamid.F3", "a lot").await;
+    said(&whatsapp, APPROVER, "`a lot` is not a number").await;
+    wa_say(&server, APPROVER, "wamid.F4", "150000").await;
+    said(&whatsapp, APPROVER, "(2/3) Due date").await;
+    wa_say(&server, APPROVER, "wamid.F5", "31/02/2026").await;
+    said(&whatsapp, APPROVER, "is not a date").await;
+    wa_say(&server, APPROVER, "wamid.F6", "30/04/2026").await;
+    said(&whatsapp, APPROVER, "(3/3) Size").await;
+    wa_say(&server, APPROVER, "wamid.F7", "7").await;
+    said(&whatsapp, APPROVER, "Reply with a number from 1 to 2").await;
+    assert_eq!(server.run_status(&run_id).await, "paused", "nothing is sent before the form is complete");
+    wa_say(&server, APPROVER, "wamid.F8", "large").await;
+    said(&whatsapp, APPROVER, "What do you want to do?").await;
+    assert_eq!(server.run_status(&run_id).await, "paused");
+    wa_say(&server, APPROVER, "wamid.F9", "1").await;
+    assert_eq!(server.run_ends(&run_id).await, "succeeded");
+    assert_eq!(answer_of_run(&server, &run_id).await, "claim 150000 due 2026-04-30 size large");
+    said(&whatsapp, APPROVER, "The run continues").await;
+
+    // The button of the form is used up with the run.
+    assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.F10", &start_button)).await, StatusCode::OK);
+    said(&whatsapp, APPROVER, "already answered").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_can_be_cancelled_and_started_again() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server =
+        start("wa-form-cancel", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    wa_say(&server, APPROVER, "wamid.C0", "hello").await;
+    let run_id = server.start_run("expense").await;
+    until("the form question", || !whatsapp.last_buttons_to(APPROVER).is_empty()).await;
+    let start_button = fill_in_button(&whatsapp);
+    assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.C1", &start_button)).await, StatusCode::OK);
+    said(&whatsapp, APPROVER, "(1/3) Amount").await;
+    wa_say(&server, APPROVER, "wamid.C2", "200").await;
+    said(&whatsapp, APPROVER, "(2/3) Due date").await;
+    wa_say(&server, APPROVER, "wamid.C3", "cancel").await;
+    said(&whatsapp, APPROVER, "Form stopped, nothing was sent").await;
+    assert_eq!(server.run_status(&run_id).await, "paused");
+    // What was typed before is gone: the next reply is no answer to the form.
+    wa_say(&server, APPROVER, "wamid.C4", "2026-01-01").await;
+    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    assert_eq!(server.run_status(&run_id).await, "paused");
+    // The same button starts it again, from the first field.
+    assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.C5", &start_button)).await, StatusCode::OK);
+    until("the first field again", || {
+        whatsapp.said_to(APPROVER).iter().filter(|text| text.contains("(1/3) Amount")).count() == 2
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_open_when_the_time_runs_out_ends_with_the_run() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server =
+        start("wa-form-timeout", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    wa_say(&server, APPROVER, "wamid.T0", "hello").await;
+    let run_id = server.start_run("expense_timeout").await;
+    until("the form question", || !whatsapp.last_buttons_to(APPROVER).is_empty()).await;
+    assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.T1", &fill_in_button(&whatsapp))).await, StatusCode::OK);
+    said(&whatsapp, APPROVER, "(1/3) Amount").await;
+    wa_say(&server, APPROVER, "wamid.T2", "10").await;
+    said(&whatsapp, APPROVER, "(2/3) Due date").await;
+    let later = graphrt_core::store::now_ms() + 60_000;
+    assert_eq!(graphrt_cli::approvals::expire_due(&server.state, later).await, 1);
+    // The form has fields to type, so the node's own way out is to stop the run.
+    let ended = server.run_ends(&run_id).await;
+    assert_ne!(ended, "succeeded", "{ended}");
+    assert_ne!(ended, "paused");
+    // The rest of the form finds nothing to fill in.
+    wa_say(&server, APPROVER, "wamid.T3", "2026-05-01").await;
+    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    assert_eq!(server.run_status(&run_id).await, ended, "the late reply changed nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_in_the_middle_when_the_server_restarts_starts_again_and_answers_nothing_by_itself() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let setup = || Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() };
+    let before = start("wa-form-restart", setup(), "", &base).await;
+    wa_say(&before, APPROVER, "wamid.S0", "hello").await;
+    let run_id = before.start_run("expense").await;
+    until("the form question", || !whatsapp.last_buttons_to(APPROVER).is_empty()).await;
+    let start_button = fill_in_button(&whatsapp);
+    assert_eq!(before.whatsapp(wa_reply_tap(APPROVER, "wamid.S1", &start_button)).await, StatusCode::OK);
+    said(&whatsapp, APPROVER, "(1/3) Amount").await;
+    wa_say(&before, APPROVER, "wamid.S2", "75").await;
+    said(&whatsapp, APPROVER, "(2/3) Due date").await;
+
+    let after = start_with_store("wa-form-restart-2", setup(), "", &base, Some(Arc::clone(before.state.store()))).await;
+    // The answers given so far were in memory: the next reply is no answer, and says so.
+    wa_say(&after, APPROVER, "wamid.S3", "2026-05-01").await;
+    until("the hint", || {
+        whatsapp.said_to(APPROVER).iter().filter(|text| text.contains("Nothing waiting for you fits that")).count() == 1
+    })
+    .await;
+    assert_eq!(after.run_status(&run_id).await, "paused");
+    // The button of the question is still good (it is found in the store) and the form starts over.
+    assert_eq!(after.whatsapp(wa_reply_tap(APPROVER, "wamid.S4", &start_button)).await, StatusCode::OK);
+    until("the first field again", || {
+        whatsapp.said_to(APPROVER).iter().filter(|text| text.contains("(1/3) Amount")).count() == 2
+    })
+    .await;
+    for (id, text) in [("wamid.S5", "75"), ("wamid.S6", "2026-05-01"), ("wamid.S7", "1"), ("wamid.S8", "1")] {
+        wa_say(&after, APPROVER, id, text).await;
+        settle().await;
+    }
+    assert_eq!(after.run_ends(&run_id).await, "succeeded");
+    assert_eq!(answer_of_run(&after, &run_id).await, "claim 75 due 2026-05-01 size s");
 }
 
 /// `examples/approval-chat/channels.yaml` loads as it is written, with only the secrets supplied.

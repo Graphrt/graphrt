@@ -33,6 +33,9 @@ yaml = ["dep:serde-saphyr"]
 jinja = ["dep:minijinja"]
 # Tokio-backed clock (timers for retries and timeouts). The engine itself never requires tokio.
 tokio = ["dep:tokio", "tokio/time", "tokio/rt"]
+# `options` of a `human-input` field (`type: select`), reported in the pause data so that a
+# chat can ask the choices one at a time. Builds with messaging channels; left out of the others.
+human-input-options = []
 # Abstract conformance suite for `RunStore` / `CoordinationStore` implementations
 # (`graphrt_core::store_conformance`), for the tests of store backends.
 store-conformance = []

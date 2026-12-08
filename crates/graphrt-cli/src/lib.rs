@@ -96,6 +96,8 @@ pub mod plugin_publish;
 mod plugin_publish_scan;
 #[cfg(feature = "plugin-run")]
 pub mod plugin_run;
+#[cfg(feature = "plugin-sandbox")]
+pub mod plugin_sandbox;
 #[cfg(feature = "project")]
 pub mod project;
 pub mod run;

@@ -458,6 +458,31 @@ graph:
     - { source: ask, target: kept, handle: reject }
 "#,
     );
+    write(
+        "expense",
+        r#"version: "1"
+name: expense
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: ask
+      type: human-input
+      prompt: "Approve this expense claim?"
+      inputs:
+        - { name: amount, label: Amount, type: number, required: true }
+        - { name: due, label: Due date, type: date, required: true }
+        - { name: size, label: Size, type: select, options: [{ value: s, label: Small }, large], required: true }
+      actions:
+        - { id: approve, title: Approve }
+        - { id: reject, title: Reject }
+    - { id: paid, type: answer, answer: "claim {{#ask.amount#}} due {{#ask.due#}} size {{#ask.size#}}" }
+    - { id: kept, type: answer, answer: "not paid" }
+  edges:
+    - { source: start, target: ask }
+    - { source: ask, target: paid, handle: approve }
+    - { source: ask, target: kept, handle: reject }
+"#,
+    );
     // Answers with an Adaptive Card.
     write(
         "card",
@@ -564,6 +589,7 @@ async fn start_with(tag: &str, channels: &str, slack: &str, teams: &str, public_
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),
@@ -885,6 +911,108 @@ async fn a_slack_button_answers_its_own_request_and_still_works_after_a_restart(
         StatusCode::OK
     );
     assert_eq!(server.run_ends(&waiting).await, "succeeded");
+}
+
+const OPS: &str = "channels:\n  - kind: slack\n    name: ops\n    mode: webhook\n    api_base: \"{SLACK}\"\n    notify: [\"U7\"]\n    approvers: [\"U7\"]\n";
+
+impl Server {
+    /// The approver `user` writes `text` in their direct chat with the bot.
+    async fn slack_dm(&self, channel: &str, user: &str, ts: &str, text: &str) {
+        let body = serde_json::to_vec(&dm(user, ts, text)).unwrap();
+        assert_eq!(self.slack(channel, body, "application/json").await.0, StatusCode::OK);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slack_typed_answer_names_its_request_when_two_wait() {
+    let (slack, base) = fake_slack().await;
+    let server = start("slack-two", OPS, &base, "").await;
+    let first = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until("the first question", || !slack.posted_to("U7", None).is_empty()).await;
+    let (_, record) = server.api("GET", &format!("/v1/runs/{second}"), Json::Null).await;
+    let epoch = record["epoch"].as_u64().unwrap_or_default();
+    let code =
+        |run: &str| graphrt_cli::channels::approval_token("ops", run, "ask", epoch).chars().take(4).collect::<String>();
+
+    // "1" fits both requests: nothing is answered, and the approver is asked which.
+    server.slack_dm("ops", "U7", "1700000200.000100", "1").await;
+    until("the question back", || slack.texts("DU7", None).iter().any(|text| text.contains("Several requests wait")))
+        .await;
+    let asked = slack.texts("DU7", None).into_iter().find(|text| text.contains("Several requests wait")).unwrap();
+    assert!(asked.contains(&code(&first)) && asked.contains(&code(&second)), "{asked}");
+    assert_eq!((server.run_status(&first).await, server.run_status(&second).await), ("paused".into(), "paused".into()));
+
+    // Someone else typing the code answers nothing.
+    server.slack_dm("ops", "U9", "1700000200.000101", &format!("{} 1", code(&second))).await;
+    settle().await;
+    assert_eq!(server.run_status(&second).await, "paused");
+
+    server.slack_dm("ops", "U7", "1700000200.000102", &format!("{} 2", code(&second))).await;
+    assert_eq!(server.run_ends(&second).await, "succeeded");
+    assert_eq!(server.run_status(&first).await, "paused");
+    // Used up with the request.
+    server.slack_dm("ops", "U7", "1700000200.000103", &format!("{} 1", code(&second))).await;
+    until("the refusal", || slack.texts("DU7", None).iter().any(|text| text.contains("already answered"))).await;
+    server.slack_dm("ops", "U7", "1700000200.000104", "approve").await;
+    assert_eq!(server.run_ends(&first).await, "succeeded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slack_form_is_filled_in_checked_and_can_be_left() {
+    let (slack, base) = fake_slack().await;
+    let server = start("slack-form", OPS, &base, "").await;
+    let run_id = server.api("POST", "/v1/workflows/expense/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until("the form question", || !slack.posted_to("U7", None).is_empty()).await;
+    let blocks = slack.posted_to("U7", None)[0]["blocks"].as_array().unwrap().clone();
+    let actions = blocks.iter().find(|block| block["type"] == "actions").expect("the fill in button");
+    assert_eq!(actions["elements"].as_array().unwrap().len(), 1);
+    let start_button = actions["elements"][0]["value"].as_str().unwrap().to_owned();
+    let said = |what: &str| slack.texts("DU7", None).iter().any(|text| text.contains(what));
+
+    assert_eq!(
+        server.slack_tap("ops", &tap("U7", "DU7", "1700009999.000201", &start_button, "Fill in the form")).await,
+        StatusCode::OK
+    );
+    until("the first field", || said("(1/3) Amount")).await;
+    server.slack_dm("ops", "U7", "1700000300.000100", "cancel").await;
+    until("the stop", || said("Form stopped, nothing was sent")).await;
+    assert_eq!(server.run_status(&run_id).await, "paused");
+
+    assert_eq!(
+        server.slack_tap("ops", &tap("U7", "DU7", "1700009999.000202", &start_button, "Fill in the form")).await,
+        StatusCode::OK
+    );
+    until("the first field again", || {
+        slack.texts("DU7", None).iter().filter(|t| t.contains("(1/3) Amount")).count() == 2
+    })
+    .await;
+    for (ts, text, expect) in [
+        ("1700000300.000101", "abc", "is not a number"),
+        ("1700000300.000102", "1.250,5", "is not a number"),
+        ("1700000300.000103", "99", "(2/3) Due date"),
+        ("1700000300.000104", "yesterday", "is not a date"),
+        ("1700000300.000105", "2026-12-24", "(3/3) Size"),
+        ("1700000300.000106", "3", "Reply with a number from 1 to 2"),
+        ("1700000300.000107", "1", "What do you want to do?"),
+    ] {
+        server.slack_dm("ops", "U7", ts, text).await;
+        until(expect, || said(expect)).await;
+    }
+    assert_eq!(server.run_status(&run_id).await, "paused", "the form is not complete until the action is chosen");
+    server.slack_dm("ops", "U7", "1700000300.000108", "2").await;
+    assert_eq!(server.run_ends(&run_id).await, "succeeded");
+    let answer = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await.1["answer"].clone();
+    assert_eq!(answer, "not paid");
 }
 
 #[tokio::test(flavor = "multi_thread")]

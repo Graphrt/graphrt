@@ -282,6 +282,8 @@ impl TryFrom<RawManifest> for PluginManifest {
                     environment: raw.environment,
                     #[cfg(feature = "environments")]
                     prepared: None,
+                    #[cfg(feature = "sandbox")]
+                    sandbox: None,
                 })
             }
             "http" => {
@@ -389,6 +391,11 @@ pub struct ProcessRuntime {
     #[cfg(feature = "environments")]
     #[serde(skip)]
     pub prepared: Option<PathBuf>,
+    /// The sandbox the host starts the process through. Set by the host when it
+    /// loads the plugin, never read from a manifest.
+    #[cfg(feature = "sandbox")]
+    #[serde(skip)]
+    pub sandbox: Option<crate::sandbox::SandboxSetup>,
 }
 
 /// `runtime: http` settings.
@@ -436,6 +443,203 @@ pub struct Permissions {
     #[cfg(feature = "files")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileAccess>,
+    /// With `secrets`' trust rules, plaintext only for secrets with these names
+    /// (the last part of the selector, `user_jwt` for `{{#start.user_jwt#}}`, and
+    /// the keys of a tool call `context`). Every other secret stays masked.
+    #[cfg(feature = "sandbox")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_names: Vec<String>,
+    /// Process plugins: the only hosts the plugin may connect to over TCP, as
+    /// `host` (port 443), `host:port` or `*.suffix`. Enforced by a sandbox.
+    #[cfg(feature = "sandbox")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+    /// Process plugins: folders the plugin may read and write. Enforced by a sandbox.
+    #[cfg(feature = "sandbox")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fs: Option<FsPermissions>,
+    /// Process plugins: whether the plugin may start other programs. Enforced by a sandbox.
+    #[cfg(feature = "sandbox")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<ExecPermission>,
+}
+
+#[cfg(feature = "sandbox")]
+/// `permissions.fs`: folders a sandboxed process plugin may use besides its own
+/// directory (read) and a private scratch directory (write).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FsPermissions {
+    /// Folders (or files) the plugin may read. Absolute, or relative to the plugin directory.
+    #[serde(default)]
+    pub read: Vec<String>,
+    /// Folders the plugin may read and write. Absolute, or relative to the plugin directory.
+    #[serde(default)]
+    pub write: Vec<String>,
+}
+
+#[cfg(feature = "sandbox")]
+/// `permissions.exec`: `true` any program, `false` none, or a list of program
+/// names looked up on `PATH` (or absolute paths).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ExecPermission {
+    /// Every program (`true`) or none besides the plugin's own command (`false`).
+    Any(bool),
+    /// These programs only.
+    Programs(Vec<String>),
+}
+
+impl Permissions {
+    /// Whether the manifest declares what a sandbox should enforce: `domains`,
+    /// `fs` or `exec`. A manifest that only says `network: true` or lists
+    /// `env` is a legacy one that declares nothing a sandbox can use.
+    #[cfg(feature = "sandbox")]
+    pub fn declares_sandbox(&self) -> bool {
+        !self.domains.is_empty() || self.fs.is_some() || self.exec.is_some()
+    }
+
+    /// Whether the plugin may receive any secret in plaintext once trusted.
+    pub fn wants_plaintext_secrets(&self) -> bool {
+        #[cfg(feature = "sandbox")]
+        {
+            self.secrets || !self.secret_names.is_empty()
+        }
+        #[cfg(not(feature = "sandbox"))]
+        {
+            self.secrets
+        }
+    }
+}
+
+#[cfg(feature = "sandbox")]
+/// Whether `host` (lowercase, no port) matches a `permissions.domains` entry
+/// (`example.com`, `example.com:8443` or `*.example.com`) at `port`. An entry
+/// without a port allows 443. `*.x` matches subdomains of `x`, not `x` itself.
+pub fn domain_matches(entry: &str, host: &str, port: u16) -> bool {
+    let (name, entry_port) = split_domain_entry(entry);
+    if entry_port != port {
+        return false;
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match name.strip_prefix("*.") {
+        Some(suffix) => host.len() > suffix.len() + 1 && host.ends_with(&format!(".{suffix}")),
+        None => host == name,
+    }
+}
+
+#[cfg(feature = "sandbox")]
+/// The lowercase name and port of a `permissions.domains` entry (443 when it
+/// names none). IPv6 literals are not entries: a `:` that is not followed by a
+/// port stays in the name, which validation then refuses.
+fn split_domain_entry(entry: &str) -> (String, u16) {
+    let entry = entry.trim().to_ascii_lowercase();
+    match entry.rsplit_once(':') {
+        Some((name, port)) => match port.parse() {
+            Ok(port) => (name.to_owned(), port),
+            Err(_) => (entry, 443),
+        },
+        None => (entry, 443),
+    }
+}
+
+/// Domains whose subdomains anyone can get (hosting and storage services): a `*.` entry on one of them allows
+/// the attacker's own tenant. A short list of the common ones, not the public suffix list.
+#[cfg(feature = "sandbox")]
+const SHARED_SUFFIXES: &[&str] = &[
+    "amazonaws.com",
+    "cloudfront.net",
+    "github.io",
+    "githubusercontent.com",
+    "herokuapp.com",
+    "azurewebsites.net",
+    "blob.core.windows.net",
+    "cloudapp.azure.com",
+    "vercel.app",
+    "netlify.app",
+    "pages.dev",
+    "workers.dev",
+    "appspot.com",
+    "blogspot.com",
+    "web.app",
+    "firebaseapp.com",
+    "ngrok.io",
+    "trycloudflare.com",
+    "fly.dev",
+    "onrender.com",
+];
+
+/// Registry suffixes with two labels: `*.co.uk` is every company, `*.acme.co.uk` is one.
+#[cfg(feature = "sandbox")]
+const REGISTRY_SUFFIXES: &[&str] = &["co.uk", "org.uk", "com.au", "co.jp", "co.id", "co.nz", "com.br"];
+
+/// Checks `permissions.domains`, `fs`, `exec` and `secret_names`.
+#[cfg(feature = "sandbox")]
+fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
+    for name in &permissions.secret_names {
+        let valid = !name.is_empty()
+            && name.len() <= 128
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !valid {
+            return Err(format!(
+                "`permissions.secret_names` entry `{}` must be 1-128 characters of `A-Za-z0-9_.-`",
+                name.escape_debug()
+            ));
+        }
+    }
+    if permissions.secrets && !permissions.secret_names.is_empty() {
+        return Err(
+            "`permissions.secrets: true` already allows every secret: drop `secret_names` or set `secrets: false`"
+                .into(),
+        );
+    }
+    for entry in &permissions.domains {
+        let (name, _) = split_domain_entry(entry);
+        let body = name.strip_prefix("*.").unwrap_or(&name);
+        let valid_chars = body.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+        if body.is_empty() || body.starts_with('.') || body.ends_with("..") || body.contains("..") || !valid_chars {
+            return Err(format!(
+                "`permissions.domains` entry `{}` must be a host name (`example.com`, `example.com:8443` or `*.example.com`)",
+                entry.escape_debug()
+            ));
+        }
+    }
+    for entry in &permissions.domains {
+        let (name, _) = split_domain_entry(entry);
+        if let Some(suffix) = name.strip_prefix("*.")
+            && (!suffix.contains('.')
+                || REGISTRY_SUFFIXES.contains(&suffix)
+                || SHARED_SUFFIXES.iter().any(|shared| suffix == *shared || suffix.ends_with(&format!(".{shared}"))))
+        {
+            return Err(format!(
+                "`permissions.domains` entry `{}` would allow every site under `{suffix}`, which other people can register or rent: name the hosts",
+                entry.escape_debug()
+            ));
+        }
+    }
+    let sandboxed = permissions.declares_sandbox();
+    if let Runtime::Process(process) = runtime
+        && sandboxed
+        && process.inherit_env
+    {
+        return Err("`inherit_env` hands the plugin every variable of the host, which a sandbox is there to prevent: list the ones it needs in `permissions.env`".into());
+    }
+    if sandboxed && !matches!(runtime, Runtime::Process(_)) {
+        return Err("`permissions.domains`, `fs` and `exec` apply to `runtime: process` only: WebAssembly plugins have no access beyond `network`, and HTTP and MCP plugins run elsewhere".into());
+    }
+    if let Some(fs) = &permissions.fs {
+        for path in fs.read.iter().chain(&fs.write) {
+            if path.trim().is_empty() || path.contains('\0') || path.split(['/', '\\']).any(|segment| segment == "..") {
+                return Err(format!("`permissions.fs` path `{}` must not be blank or use `..`", path.escape_debug()));
+            }
+        }
+    }
+    if let Some(ExecPermission::Programs(programs)) = &permissions.exec
+        && let Some(blank) = programs.iter().find(|p| p.trim().is_empty() || p.contains('\0'))
+    {
+        return Err(format!("`permissions.exec` entry `{}` must not be blank", blank.escape_debug()));
+    }
+    Ok(())
 }
 
 /// One entry of `permissions.files`.
@@ -663,6 +867,8 @@ impl PluginManifest {
         #[cfg(feature = "mcp-presets")]
         let _templates_checked: () = crate::mcp_preset::validate_templates(&self.templates).or_else(bad)?;
         self.validate_services().or_else(bad)?;
+        #[cfg(feature = "sandbox")]
+        validate_permissions(&self.permissions, &self.runtime).or_else(bad)?;
         for path in self.checksums.keys() {
             if !is_inside(path) {
                 return bad(format!("checksum path `{path}` must be relative and inside the plugin directory"));
@@ -736,7 +942,7 @@ impl PluginManifest {
                     name.escape_debug()
                 ));
             }
-            if !service.secrets.is_empty() && !self.permissions.secrets {
+            if !service.secrets.is_empty() && !self.permissions.wants_plaintext_secrets() {
                 return Err(format!("service `{}` asks for secrets: set `permissions.secrets: true`", service.id));
             }
         }
@@ -1275,5 +1481,96 @@ mod tests {
     fn parses_yaml() {
         let m = PluginManifest::from_yaml("name: acme\nruntime: process\ncommand: node\nargs: [p.mjs]\n").unwrap();
         assert_eq!(m.name, "acme");
+    }
+
+    #[cfg(feature = "sandbox")]
+    fn with_permissions(permissions: serde_json::Value) -> Result<PluginManifest, PluginError> {
+        let mut v = base();
+        v["permissions"] = permissions;
+        PluginManifest::from_json(&v.to_string())
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn parses_sandbox_declarations() {
+        let m = with_permissions(serde_json::json!({
+            "domains": ["api.example.com", "*.cdn.example.com", "internal.example.com:8443"],
+            "fs": {"read": ["/data/in", "assets"], "write": ["/data/out"]},
+            "exec": ["git"],
+            "secret_names": ["API_KEY"],
+        }))
+        .unwrap();
+        assert!(m.permissions.declares_sandbox());
+        assert_eq!(m.permissions.fs.as_ref().map(|f| f.write.clone()), Some(vec!["/data/out".to_owned()]));
+        assert_eq!(m.permissions.exec, Some(ExecPermission::Programs(vec!["git".into()])));
+        assert_eq!(
+            with_permissions(serde_json::json!({"exec": false})).unwrap().permissions.exec,
+            Some(ExecPermission::Any(false))
+        );
+        assert_eq!(
+            with_permissions(serde_json::json!({"exec": true})).unwrap().permissions.exec,
+            Some(ExecPermission::Any(true))
+        );
+        // Plugins from before sandboxes declare nothing.
+        assert!(
+            !with_permissions(serde_json::json!({"network": true, "env": ["K"]}))
+                .unwrap()
+                .permissions
+                .declares_sandbox()
+        );
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn refuses_bad_sandbox_declarations() {
+        let bad = |permissions: serde_json::Value| with_permissions(permissions).unwrap_err().to_string();
+        assert!(bad(serde_json::json!({"domains": ["https://a.com"]})).contains("domains"));
+        assert!(bad(serde_json::json!({"domains": ["*"]})).contains("domains"));
+        assert!(bad(serde_json::json!({"domains": ["a..com"]})).contains("domains"));
+        // Subdomains anyone can get: a whole top level domain, a hosting service.
+        assert!(bad(serde_json::json!({"domains": ["*.com"]})).contains("other people"));
+        assert!(bad(serde_json::json!({"domains": ["*.amazonaws.com"]})).contains("other people"));
+        assert!(bad(serde_json::json!({"domains": ["*.s3.amazonaws.com"]})).contains("other people"));
+        assert!(bad(serde_json::json!({"domains": ["*.co.uk"]})).contains("other people"));
+        assert!(with_permissions(serde_json::json!({"domains": ["*.acme.com", "bucket.s3.amazonaws.com"]})).is_ok());
+        assert!(bad(serde_json::json!({"domains": ["a.com/path"]})).contains("domains"));
+        assert!(bad(serde_json::json!({"fs": {"read": ["../x"]}})).contains("fs"));
+        assert!(bad(serde_json::json!({"fs": {"write": [" "]}})).contains("fs"));
+        assert!(bad(serde_json::json!({"fs": {"scratch": []}})).contains("scratch"));
+        assert!(bad(serde_json::json!({"exec": [""]})).contains("exec"));
+        assert!(bad(serde_json::json!({"secret_names": ["a b"]})).contains("secret_names"));
+        assert!(bad(serde_json::json!({"secrets": true, "secret_names": ["A"]})).contains("secret_names"));
+        // `inherit_env` would hand over every host variable.
+        let mut v = base();
+        v["inherit_env"] = true.into();
+        v["permissions"] = serde_json::json!({"exec": false});
+        assert!(PluginManifest::from_json(&v.to_string()).unwrap_err().to_string().contains("inherit_env"));
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn network_fs_and_exec_declarations_belong_to_process_plugins() {
+        let mut v = serde_json::json!({
+            "name": "w", "runtime": "wasm", "module": "m.wasm",
+            "permissions": {"domains": ["a.com"]}
+        });
+        assert!(PluginManifest::from_json(&v.to_string()).unwrap_err().to_string().contains("process"));
+        v["permissions"] = serde_json::json!({"secret_names": ["K"]});
+        assert!(PluginManifest::from_json(&v.to_string()).is_ok());
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn domain_entries_match_hosts_and_ports() {
+        assert!(domain_matches("api.example.com", "api.example.com", 443));
+        assert!(domain_matches("API.Example.com", "api.example.com.", 443));
+        assert!(!domain_matches("api.example.com", "api.example.com", 80));
+        assert!(!domain_matches("api.example.com", "evil-api.example.com", 443));
+        assert!(!domain_matches("api.example.com", "api.example.com.evil.com", 443));
+        assert!(domain_matches("api.example.com:8443", "api.example.com", 8443));
+        assert!(!domain_matches("api.example.com:8443", "api.example.com", 443));
+        assert!(domain_matches("*.example.com", "a.b.example.com", 443));
+        assert!(!domain_matches("*.example.com", "example.com", 443));
+        assert!(!domain_matches("*.example.com", "badexample.com", 443));
     }
 }

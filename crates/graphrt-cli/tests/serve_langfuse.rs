@@ -77,6 +77,7 @@ async fn online_and_human_scores_reach_langfuse() {
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),

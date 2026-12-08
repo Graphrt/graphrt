@@ -384,17 +384,20 @@ pub(crate) fn loop_end() -> NodeDescriptor {
 }
 
 pub(crate) fn human_input() -> NodeDescriptor {
-    let field = nested(
-        json!({
-            "name": { "type": "string", "minLength": 1 },
-            "variable": { "type": "string", "minLength": 1 },
-            "label": { "type": "string" },
-            "type": { "type": "string", "default": "text" },
-            "required": { "type": "boolean", "default": false },
-            "default": {}
-        }),
-        &[],
-    );
+    #[cfg_attr(not(feature = "human-input-options"), allow(unused_mut))]
+    let mut field_properties = json!({
+        "name": { "type": "string", "minLength": 1 },
+        "variable": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" },
+        "type": { "type": "string", "default": "text" },
+        "required": { "type": "boolean", "default": false },
+        "default": {}
+    });
+    #[cfg(feature = "human-input-options")]
+    if let Some(properties) = field_properties.as_object_mut() {
+        properties.insert("options".to_owned(), json!({ "type": "array", "items": {} }));
+    }
+    let field = nested(field_properties, &[]);
     let action = nested(json!({ "id": { "type": "string", "minLength": 1 }, "title": { "type": "string" } }), &["id"]);
     base("human-input", "Human Input", NodeCategory::Human, "user")
         .describe(

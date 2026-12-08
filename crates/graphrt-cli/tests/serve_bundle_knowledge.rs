@@ -42,6 +42,7 @@ async fn served_bundles_search_their_own_knowledge() {
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),

@@ -12,8 +12,9 @@
 //! | a confirmation only | the prompt | any message |
 //! | a tool approval | the tool calls, `Approve` / `Reject` | a number |
 //!
-//! A form with several fields to fill in has no such form: it is
-//! [`Question::answerable`] `false` and stays for the approvals inbox.
+//! A form with several fields to fill in is asked one field at a time
+//! ([`super::form`]): the question offers `Fill in the form`, and the channel
+//! keeps the person's answers until the form is complete.
 
 use graphrt_channel::Button;
 use graphrt_core::Value;
@@ -23,12 +24,15 @@ use serde_json::{Value as Json, json};
 use sha2::Digest as _;
 
 use super::config::Messages;
+use super::form::Form;
 use crate::approvals::Request;
 
 /// The action a `human-input` node takes when it names none.
 const DEFAULT_ACTION: &str = "submit";
 /// Longest text of blocks added to one answer, in characters.
 const MAX_BLOCK_CHARS: usize = 3000;
+/// The only choice of a question with a form.
+pub const FILL_IN: &str = "Fill in the form";
 /// Most choices offered as buttons. More are numbered in the text only.
 const MAX_BUTTONS: usize = 8;
 
@@ -76,6 +80,26 @@ pub fn approval_token(channel: &str, run_id: &str, key: &str, epoch: u64) -> Str
     input.extend_from_slice(&epoch.to_be_bytes());
     let digest = sha2::Sha256::digest(&input);
     graphrt_channel::sign::to_hex(digest.get(..10).unwrap_or_default())
+}
+
+/// How many characters of its token a person types to name a request.
+const CODE_LEN: usize = 4;
+
+/// The short code of the request `token` stands for, written in its message so
+/// that a typed answer can say which request it is for.
+pub fn short_code(token: &str) -> String {
+    token.chars().take(CODE_LEN).collect()
+}
+
+/// A typed message that starts with a request's code (`a3f2 1`, `#a3f2 yes`):
+/// the code and the rest of the message. Whether the code is a request's is for
+/// the caller to say.
+pub fn parse_coded(text: &str) -> Option<(String, &str)> {
+    let text = text.trim();
+    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let code = first.trim_start_matches('#');
+    let well_formed = code.len() == CODE_LEN && code.bytes().all(|b| b.is_ascii_hexdigit());
+    well_formed.then(|| (code.to_ascii_lowercase(), rest.trim()))
 }
 
 /// Buttons for the `choices` of the request `token` stands for: a tap sends
@@ -166,8 +190,10 @@ pub struct Question {
     free_text: Option<FreeText>,
     /// Any reply continues the run, with this input.
     proceed: Option<Json>,
-    /// Whether one message can answer it.
+    /// Whether one message, or a form, can answer it.
     pub answerable: bool,
+    /// The fields to ask one at a time. The only choice starts it.
+    pub form: Option<Form>,
 }
 
 impl Question {
@@ -222,7 +248,14 @@ pub fn question_of(request: &Request, messages: &Messages) -> Question {
     match request.kind.as_str() {
         "human_input" => human_input_question(&data, messages),
         "tool_approval" => tool_approval_question(&data, messages),
-        _ => Question { text: String::new(), choices: Vec::new(), free_text: None, proceed: None, answerable: false },
+        _ => Question {
+            text: String::new(),
+            choices: Vec::new(),
+            free_text: None,
+            proceed: None,
+            answerable: false,
+            form: None,
+        },
     }
 }
 
@@ -247,6 +280,7 @@ fn tool_approval_question(data: &Json, messages: &Messages) -> Question {
         free_text: None,
         proceed: None,
         answerable: true,
+        form: None,
     }
 }
 
@@ -276,7 +310,7 @@ fn human_input_question(data: &Json, messages: &Messages) -> Question {
             })
             .collect();
         let proceed = choices.is_empty().then(|| json!({ "action": default_action, "values": {} }));
-        return Question { text: fallback.text, choices, free_text: None, proceed, answerable: true };
+        return Question { text: fallback.text, choices, free_text: None, proceed, answerable: true, form: None };
     }
     let prompt = text_field(data, "prompt").unwrap_or_default().to_owned();
     let fields = list(data, "fields");
@@ -287,8 +321,14 @@ fn human_input_question(data: &Json, messages: &Messages) -> Question {
         fields.iter().filter_map(|field| Some((name_of(field)?, default_of(field)?))).collect();
     let needs_typing =
         |field: &Json| field.get("required").and_then(Json::as_bool) == Some(true) && default_of(field).is_none();
-    let mut question =
-        Question { text: prompt.clone(), choices: Vec::new(), free_text: None, proceed: None, answerable: true };
+    let mut question = Question {
+        text: prompt.clone(),
+        choices: Vec::new(),
+        free_text: None,
+        proceed: None,
+        answerable: true,
+        form: None,
+    };
     match (fields, actions.len()) {
         ([], 0 | 1) => question.proceed = Some(json!({ "action": default_action, "values": {} })),
         ([field], 0 | 1) => {
@@ -331,7 +371,16 @@ fn human_input_question(data: &Json, messages: &Messages) -> Question {
             );
             question.text = with_choices(&prompt, &question.choices, messages);
         }
-        _ => question.answerable = false,
+        _ => match Form::from_data(data, actions) {
+            Some(form) => {
+                let intro = format!("This form has {} fields. I ask them one at a time.", form.fields.len());
+                let text = if prompt.is_empty() { intro } else { format!("{prompt}\n\n{intro}") };
+                question.choices = vec![Choice { number: 1, title: FILL_IN.to_owned(), input: Some(Json::Null) }];
+                question.text = with_choices(&text, &question.choices, messages);
+                question.form = Some(form);
+            }
+            None => question.answerable = false,
+        },
     }
     question
 }
@@ -466,14 +515,28 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmation_continues_on_any_reply_and_a_long_form_is_not_for_a_chat() {
+    fn a_confirmation_continues_on_any_reply_and_a_form_is_asked_in_steps() {
         let confirm = question_of(&request("human_input", json!({"prompt": "Ready?"})), &messages());
         assert_eq!(confirm.answer("ok", None).unwrap(), json!({"action": "submit", "values": {}}));
         let form = json!({"prompt": "Details", "fields": [
             {"name": "name", "required": true}, {"name": "address", "required": true}],
             "actions": [{"id": "send"}]});
-        assert!(!question_of(&request("human_input", form), &messages()).answerable);
+        let question = question_of(&request("human_input", form), &messages());
+        assert!(question.answerable && question.form.is_some());
+        assert!(question.text.starts_with("Details\n\nThis form has 2 fields."), "{}", question.text);
+        assert_eq!(question.choices.len(), 1);
         assert!(!question_of(&request("something_else", json!({})), &messages()).answerable);
+    }
+
+    #[test]
+    fn a_code_names_a_request_in_a_typed_message() {
+        assert_eq!(short_code("a3f29c10aa"), "a3f2");
+        assert_eq!(parse_coded("a3f2 1"), Some(("a3f2".into(), "1")));
+        assert_eq!(parse_coded(" #A3F2   yes please "), Some(("a3f2".into(), "yes please")));
+        assert_eq!(parse_coded("a3f2"), Some(("a3f2".into(), "")));
+        for not in ["1", "approve", "a3f2x 1", "hello there", "", "a3f 1", "zzzz 1"] {
+            assert_eq!(parse_coded(not), None, "{not}");
+        }
     }
 
     #[test]
