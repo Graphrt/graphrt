@@ -82,9 +82,8 @@ pub struct App {
     pub on_version: Option<VersionHook>,
     /// Gateway-wide wake gate (for `/metrics`).
     pub wake_gate: Option<Arc<crate::warm::WakeGate>>,
-    /// HTTP client of the callback outbox, built by [`crate::app::build`] where a failure is an error.
-    #[cfg(feature = "gw-local")]
-    pub callback_client: Option<reqwest::Client>,
+    /// HTTP client of the callback outbox. [`crate::app::build_on`] builds it, where a failure is an error.
+    pub callback_client: reqwest::Client,
     started: tokio::time::Instant,
     /// Frozen-agent gauges of the local provider (`pool.idle_mode: freeze`).
     pub frozen_stats: Option<FrozenStatsFn>,
@@ -97,17 +96,16 @@ impl std::fmt::Debug for App {
 }
 
 impl App {
-    /// Wraps a gateway.
-    pub fn new(gateway: Arc<Gateway>) -> Self {
+    /// Wraps a gateway. `callback_client` delivers the run callbacks.
+    pub fn new(gateway: Arc<Gateway>, callback_client: reqwest::Client) -> Self {
         Self {
             gateway,
+            callback_client,
             ip_limiter: None,
             admin_token_hash: None,
             hooks: HashMap::new(),
             on_version: None,
             wake_gate: None,
-            #[cfg(feature = "gw-local")]
-            callback_client: None,
             frozen_stats: None,
             started: tokio::time::Instant::now(),
         }
