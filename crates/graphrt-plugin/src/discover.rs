@@ -32,6 +32,7 @@ pub fn default_install_dir() -> Option<PathBuf> {
 pub const DISABLED_MARKER: &str = ".graphrt-disabled";
 
 /// Who made a [`DisabledMarker`].
+#[cfg(feature = "yank-disable")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MarkerSource {
@@ -42,6 +43,7 @@ pub enum MarkerSource {
     User,
 }
 
+#[cfg(feature = "yank-disable")]
 /// The content of `.graphrt-disabled`: why a plugin is not loaded, and who decided it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DisabledMarker {
@@ -57,6 +59,7 @@ pub struct DisabledMarker {
     pub time: String,
 }
 
+#[cfg(feature = "yank-disable")]
 impl DisabledMarker {
     /// The marker of `dir`, if it has one. A marker that cannot be read (not JSON, not this shape, too large) still
     /// disables the plugin, and is a marker of a person: whatever it is, a rule did not write it, so a rule does not
@@ -106,7 +109,23 @@ pub struct DisabledPlugin {
     pub dir: PathBuf,
     /// The manifest in it.
     pub manifest: PathBuf,
-    pub marker: DisabledMarker,
+    /// Why it is not loaded, as a sentence (who disabled it, and how to enable it again). Text of a local file: a caller
+    /// that prints it to a terminal cleans it.
+    pub explanation: String,
+}
+
+/// The sentence that says why `dir` is disabled, `None` when it is not.
+fn disabled_explanation(dir: &Path) -> Option<String> {
+    #[cfg(feature = "yank-disable")]
+    {
+        DisabledMarker::read(dir).map(|marker| marker.explain())
+    }
+    #[cfg(not(feature = "yank-disable"))]
+    {
+        std::fs::symlink_metadata(dir.join(DISABLED_MARKER))
+            .ok()
+            .map(|_| format!("disabled: it has a `{DISABLED_MARKER}` file; delete the file to enable it"))
+    }
 }
 
 /// What [`discover_all`] found: the plugins to load and the ones that are disabled.
@@ -129,8 +148,8 @@ pub fn discover_all(paths: &[PathBuf]) -> Discovery {
     let mut discovery = Discovery::default();
     let mut take = |manifest: PathBuf| {
         let dir = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
-        match DisabledMarker::read(&dir) {
-            Some(marker) => discovery.disabled.push(DisabledPlugin { dir, manifest, marker }),
+        match disabled_explanation(&dir) {
+            Some(explanation) => discovery.disabled.push(DisabledPlugin { dir, manifest, explanation }),
             None => discovery.found.push(manifest),
         }
     };

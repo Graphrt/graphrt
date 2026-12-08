@@ -126,6 +126,7 @@ mod installer {
         out: &mut impl Write,
     ) -> Result<graphrt_plugin::LoadedManifest, CliError> {
         if let Some(marketplace) = open_marketplace(request.marketplace, request.index, request.trust)? {
+            #[cfg(feature = "plugin-yank")]
             marketplace.apply_to_installed(install_root);
             let ask = Request {
                 name: &request.spec.name,
@@ -223,6 +224,7 @@ mod installer {
         let from_marketplace: Option<Vec<Listed<CatalogEntry>>> =
             match open_marketplace(marketplace_flag, index_flag, trust)? {
                 Some(marketplace) => {
+                    #[cfg(feature = "plugin-yank")]
                     if let Some(install_dir) = graphrt_plugin::default_install_dir() {
                         marketplace.apply_to_installed(&install_dir);
                     }

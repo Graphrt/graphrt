@@ -170,7 +170,7 @@ impl Extensions {
                 ext.plugins.push(PluginSummary {
                     name: manifest_name(&disabled.manifest),
                     path: disabled.manifest.clone(),
-                    error: Some(crate::terminal_text::clean(&disabled.marker.explain())),
+                    error: Some(crate::terminal_text::clean(&disabled.explanation)),
                     ..PluginSummary::default()
                 });
             }
@@ -530,7 +530,10 @@ mod tests {
         );
         assert!(!bad.chars().any(crate::terminal_text::unsafe_char), "{bad:?}");
         let mine = by_name("mine").error.clone().unwrap();
+        #[cfg(feature = "plugin-yank")]
         assert!(mine.contains("disabled by you") && mine.contains("Delete that file"), "{mine}");
+        #[cfg(not(feature = "plugin-yank"))]
+        assert!(mine.contains("delete the file"), "{mine}");
         // Neither registered a node kind or started a process: only the good one is a loaded plugin.
         assert_eq!(extensions.loaded().map(|plugin| plugin.name.clone()).collect::<Vec<_>>(), vec!["good".to_owned()]);
         std::fs::remove_dir_all(&root).unwrap();

@@ -90,7 +90,7 @@ impl Services {
         let discovery = graphrt_plugin::discover_all(&config.dirs);
         for disabled in &discovery.disabled {
             // Not loaded: yanked as malware by the marketplace, or switched off by its owner.
-            let why: String = disabled.marker.explain().chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+            let why: String = disabled.explanation.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
             eprintln!("  plugin at {} is not loaded: {why}", disabled.dir.display());
         }
         for path in discovery.found {

@@ -869,6 +869,7 @@ mod tests {
         root
     }
 
+    #[cfg(feature = "yank-disable")]
     #[test]
     fn an_installed_plugin_yanked_as_malware_is_disabled_and_enabled_again_when_the_yank_is_lifted() {
         use crate::discover::{DISABLED_MARKER, DisabledMarker, MarkerSource, discover, discover_all};
@@ -892,7 +893,7 @@ mod tests {
         assert_eq!(found.found.len(), 1, "{found:?}");
         assert!(found.found[0].ends_with("other/graphrt-plugin.json"));
         assert_eq!(found.disabled.len(), 1);
-        let said = found.disabled[0].marker.explain();
+        let said = found.disabled[0].explanation.clone();
         assert!(
             said.contains("disabled automatically")
                 && said.contains("malware")
@@ -912,6 +913,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(feature = "yank-disable")]
     #[test]
     fn a_marker_of_the_user_is_never_written_over_or_lifted() {
         use crate::discover::{DISABLED_MARKER, discover};
@@ -941,6 +943,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(feature = "yank-disable")]
     #[test]
     fn a_marker_of_a_rule_is_lifted_only_by_a_head_that_says_something_about_the_plugin_and_is_not_older() {
         use crate::discover::DISABLED_MARKER;

@@ -167,6 +167,7 @@ impl Marketplace {
     /// Applies the head that verified to the plugins installed in `install_dir`: a version yanked as malware is disabled
     /// (a `.graphrt-disabled` marker the rule made, which `discover` honours), and a marker the rule made is lifted
     /// when the head no longer yanks that version. A marker the user made is never touched. Says what it did on stderr.
+    #[cfg(feature = "plugin-yank")]
     pub fn apply_to_installed(&self, install_dir: &std::path::Path) {
         let done = graphrt_plugin::reconcile_installed(install_dir, &self.head, now_unix_seconds());
         for label in &done.disabled {
