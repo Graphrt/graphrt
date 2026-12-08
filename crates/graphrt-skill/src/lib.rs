@@ -54,6 +54,6 @@ pub use package::{Discovered, PackageLimits, PluginPackage, SkillFile, SkillPack
 pub use runtime::SkillSet;
 pub use scan::{Finding, Severity};
 pub use store::{
-    Grant, GrantMode, InstallOptions, LoadedSkill, OriginKind, SkillChanges, SkillDetails, SkillEntry, SkillOrigin,
-    SkillStore,
+    DisabledByRule, Grant, GrantMode, InstallOptions, LoadedSkill, OriginKind, SkillChanges, SkillDetails, SkillEntry,
+    SkillOrigin, SkillStore,
 };

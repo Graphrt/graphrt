@@ -574,13 +574,37 @@ class is read only from a head that verified (signature, not expired, `seq` not 
   control of such a plugin). Only `~/.graphrt/plugins` is checked; a folder you name with `--plugins` or a project's `plugins:`
   is not (a state file next to it is honoured, but nothing writes one).
 
-**What this protects, and what it does not.** Plugins run as you, without a sandbox. A malicious plugin that has run once can
+**What this protects, and what it does not.** Plugins run as you, and unless a plugin declares `permissions` that put it under the Linux sandbox (see [plugin-sandbox.md](plugin-sandbox.md)) nothing confines them. A malicious plugin that has run once can
 write anything you can: the state and cache files in `~/.graphrt`, your shell profile (`GRAPHRT_PLUGIN_YANK_CHECK=off`), a
 cron job. The check does not defend against that. It does two things: a plugin that was yanked as malware is **not loaded
 at the next start** (it does not run again from the folder graphrt manages), and a yanked version **cannot be installed anew**
-without `--allow-malware`. Treat a plugin that ran after it was yanked as compromised. `graphrt serve` checks when it starts:
-it does not repeat the check while it runs and does not stop a plugin process that is already running (a follow up).
-- Old graphrt versions show the yank as an ordinary one: they refuse a new install and warn, and do not disable.
+without `--allow-malware`. Treat a plugin that ran after it was yanked as compromised.
+
+**While `graphrt serve` runs.** It checks again every 6 hours at most for as long as the process lives (the same cached head
+and the same request, the check at start is the first one). When a plugin that is running turns out to be yanked as malware,
+its process group is killed with the `kill` system call (not an executable: a distroless image has none; on Windows
+`taskkill /T /F` walks the tree) for every process of a `--plugin-pool` too, the request in flight to it fails at once with the reason (the
+node error `plugin_disabled`: ``plugin `acme` is disabled: disabled automatically, because the marketplace yanked it as malware
+(version 1.2.0, marketplace head 6, ...)``), every later request fails the same way, and nothing starts it again. Revoking
+does not wait for a plugin that is in the middle of its start (its handshake ends it within 15 seconds), and several plugins
+are revoked together. The log says `WARNING: plugin `acme` was disabled while serving (...)`.
+
+Limits. A process that left the group of the plugin (`setsid`, a daemon) is not reached: plugins run without a sandbox, and
+stopping everything a plugin started would take a cgroup or a container, which graphrt does not set up. A plugin that runs
+inside the server (a WebAssembly module, an MCP preset) cannot be stopped at all: the log says so (`WARNING: plugin ... runs
+inside this server ... cannot be stopped now`) and it is not loaded at the next start. When a yank is lifted, a plugin that
+`serve` stopped is loaded again when `serve` restarts (the note says so). `GRAPHRT_PLUGIN_YANK_CHECK_EVERY=<seconds>` (at least 1,
+at most 6 hours) makes the check of the cached head more frequent; a request to the marketplace is still spaced as above and
+this process asks at most every 5 minutes. `GRAPHRT_PLUGIN_YANK_CHECK=off` turns it off.
+
+**Skills.** A skill that `graphrt skill install` took from the catalog and that the marketplace yanks as malware is turned off
+by the same checks (`install`, `search`, at start and while `serve` runs) in the skill store, with the reason in its entry
+(`disabled_by_rule`). It is off in the store, an agent that lists it fails with `skill ... is turned off: the marketplace
+yanked version ... as malware (head ...)` instead of going on without it, and it is turned on again when a later verified head
+no longer yanks that version. A skill that you turned off yourself is never turned on by a rule, and turning one on or off by
+hand clears the rule's note. The skills of `~/.graphrt/skills` and of `--skills-dir` are checked.
+
+Old graphrt versions show the yank as an ordinary one: they refuse a new install and warn, and do not disable.
 
 ### The plugin catalog
 

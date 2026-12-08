@@ -53,6 +53,11 @@ pub enum CallError {
     /// Transport-level failure (HTTP).
     #[error("transport error: {0}")]
     Transport(String),
+    /// The plugin was disabled while the host runs (the marketplace yanked it as malware): its process is stopped
+    /// and it takes no request. The text says why.
+    #[cfg(feature = "yank-disable")]
+    #[error("plugin is disabled: {0}")]
+    Revoked(String),
 }
 
 fn diagnosis_suffix(diagnosis: Option<&str>) -> String {
@@ -94,6 +99,8 @@ impl CallError {
                 format!("plugin `{plugin}` timed out after {ms} ms{}", diagnosis_suffix(diagnosis.as_deref())),
             ),
             CallError::Transport(m) => NodeError::new("plugin_transport", format!("plugin `{plugin}`: {m}")),
+            #[cfg(feature = "yank-disable")]
+            CallError::Revoked(m) => NodeError::fatal("plugin_disabled", format!("plugin `{plugin}` is disabled: {m}")),
         }
     }
 }

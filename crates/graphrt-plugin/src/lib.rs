@@ -51,6 +51,8 @@ mod pool;
 mod process;
 mod protocol;
 mod render;
+#[cfg(feature = "yank-disable")]
+mod revoke;
 #[cfg(feature = "sandbox")]
 mod sandbox;
 #[cfg(feature = "yank-disable")]
@@ -98,6 +100,8 @@ pub use pool::{MAX_POOL_SIZE, PoolConfig, ProcessPool};
 pub use process::{DEFAULT_PASS_ENV, MAX_CONSECUTIVE_TIMEOUTS, ProcessTransport};
 pub use protocol::Notification;
 pub use render::{SecretExposure, collect_selectors, render_config};
+#[cfg(feature = "yank-disable")]
+pub use revoke::Revoker;
 #[cfg(feature = "sandbox")]
 pub use sandbox::{PluginSandbox, SANDBOX_PLUGIN_ENV, SandboxLaunch, SandboxRequest, SandboxSetup};
 #[cfg(feature = "yank-disable")]

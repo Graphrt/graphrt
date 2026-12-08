@@ -629,3 +629,35 @@ fn the_store_is_owner_only() {
     assert_eq!(mode("store/skills/notes"), 0o700);
     assert_eq!(mode("store/skills/notes/SKILL.md"), 0o600);
 }
+
+#[test]
+fn a_skill_that_a_rule_turned_off_says_why_and_a_person_choice_is_never_touched() {
+    use graphrt_skill::DisabledByRule;
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    install(&store, &scratch.skill("notes", "", "Instructions."));
+    install(&store, &scratch.skill("payroll", "", "Salaries."));
+    let why = DisabledByRule {
+        class: "malware".into(),
+        version: "1.2.0".into(),
+        head_seq: 7,
+        time: "2026-12-02T00:00:00Z".into(),
+    };
+    // A person turned `payroll` off: a rule leaves it alone, and does not turn it on either.
+    store.set_enabled("payroll", false).unwrap();
+    assert!(!store.disable_by_rule("payroll", why.clone()).unwrap().disabled_by_rule.is_some());
+    assert!(store.enable_after_rule("payroll").is_ok() && !store.get("payroll").unwrap().enabled);
+    // `notes` is turned off by a rule: the error says why, and an agent that lists it fails with the reason.
+    store.disable_by_rule("notes", why.clone()).unwrap();
+    let error = store.load("notes").unwrap_err().to_string();
+    assert!(error.contains("yanked version 1.2.0 as malware") && error.contains("head 7"), "{error}");
+    let set = SkillSet::new(Arc::clone(&store));
+    let failed = block_on(set.attach(&["notes".to_owned()])).expect_err("attach fails");
+    assert!(failed.to_string().contains("turned off") && failed.to_string().contains("malware"), "{failed}");
+    // The rule turns it on again; a person's own switch clears the rule's note.
+    assert!(store.enable_after_rule("notes").unwrap().enabled);
+    store.disable_by_rule("notes", why).unwrap();
+    store.set_enabled("notes", false).unwrap();
+    assert!(store.get("notes").unwrap().disabled_by_rule.is_none());
+    assert!(!store.enable_after_rule("notes").unwrap().enabled);
+}

@@ -2146,6 +2146,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

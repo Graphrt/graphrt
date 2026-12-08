@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use graphrt_core::child_env::{EnvFix, apply_env_fixes, host_env_fixes, set_child_env_with};
+#[cfg(any(windows, test))]
+use graphrt_core::child_env::apply_env_fixes;
+use graphrt_core::child_env::{EnvFix, host_env_fixes, set_child_env_with};
 use graphrt_core::node::Clock;
 use tokio::io::AsyncReadExt;
 
@@ -506,13 +508,13 @@ async fn initialize(
     Ok(init)
 }
 
-/// Kill every process in the plugin's process group (Unix). Uses the `kill`
-/// utility, so no unsafe libc call is needed. Safe after the plugin exited: the
-/// group lives on while any member does.
+/// Kill every process in the plugin's process group (Unix) with the `kill` system call itself (no `kill` executable,
+/// which a distroless image does not have, and no `unsafe`). Safe after the plugin exited: the group lives on while
+/// any member does. A process that left the group (`setsid`) is not reached.
 fn kill_group(pid: Option<u32>) {
     #[cfg(unix)]
-    if let Some(pid) = pid {
-        run_quietly(std::process::Command::new("kill").args(["-s", "KILL", "--", &format!("-{pid}")]));
+    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()).and_then(rustix::process::Pid::from_raw) {
+        let _group_gone_or_killed = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
     #[cfg(not(unix))]
     let _ = pid;
@@ -529,14 +531,15 @@ fn kill_tree(pid: Option<u32>) {
     kill_group(pid);
 }
 
-#[cfg(any(unix, windows))]
-/// Runs `command` (`kill`, `taskkill`) with the computer's own environment and
+#[cfg(windows)]
+/// Runs `command` (`taskkill`) with the computer's own environment and
 /// no output; its exit status does not matter.
 fn run_quietly(command: &mut std::process::Command) {
     quiet_command(command, host_env_fixes());
     let _no_process_left = command.status();
 }
 
+#[cfg(any(windows, test))]
 fn quiet_command(command: &mut std::process::Command, fixes: &[EnvFix]) {
     apply_env_fixes(command, fixes);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -626,6 +629,11 @@ impl Transport for ProcessTransport {
 
     fn is_warm(&self) -> bool {
         self.is_ready()
+    }
+
+    #[cfg(feature = "yank-disable")]
+    fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(ProcessTransport::stop(self, reason))
     }
 }
 

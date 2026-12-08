@@ -117,7 +117,7 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     }
     let mut options = service_options(&args.services)?;
     #[cfg(feature = "plugin-yank")]
-    crate::plugin_guard::check_at_start(&options.plugins);
+    crate::plugin_guard::check_at_start(&options.plugins, options.skills_dir.as_deref(), true);
     #[cfg(feature = "plugin-env")]
     let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
     #[cfg(not(feature = "plugin-env"))]
