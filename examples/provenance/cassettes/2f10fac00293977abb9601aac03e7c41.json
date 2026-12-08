@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "key": "2f10fac00293977abb9601aac03e7c41",
+  "request": {
+    "note": "hand-written fixture: the request is identified by its key",
+    "model": "gpt-4o-mini",
+    "report": "store-report"
+  },
+  "response": [
+    {
+      "text": "{\"headline\": \"Dago led with Rp182 million [[sales.Dago.revenue]] from 1,520 orders [[sales.Dago.orders]].\", \"stores\": [{\"store\": \"Dago\", \"note\": \"Rp182 million [[sales.Dago.revenue]] from 1,520 orders [[sales.Dago.orders]].\"}, {\"store\": \"Braga\", \"note\": \"Rp94.5 million [[sales.Braga.revenue]] from 810 orders [[sales.Braga.orders]].\"}, {\"store\": \"Lembang\", \"note\": \"Rp41.2 million [[sales.Lembang.revenue]] from 395 orders [[sales.Lembang.orders]].\"}]}"
+    },
+    {
+      "finish": "stop"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 160,
+        "completion_tokens": 120,
+        "total_tokens": 280
+      }
+    }
+  ]
+}

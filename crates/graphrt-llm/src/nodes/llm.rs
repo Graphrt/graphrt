@@ -84,6 +84,10 @@ pub struct LlmConfig {
     /// [`super::grounding`]). Answers are not streamed while it is on.
     #[serde(default)]
     pub grounding: Option<super::grounding::GroundingConfig>,
+    /// Checks what the model is sent for personal data (see [`super::pii_guard`]).
+    #[cfg(feature = "pii-guard")]
+    #[serde(default)]
+    pub pii_guard: super::pii_guard::PiiGuard,
     /// Asks the model again while the answer has issues (see [`super::revise`],
     /// cargo feature `revise`; builds without it report the key as unknown).
     #[cfg(feature = "revise")]
@@ -184,6 +188,9 @@ impl LlmNode {
         }
         // Whether the budget limited the call's output below the node's own limit.
         let capped = std::sync::atomic::AtomicBool::new(false);
+        // What `pii_guard: warn` found in the requests of this call.
+        #[cfg(feature = "pii-guard")]
+        let pii_findings: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         let request = |messages: Vec<crate::types::Message>| -> Result<crate::types::ChatRequest, NodeError> {
             let mut request = cfg.model.request(messages, pool)?;
             if let Some(schema) = &self.schema {
@@ -192,6 +199,14 @@ impl LlmNode {
                     schema: schema.clone(),
                     strict: false,
                 });
+            }
+            // Before the content is captured anywhere: what is blocked leaves no copy in the events.
+            #[cfg(feature = "pii-guard")]
+            if let Some(finding) = cfg.pii_guard.check(&request.messages)?
+                && let Ok(mut found) = pii_findings.lock()
+                && !found.contains(&finding)
+            {
+                found.push(finding);
             }
             if ctx.captures_content() {
                 report_request_messages(&ctx, &request.messages);
@@ -375,6 +390,10 @@ impl LlmNode {
         if capped.load(std::sync::atomic::Ordering::Relaxed) && cut_short {
             warnings.push(Value::from("the answer was cut at the output the run's budget left"));
         }
+        #[cfg(feature = "pii-guard")]
+        if let Ok(found) = pii_findings.lock() {
+            warnings.extend(found.iter().map(|finding| Value::from(format!("pii_guard: {finding}"))));
+        }
         #[cfg(feature = "context")]
         if let Some(report) = trimmed {
             warnings.push(Value::from(format!("the conversation was trimmed to fit the context window: {report}")));
@@ -383,9 +402,11 @@ impl LlmNode {
             output = output.meta("warnings", Value::from(warnings));
         }
         if let Some(schema) = &self.schema {
-            let parsed = extract_json_where(&text, |v| schema::matches_top_level_type(v, schema)).ok_or_else(|| {
-                NodeError::new("structured_output", "model output contains no JSON value of the requested type")
-            })?;
+            #[cfg_attr(not(feature = "provenance"), allow(unused_mut))]
+            let mut parsed =
+                extract_json_where(&text, |v| schema::matches_top_level_type(v, schema)).ok_or_else(|| {
+                    NodeError::new("structured_output", "model output contains no JSON value of the requested type")
+                })?;
             schema::validate(&parsed, schema).map_err(|problem| {
                 NodeError::new("structured_output", format!("model output does not match the schema: {problem}"))
             })?;
@@ -398,6 +419,13 @@ impl LlmNode {
                     output = output.with(name, value);
                 }
                 output = output.with("grounded", report.grounded).with("unsupported", report.unsupported);
+                // The markers are for the check and the trace (`cited`, `sources`, `draft`), not for
+                // whoever reads the answer.
+                #[cfg(feature = "provenance")]
+                if report.cited.is_some() {
+                    parsed = super::grounding_cite::strip_json(&parsed);
+                    output = output.with("draft", Value::from(text.as_str())).with("text", parsed.to_string());
+                }
             }
             output = output.with("structured_output", Value::from_json(parsed));
         }
@@ -1474,5 +1502,111 @@ mod tests {
         let has = descriptor.config_schema["properties"].get("revise").is_some();
         assert_eq!(has, cfg!(feature = "revise"));
         assert_eq!(descriptor.outputs.iter().any(|o| o.name == "revisions"), cfg!(feature = "revise"));
+    }
+
+    // Invented personal data.
+    #[cfg(feature = "pii-guard")]
+    const EMAIL: &str = "budi.santoso@example.com";
+    #[cfg(feature = "pii-guard")]
+    const NIK: &str = "3273014505900002";
+
+    #[cfg(feature = "pii-guard")]
+    fn guarded(mode: &str) -> Result<LlmNode, ConfigError> {
+        LlmNode::from_doc(&doc(serde_json::json!({
+            "model": {"provider": "openai", "name": "m"},
+            "prompt_template": [
+                {"role": "system", "text": "Help the customer."},
+                {"role": "user", "text": "{{#start.message#}}"}
+            ],
+            "pii_guard": mode
+        })))
+    }
+
+    #[cfg(feature = "pii-guard")]
+    fn message(text: &str) -> VariablePool {
+        let mut pool = VariablePool::new();
+        pool.insert("start", "message", Value::from(text));
+        pool
+    }
+
+    #[cfg(feature = "pii-guard")]
+    #[tokio::test]
+    async fn block_stops_the_node_before_the_call_and_names_no_value() {
+        let model = Arc::new(MockModel::new(vec![answer("hello")]));
+        let (ctx, events) = ctx_with(Arc::clone(&model), message(&format!("Mail {EMAIL} and {EMAIL}, NIK {NIK}")));
+        let error = guarded("block").unwrap().run(ctx).await.unwrap_err();
+        assert_eq!(error.kind, "pii_detected");
+        assert!(error.message.contains("2 email") && error.message.contains("1 nik"), "{}", error.message);
+        assert!(error.message.contains("message 2 (user)"), "{}", error.message);
+        assert!(model.requests().is_empty(), "nothing was sent to the model");
+        let everything = format!("{error:?} {:?}", events.lock().unwrap());
+        for value in [EMAIL, NIK, "example.com", "budi"] {
+            assert!(!everything.contains(value), "{value} leaked: {everything}");
+        }
+    }
+
+    #[cfg(feature = "pii-guard")]
+    #[tokio::test]
+    async fn warn_runs_the_node_and_lists_the_findings_without_values() {
+        let model = Arc::new(MockModel::new(vec![answer("hello")]));
+        let (ctx, events) = ctx_with(Arc::clone(&model), message(&format!("Mail {EMAIL}")));
+        let out = completed(guarded("warn").unwrap().run(ctx).await);
+        assert_eq!(out.outputs["text"], Value::from("hello"));
+        let warnings = out.metadata["warnings"].to_json().to_string();
+        assert!(warnings.contains("pii_guard") && warnings.contains("1 email"), "{warnings}");
+        assert!(!warnings.contains(EMAIL) && !format!("{:?}", events.lock().unwrap()).contains("budi.santoso@"));
+        assert_eq!(model.requests().len(), 1);
+    }
+
+    #[cfg(feature = "pii-guard")]
+    #[tokio::test]
+    async fn masked_tokens_and_off_pass() {
+        let model = Arc::new(MockModel::new(vec![answer("a"), answer("b")]));
+        let (ctx, _) = ctx_with(Arc::clone(&model), message("Mail [EMAIL_1], phone [PHONE_2], NIK [NIK_3]"));
+        let out = completed(guarded("block").unwrap().run(ctx).await);
+        assert!(out.metadata.get("warnings").is_none());
+        let (ctx, _) = ctx_with(Arc::clone(&model), message(&format!("Mail {EMAIL}")));
+        assert_eq!(completed(guarded("off").unwrap().run(ctx).await).outputs["text"], Value::from("b"));
+    }
+
+    #[cfg(feature = "pii-guard")]
+    #[test]
+    fn an_unknown_mode_is_refused() {
+        assert!(guarded("strict").is_err());
+    }
+
+    #[cfg(feature = "provenance")]
+    #[tokio::test]
+    async fn markers_are_stripped_from_a_structured_answer_and_the_draft_keeps_them() {
+        let mut config = serde_json::json!({
+            "model": {"provider": "openai", "name": "m"},
+            "prompt_template": [{"role": "user", "text": "Write."}],
+            "structured_output": {"schema": {"type": "object", "properties": {
+                "summary": {"type": "string"}, "items": {"type": "array", "items": {"type": "object"}}
+            }}},
+            "grounding": {"check": "numbers", "cite": {"facts": ["facts", "facts"]}, "on_fail": "output"}
+        });
+        config["grounding"]["numbers"] = serde_json::json!({"ratios_as_percent": true});
+        let node = LlmNode::from_doc(&doc(config)).unwrap();
+        let report = r#"{"summary": "Sales were 1,234,567 [[sales]].", "items": [{"note": "Up 13.2% [[growth]]."}]}"#;
+        let model = Arc::new(MockModel::new(vec![answer(report)]));
+        let mut pool = VariablePool::new();
+        pool.insert(
+            "facts",
+            "facts",
+            Value::from_json(serde_json::json!([
+                {"id": "sales", "value": 1_234_567, "source": {"node": "sql"}},
+                {"id": "growth", "value": 0.1319, "source": {"node": "sql"}}
+            ])),
+        );
+        let (ctx, _) = ctx_with(model, pool);
+        let out = completed(node.run(ctx).await);
+        let structured = out.outputs["structured_output"].to_json();
+        assert_eq!(structured["summary"], "Sales were 1,234,567.");
+        assert_eq!(structured["items"][0]["note"], "Up 13.2%.");
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+        assert_eq!(out.outputs["cited"].to_json(), serde_json::json!(["sales", "growth"]));
+        assert!(out.outputs["draft"].to_text().contains("[[sales]]"));
+        assert!(!out.outputs["text"].to_text().contains("[["));
     }
 }

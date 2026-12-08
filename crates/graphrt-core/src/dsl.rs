@@ -73,6 +73,11 @@ pub struct Workflow {
     pub env: Vec<VariableDecl>,
     /// Conversation variables (`conversation.*`), persisted by the host between runs.
     pub conversation: Vec<VariableDecl>,
+    /// `pii_guard` of the document (`off`, `warn` or `block`): the default of every `llm` node
+    /// that does not set its own. The nodes carry it in their config, so a node reads one place.
+    #[cfg(feature = "pii-guard")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pii_guard: Option<String>,
     pub graph: GraphDoc,
 }
 
@@ -337,6 +342,11 @@ struct KeyRules<'a> {
 
 const TOP_LEVEL: KeyRules<'static> = KeyRules {
     what: "the document",
+    // `pii_guard` is known only to builds that check it: the others refuse a document that asks
+    // for a guard instead of running it unguarded.
+    #[cfg(feature = "pii-guard")]
+    known: &["version", "name", "description", "pii_guard", "env", "conversation", "graph"],
+    #[cfg(not(feature = "pii-guard"))]
     known: &["version", "name", "description", "env", "conversation", "graph"],
     deprecated: &[("environment_variables", "env"), ("conversation_variables", "conversation")],
     reserved: &["imports", "inputs", "outputs", "triggers", "metadata", "requires", "subgraphs"],
@@ -496,6 +506,23 @@ pub(crate) fn decode(raw: serde_json::Value) -> Decoded {
     wf.description = text_field(&root, "description", &at("description"), strict, &mut out)
         .or_else(|| app.and_then(|a| str_field(a, "description")));
 
+    #[cfg(feature = "pii-guard")]
+    {
+        wf.pii_guard = text_field(&root, "pii_guard", &at("pii_guard"), strict, &mut out);
+        if let Some(mode) = &wf.pii_guard
+            && !matches!(mode.as_str(), "off" | "warn" | "block")
+        {
+            out.push(
+                Diagnostic::error(
+                    "invalid-value",
+                    at("pii_guard"),
+                    format!("`pii_guard` is `{mode}`: use `off`, `warn` or `block`"),
+                )
+                .with_help("use `off`, `warn` or `block`"),
+            );
+        }
+    }
+
     for (field, legacy) in [("env", "environment_variables"), ("conversation", "conversation_variables")] {
         let (key, raw) = match root.remove(field) {
             Some(v) => (field, Some(v)),
@@ -545,6 +572,15 @@ pub(crate) fn decode(raw: serde_json::Value) -> Decoded {
         if let Some(edge) = decode_edge(raw, &path, strict, &mut out) {
             wf.graph.edges.push(edge);
             decoded.edge_paths.push(path);
+        }
+    }
+    #[cfg(feature = "fact-set")]
+    crate::nodes::fact_set::capture_sql(&mut decoded.workflow.graph.nodes);
+    #[cfg(feature = "pii-guard")]
+    if let Some(mode) = decoded.workflow.pii_guard.clone() {
+        // The default of the document reaches every model node that has no setting of its own.
+        for node in decoded.workflow.graph.nodes.iter_mut().filter(|node| node.kind == "llm") {
+            node.config.entry("pii_guard").or_insert_with(|| serde_json::Value::String(mode.clone()));
         }
     }
     decoded.diagnostics = out;
@@ -920,6 +956,26 @@ fn default_value(declared: &str, value: serde_json::Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "pii-guard")]
+    #[test]
+    fn a_document_pii_guard_is_the_default_of_its_llm_nodes() {
+        let doc = |top: &str, own: &str| {
+            format!(
+                r#"{{{top} "graph":{{"nodes":[{{"id":"s","type":"start","variables":[]}},
+                {{"id":"a","type":"llm"}},{{"id":"b","type":"llm"{own}}},{{"id":"c","type":"code"}}],"edges":[]}}}}"#
+            )
+        };
+        let wf = Workflow::from_json(&doc(r#""pii_guard":"block","#, r#","pii_guard":"warn""#)).unwrap();
+        assert_eq!(wf.pii_guard.as_deref(), Some("block"));
+        assert_eq!(wf.graph.nodes[1].config["pii_guard"], "block");
+        assert_eq!(wf.graph.nodes[2].config["pii_guard"], "warn", "a node's own setting wins");
+        assert!(!wf.graph.nodes[3].config.contains_key("pii_guard"), "only model nodes read it");
+        let none = Workflow::from_json(&doc("", "")).unwrap();
+        assert!(none.pii_guard.is_none() && !none.graph.nodes[1].config.contains_key("pii_guard"));
+        let bad = Workflow::from_json(&doc(r#""pii_guard":"strict","#, "")).unwrap_err().to_string();
+        assert!(bad.contains("pii_guard") && bad.contains("off"), "{bad}");
+    }
 
     #[test]
     fn parses_flat_layout() {

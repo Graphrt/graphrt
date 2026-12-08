@@ -34,11 +34,11 @@ pub const MAX_ISSUES: usize = 200;
 const FOUND_CHARS: usize = 160;
 
 /// Email addresses (`name@example.com`).
-const EMAIL: &str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
+pub(crate) const EMAIL: &str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
 /// Phone numbers written in international form, with a leading `+` and 8 to 15
 /// digits, spaces, dots, dashes and brackets allowed between them
 /// (`+62 812-3456-7890`, `+1 (415) 555 0100`).
-const PHONE: &str = r"\+\d(?:[ .\-]?\(?\d\)?){7,14}";
+pub(crate) const PHONE: &str = r"\+\d(?:[ .\-]?\(?\d\)?){7,14}";
 
 /// A rule that the text breaks.
 #[derive(Clone, Debug, PartialEq, Eq)]

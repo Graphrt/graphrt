@@ -1,0 +1,7 @@
+{
+  "sales": [
+    { "store": "Dago", "revenue": 182000000, "orders": 1520 },
+    { "store": "Braga", "revenue": 94500000, "orders": 810 },
+    { "store": "Lembang", "revenue": 41200000, "orders": 395 }
+  ]
+}

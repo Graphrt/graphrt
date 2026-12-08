@@ -12,6 +12,8 @@ mod grounding_attribution;
 mod grounding_attribution_off;
 mod grounding_cite;
 pub mod llm;
+#[cfg(feature = "pii-guard")]
+pub(crate) mod pii_guard;
 #[cfg(feature = "revise")]
 pub(crate) mod revise;
 pub mod schema;
