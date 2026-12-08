@@ -1,6 +1,6 @@
 [package]
 name = "graphrt-util"
-description = "Small helpers every graphrt crate shares: hex, constant time comparison, HMAC-SHA256, Retry-After parsing and a reqwest client factory."
+description = "Small helpers every graphrt crate shares: hex, constant time comparison, HMAC-SHA256, AWS SigV4 signing, Retry-After parsing and a reqwest client factory."
 readme = "README.md"
 documentation = "https://docs.rs/graphrt-util"
 homepage = "https://github.com/Graphrt/graphrt"
@@ -16,6 +16,9 @@ repository.workspace = true
 default = []
 # `sha256_hex` and `hmac_sha256` (RFC 2104) over the `sha2` crate.
 hmac = ["dep:sha2"]
+# `sigv4`: AWS Signature Version 4 header signing (credentials, canonical request,
+# `Authorization` value) over `hmac`, shared by graphrt-llm (Bedrock) and graphrt-provider-aws.
+sigv4 = ["hmac"]
 # `client::ClientOptions`: the one place a reqwest client is built (rustls with
 # the ring provider, installed here once per process).
 http = ["dep:reqwest", "dep:rustls"]

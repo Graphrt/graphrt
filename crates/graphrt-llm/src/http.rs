@@ -21,17 +21,14 @@ pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Build a reqwest client using rustls with the ring crypto provider.
 pub(crate) fn build_client(connect_timeout: Duration) -> Result<reqwest::Client, LlmError> {
-    // reqwest is built without a bundled crypto provider; install ring once per process.
-    // An error only means a provider is already installed, which is fine.
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    graphrt_util::client::ClientOptions::new()
         .connect_timeout(connect_timeout)
         // Never follow redirects: reqwest strips only `Authorization`/`Cookie` on
         // cross-host hops, so key headers (`x-api-key`, `x-goog-api-key`, `api-key`)
         // and the prompt body would follow a redirect to another host.
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .build()
-        .map_err(|e| LlmError::Config(format!("cannot build HTTP client: {e}")))
+        .map_err(|e| LlmError::Config(e.to_string()))
 }
 
 /// Connect timeout of every built-in provider unless configured otherwise.
@@ -184,19 +181,41 @@ pub(crate) fn truncated() -> LlmError {
     LlmError::Network("stream ended unexpectedly before the response was complete".into())
 }
 
-fn retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    let raw = headers.get("retry-after-ms").or_else(|| headers.get(reqwest::header::RETRY_AFTER))?;
-    let text = raw.to_str().ok()?.trim();
-    if headers.contains_key("retry-after-ms") {
-        return text.parse::<u64>().ok();
-    }
-    let seconds: f64 = text.parse().ok()?;
+/// Fractional delay-seconds (`"1.5"`) of a `Retry-After` value in milliseconds. Unlike
+/// `graphrt_util::parse_retry_after` it accepts a fraction (and `"1e1"`), and a negative or
+/// non finite value is `None`.
+fn seconds_to_ms(text: &str) -> Option<u64> {
+    let seconds: f64 = text.trim().parse().ok()?;
     if seconds.is_finite() && seconds >= 0.0 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         Some((seconds * 1000.0) as u64)
     } else {
         None
     }
+}
+
+/// The delay a provider asks for, in milliseconds: `retry-after-ms` when the header is
+/// present, otherwise `Retry-After` in (fractional) seconds. When `retry-after-ms` is
+/// present it decides alone, whether or not it can be read: a value that is not UTF-8 or
+/// not a whole number is `None`, `Retry-After` is not consulted.
+pub(crate) fn retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let raw = headers.get("retry-after-ms").or_else(|| headers.get(reqwest::header::RETRY_AFTER))?;
+    let text = raw.to_str().ok()?.trim();
+    if headers.contains_key("retry-after-ms") {
+        return text.parse::<u64>().ok();
+    }
+    seconds_to_ms(text)
+}
+
+/// The same as [`retry_after_ms`] except for one case: a `retry-after-ms` value that is
+/// not UTF-8 is skipped and `Retry-After` is read instead (a readable `retry-after-ms`
+/// that is not a whole number is still `None`). What the TypeSafe provider has always done.
+#[cfg(feature = "typesafe")]
+pub(crate) fn retry_after_ms_skipping_unreadable(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    if let Some(ms) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok()) {
+        return ms.trim().parse::<u64>().ok();
+    }
+    seconds_to_ms(headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?)
 }
 
 fn network_error(e: reqwest::Error) -> LlmError {
@@ -426,6 +445,50 @@ mod tests {
         assert_eq!(retry_after_ms(&h), Some(2000));
         h.insert("retry-after-ms", reqwest::header::HeaderValue::from_static("150"));
         assert_eq!(retry_after_ms(&h), Some(150));
+    }
+
+    #[test]
+    fn retry_after_accepts_fractions_unlike_the_whole_second_parser() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static(" 1.5 "));
+        assert_eq!(retry_after_ms(&h), Some(1500));
+        assert_eq!(graphrt_util::parse_retry_after("1.5"), None);
+        for bad in ["-1", "nan", "inf", "Wed, 21 Oct 2015 07:28:00 GMT", ""] {
+            h.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_str(bad).unwrap());
+            assert_eq!(retry_after_ms(&h), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn retry_after_ms_header_decides_alone() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static("2"));
+        // A readable but fractional `retry-after-ms` is not a whole number: `None`, no fallback.
+        h.insert("retry-after-ms", reqwest::header::HeaderValue::from_static("1.5"));
+        assert_eq!(retry_after_ms(&h), None);
+        // Not UTF-8: also `None` here, `Retry-After` is not consulted.
+        h.insert("retry-after-ms", reqwest::header::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+        assert_eq!(retry_after_ms(&h), None);
+    }
+
+    #[cfg(feature = "typesafe")]
+    #[test]
+    fn typesafe_variant_skips_an_unreadable_retry_after_ms() {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static("2"));
+        h.insert("retry-after-ms", reqwest::header::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+        // The one difference between the two variants.
+        assert_eq!(retry_after_ms(&h), None);
+        assert_eq!(retry_after_ms_skipping_unreadable(&h), Some(2000));
+        // Everything else is the same.
+        h.insert("retry-after-ms", reqwest::header::HeaderValue::from_static("150"));
+        assert_eq!(retry_after_ms_skipping_unreadable(&h), retry_after_ms(&h));
+        h.insert("retry-after-ms", reqwest::header::HeaderValue::from_static("1.5"));
+        assert_eq!(retry_after_ms_skipping_unreadable(&h), None);
+        h.remove("retry-after-ms");
+        h.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static("0.25"));
+        assert_eq!(retry_after_ms_skipping_unreadable(&h), Some(250));
+        assert_eq!(retry_after_ms_skipping_unreadable(&h), retry_after_ms(&h));
     }
 
     #[test]

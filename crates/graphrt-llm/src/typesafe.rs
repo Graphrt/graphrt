@@ -594,7 +594,7 @@ impl SystemOneClient {
         }
         let response = builder.send().await.map_err(network_error)?;
         let status = response.status().as_u16();
-        let retry_after = retry_after_ms(response.headers());
+        let retry_after = crate::http::retry_after_ms_skipping_unreadable(response.headers());
         if (300..400).contains(&status) {
             return Err(LlmError::BadRequest(format!(
                 "TypeSafe endpoint answered with a redirect (HTTP {status}); redirects are not followed"
@@ -673,20 +673,6 @@ async fn read_capped(response: reqwest::Response, limit: usize) -> Result<Vec<u8
         }
     }
     Ok(bytes)
-}
-
-fn retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    if let Some(ms) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok()) {
-        return ms.trim().parse::<u64>().ok();
-    }
-    let text = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
-    let seconds: f64 = text.parse().ok()?;
-    if seconds.is_finite() && seconds >= 0.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Some((seconds * 1000.0) as u64)
-    } else {
-        None
-    }
 }
 
 /// Human-readable summary of an error body (`detail` string, object or validation list).

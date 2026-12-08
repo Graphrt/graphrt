@@ -53,7 +53,7 @@ anthropic = ["http"]
 # Google Gemini API (generateContent).
 gemini = ["http"]
 # AWS Bedrock Converse API (SigV4 signed).
-bedrock = ["http", "dep:sha2"]
+bedrock = ["http", "graphrt-util/sigv4"]
 # TypeSafe System One decision API (Jev): typed classification / scoring / yes-no questions.
 typesafe = ["http"]
 # The `skills` field of the `agent` node: installed skills loaded on demand (needs a
@@ -86,7 +86,7 @@ text-model = []
 # hosts that price image generation. Left out of the slim builds.
 image-prices = ["graphrt-core/tool-error-types"]
 # Shared HTTP transport (reqwest + rustls with the ring crypto provider).
-http = ["dep:reqwest", "dep:rustls", "dep:tokio"]
+http = ["dep:reqwest", "dep:graphrt-util", "graphrt-util/http", "dep:tokio"]
 
 [dependencies]
 # `budgets`: the agent and the other model nodes charge every response to the
@@ -99,7 +99,7 @@ serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json", "stream"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+graphrt-util = { workspace = true, optional = true }
 sha2 = { version = "0.11", optional = true, default-features = false }
 # Only for credential fetch timeouts (reqwest already runs on Tokio).
 tokio = { workspace = true, optional = true, features = ["time", "rt"] }

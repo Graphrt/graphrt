@@ -11,6 +11,9 @@ pub mod retry;
 #[cfg(feature = "hmac")]
 pub mod digest;
 
+#[cfg(feature = "sigv4")]
+pub mod sigv4;
+
 #[cfg(feature = "http")]
 pub mod client;
 

@@ -345,16 +345,7 @@ pub(super) async fn refuse_closed_owner_api(
     next.run(request).await
 }
 
-/// Compare without early exit so response timing does not reveal the key prefix.
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    for i in 0..a.len().max(b.len()) {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        diff |= usize::from(x ^ y);
-    }
-    diff == 0
-}
+pub(crate) use graphrt_util::constant_time_eq;
 
 #[cfg(test)]
 mod tests {

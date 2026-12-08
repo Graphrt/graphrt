@@ -106,7 +106,7 @@ async fn publish_async(request: &PublishRequest, out: &mut impl Write) -> Result
         }
     };
     let token = access_token(&collab, out).await?;
-    let client = reqwest::Client::builder()
+    let client = graphrt_util::client::ClientOptions::new()
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|error| CliError::failed(error.to_string()))?;
@@ -132,7 +132,7 @@ async fn publish_async(request: &PublishRequest, out: &mut impl Write) -> Result
         "name": packed.name,
         "version": packed.version,
         "size_bytes": packed.bytes.len(),
-        "sha256": hex(&Sha256::digest(&packed.bytes)),
+        "sha256": graphrt_util::to_hex(&Sha256::digest(&packed.bytes)),
     });
     if let Some(name) = &request.publisher_name
         && let Some(object) = body.as_object_mut()
@@ -416,10 +416,6 @@ pub fn pack(dir: &Path) -> Result<Packed, CliError> {
 /// A string field of a JSON answer, empty when it is missing.
 fn text<'a>(value: &'a Value, pointer: &str) -> &'a str {
     value.pointer(pointer).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]

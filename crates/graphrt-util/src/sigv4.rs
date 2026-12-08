@@ -1,8 +1,10 @@
-//! AWS Signature Version 4 request signing (header-based).
+//! AWS Signature Version 4 request signing (header-based). Verified against the
+//! official AWS SigV4 test suite vectors below.
 
 use std::fmt;
 
-use sha2::{Digest, Sha256};
+use crate::digest::{hmac_sha256 as hmac, sha256_hex};
+use crate::hex::to_hex;
 
 /// Long-term or temporary AWS credentials.
 #[derive(Clone, PartialEq, Eq)]
@@ -25,7 +27,7 @@ impl fmt::Debug for AwsCredentials {
 
 /// Everything that goes into a signature.
 #[derive(Debug)]
-pub(crate) struct SigningRequest<'a> {
+pub struct SigningRequest<'a> {
     pub method: &'a str,
     /// Path exactly as sent on the wire (already percent-encoded once).
     pub path: &'a str,
@@ -43,44 +45,13 @@ pub(crate) struct SigningRequest<'a> {
     pub double_encode_path: bool,
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
-/// HMAC-SHA256 (RFC 2104).
-pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let digest = Sha256::digest(key);
-        for (slot, b) in block.iter_mut().zip(digest.iter()) {
-            *slot = *b;
-        }
-    } else {
-        for (slot, b) in block.iter_mut().zip(key.iter()) {
-            *slot = *b;
-        }
-    }
-    let mut inner = Sha256::new();
-    inner.update(block.map(|b| b ^ 0x36));
-    inner.update(data);
-    let inner = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(block.map(|b| b ^ 0x5c));
-    outer.update(inner);
-    outer.finalize().into()
+/// HMAC-SHA256 of one message, the shape SigV4 uses.
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    hmac(key, &[data])
 }
 
 /// SigV4 URI encoding: everything except unreserved characters (and `/` when `keep_slash`).
-pub(crate) fn uri_encode(input: &str, keep_slash: bool) -> String {
+pub fn uri_encode(input: &str, keep_slash: bool) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') || (keep_slash && b == b'/') {
@@ -93,14 +64,15 @@ pub(crate) fn uri_encode(input: &str, keep_slash: bool) -> String {
 }
 
 /// The signing key for a date (`YYYYMMDD`), region and service.
-pub(crate) fn signing_key(secret: &str, date: &str, region: &str, service: &str) -> [u8; 32] {
+pub fn signing_key(secret: &str, date: &str, region: &str, service: &str) -> [u8; 32] {
     let k_date = hmac_sha256(format!("AWS4{secret}").as_bytes(), date.as_bytes());
     let k_region = hmac_sha256(&k_date, region.as_bytes());
     let k_service = hmac_sha256(&k_region, service.as_bytes());
     hmac_sha256(&k_service, b"aws4_request")
 }
 
-fn canonical_request(req: &SigningRequest<'_>) -> (String, String) {
+/// The canonical request and the signed header list (`a;b`) of `req`.
+pub fn canonical_request(req: &SigningRequest<'_>) -> (String, String) {
     let path = if req.path.is_empty() { "/" } else { req.path };
     let canonical_uri = if req.double_encode_path { uri_encode(path, true) } else { path.to_owned() };
 
@@ -137,13 +109,13 @@ fn canonical_request(req: &SigningRequest<'_>) -> (String, String) {
 }
 
 /// The `Authorization` header value for `req`.
-pub(crate) fn authorization(creds: &AwsCredentials, req: &SigningRequest<'_>) -> String {
+pub fn authorization(creds: &AwsCredentials, req: &SigningRequest<'_>) -> String {
     let date = req.amz_date.get(..8).unwrap_or(req.amz_date);
     let scope = format!("{date}/{}/{}/aws4_request", req.region, req.service);
     let (canonical, signed) = canonical_request(req);
     let string_to_sign = format!("AWS4-HMAC-SHA256\n{}\n{scope}\n{}", req.amz_date, sha256_hex(canonical.as_bytes()));
     let key = signing_key(&creds.secret_access_key, date, req.region, req.service);
-    let signature = hex(&hmac_sha256(&key, string_to_sign.as_bytes()));
+    let signature = to_hex(&hmac_sha256(&key, string_to_sign.as_bytes()));
     format!(
         "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
         creds.access_key_id
@@ -151,7 +123,7 @@ pub(crate) fn authorization(creds: &AwsCredentials, req: &SigningRequest<'_>) ->
 }
 
 /// Format Unix seconds as `YYYYMMDDTHHMMSSZ`.
-pub(crate) fn amz_date(unix_seconds: u64) -> String {
+pub fn amz_date(unix_seconds: u64) -> String {
     let days = i64::try_from(unix_seconds / 86_400).unwrap_or(0);
     let secs = unix_seconds % 86_400;
     // Civil-from-days (Howard Hinnant's algorithm).
@@ -184,7 +156,7 @@ mod tests {
     #[test]
     fn hmac_rfc4231_case_2() {
         assert_eq!(
-            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            to_hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
@@ -192,7 +164,7 @@ mod tests {
     #[test]
     fn derived_signing_key_matches_aws_docs() {
         let key = signing_key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20120215", "us-east-1", "iam");
-        assert_eq!(hex(&key), "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d");
+        assert_eq!(to_hex(&key), "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d");
     }
 
     fn vanilla(method: &str) -> String {

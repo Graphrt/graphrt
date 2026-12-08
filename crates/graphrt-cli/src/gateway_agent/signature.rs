@@ -119,7 +119,7 @@ pub fn parse_keys(text: &str) -> Result<Vec<GatewayKey>, String> {
     for entry in text.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let (kid, hex) =
             entry.split_once(':').ok_or_else(|| "gateway keys are `kid:hexsecret`, comma-separated".to_owned())?;
-        let secret = decode_hex(hex.trim()).ok_or_else(|| format!("gateway key `{kid}` is not hex"))?;
+        let secret = graphrt_util::from_hex(hex.trim()).ok_or_else(|| format!("gateway key `{kid}` is not hex"))?;
         if keys.iter().any(|k| k.kid == kid) {
             return Err(format!("gateway key id `{kid}` appears twice"));
         }
@@ -129,22 +129,6 @@ pub fn parse_keys(text: &str) -> Result<Vec<GatewayKey>, String> {
         return Err("no gateway key configured".to_owned());
     }
     Ok(keys)
-}
-
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    let digit = |c: u8| (c as char).to_digit(16).and_then(|d| u8::try_from(d).ok());
-    text.as_bytes().chunks(2).map(|pair| Some(digit(*pair.first()?)? << 4 | digit(*pair.get(1)?)?)).collect()
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _infallible = write!(out, "{b:02x}");
-        out
-    })
 }
 
 /// What a signature covers besides the key and timestamp.
@@ -161,7 +145,7 @@ pub struct Signed<'a> {
 }
 
 fn canonical(kid: &str, ts: u64, nonce: &str, signed: &Signed<'_>) -> Vec<u8> {
-    let body_hash = encode_hex(&Sha256::digest(signed.body));
+    let body_hash = graphrt_util::to_hex(&Sha256::digest(signed.body));
     let Signed { deployment, method, path, run_id, epoch, .. } = signed;
     format!("{SCHEME}|{kid}|{deployment}|{method}|{path}|{ts}|{nonce}|{run_id}|{epoch}|{body_hash}").into_bytes()
 }
@@ -178,7 +162,7 @@ pub fn fresh_nonce() -> String {
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let digest = Sha256::digest(format!("{}|{nanos}|{count}", std::process::id()));
-    encode_hex(digest.get(..12).unwrap_or_default())
+    graphrt_util::to_hex(digest.get(..12).unwrap_or_default())
 }
 
 /// The `Graphrt-Sig` value signing `signed` with `key` at `ts` (unix seconds),
@@ -190,7 +174,7 @@ pub fn sign(key: &GatewayKey, ts: u64, signed: &Signed<'_>) -> String {
 /// [`sign`] with a given nonce (for tests and other signers).
 pub fn sign_with_nonce(key: &GatewayKey, ts: u64, nonce: &str, signed: &Signed<'_>) -> String {
     let mac = key.mac(&canonical(&key.kid, ts, nonce, signed));
-    format!("{SCHEME};kid={};ts={ts};n={nonce};mac={}", key.kid, encode_hex(&mac))
+    format!("{SCHEME};kid={};ts={ts};n={nonce};mac={}", key.kid, graphrt_util::to_hex(&mac))
 }
 
 /// Why a signature was refused. The messages name no secret.
@@ -248,7 +232,7 @@ fn parse_signature(header: &str) -> Option<ParsedSignature<'_>> {
             ("kid", value) => kid = Some(value),
             ("ts", value) => ts = value.parse().ok(),
             ("n", value) => nonce = Some(value).filter(|n| nonce_ok(n)),
-            ("mac", value) => mac = decode_hex(value).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()),
+            ("mac", value) => mac = graphrt_util::from_hex(value).and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()),
             _ => return None,
         }
     }
@@ -357,7 +341,7 @@ mod tests {
             GatewayKey { kid: "jefe".into(), inner: pad(0x36), outer: pad(0x5c) }
         };
         assert_eq!(
-            encode_hex(&jefe.mac(b"what do ya want for nothing?")),
+            graphrt_util::to_hex(&jefe.mac(b"what do ya want for nothing?")),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
@@ -366,7 +350,7 @@ mod tests {
     fn long_keys_are_hashed_first_like_rfc_4231_test_case_6() {
         let long = GatewayKey::new("k", &[0xaa; 131]).unwrap();
         assert_eq!(
-            encode_hex(&long.mac(b"Test Using Larger Than Block-Size Key - Hash Key First")),
+            graphrt_util::to_hex(&long.mac(b"Test Using Larger Than Block-Size Key - Hash Key First")),
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         );
     }

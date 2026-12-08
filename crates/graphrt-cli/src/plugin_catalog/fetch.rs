@@ -193,14 +193,12 @@ fn https_only_redirects() -> reqwest::redirect::Policy {
 }
 
 async fn download_capped_async(url: &str, limits: FetchLimits) -> Result<Vec<u8>, String> {
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
+    let options = graphrt_util::client::ClientOptions::new()
         .connect_timeout(Duration::from_secs(10))
         .timeout(limits.timeout)
-        .redirect(https_only_redirects())
-        .user_agent(concat!("graphrt/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|error| format!("cannot build HTTP client: {}", error.without_url()))?;
+        .user_agent(concat!("graphrt/", env!("CARGO_PKG_VERSION")));
+    let client =
+        options.finish(options.builder().redirect(https_only_redirects())).map_err(|error| error.to_string())?;
     let mut response = client.get(url).send().await.map_err(|error| error.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));

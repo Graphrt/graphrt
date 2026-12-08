@@ -16,7 +16,7 @@ repository.workspace = true
 default = []
 # SigV4 signing, the credential chain (env -> container endpoint -> STS web
 # identity -> IMDSv2), presigned EKS tokens and the signed REST client.
-auth-aws = ["dep:sha2", "dep:base64", "dep:reqwest", "dep:graphrt-util", "graphrt-util/hmac", "graphrt-util/http", "dep:tokio", "dep:serde", "dep:serde_json", "dep:tracing"]
+auth-aws = ["dep:sha2", "dep:base64", "dep:reqwest", "dep:graphrt-util", "graphrt-util/sigv4", "graphrt-util/http", "dep:tokio", "dep:serde", "dep:serde_json", "dep:tracing"]
 # ECS Fargate: the gateway schedules one task per replica (RunTask / StopTask / DescribeTasks / ListTasks).
 provider-ecs = ["auth-aws"]
 # AWS Lambda: short synchronous runs through InvokeWithResponseStream + Lambda Web Adapter.

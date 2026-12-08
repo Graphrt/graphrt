@@ -277,7 +277,7 @@ pub fn statement_trusted_comment(kind: ReleaseKind, name: &str, version: &str, s
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    graphrt_util::to_hex(&Sha256::digest(bytes))
 }
 
 /// Seconds since the Unix epoch now (0 if the clock is before it).

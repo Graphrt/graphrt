@@ -6,13 +6,9 @@
 
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::hex::{from_hex, to_hex};
 use crate::serve::constant_time_eq;
-
-/// SHA-256 block size in bytes.
-const BLOCK_BYTES: usize = 64;
 
 /// Default allowed clock skew for timestamped schemes (Stripe, Slack, graphrt).
 pub const DEFAULT_TOLERANCE_SECS: u64 = 300;
@@ -20,36 +16,7 @@ pub const DEFAULT_TOLERANCE_SECS: u64 = 300;
 /// Header carrying graphrt's own signature (outbound callbacks, `scheme: graphrt`).
 pub const GRAPHRT_SIGNATURE_HEADER: &str = "x-graphrt-signature";
 
-/// HMAC-SHA256 of the concatenation of `message_parts` under `key`.
-///
-/// @param key - Secret key; keys longer than a block are hashed first (RFC 2104).
-/// @param message_parts - Message pieces, MAC'd as if concatenated.
-/// @returns The 32-byte MAC.
-pub fn hmac_sha256(key: &[u8], message_parts: &[&[u8]]) -> [u8; 32] {
-    let hashed_key;
-    let key = if key.len() > BLOCK_BYTES {
-        hashed_key = Sha256::digest(key);
-        hashed_key.as_slice()
-    } else {
-        key
-    };
-    let mut inner_pad = [0x36u8; BLOCK_BYTES];
-    let mut outer_pad = [0x5cu8; BLOCK_BYTES];
-    for ((inner, outer), key_byte) in inner_pad.iter_mut().zip(outer_pad.iter_mut()).zip(key) {
-        *inner ^= key_byte;
-        *outer ^= key_byte;
-    }
-    let mut inner = Sha256::new();
-    inner.update(inner_pad);
-    for part in message_parts {
-        inner.update(part);
-    }
-    let inner_digest = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(outer_pad);
-    outer.update(inner_digest);
-    outer.finalize().into()
-}
+pub use graphrt_util::hmac_sha256;
 
 /// Signature conventions of common webhook senders.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
