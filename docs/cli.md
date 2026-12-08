@@ -60,6 +60,7 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--no-default-plugins` | Ignore `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. |
 | `--record FILE` | Make every call for real and write it to a recording: models, tools, plugins and HTTP requests, with their inputs and outputs, credentials removed. See [recording and replaying runs](recording.md). |
 | `--replay FILE` | Serve the calls from a recording: same answers, no network, no cost. A call the recording does not have fails the run and names the node and what differs. |
+| `--estimate` | Print what the run is expected to cost (rupiah and dollars, with a range) and stop without running. With `--replay FILE` the figure comes from that recording. Needs a router (`--router-url`, `$GRAPHRT_ROUTER_URL`). See [cost](cost.md). |
 | `--record-missing` | With `--replay`: make the calls the recording lacks for real and add them to it. |
 | `--record`, `--replay`, `--record-missing`, `--redact`, `--ignore` | The same flags on `graphrt serve` and `graphrt eval`. See [recording and replaying runs](recording.md#serving-and-evals). `graphrt recording show FILE` and `graphrt recording diff A B` read recordings. |
 | `--redact FIELD`, `--ignore FIELD` | With `--record` or `--replay`: a field to keep out of the recording, and a field a replay does not compare (a name or a dotted path). Repeatable. |
@@ -191,6 +192,15 @@ A `kind: replay` entry serves recorded responses ("cassettes") instead of
 calling a model, for deterministic, offline runs; `mode: record` or `auto`
 records them from an `upstream` provider. See
 [evals.md](evals.md#replay-deterministic-model-responses).
+
+## `graphrt estimate` and `graphrt savings`
+
+`graphrt estimate WORKFLOW [--recording FILE] [--model PROVIDER/NAME] [--json]` shows the cost of a run
+before it runs. `graphrt savings WORKFLOW --recording FILE [--yes] [--max-test-cost-idr RP]
+[--max-candidates N] [--candidate MODEL] [--provider NAME] [--json]` shows which cheaper models are
+worth trying and what the test costs, and with `--yes` tries them and says which nodes to move. Both
+take `--router-url URL` (or `$GRAPHRT_ROUTER_URL`, with the token in `$GRAPHRT_ROUTER_TOKEN`). See
+[cost](cost.md).
 
 ## `graphrt trace`
 

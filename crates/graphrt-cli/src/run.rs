@@ -102,6 +102,11 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
 
 /// Execute `graphrt run`. Returns the process exit code.
 pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError> {
+    // The cost is shown instead of the run.
+    #[cfg(feature = "cost")]
+    if args.cost.estimate {
+        return crate::cost::estimate_for_run(&args).await;
+    }
     // The project config fills what the flags left out.
     #[cfg(all(feature = "project", feature = "record"))]
     let mut project_recording = None;

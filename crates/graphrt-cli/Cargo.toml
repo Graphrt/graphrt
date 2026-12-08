@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
@@ -151,6 +151,10 @@ replay = ["llm", "graphrt-llm/replay"]
 # leaves a run (models, tools, plugins, HTTP) is kept in one file, and replayed offline later, with the
 # same answers and no cost. Pulls in `replay`. Not in the slim builds. See docs/recording.md.
 record = ["replay", "dep:graphrt-record", "graphrt-record/llm", "graphrt-record/rag", "graphrt-record/tool-error-types"]
+# `graphrt estimate`, `graphrt savings` and `graphrt run --estimate`: what a run costs before it runs,
+# and which model nodes a cheaper model can serve as well. Prices and advice come from a graphrt-router
+# (`--router-url`). Not in the slim builds. See docs/cost.md.
+cost = ["record", "dep:reqwest", "dep:rustls"]
 # Agent skills: `graphrt skill` and the `skills` field of `agent` nodes, served
 # from the skill store in `$GRAPHRT_SKILLS_DIR` or `~/.graphrt/skills`. Opt-in
 # (`--features skills`): the release binaries and the GHCR image are built with

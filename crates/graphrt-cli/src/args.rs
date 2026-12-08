@@ -16,6 +16,14 @@ pub struct Cli {
 pub enum Command {
     /// Run a workflow and stream its output.
     Run(Box<RunArgs>),
+    /// What a run will cost, in rupiah and dollars with a range, before it runs. The prices
+    /// come from a graphrt-router.
+    #[cfg(feature = "cost")]
+    Estimate(Box<EstimateArgs>),
+    /// Find model nodes a cheaper model can serve as well: replay a recording on cheaper
+    /// models, compare the answers, and say which nodes to move and what that saves.
+    #[cfg(feature = "cost")]
+    Savings(Box<SavingsArgs>),
     /// Parse and validate a workflow without running it, reporting every problem.
     Validate(ValidateArgs),
     /// Print the JSON Schema of workflow documents for the node kinds in this
@@ -1338,6 +1346,103 @@ pub struct RunArgs {
     #[cfg(feature = "record")]
     #[command(flatten)]
     pub recording: RecordingArgs,
+    #[cfg(feature = "cost")]
+    #[command(flatten)]
+    pub cost: RunCostArgs,
+}
+
+/// Where the prices come from: a graphrt-router (`graphrt estimate`, `graphrt savings`,
+/// `graphrt run --estimate`).
+#[cfg(feature = "cost")]
+#[derive(Debug, Args, Clone, Default)]
+pub struct RouterArgs {
+    /// URL of the graphrt-router that prices the run, for example https://router.example.com
+    /// [default: `$GRAPHRT_ROUTER_URL`]. Its token is read from `$GRAPHRT_ROUTER_TOKEN`, never
+    /// from a flag.
+    #[arg(long, value_name = "URL")]
+    pub router_url: Option<String>,
+}
+
+/// `graphrt run --estimate`.
+#[cfg(feature = "cost")]
+#[derive(Debug, Args, Clone, Default)]
+pub struct RunCostArgs {
+    /// Print what this run is expected to cost (rupiah and dollars, with a range) and stop
+    /// without running. With `--replay FILE` the figure comes from the tokens that recording
+    /// used, else from the workflow's model nodes.
+    #[arg(long)]
+    pub estimate: bool,
+    #[command(flatten)]
+    pub router: RouterArgs,
+}
+
+/// Options of `graphrt estimate`.
+#[cfg(feature = "cost")]
+#[derive(Debug, Args)]
+pub struct EstimateArgs {
+    /// Workflow document (.yaml, .yml or .json).
+    pub workflow: PathBuf,
+    /// A recording of an earlier run (`graphrt run --record`): the figure comes from the tokens
+    /// it used. Without it the figure comes from the workflow's model nodes, which is rougher.
+    #[arg(long, value_name = "FILE")]
+    pub recording: Option<PathBuf>,
+    /// Price every model call as if `PROVIDER/NAME` (or `NAME`) made it.
+    #[arg(long, value_name = "PROVIDER/NAME")]
+    pub model: Option<String>,
+    #[command(flatten)]
+    pub router: RouterArgs,
+    /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Options of `graphrt savings`.
+#[cfg(feature = "cost")]
+#[derive(Debug, Args)]
+pub struct SavingsArgs {
+    /// Workflow document (.yaml, .yml or .json) the recording was made with.
+    pub workflow: PathBuf,
+    /// The recording of a real run (`graphrt run --record`).
+    #[arg(long, value_name = "FILE")]
+    pub recording: PathBuf,
+    /// The most the test may cost, in whole rupiah, at the high end of its range [default: 5000].
+    #[arg(long, value_name = "RP")]
+    pub max_test_cost_idr: Option<u64>,
+    /// How many cheaper models to try at most [default: 3, at most 5].
+    #[arg(long, value_name = "N")]
+    pub max_candidates: Option<usize>,
+    /// Try only these models (names in the router's price table). Repeatable.
+    #[arg(long = "candidate", value_name = "MODEL")]
+    pub candidates: Vec<String>,
+    /// The provider the candidates are reached through [default: the provider of the first
+    /// model call in the recording]. Point it at the router to try models of other vendors.
+    #[arg(long, value_name = "PROVIDER")]
+    pub provider: Option<String>,
+    /// Run the test. Without it only the plan is shown: the candidates and what the test would
+    /// cost. The test makes real model calls on the candidates, and a tool call the candidate
+    /// asks differently from the recording is made for real too.
+    #[arg(long)]
+    pub yes: bool,
+    /// Start input as `key=value` or `key:=json`, as for `run`. Repeatable.
+    #[arg(short, long = "input", value_name = "KEY=VALUE")]
+    pub inputs: Vec<String>,
+    /// JSON object of start inputs, as for `run`.
+    #[arg(long, value_name = "JSON|FILE|-")]
+    pub inputs_json: Option<String>,
+    /// Model providers file, as for `run`.
+    #[arg(long, value_name = "FILE")]
+    pub providers: Option<PathBuf>,
+    /// Environment file, as for `run`.
+    #[arg(long, value_name = "FILE")]
+    pub env_file: Option<PathBuf>,
+    /// MCP servers file, as for `run`.
+    #[arg(long, value_name = "FILE")]
+    pub mcp: Option<PathBuf>,
+    #[command(flatten)]
+    pub router: RouterArgs,
+    /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Recording and replaying a run (`graphrt run`).

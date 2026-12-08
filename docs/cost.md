@@ -1,0 +1,89 @@
+# What a run costs, and where a cheaper model will do
+
+`graphrt estimate` shows the cost of a run before it runs. `graphrt savings` finds the model nodes
+that a cheaper model serves just as well. Both use a [graphrt-router](https://github.com/Graphrt/graphrt-router)
+(`docs/savings.md` there) for the prices and the comparison: the router's price table is what
+Graphrt credit is sold at.
+
+```sh
+export GRAPHRT_ROUTER_URL=https://router.example.com
+export GRAPHRT_ROUTER_TOKEN=...            # read from the environment, never from a flag
+```
+
+`--router-url URL` does the same as `$GRAPHRT_ROUTER_URL`. Nothing here holds credit or calls a
+model by itself.
+
+## `graphrt estimate`
+
+```sh
+graphrt estimate support.yaml                              # from the workflow's model nodes
+graphrt estimate support.yaml --recording order-123.jsonl  # from the tokens a real run used
+graphrt run support.yaml --replay order-123.jsonl --estimate   # the same, in the place of the run
+```
+
+```text
+estimated cost of support.yaml, from the tokens of the recording
+  extract              gpt-4o-mini                Rp 20 - Rp 120 (expected Rp 45; $0.0012 - $0.0072)
+total: Rp 20 - Rp 120 (expected Rp 45; $0.0012 - $0.0072)
+```
+
+Rupiah and dollars, each as `low - high` with the middle guess. `--json` prints the router's answer.
+`--model PROVIDER/NAME` prices every call as if that model made it.
+
+- **With a recording** (`--recording`, or `--replay` with `run --estimate`) the figure comes from
+  the tokens each model call really used. This is the figure to trust.
+- **Without one** it comes from the document: the literal text of each model node's prompt
+  (variables are not expanded, so their size is not counted), its `max_tokens` (1024 when unset)
+  and, for an `agent`, `max_iterations` calls (10 when unset). It is a rough upper side figure.
+  A node whose model is a variable cannot be priced and is listed.
+
+It is an estimate at the router's price table. The charge follows billing's price book and the
+provider's usage report, so the real cost can differ a little.
+
+`graphrt run --estimate` prints the same and does **not** run the workflow.
+
+## `graphrt savings`
+
+```sh
+graphrt savings support.yaml --recording order-123.jsonl            # the plan, nothing runs
+graphrt savings support.yaml --recording order-123.jsonl --yes -i question="Where is order 123?"
+```
+
+1. **The plan** (always shown first): the cheaper models worth trying, how many model calls each
+   would answer, what the test costs (low to high) and what each would save if its answers are as
+   good. Candidates are picked while the **high end** of the test cost stays within
+   `--max-test-cost-idr` (Rp 5,000 by default) and `--max-candidates` (3 by default). `--candidate
+   MODEL` limits the choice. Without `--yes` nothing else happens.
+2. **The test** (`--yes`): for each selected candidate, a copy of the recording is replayed with
+   that model (`graphrt run ... --model PROVIDER/MODEL --replay COPY --record-missing`). Tool and
+   data calls are served from the recording, only the model nodes call the candidate, and the new
+   calls are added to the copy. Your recording is not changed. The candidate is reached through the
+   provider of the first model call in the recording; `--provider NAME` names another one, for
+   example a provider that points at the router to try models of other vendors. `--input`,
+   `--inputs-json`, `--providers`, `--env-file` and `--mcp` are passed to the run as for `graphrt
+   run`.
+3. **The advice**: the router compares each candidate's answers with the recorded ones, with no
+   model (tool calls, numbers, JSON structure, names and wording), and answers per node:
+
+```text
+switch move node extract from gpt-5.4 to gpt-4o-mini: saves Rp 50 per run, same quality on the recorded run
+         gpt-4o-mini: equivalent
+         routing rule: task hint `extract` -> tier `lite` (see --json for the config patch)
+keep   keep node write on gpt-5.4: the answers could not be proven the same without a judge
+all switches together save Rp 50 per run, on this recording
+```
+
+`uncertain` (an answer that only a person or a judge could rate) is never turned into a switch.
+`--json` prints the plan and the advice, including the routing-config patch that sends a task hint to
+a tier, to publish like any routing change.
+
+**The test spends real money on the candidates** (the plan says how much, at most) and runs real
+tool calls when a candidate asks for a tool call the recording does not have (a different
+argument). Use it on workflows whose tools are safe to repeat, or whose recording has the calls
+the candidates will make. A switch is a statement about the recorded run: try it on more than one
+recording before moving a node that matters.
+
+## Not covered yet
+
+A judge model for `uncertain` nodes, a price source other than a router (the `prices` of a
+providers file), and applying a switch to the workflow file by itself.
