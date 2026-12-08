@@ -575,7 +575,7 @@ const REGISTRY_SUFFIXES: &[&str] = &["co.uk", "org.uk", "com.au", "co.jp", "co.i
 
 /// Checks `permissions.domains`, `fs`, `exec` and `secret_names`.
 #[cfg(feature = "sandbox")]
-fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
+fn validate_permissions(plugin: &str, permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
     for name in &permissions.secret_names {
         let valid = !name.is_empty()
             && name.len() <= 128
@@ -632,6 +632,18 @@ fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<
             if path.trim().is_empty() || path.contains('\0') || path.split(['/', '\\']).any(|segment| segment == "..") {
                 return Err(format!("`permissions.fs` path `{}` must not be blank or use `..`", path.escape_debug()));
             }
+            if let Some(variable) = fs_path_variable(path)? {
+                // The variable is the plugin's own: `ACME_UPLOAD_DIR` for `acme` and `acme-files`. Another program's
+                // (`NVM_DIR`, `CLAUDE_CONFIG_DIR`, a tool's cache) holds what the person did not mean to give.
+                let first_word = plugin.split('-').next().unwrap_or(plugin).to_ascii_uppercase();
+                if !variable.starts_with(&format!("{first_word}_")) {
+                    return Err(format!(
+                        "`permissions.fs` path `{}` names `${{{variable}}}`, which must start with `{first_word}_`: a \
+                         folder variable is the plugin's own, not another program's",
+                        path.escape_debug()
+                    ));
+                }
+            }
             if let Some(variable) = fs_path_variable(path)?
                 && !permissions.env.iter().any(|name| name == variable)
             {
@@ -667,8 +679,12 @@ pub fn fs_path_variable(path: &str) -> Result<Option<&str>, String> {
         && !name.starts_with(|c: char| c.is_ascii_digit());
     // Only a variable that names a folder for the plugin (`ACME_UPLOAD_DIR`): not `HOME`, `PWD`, `TMPDIR`, `PATH`,
     // `SSH_AUTH_SOCK` or the `XDG_*` ones, which would let a manifest grant the person's home or a socket.
-    let names_a_folder =
-        name.ends_with("_DIR") && !["XDG_", "LD_", "HOME", "PWD", "OLDPWD"].iter().any(|p| name.starts_with(p));
+    // Names of other programs' folders are refused whoever asks (the plugin's own prefix is checked with the manifest).
+    const OTHER_PROGRAMS: [&str; 14] = [
+        "XDG_", "LD_", "HOME", "PWD", "OLDPWD", "CLAUDE_", "NVM_", "GNUPG", "GPG_", "AWS_", "KUBE", "DOCKER_", "GIT_",
+        "SSH_",
+    ];
+    let names_a_folder = name.ends_with("_DIR") && !OTHER_PROGRAMS.iter().any(|p| name.starts_with(p));
     if valid_name && !names_a_folder {
         return Err(format!(
             "`permissions.fs` path `{}` names `${{{name}}}`, which is not a folder variable of the plugin: it must \
@@ -911,7 +927,7 @@ impl PluginManifest {
         let _templates_checked: () = crate::mcp_preset::validate_templates(&self.templates).or_else(bad)?;
         self.validate_services().or_else(bad)?;
         #[cfg(feature = "sandbox")]
-        validate_permissions(&self.permissions, &self.runtime).or_else(bad)?;
+        validate_permissions(&self.name, &self.permissions, &self.runtime).or_else(bad)?;
         for path in self.checksums.keys() {
             if !is_inside(path) {
                 return bad(format!("checksum path `{path}` must be relative and inside the plugin directory"));
@@ -1579,19 +1595,38 @@ mod tests {
         assert!(bad(serde_json::json!({"domains": ["a.com/path"]})).contains("domains"));
         assert!(bad(serde_json::json!({"fs": {"read": ["../x"]}})).contains("fs"));
         // A folder named by a variable must be a variable the plugin is told about.
-        assert!(bad(serde_json::json!({"fs": {"read": ["${UPLOADS_DIR}"]}})).contains("permissions.env"));
+        assert!(bad(serde_json::json!({"fs": {"read": ["${ACME_UPLOADS_DIR}"]}})).contains("permissions.env"));
         assert!(
-            bad(serde_json::json!({"env": ["UPLOADS_DIR"], "fs": {"read": ["${UPLOADS_DIR"]}})).contains("closing")
+            bad(serde_json::json!({"env": ["ACME_UPLOADS_DIR"], "fs": {"read": ["${ACME_UPLOADS_DIR"]}}))
+                .contains("closing")
         );
         assert!(
-            bad(serde_json::json!({"env": ["UPLOADS_DIR"], "fs": {"read": ["${UPLOADS_DIR}x"]}})).contains("${NAME}")
+            bad(serde_json::json!({"env": ["ACME_UPLOADS_DIR"], "fs": {"read": ["${ACME_UPLOADS_DIR}x"]}}))
+                .contains("${NAME}")
         );
         for wide in
             ["${HOME}", "${PWD}", "${TMPDIR}", "${PATH}", "${SSH_AUTH_SOCK}", "${XDG_CONFIG_DIR}", "${USERPROFILE}"]
+                .into_iter()
+                .chain(["${NVM_DIR}", "${CLAUDE_CONFIG_DIR}", "${GIT_DIR}", "${AWS_CONFIG_DIR}", "${GNUPGHOME_DIR}"])
         {
             assert!(fs_path_variable(wide).is_err(), "{wide}");
         }
-        assert_eq!(fs_path_variable("${UPLOADS_DIR}/in"), Ok(Some("UPLOADS_DIR")));
+        // The plugin's own variable, not another program's: names that only happen to end in `_DIR` are refused even
+        // when the manifest lists them in `env`, and so is a name without the plugin's prefix.
+        for foreign in ["NVM_DIR", "CLAUDE_CONFIG_DIR", "GIT_DIR", "OTHER_UPLOADS_DIR"] {
+            let error = bad(serde_json::json!({"env": [foreign], "fs": {"read": [format!("${{{foreign}}}")]}}));
+            // The name is refused as another program's, or for the missing prefix, whichever is read first.
+            assert!(error.contains("not a folder variable") || error.contains("must start with"), "{foreign}: {error}");
+            if foreign != "OTHER_UPLOADS_DIR" {
+                assert!(error.contains("not a folder variable"), "{foreign}: {error}");
+            }
+        }
+        // The control: the same shape with the plugin's prefix loads.
+        assert!(
+            with_permissions(serde_json::json!({"env": ["ACME_UPLOADS_DIR"], "fs": {"read": ["${ACME_UPLOADS_DIR}"]}}))
+                .is_ok()
+        );
+        assert_eq!(fs_path_variable("${ACME_UPLOADS_DIR}/in"), Ok(Some("ACME_UPLOADS_DIR")));
         assert_eq!(fs_path_variable("/srv/in"), Ok(None));
         assert!(bad(serde_json::json!({"fs": {"write": [" "]}})).contains("fs"));
         assert!(bad(serde_json::json!({"fs": {"scratch": []}})).contains("scratch"));

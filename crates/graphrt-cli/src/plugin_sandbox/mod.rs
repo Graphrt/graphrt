@@ -162,6 +162,20 @@ impl PluginSandbox for ProcessSandbox {
         if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
             limits.push("`domains` names this machine or an IP address, so private addresses are reachable".to_owned());
         }
+        // The folders the person's own variables name, as they are on this machine: what is granted, not `${X_DIR}`.
+        if let Some(fs) = &permissions.fs {
+            for (access, paths) in [("read", &fs.read), ("read and write", &fs.write)] {
+                for path in paths {
+                    if let Ok(Some(name)) = graphrt_plugin::fs_path_variable(path)
+                        && let Ok(value) = std::env::var(name)
+                    {
+                        limits.push(format!(
+                            "may {access} `{value}` (the folder `${{{name}}}` names in your environment)"
+                        ));
+                    }
+                }
+            }
+        }
         if permissions.exec.is_some() {
             limits.push(
                 "`exec` is a guard rail: a hostile plugin can still run a program it can read through the dynamic \
@@ -263,6 +277,46 @@ impl ProcessSandbox {
 struct Scratch {
     path: PathBuf,
     kept: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
+    _lock: std::fs::File,
+}
+
+/// The file of a scratch directory that its process holds a lock on while it lives.
+#[cfg(target_os = "linux")]
+const LOCK_FILE: &str = ".graphrt-lock";
+
+/// Remove the scratch and proxy directories (`graphrt-sandbox-*`) in `base` that a process left when it was killed:
+/// the ones that belong to this user, are real directories, and whose lock nobody holds any more. A live process
+/// (of this machine or another container that shares the folder) holds its lock, so its directory stays. Once per
+/// folder and run.
+#[cfg(target_os = "linux")]
+fn sweep_stale(base: &std::path::Path) {
+    use std::os::unix::fs::MetadataExt;
+    static SWEPT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut swept) = SWEPT.lock() else { return };
+    if swept.iter().any(|done| done == base) {
+        return;
+    }
+    swept.push(base.to_path_buf());
+    let Ok(me) = std::fs::metadata("/proc/self").map(|meta| meta.uid()) else { return };
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("graphrt-sandbox-") {
+            continue;
+        }
+        let path = entry.path();
+        // `symlink_metadata`: a link is never followed, and what is not a directory of ours is not ours to remove.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if !meta.is_dir() || meta.uid() != me {
+            continue;
+        }
+        let Ok(lock) = std::fs::File::open(path.join(LOCK_FILE)) else { continue };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_dir_all(&path) {
+            eprintln!("graphrt: cannot remove the left over sandbox directory `{}`: {e}", path.display());
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -289,9 +343,14 @@ impl Scratch {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!("graphrt-sandbox-{}-{label}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let path = base.join(name);
+        sweep_stale(base);
         // Fails when the name exists, so nobody else's directory is used.
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self { path, kept: std::sync::Mutex::new(Vec::new()) })
+        // Held while this process lives (the kernel drops it when the process ends, killed or not): the mark that
+        // tells a later start that the directory is left over and may go.
+        let lock = std::fs::OpenOptions::new().create_new(true).write(true).open(path.join(LOCK_FILE))?;
+        lock.lock()?;
+        Ok(Self { path, kept: std::sync::Mutex::new(Vec::new()), _lock: lock })
     }
 
     fn path(&self) -> &std::path::Path {

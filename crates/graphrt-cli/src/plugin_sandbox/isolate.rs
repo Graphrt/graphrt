@@ -102,8 +102,20 @@ const SYSTEM_DIRS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
 
 fn find_and_probe(explicit: Option<&std::ffi::OsStr>) -> Result<Bwrap, String> {
     let found = match explicit {
-        // The operator's own choice. It is not trusted for that: the probe must still show the namespace.
-        Some(path) => Some(PathBuf::from(path)).filter(|p| p.is_absolute() && p.is_file()),
+        // The operator's own choice, held to the rule of the system's own: an absolute path to a file owned by root
+        // that nobody else can write. Anything else (a script in a home directory, a file of a project) is not what
+        // decides whether a plugin is confined, and a probe that passes once proves nothing about the next start.
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() || !trusted_file(&path) {
+                return Err(format!(
+                    "`{BWRAP_ENV}` is `{}`, which is not an absolute path to a file owned by root that nobody else can \
+                     write: it is not used. {INSTALL}",
+                    path.display()
+                ));
+            }
+            Some(path)
+        }
         None => locate(&SYSTEM_DIRS.map(PathBuf::from)),
     };
     let Some(program) = found else {
@@ -115,12 +127,15 @@ fn find_and_probe(explicit: Option<&std::ffi::OsStr>) -> Result<Bwrap, String> {
     probe(&program).map(|()| Bwrap { path: program })
 }
 
+/// A regular file owned by root that no one but root can write.
+fn trusted_file(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
+}
+
 /// `bwrap` in the first of `dirs` that has one owned by root that nobody else can write to.
 fn locate(dirs: &[PathBuf]) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    dirs.iter().map(|dir| dir.join("bwrap")).find(|path| {
-        std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.uid() == 0 && meta.mode() & 0o022 == 0)
-    })
+    dirs.iter().map(|dir| dir.join("bwrap")).find(|path| trusted_file(path))
 }
 
 /// The program that lists the network interfaces: what the probe asks the namespace.
@@ -321,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bwrap_that_does_not_isolate_is_not_used() {
+    fn a_bwrap_that_does_not_isolate_is_not_used_by_the_probe() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("fake");
         // Drops the flags and runs the command in the host's own namespaces.
@@ -337,8 +352,11 @@ mod tests {
         if only_loopback(&host) {
             return; // a host with `lo` only cannot tell the difference
         }
-        let error = find_and_probe(Some(fake.as_os_str())).unwrap_err();
+        let error = probe(&fake).unwrap_err();
         assert!(error.contains("did not give it a network namespace"), "{error}");
+        // And `GRAPHRT_BWRAP` does not take it either: it is the person's file, not root's.
+        let error = find_and_probe(Some(fake.as_os_str())).unwrap_err();
+        assert!(error.contains("owned by root"), "{error}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -351,8 +369,13 @@ mod tests {
         std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).expect("mode");
         // Owned by the person running the tests, not by root: not trusted.
         assert_eq!(locate(std::slice::from_ref(&dir)), None);
-        // A relative path in `GRAPHRT_BWRAP` is not a place either.
+        // A relative path in `GRAPHRT_BWRAP` is not a place either, and neither is a file of the person's own.
         assert!(find_and_probe(Some(std::ffi::OsStr::new("bwrap"))).is_err());
+        assert!(find_and_probe(Some(planted.as_os_str())).unwrap_err().contains("owned by root"));
+        // The control: root's own bwrap (when there is one) is accepted by the same rule.
+        if let Some(system) = locate(&SYSTEM_DIRS.map(PathBuf::from)) {
+            assert!(trusted_file(&system));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
