@@ -106,7 +106,13 @@ impl ScriptedModel {
             }
             FinishReason::ToolCalls
         };
-        out.push(ChatDelta::Usage(Usage { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost_micros: 0 }));
+        out.push(ChatDelta::Usage(Usage {
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            total_tokens: 2,
+            cost_micros: 0,
+            ..Usage::default()
+        }));
         out.push(ChatDelta::Finish(finish));
         out
     }
