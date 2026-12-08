@@ -2,7 +2,7 @@
 //! other than as the callee of a call the scan judges, the verdict is never `clean`.
 //!
 //! A sensitive binding is a name that runs a program, runs or loads code, or talks to the network (see
-//! `SENSITIVE_MODULES` and `SENSITIVE_GLOBALS` in `src/code.rs`). The forms are the ones that were found one by one in
+//! `SENSITIVE_MODULES` and `SENSITIVE_GLOBALS` in `src/code/lists.rs`). The forms are the ones that were found one by one in
 //! the reviews: an alias, an array or object holding it, `.call`, `.apply`, `.bind`, a sequence, an optional call,
 //! being passed to `then`, a re-destructuring, an export.
 

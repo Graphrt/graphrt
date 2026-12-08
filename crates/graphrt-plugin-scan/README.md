@@ -98,7 +98,7 @@ What a `clean` verdict says:
 - Strings are folded only for literals and their concatenation. `substring`, `fromCharCode`, `atob`, `join`, a template
   with an expression are not computed, so what they build is unknown, never "harmless".
 - One rule covers the bindings that run a program, run or load code, or talk to the network (the list is explicit,
-  `SENSITIVE_MODULES` and `SENSITIVE_GLOBALS` in `src/code.rs`): `child_process`, `worker_threads`, `cluster`, `vm`,
+  `SENSITIVE_MODULES` and `SENSITIVE_GLOBALS` in `src/code/lists.rs`): `child_process`, `worker_threads`, `cluster`, `vm`,
   `module`, `inspector`, `repl`, `v8`, `wasi`, `http`, `https`, `http2`, `net`, `tls`, `dgram`, `dns`, `undici`,
   `node-fetch`, `axios`, `got`, `superagent`, `needle`, `ky`, `request`, `cross-fetch`, `ws`, and the globals `fetch`,
   `XMLHttpRequest`, `WebSocket`, `EventSource`. A name bound by importing one of the modules (the module, or a member of
