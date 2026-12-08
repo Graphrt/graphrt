@@ -180,6 +180,7 @@ pub fn fetch_catalog_skill(
             version: spec.version.as_deref(),
             channel: Channel::Stable,
             allow_yanked: false,
+            allow_malware: None,
         };
         let listed: Listed<SkillCatalogEntry> = marketplace.entry(ReleaseKind::Skill, &ask).map_err(|error| {
             if error.code == crate::error::EXIT_INVALID {

@@ -877,6 +877,11 @@ pub enum PluginCommand {
         /// version (a warning says why it was yanked).
         #[arg(long)]
         allow_yanked: bool,
+        /// Install `name@version` although the marketplace yanked it as MALWARE.
+        /// `--allow-yanked` never does that. Name exactly the version you mean
+        /// (`--allow-malware acme@1.2.0`): it is installed on your own risk.
+        #[arg(long, value_name = "NAME@VERSION")]
+        allow_malware: Option<String>,
         /// Minisign public key the catalog index must be signed with, instead
         /// of the built-in graphrt-plugins catalog key: the base64 key or the
         /// path of a .pub file [default: $GRAPHRT_PLUGIN_INDEX_KEY].

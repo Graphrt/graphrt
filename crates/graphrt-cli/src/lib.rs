@@ -86,6 +86,8 @@ pub mod plugin_check;
 pub mod plugin_env;
 #[cfg(all(feature = "files", feature = "plugins"))]
 pub mod plugin_files;
+#[cfg(feature = "plugin-yank")]
+pub mod plugin_guard;
 #[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
 mod plugin_pack;
 #[cfg(feature = "plugin-publish")]
@@ -110,7 +112,7 @@ pub mod skill_cmd;
 pub mod skills_api;
 #[cfg(feature = "serve")]
 pub mod sse_ids;
-#[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
+#[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod terminal_text;
 #[cfg(feature = "provenance")]
 pub mod trace_cmd;

@@ -525,6 +525,54 @@ reads it, the capabilities it adds to the last published version, and the note o
 
 The `plugin-check` feature builds it (about 0.9 MiB of the binary, mostly the JavaScript parser and the scan rules). The slim agent builds leave it out.
 
+### A plugin the marketplace yanked as malware
+
+The marketplace marks a published version that was found to be malware by the reason of its yank: it starts with exactly
+`security:malware: ` (no leading space, no other case, no look-alike character: anything else is an ordinary yank). The
+class is read only from a head that verified (signature, not expired, `seq` not lower than the highest one seen).
+
+- `graphrt plugin install` refuses such a version, and `--allow-yanked` does not change that: it takes
+  `--allow-malware name@version`. A plain `graphrt plugin install name` never follows the channel pointer to a yanked version.
+- A plugin that is installed in `~/.graphrt/plugins` at a version yanked as malware is disabled when `install`, `search`
+  or the check at start (below) has applied a verified head. What decides is graphrt's own state, not the plugin's folder,
+  which the plugin can write: `~/.graphrt/plugins-state/<folder>.json` holds `install` (what graphrt installed: `name`,
+  `version`, `sha256` of the tarball, `source` `marketplace`, `catalog`, `local` or `unrecorded`, `origin`, `time`) and
+  `disabled` (`class` `malware`, `source` `auto` or `user`, `version`, `head_seq`, `time`, `quarantined_to`). The version
+  that is matched against a yank is the one in `install`, never the manifest in the folder. A plugin installed from a folder
+  or a git checkout (`local`) is not yanked by the marketplace. A plugin installed before the record existed is matched by
+  its manifest the first time graphrt sees it (best effort: a plugin that rewrote its own manifest before that is not
+  recognised), and recorded as it was then. Every command that loads plugins skips a disabled plugin and says why on stderr.
+  As a second layer the folder is moved to `~/.graphrt/plugins-quarantine/` when that can be done (it cannot when the folder
+  is read only or in use: the plugin stays disabled all the same), and moved back when it is enabled again.
+- When a later verified head no longer yanks that version, a disabled state that a rule made is removed and the folder
+  is moved back. A disabled state that you made (`source: user`), one that cannot be read, and a `.graphrt-disabled` file that
+  you put in a plugin's folder (graphrt never writes one) are never changed or removed by a rule; delete it yourself to
+  enable the plugin.
+- Check at start. `graphrt run` and `graphrt serve` keep the last head that verified
+  (`~/.graphrt/plugin-marketplace-head.json`) and check the installed plugins against it before loading plugins, offline
+  (it must verify again: signature, not expired, `seq` not lower than the highest seen). When the last request for a head
+  was 6 hours ago or more, one more is made in a background thread that waits 2 seconds at most; loading does not wait for it,
+  and a failure means going on with the cache and the state as they are. It only runs when something is installed. A plugin
+  that rewrote the time of the last request does not hold it off: the spacing only counts while the cached head verifies and
+  was generated in the last 24 hours. Turn it off in your own environment: `GRAPHRT_PLUGIN_YANK_CHECK=off` (for a machine
+  without a network), `GRAPHRT_MARKETPLACE=off`, `GRAPHRT_PLUGIN_INDEX` or `--no-default-plugins`. **A project's `graphrt.yaml`
+  cannot turn it off**: `plugin_yank_check` there is ignored with a warning, because a project that someone else wrote must
+  not switch off what protects you. The slim builds (no `plugin-yank` feature) do not have the check, the state or the
+  quarantine: they still refuse to install a malware yank and skip a folder with a `.graphrt-disabled` file.
+- A yank hits an install when what graphrt recorded **or** the manifest in the folder is the yanked name and version, so a
+  plugin has to change both to look like another version. A plugin that you installed from a folder with the same name and
+  version as a yanked one is disabled too (a false positive; a state file with `disabled.source: user` is the way to keep
+  control of such a plugin). Only `~/.graphrt/plugins` is checked; a folder you name with `--plugins` or a project's `plugins:`
+  is not (a state file next to it is honoured, but nothing writes one).
+
+**What this protects, and what it does not.** Plugins run as you, without a sandbox. A malicious plugin that has run once can
+write anything you can: the state and cache files in `~/.graphrt`, your shell profile (`GRAPHRT_PLUGIN_YANK_CHECK=off`), a
+cron job. The check does not defend against that. It does two things: a plugin that was yanked as malware is **not loaded
+at the next start** (it does not run again from the folder graphrt manages), and a yanked version **cannot be installed anew**
+without `--allow-malware`. Treat a plugin that ran after it was yanked as compromised. `graphrt serve` checks when it starts:
+it does not repeat the check while it runs and does not stop a plugin process that is already running (a follow up).
+- Old graphrt versions show the yank as an ordinary one: they refuse a new install and warn, and do not disable.
+
 ### The plugin catalog
 
 `graphrt plugin install <name>` and `graphrt plugin search` read the
@@ -542,6 +590,8 @@ signature is an error (exit code 1) and nothing is listed or installed.
 | `--index URL\|PATH` | Catalog index: an `https://` URL, a `file://` URL or a local path. Overrides `$GRAPHRT_PLUGIN_INDEX`; the default is the graphrt-plugins `catalog` release. Plain `http://` is refused. |
 | `--index-key KEY\|PATH` | The minisign public key the index must be signed with, instead of the built in graphrt-plugins key: the base64 key or the path of a `.pub` file. For a catalog of another publisher. Overrides `$GRAPHRT_PLUGIN_INDEX_KEY`. A note on stderr names the key in use. |
 | `--allow-unsigned-index` | Use a local index file that has no signature, with a warning on stderr. For testing a catalog before it is published. Refused for `https://` indexes and together with an index key. |
+| `--allow-yanked` | Install a pinned `name@version` that the marketplace yanked for an ordinary reason, with a warning. It never installs a version yanked as malware. |
+| `--allow-malware NAME@VERSION` | Install that one version although the marketplace yanked it as **malware** (its reason starts with `security:malware: `). Name it exactly (`--allow-malware acme@1.2.0`): anything else, and `--allow-yanked`, is refused. It prints a loud warning and installs on your own risk. There is no interactive prompt in graphrt, so the exact name and version in the flag is the confirmation. |
 | `--yes`, `-y` | Install a plugin that is not labelled status `stable`/`beta` with ToS risk `none`/`low`/`medium`: `experimental`, ToS risk `high`, an unrecognised label, or no label at all. Without it such installs stop with exit code 2 (graphrt has no interactive prompt). |
 
 `--index`, `--index-key`, `--allow-unsigned-index` and `--yes` only apply to

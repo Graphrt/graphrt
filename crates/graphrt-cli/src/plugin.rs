@@ -20,6 +20,7 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             marketplace,
             channel,
             allow_yanked,
+            allow_malware,
             index_key,
             allow_unsigned_index,
             yes,
@@ -33,6 +34,7 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
                     marketplace: marketplace.as_deref(),
                     channel: channel.as_deref(),
                     allow_yanked,
+                    allow_malware: allow_malware.as_deref(),
                     index_key: index_key.as_deref(),
                     allow_unsigned_index,
                 },
@@ -46,13 +48,24 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
                 marketplace: marketplace.as_deref(),
                 channel: channel.as_deref(),
                 allow_yanked: false,
+                allow_malware: None,
                 index_key: index_key.as_deref(),
                 allow_unsigned_index,
             };
             search(query.as_deref(), catalog)
         }
         PluginCommand::Publish { dir, publisher, publisher_name, marketplace, collab, status, sign_out } => {
-            publish(crate_publish_request(dir, publisher, publisher_name, marketplace, collab, status, sign_out))
+            #[cfg(feature = "plugin-publish")]
+            {
+                publish(crate_publish_request(dir, publisher, publisher_name, marketplace, collab, status, sign_out))
+            }
+            #[cfg(not(feature = "plugin-publish"))]
+            {
+                let _ = (dir, publisher, publisher_name, marketplace, collab, status, sign_out);
+                Err(CliError::usage(
+                    "publishing to the plugin marketplace requires a build with the `plugin-publish` feature",
+                ))
+            }
         }
         #[cfg(feature = "plugin-check")]
         PluginCommand::Check { target, profile, format, baseline, write_baseline, strict } => {
@@ -203,6 +216,8 @@ struct CatalogSource<'a> {
     channel: Option<&'a str>,
     /// `--allow-yanked`.
     allow_yanked: bool,
+    /// `--allow-malware`: the one `name@version` to install although it was yanked as malware.
+    allow_malware: Option<&'a str>,
     /// `--index-key`.
     index_key: Option<&'a str>,
     /// `--allow-unsigned-index`.
@@ -273,6 +288,9 @@ fn reject_catalog_flags(request: &InstallSource<'_>) -> Result<(), String> {
     if request.assume_yes {
         return Err("`--yes` only applies to catalog plugin names".to_owned());
     }
+    if request.catalog.allow_malware.is_some() {
+        return Err("`--allow-malware` only applies to catalog plugin names".to_owned());
+    }
     Ok(())
 }
 
@@ -318,6 +336,7 @@ fn install_catalog(
         marketplace: request.catalog.marketplace,
         channel: crate::plugin_catalog::marketplace::parse_channel(request.catalog.channel)?,
         allow_yanked: request.catalog.allow_yanked,
+        allow_malware: request.catalog.allow_malware,
         trust: request.catalog.trust(),
         assume_yes: request.assume_yes,
     };
@@ -376,6 +395,13 @@ fn remove(name: &str, dir: Option<PathBuf>) -> Result<u8, CliError> {
     }
     std::fs::remove_dir_all(&target)
         .map_err(|e| CliError::failed(format!("cannot remove {}: {e}", target.display())))?;
+    // What graphrt recorded about it goes too (the state of a person who disabled it stays).
+    #[cfg(feature = "plugin-yank")]
+    if let Some(state) = graphrt_plugin::PluginState::beside(&root)
+        && let Err(error) = state.forget_install(name)
+    {
+        eprintln!("warning: cannot forget the install record of {name}: {error}");
+    }
     writeln!(std::io::stdout().lock(), "removed {name} from {}", root.display()).map_err(io_err)?;
     Ok(EXIT_OK)
 }
@@ -523,22 +549,4 @@ fn crate_publish_request(
 #[cfg(feature = "plugin-publish")]
 fn publish(request: crate::plugin_publish::PublishRequest) -> Result<u8, CliError> {
     crate::plugin_publish::publish(&request, &mut std::io::stdout().lock())
-}
-
-#[cfg(not(feature = "plugin-publish"))]
-#[allow(clippy::too_many_arguments)]
-fn crate_publish_request(
-    _dir: Option<PathBuf>,
-    _publisher: Option<String>,
-    _publisher_name: Option<String>,
-    _marketplace: Option<String>,
-    _collab: Option<String>,
-    _status: bool,
-    _sign_out: bool,
-) {
-}
-
-#[cfg(not(feature = "plugin-publish"))]
-fn publish(_request: ()) -> Result<u8, CliError> {
-    Err(CliError::usage("publishing to the plugin marketplace requires a build with the `plugin-publish` feature"))
 }
