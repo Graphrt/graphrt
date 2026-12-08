@@ -45,10 +45,12 @@ use std::time::{Duration, Instant};
 
 use graphrt_channel::{Button, Channel, ChannelError, ChannelKind, ChatKind, InboundEvent, InboundMessage};
 use graphrt_core::Value;
-use graphrt_core::store::{RunRecord, RunStatus, now_ms};
+use graphrt_core::store::{RunFilter, RunRecord, RunStatus, now_ms};
 use sha2::{Digest, Sha256};
 
 pub use config::{ChannelConfig, Credentials, Defaults, Language, Mode};
+/// The token the buttons of an approval carry, for hosts and tests that need to say which request a tap is for.
+pub use reply::approval_token;
 
 /// The start inputs of a served workflow, as a channel needs them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -213,11 +215,27 @@ struct Chat {
     last_notice: Option<Instant>,
 }
 
+/// Said to an approver who taps a button of a request that was answered, expired or stopped.
+const ALREADY_ANSWERED: &str = "This request was already answered, or it is closed.";
+/// Paused runs looked at per page, and pages, when a tap's request is not in memory.
+const LOOKUP_PAGE: usize = 100;
+const MAX_LOOKUP_PAGES: usize = 20;
+
+/// `text` as one line, which is what a template parameter must be: no line
+/// breaks, no emphasis marks, and short enough for one.
+#[cfg(feature = "channel-whatsapp")]
+fn template_text(text: &str) -> String {
+    let line = text.replace('*', "").split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(900).collect()
+}
+
 /// A request an approver may answer in the channel.
 #[derive(Clone, Debug)]
 struct Pending {
     run_id: String,
     key: String,
+    /// What the buttons of this request carry ([`reply::approval_token`]).
+    token: String,
     question: reply::Question,
     /// Which run and customer, shown above the question.
     heading: String,
@@ -243,6 +261,10 @@ pub struct Channels {
     seen: Mutex<Seen>,
     /// By channel and approver: the requests they may answer, oldest first.
     approvals: Mutex<HashMap<(String, String), VecDeque<Pending>>>,
+    /// By channel and approver: when they last wrote, the start of WhatsApp's
+    /// 24 hour window in which a question can reach them as plain buttons.
+    #[cfg(feature = "channel-whatsapp")]
+    approver_windows: Mutex<HashMap<(String, String), u64>>,
     /// Download links of files shared in a chat that cannot take them.
     #[cfg(feature = "files")]
     links: links::Links,
@@ -349,6 +371,8 @@ impl Channels {
             chats: Mutex::new(HashMap::new()),
             seen: Mutex::new(Seen::default()),
             approvals: Mutex::new(HashMap::new()),
+            #[cfg(feature = "channel-whatsapp")]
+            approver_windows: Mutex::new(HashMap::new()),
             #[cfg(feature = "files")]
             links: links::Links::default(),
         }))
@@ -566,6 +590,25 @@ impl Channels {
         }
         if !config.allow.is_empty() && !config.allow.contains(&message.customer.id) {
             eprintln!("channel `{}`: ignored a message of a sender that is not in `allow`", bot.name());
+            return;
+        }
+        let approver = message.chat_kind == ChatKind::Private && config.approvers.contains(&message.customer.id);
+        #[cfg(feature = "channel-whatsapp")]
+        if approver {
+            self.note_inbound(bot, &message.customer.id);
+        }
+        // A tap on the button of an approval answers that approval, and only an approver may tap it.
+        if let Some((token, number)) = message.choice.as_deref().and_then(reply::parse_bound) {
+            if !approver {
+                eprintln!("channel `{}`: ignored a tap on an approval from someone who is not an approver", bot.name());
+                return;
+            }
+            let (channels, bot, token) = (Arc::clone(self), Arc::clone(bot), token.to_owned());
+            let busy = crate::serve::hold::Busy::hold();
+            graphrt_core::task::spawn(async move {
+                let _busy = busy;
+                channels.answer_bound(&bot, &message, &token, number).await;
+            });
             return;
         }
         if message.chat_kind == ChatKind::Private
@@ -1150,7 +1193,7 @@ impl Channels {
     ) {
         if let Some((request, question)) = self.customer_question(bot, record) {
             if bot.channel.draws_cards() {
-                bot.say_rich(&link.chat_id, &rich::question_message(None, &request, &question)).await;
+                bot.say_rich(&link.chat_id, &rich::question_message(None, &request, &question, None)).await;
             } else {
                 self.say_in_window(bot, link, &question.text, &reply::buttons_of(&question.choices)).await;
             }
@@ -1194,6 +1237,7 @@ impl Channels {
             let pending = Pending {
                 run_id: record.run_id.clone(),
                 key: request.key.clone(),
+                token: reply::approval_token(bot.name(), &record.run_id, &request.key, record.epoch),
                 question,
                 heading: heading.to_owned(),
                 request: request.clone(),
@@ -1206,11 +1250,145 @@ impl Channels {
                     queue.len() == 1
                 };
                 if first {
-                    show_pending(bot, approver, &pending).await;
+                    self.show_pending(bot, approver, &pending).await;
                 }
             }
         }
         answerable
+    }
+
+    /// Show `pending` to `approver`. Every button carries the request's token, so a
+    /// tap answers this request and no other. On WhatsApp an approver whose 24 hour
+    /// window is closed gets the approval template instead: the one message
+    /// WhatsApp lets a business start a chat with.
+    async fn show_pending(&self, bot: &Bot, approver: &str, pending: &Pending) {
+        // Teams needs a chat opened first; elsewhere the person's id is their chat.
+        let chat = match bot.channel.direct_chat(approver).await {
+            Ok(chat) => chat,
+            Err(error) => {
+                eprintln!("warning: channel `{}`: cannot write to an approver: {error}", bot.name());
+                return;
+            }
+        };
+        #[cfg(feature = "channel-whatsapp")]
+        if let (Some(cloud), Credentials::WhatsApp { approval_template: Some(template), .. }) =
+            (&bot.whatsapp, &bot.config.credentials)
+            && !self.window_open(bot, approver)
+        {
+            let payloads: Vec<String> = (1..=template.buttons)
+                .map(|number| {
+                    let exists = pending.question.choices.iter().any(|choice| choice.number == number);
+                    // A button the question has no choice for answers nothing.
+                    reply::bound_id(&pending.token, &if exists { number.to_string() } else { "0".to_owned() })
+                })
+                .collect();
+            let text = template_text(&format!("{}\n\n{}", pending.heading, pending.question.text));
+            if let Err(error) =
+                cloud.send_template_with_buttons(&chat, &template.name, &template.language, &[text], &payloads).await
+            {
+                eprintln!("warning: channel `{}`: the approval template was not sent: {error}", bot.name());
+            }
+            return;
+        }
+        if bot.channel.draws_cards() {
+            let message = rich::question_message(
+                Some(&pending.heading),
+                &pending.request,
+                &pending.question,
+                Some(&pending.token),
+            );
+            bot.say_rich(&chat, &message).await;
+            return;
+        }
+        let text = format!("{}\n\n{}", pending.heading, pending.question.text);
+        bot.say(&chat, &text, &reply::bound_buttons(&pending.question.choices, &pending.token)).await;
+    }
+
+    /// Note that `approver` wrote: WhatsApp lets the business answer in plain text for 24 hours.
+    #[cfg(feature = "channel-whatsapp")]
+    fn note_inbound(&self, bot: &Bot, approver: &str) {
+        locked(&self.approver_windows).insert((bot.name().to_owned(), approver.to_owned()), now_ms());
+    }
+
+    /// Whether `approver` wrote within WhatsApp's 24 hour window. Unknown (after a restart): no.
+    #[cfg(feature = "channel-whatsapp")]
+    fn window_open(&self, bot: &Bot, approver: &str) -> bool {
+        let windows = locked(&self.approver_windows);
+        windows
+            .get(&(bot.name().to_owned(), approver.to_owned()))
+            .is_some_and(|last| graphrt_channel::whatsapp::service_window_open(*last, now_ms()))
+    }
+
+    /// An approver tapped a button of the request `token` stands for, choice `number`.
+    ///
+    /// The request is looked up by its token, not taken from the front of the
+    /// approver's list: a tap on an old message answers that old request, or
+    /// finds it gone. After a restart the list is empty and the token is found
+    /// among the runs the store holds paused.
+    async fn answer_bound(&self, bot: &Arc<Bot>, message: &InboundMessage, token: &str, number: usize) {
+        if bot.config.kind != ChannelKind::Telegram {
+            // Slack and Teams mark the tapped buttons as answered. Best effort.
+            let _marked = bot.channel.typing(message).await;
+        }
+        let remembered = {
+            let approvals = locked(&self.approvals);
+            approvals
+                .get(&(bot.name().to_owned(), message.customer.id.clone()))
+                .and_then(|queue| queue.iter().find(|pending| pending.token == token).cloned())
+        };
+        let pending = match remembered {
+            Some(pending) => Some(pending),
+            None => self.locate_pending(bot, token).await,
+        };
+        let Some(pending) = pending else {
+            bot.say(&message.chat_id, ALREADY_ANSWERED, &[]).await;
+            return;
+        };
+        match pending.question.answer(&number.to_string(), None) {
+            Some(input) => self.resolve_approval(bot, &message.chat_id, pending, input).await,
+            None => {
+                bot.say(&message.chat_id, &bot.config.messages.choose, &[]).await;
+            }
+        }
+    }
+
+    /// The request of a paused run that `token` stands for, found in the store.
+    async fn locate_pending(&self, bot: &Bot, token: &str) -> Option<Pending> {
+        let state = self.state()?;
+        let mut cursor = None;
+        for _ in 0..MAX_LOOKUP_PAGES {
+            let filter = RunFilter {
+                status: Some(RunStatus::Paused),
+                limit: LOOKUP_PAGE,
+                cursor: cursor.take(),
+                ..RunFilter::default()
+            };
+            let page = state.store().list(filter).await.ok()?;
+            for record in &page.runs {
+                for request in requests_of(record) {
+                    if reply::approval_token(bot.name(), &record.run_id, &request.key, record.epoch) != token {
+                        continue;
+                    }
+                    let question = reply::question_of(&request, &bot.config.messages);
+                    if !question.answerable {
+                        return None;
+                    }
+                    return Some(Pending {
+                        run_id: record.run_id.clone(),
+                        key: request.key.clone(),
+                        token: token.to_owned(),
+                        question,
+                        heading: format!("**Approval needed** ({})", record.workflow),
+                        request,
+                    });
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        None
     }
 
     /// What an approver's message answers, when they have a request waiting
@@ -1255,14 +1433,10 @@ impl Channels {
             approvals.retain(|_, queue| !queue.is_empty());
             next
         };
-        let said = if answer.status().is_success() {
-            "Done. The run continues."
-        } else {
-            "This request was already answered, or it is closed."
-        };
+        let said = if answer.status().is_success() { "Done. The run continues." } else { ALREADY_ANSWERED };
         bot.say(approver_chat, said, &[]).await;
         for (approver, following) in next {
-            show_pending(bot, &approver, &following).await;
+            self.show_pending(bot, &approver, &following).await;
         }
     }
 
@@ -1326,24 +1500,6 @@ enum Waiting {
     Told,
     /// The run no longer waits: the message is an ordinary one.
     Gone,
-}
-
-async fn show_pending(bot: &Bot, approver: &str, pending: &Pending) {
-    // Teams needs a chat opened first; elsewhere the person's id is their chat.
-    let chat = match bot.channel.direct_chat(approver).await {
-        Ok(chat) => chat,
-        Err(error) => {
-            eprintln!("warning: channel `{}`: cannot write to an approver: {error}", bot.name());
-            return;
-        }
-    };
-    if bot.channel.draws_cards() {
-        let message = rich::question_message(Some(&pending.heading), &pending.request, &pending.question);
-        bot.say_rich(&chat, &message).await;
-        return;
-    }
-    let text = format!("{}\n\n{}", pending.heading, pending.question.text);
-    bot.say(&chat, &text, &reply::buttons_of(&pending.question.choices)).await;
 }
 
 #[cfg_attr(not(feature = "files"), allow(dead_code))]
