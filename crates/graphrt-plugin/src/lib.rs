@@ -51,12 +51,14 @@ mod pool;
 mod process;
 mod protocol;
 mod render;
+#[cfg(feature = "yank-disable")]
+mod state;
 mod trace;
 mod transport;
 
 pub use conn::{Connection, NotifySink};
 #[cfg(feature = "yank-disable")]
-pub use disabled::{Reconciled, reconcile_installed};
+pub use disabled::{Reconciled, format_utc_seconds, reconcile_installed};
 pub use discover::{
     DISABLED_MARKER, DisabledPlugin, Discovery, PLUGIN_PATH_ENV, default_install_dir, default_plugin_paths, discover,
     discover_all, install_from_dir, sha256_file, verify_checksums,
@@ -90,4 +92,9 @@ pub use pool::{MAX_POOL_SIZE, PoolConfig, ProcessPool};
 pub use process::{DEFAULT_PASS_ENV, MAX_CONSECUTIVE_TIMEOUTS, ProcessTransport};
 pub use protocol::Notification;
 pub use render::{collect_selectors, render_config};
+#[cfg(feature = "yank-disable")]
+pub use state::{
+    InstallRecord, InstallSource, PluginRecord, PluginState, QUARANTINE_DIR_SUFFIX, STATE_DIR_SUFFIX, Stored,
+    write_file_atomically,
+};
 pub use transport::{HOST_FEATURES, IoTransport, Transport};

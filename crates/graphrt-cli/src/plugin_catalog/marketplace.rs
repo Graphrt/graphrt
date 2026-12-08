@@ -140,9 +140,17 @@ impl Marketplace {
     /// # Errors
     /// [`OpenError`]: whether the static index may be used instead.
     pub fn open(base_url: &str, keys: CatalogKeys) -> Result<Self, OpenError> {
+        Self::open_with(base_url, keys, HEAD_LIMITS)
+    }
+
+    /// [`Self::open`] with the limits of the request for the head (the check at start asks for two seconds).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_with(base_url: &str, keys: CatalogKeys, limits: FetchLimits) -> Result<Self, OpenError> {
         let location = https_location(base_url).map_err(|error| OpenError::Refused(CliError::usage(error)))?;
-        let bytes = fetch_bytes(&Location::Https(format!("{base_url}/v1/head")), HEAD_LIMITS)
-            .map_err(OpenError::Unavailable)?;
+        let bytes =
+            fetch_bytes(&Location::Https(format!("{base_url}/v1/head")), limits).map_err(OpenError::Unavailable)?;
         let signed: SignedHead = serde_json::from_slice(&bytes)
             .map_err(|error| OpenError::Unavailable(format!("{location}/v1/head is not a signed head: {error}")))?;
         let state_path = default_state_path();
@@ -161,37 +169,19 @@ impl Marketplace {
             state.record(base_url, &head.public_key, head.head.seq);
             write_state(&state_path, &state);
         }
+        #[cfg(feature = "plugin-yank")]
+        write_cache(base_url, &signed);
         Ok(Self { base_url: base_url.to_owned(), keys, head })
     }
 
     /// Applies the head that verified to the plugins installed in `install_dir`: a version yanked as malware is disabled
-    /// (a `.graphrt-disabled` marker the rule made, which `discover` honours), and a marker the rule made is lifted
-    /// when the head no longer yanks that version. A marker the user made is never touched. Says what it did on stderr.
+    /// (in graphrt's own state, outside the plugin's folder, and the folder is moved to quarantine), and a plugin that a
+    /// rule disabled is enabled again when the head no longer yanks that version. One that the user disabled is never
+    /// touched. Says what it did on stderr.
     #[cfg(feature = "plugin-yank")]
     pub fn apply_to_installed(&self, install_dir: &std::path::Path) {
         let done = graphrt_plugin::reconcile_installed(install_dir, &self.head, now_unix_seconds());
-        for label in &done.disabled {
-            eprintln!(
-                "WARNING: plugin {} was yanked as MALWARE by the marketplace and is disabled now. \
-                 Remove it with `graphrt plugin remove`; it is enabled again if the marketplace lifts the yank.",
-                printable(label)
-            );
-        }
-        for label in &done.user_disabled {
-            eprintln!(
-                "WARNING: plugin {} was yanked as MALWARE by the marketplace. You had disabled it already; it stays so.",
-                printable(label)
-            );
-        }
-        for label in &done.recovered {
-            eprintln!(
-                "note: the marketplace no longer yanks plugin {} as malware: it is enabled again.",
-                printable(label)
-            );
-        }
-        for error in &done.errors {
-            eprintln!("WARNING: {}", printable(error));
-        }
+        print_reconciled(&done);
     }
 
     /// The base URL as an index location (tarball URLs must be https://).
@@ -436,6 +426,166 @@ fn percent_encode(text: &str) -> String {
         .collect()
 }
 
+/// Says on stderr what [`graphrt_plugin::reconcile_installed`] did. Every name is text of an install record or a
+/// manifest, so it goes through the terminal cleaner.
+#[cfg(feature = "plugin-yank")]
+pub fn print_reconciled(done: &graphrt_plugin::Reconciled) {
+    for label in &done.disabled {
+        eprintln!(
+            "WARNING: plugin {} was yanked as MALWARE by the marketplace and is disabled now (its folder is moved to \
+             the plugins-quarantine directory when that is possible). Remove it with `graphrt plugin remove`; it is \
+             enabled again if the marketplace lifts the yank.",
+            printable(label)
+        );
+    }
+    for label in &done.user_disabled {
+        eprintln!(
+            "WARNING: plugin {} was yanked as MALWARE by the marketplace. You had disabled it already; it stays so.",
+            printable(label)
+        );
+    }
+    for label in &done.recovered {
+        eprintln!("note: the marketplace no longer yanks plugin {} as malware: it is enabled again.", printable(label));
+    }
+    for label in &done.mismatched {
+        eprintln!(
+            "note: plugin {} has a manifest that is not the one graphrt installed; what graphrt recorded decides.",
+            printable(label)
+        );
+    }
+    for error in &done.errors {
+        eprintln!("WARNING: {}", printable(error));
+    }
+}
+
+/// The last head that verified, kept so that the runtime can check what is installed without the network.
+#[cfg(feature = "plugin-yank")]
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct HeadCache {
+    base_url: String,
+    /// The exact signed text of the head and its signature, as the API returned them.
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    signature: String,
+    /// When the head was fetched (seconds since the Unix epoch).
+    #[serde(default)]
+    fetched_at: i64,
+    /// When the last request for a head was made, answered or not.
+    #[serde(default)]
+    attempted_at: i64,
+}
+
+#[cfg(feature = "plugin-yank")]
+const HEAD_CACHE_FILE: &str = "plugin-marketplace-head.json";
+/// The runtime asks for a new head at most this often.
+#[cfg(feature = "plugin-yank")]
+const CHECK_EVERY_SECONDS: i64 = 6 * 60 * 60;
+/// The runtime does not wait for the marketplace longer than this at start.
+#[cfg(feature = "plugin-yank")]
+pub const START_LIMITS: FetchLimits =
+    FetchLimits { max_bytes: MAX_HEAD_BYTES as u64 + 8 * 1024, timeout: Duration::from_secs(2) };
+
+#[cfg(feature = "plugin-yank")]
+fn default_cache_path() -> Option<PathBuf> {
+    Some(graphrt_plugin::default_install_dir()?.parent()?.join(HEAD_CACHE_FILE))
+}
+
+#[cfg(feature = "plugin-yank")]
+fn read_cache(path: &Path) -> Option<HeadCache> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    serde_json::from_slice(&read_capped(file, MAX_HEAD_BYTES as u64 + 8 * 1024).ok()?).ok()
+}
+
+#[cfg(feature = "plugin-yank")]
+fn write_cache(base_url: &str, signed: &SignedHead) {
+    if let Some(path) = default_cache_path() {
+        write_cache_at(&path, base_url, signed, now_unix_seconds());
+    }
+}
+
+#[cfg(feature = "plugin-yank")]
+fn write_cache_at(path: &Path, base_url: &str, signed: &SignedHead, now: i64) {
+    let cache = HeadCache {
+        base_url: base_url.to_owned(),
+        head: signed.head.clone(),
+        signature: signed.signature.clone(),
+        fetched_at: now,
+        attempted_at: now,
+    };
+    store_cache(path, &cache);
+}
+
+#[cfg(feature = "plugin-yank")]
+fn store_cache(path: &Path, cache: &HeadCache) {
+    let result = serde_json::to_vec(cache)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| graphrt_plugin::write_file_atomically(path, &bytes).map_err(|error| error.to_string()));
+    if let Err(error) = result {
+        eprintln!("warning: cannot write {}: {error}", path.display());
+    }
+}
+
+/// Checks what is installed in `install_dir` against the last head that verified, without the network. The head must
+/// verify again now (signature, not expired, `seq` not older than the highest one seen), so a cache that was edited,
+/// expired or rolled back does nothing. `None` when there is nothing usable.
+#[cfg(feature = "plugin-yank")]
+pub fn check_cached(base_url: &str, keys: &CatalogKeys, install_dir: &Path) -> Option<graphrt_plugin::Reconciled> {
+    check_cached_at(
+        &default_cache_path()?,
+        default_state_path().as_deref(),
+        base_url,
+        keys,
+        install_dir,
+        now_unix_seconds(),
+    )
+}
+
+#[cfg(feature = "plugin-yank")]
+fn check_cached_at(
+    cache_path: &Path,
+    state_path: Option<&Path>,
+    base_url: &str,
+    keys: &CatalogKeys,
+    install_dir: &Path,
+    now: i64,
+) -> Option<graphrt_plugin::Reconciled> {
+    let cache = read_cache(cache_path)?;
+    if cache.base_url != base_url || cache.head.is_empty() {
+        return None;
+    }
+    let signed = SignedHead { head: cache.head, signature: cache.signature };
+    let public_key = keys.verify(signed.head.as_bytes(), &signed.signature).ok()?.public_key;
+    let highest_seen = state_path.map(read_state).and_then(|state| state.highest_seq(base_url, &public_key));
+    let head = verify_head(keys, &signed, now, highest_seen).ok()?;
+    Some(graphrt_plugin::reconcile_installed(install_dir, &head, now))
+}
+
+/// Whether the runtime may ask the marketplace for a head now (the last request was 6 hours ago or more), and if so
+/// notes that it does, so that another start does not ask again at once, whatever the answer is.
+#[cfg(feature = "plugin-yank")]
+pub fn begin_refresh(base_url: &str) -> bool {
+    default_cache_path().is_some_and(|path| begin_refresh_at(&path, base_url, now_unix_seconds()))
+}
+
+#[cfg(feature = "plugin-yank")]
+fn begin_refresh_at(path: &Path, base_url: &str, now: i64) -> bool {
+    let mut cache = read_cache(path)
+        .filter(|cache| cache.base_url == base_url)
+        .unwrap_or_else(|| HeadCache { base_url: base_url.to_owned(), ..HeadCache::default() });
+    // A clock that went back (an attempt in the future) does not hold the next one off.
+    if cache.attempted_at <= now && now - cache.attempted_at < CHECK_EVERY_SECONDS {
+        return false;
+    }
+    cache.attempted_at = now;
+    store_cache(path, &cache);
+    true
+}
+
 /// Highest accepted head `seq` per marketplace URL, then per base64 public key.
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct State {
@@ -671,5 +821,146 @@ mod tests {
     #[test]
     fn queries_are_percent_encoded() {
         assert_eq!(percent_encode("send email&x=1"), "send%20email%26x%3D1");
+    }
+
+    #[cfg(feature = "plugin-yank")]
+    mod at_start {
+        use std::io::Cursor;
+
+        use graphrt_plugin::marketplace::{SignedHead, head_trusted_comment};
+        use sha2::{Digest, Sha256};
+
+        use super::super::*;
+
+        const NOW: i64 = 1_796_169_600; // 2026-12-02T00:00:00Z
+        const MALWARE: &str = "security:malware: stole tokens";
+
+        fn signed(pair: &minisign::KeyPair, seq: u64, expires_at: &str, reason: &str) -> SignedHead {
+            let head = format!(
+                "{}\n",
+                serde_json::json!({
+                    "schema": "graphrt.head/1", "seq": seq, "generated_at": "2026-12-01T00:00:00Z", "expires_at": expires_at,
+                    "plugins": {"acme": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "aa", "1.3.0": "bb"},
+                                         "yanked": {"1.2.0": reason}, "deprecated": null}},
+                    "skills": {}
+                })
+            );
+            let digest: String = Sha256::digest(head.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+            let comment = head_trusted_comment(seq, &digest);
+            let signature =
+                minisign::sign(Some(&pair.pk), &pair.sk, Cursor::new(head.as_bytes()), Some(&comment), None)
+                    .unwrap()
+                    .into_string();
+            SignedHead { head, signature }
+        }
+
+        struct Home {
+            root: PathBuf,
+            plugins: PathBuf,
+        }
+
+        impl Home {
+            fn new(label: &str) -> Self {
+                let root = std::env::temp_dir().join(format!("graphrt-start-{label}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&root);
+                let plugins = root.join("plugins");
+                let dir = plugins.join("acme");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("graphrt-plugin.json"),
+                    r#"{"name":"acme","version":"1.2.0","runtime":"process","command":"sh","args":[]}"#,
+                )
+                .unwrap();
+                Self { root, plugins }
+            }
+
+            fn cache(&self) -> PathBuf {
+                self.root.join(HEAD_CACHE_FILE)
+            }
+
+            fn state(&self) -> PathBuf {
+                self.root.join(STATE_FILE)
+            }
+
+            fn loadable(&self) -> usize {
+                graphrt_plugin::discover(std::slice::from_ref(&self.plugins)).len()
+            }
+        }
+
+        impl Drop for Home {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+
+        fn keys(pair: &minisign::KeyPair) -> CatalogKeys {
+            CatalogKeys::from_public_keys(&[pair.pk.to_base64()]).unwrap()
+        }
+
+        #[test]
+        fn the_cached_head_disables_a_malware_plugin_without_the_network_and_is_checked_again_each_time() {
+            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let home = Home::new("cached");
+            write_cache_at(&home.cache(), "https://m", &signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
+            assert_eq!(home.loadable(), 1);
+            let done = check_cached_at(&home.cache(), None, "https://m", &keys(&pair), &home.plugins, NOW).unwrap();
+            assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
+            assert_eq!(home.loadable(), 0);
+        }
+
+        #[test]
+        fn a_forged_expired_old_or_other_cache_does_nothing() {
+            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let other = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let check = |home: &Home, state: Option<&Path>| {
+                check_cached_at(&home.cache(), state, "https://m", &keys(&pair), &home.plugins, NOW)
+            };
+            // Signed by a key that is not trusted.
+            let home = Home::new("forged");
+            write_cache_at(&home.cache(), "https://m", &signed(&other, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
+            assert!(check(&home, None).is_none());
+            // The reason was changed in the file after it was signed.
+            let mut head = signed(&pair, 9, "2099-01-01T00:00:00Z", "data loss");
+            head.head = head.head.replace("data loss", MALWARE);
+            write_cache_at(&home.cache(), "https://m", &head, NOW);
+            assert!(check(&home, None).is_none());
+            // Expired.
+            write_cache_at(&home.cache(), "https://m", &signed(&pair, 9, "2026-12-01T00:00:00Z", MALWARE), NOW);
+            assert!(check(&home, None).is_none());
+            // Older than a head that was seen: a rollback of the file.
+            write_cache_at(&home.cache(), "https://m", &signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
+            let mut state = State::default();
+            state.record("https://m", &pair.pk.to_base64(), 10);
+            write_state(&home.state(), &state);
+            assert!(check(&home, Some(&home.state())).is_none());
+            // Another marketplace's head is not this one's.
+            assert!(check_cached_at(&home.cache(), None, "https://other", &keys(&pair), &home.plugins, NOW).is_none());
+            // Not a file at all.
+            std::fs::write(home.cache(), "not json").unwrap();
+            assert!(check(&home, None).is_none());
+            assert_eq!(home.loadable(), 1);
+        }
+
+        #[test]
+        fn a_new_head_is_asked_for_at_most_every_six_hours_whatever_the_answer_was() {
+            let home = Home::new("schedule");
+            let path = home.cache();
+            assert!(begin_refresh_at(&path, "https://m", NOW));
+            assert!(!begin_refresh_at(&path, "https://m", NOW + 1));
+            assert!(!begin_refresh_at(&path, "https://m", NOW + CHECK_EVERY_SECONDS - 1));
+            assert!(begin_refresh_at(&path, "https://m", NOW + CHECK_EVERY_SECONDS));
+            // Another marketplace has its own schedule, and a clock that went back does not stop the check.
+            assert!(begin_refresh_at(&path, "https://other", NOW + CHECK_EVERY_SECONDS));
+            assert!(begin_refresh_at(&path, "https://other", NOW));
+        }
+
+        #[test]
+        fn asking_for_a_head_keeps_the_head_that_is_cached() {
+            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let home = Home::new("keeps");
+            write_cache_at(&home.cache(), "https://m", &signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
+            assert!(begin_refresh_at(&home.cache(), "https://m", NOW + CHECK_EVERY_SECONDS));
+            assert!(check_cached_at(&home.cache(), None, "https://m", &keys(&pair), &home.plugins, NOW).is_some());
+        }
     }
 }

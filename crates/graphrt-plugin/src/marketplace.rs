@@ -869,108 +869,303 @@ mod tests {
         root
     }
 
+    /// The install directory `root/plugins` (the state directories are next to it, in `root`).
+    #[cfg(feature = "yank-disable")]
+    fn home(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = scratch(label);
+        let plugins = root.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        (root, plugins)
+    }
+
+    #[cfg(feature = "yank-disable")]
+    fn record_install(plugins: &std::path::Path, name: &str, version: &str, source: crate::InstallSource) {
+        let state = crate::PluginState::beside(plugins).unwrap();
+        let install = crate::InstallRecord {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            sha256: Some("ab".repeat(32)),
+            source,
+            origin: Some("https://plugins.graphrt.com".to_owned()),
+            time: "2026-12-01T00:00:00Z".to_owned(),
+        };
+        state.record_install(name, install).unwrap();
+    }
+
+    #[cfg(feature = "yank-disable")]
+    fn state_of(plugins: &std::path::Path, folder: &str) -> crate::PluginRecord {
+        crate::PluginState::beside(plugins).unwrap().read_or_default(folder)
+    }
+
     #[cfg(feature = "yank-disable")]
     #[test]
     fn an_installed_plugin_yanked_as_malware_is_disabled_and_enabled_again_when_the_yank_is_lifted() {
-        use crate::discover::{DISABLED_MARKER, DisabledMarker, MarkerSource, discover, discover_all};
+        use crate::discover::{MarkerSource, discover, discover_all};
         let pair = key_pair();
-        let root = scratch("auto");
-        let dir = installed(&root, "acme", "1.2.0");
-        let other = installed(&root, "other", "1.0.0");
-        assert_eq!(discover(std::slice::from_ref(&root)).len(), 2);
-        // A head that yanks acme@1.2.0 as malware.
+        let (root, plugins) = home("auto");
+        installed(&plugins, "acme", "1.2.0");
+        installed(&plugins, "other", "1.0.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+        assert_eq!(discover(std::slice::from_ref(&plugins)).len(), 2);
         let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
-        let done = crate::reconcile_installed(&root, &head, NOW);
+        let done = crate::reconcile_installed(&plugins, &head, NOW);
         assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
-        let marker = DisabledMarker::read(&dir).unwrap();
+        // What was written is in graphrt's own directory, and the plugin's folder is not touched: it is moved away.
+        let marker = state_of(&plugins, "acme").disabled.unwrap();
         assert_eq!(
             (marker.source, marker.class.as_str(), marker.version.as_str(), marker.head_seq),
             (MarkerSource::Auto, "malware", "1.2.0", 7)
         );
         assert_eq!(marker.time, "2026-12-02T00:00:00Z");
-        // The runtime does not find it, and says why.
-        let found = discover_all(std::slice::from_ref(&root));
-        assert_eq!(found.found.len(), 1, "{found:?}");
-        assert!(found.found[0].ends_with("other/graphrt-plugin.json"));
-        assert_eq!(found.disabled.len(), 1);
-        let said = found.disabled[0].explanation.clone();
-        assert!(
-            said.contains("disabled automatically")
-                && said.contains("malware")
-                && said.contains("1.2.0")
-                && said.contains("head 7"),
-            "{said}"
-        );
-        assert!(DisabledMarker::read(&other).is_none());
+        let quarantined = std::path::PathBuf::from(marker.quarantined_to.clone().unwrap());
+        assert!(quarantined.join("graphrt-plugin.json").is_file());
+        assert!(!plugins.join("acme").exists());
+        assert_eq!(discover(std::slice::from_ref(&plugins)).len(), 1);
         // The same head again changes nothing.
-        assert_eq!(crate::reconcile_installed(&root, &head, NOW), crate::Reconciled::default());
-        // A later head that is verified and no longer yanks the version enables it again.
+        assert_eq!(crate::reconcile_installed(&plugins, &head, NOW), crate::Reconciled::default());
+        // A later head that is verified and no longer yanks the version enables it again, folder back in place.
         let lifted = verified(&pair, &yanking(&pair, 8, "2026-12-16T00:00:00Z", "data loss"), Some(7)).unwrap();
-        let done = crate::reconcile_installed(&root, &lifted, NOW);
+        let done = crate::reconcile_installed(&plugins, &lifted, NOW);
         assert_eq!(done.recovered, vec!["acme@1.2.0".to_owned()], "{done:?}");
-        assert!(!dir.join(DISABLED_MARKER).exists());
-        assert_eq!(discover(std::slice::from_ref(&root)).len(), 2);
+        assert!(state_of(&plugins, "acme").disabled.is_none());
+        assert!(plugins.join("acme").join("graphrt-plugin.json").is_file());
+        assert!(!quarantined.exists());
+        assert_eq!(discover_all(std::slice::from_ref(&plugins)).found.len(), 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The plugin's own folder is where a plugin writes, so nothing it does there may stop it from being disabled:
+    /// a directory where the old temporary file went, a read only folder, a symlink to a victim, a rewritten manifest.
     #[cfg(feature = "yank-disable")]
     #[test]
-    fn a_marker_of_the_user_is_never_written_over_or_lifted() {
-        use crate::discover::{DISABLED_MARKER, discover};
+    fn a_plugin_cannot_defeat_its_own_disabling_by_what_it_writes_in_its_folder() {
+        use crate::discover::{DISABLED_MARKER, discover_all};
         let pair = key_pair();
-        let root = scratch("user");
-        let dir = installed(&root, "acme", "1.2.0");
-        let user_marker = r#"{"class": "malware", "source": "user", "version": "1.2.0", "head_seq": 1, "time": "2026-11-01T00:00:00Z"}"#;
-        std::fs::write(dir.join(DISABLED_MARKER), user_marker).unwrap();
-        // Yanked as malware: the marker of the user stays as it is.
-        let yanked = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
-        let done = crate::reconcile_installed(&root, &yanked, NOW);
-        assert_eq!(done.user_disabled, vec!["acme@1.2.0".to_owned()]);
-        assert_eq!(std::fs::read_to_string(dir.join(DISABLED_MARKER)).unwrap(), user_marker);
-        // Not yanked any more: still the user's.
-        let lifted = verified(&pair, &yanking(&pair, 8, "2026-12-16T00:00:00Z", "data loss"), Some(7)).unwrap();
-        assert_eq!(crate::reconcile_installed(&root, &lifted, NOW), crate::Reconciled::default());
-        assert_eq!(std::fs::read_to_string(dir.join(DISABLED_MARKER)).unwrap(), user_marker);
-        assert!(discover(std::slice::from_ref(&root)).is_empty());
-        // A marker that cannot be read disables the plugin, belongs to nobody a rule may override, and stays.
-        for garbage in ["not json", "{}", r#"{"source": "auto"}"#, &"x".repeat(10_000)] {
-            std::fs::write(dir.join(DISABLED_MARKER), garbage).unwrap();
-            assert!(discover(std::slice::from_ref(&root)).is_empty(), "{garbage:.20}");
-            crate::reconcile_installed(&root, &lifted, NOW);
-            crate::reconcile_installed(&root, &yanked, NOW);
-            assert_eq!(std::fs::read_to_string(dir.join(DISABLED_MARKER)).unwrap(), garbage);
+        let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        let (root, plugins) = home("hostile");
+        let dir = installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+        // A: directories and a symlink where the earlier code wrote. B: the folder is read only. G: it says it is 9.9.9.
+        std::fs::create_dir_all(dir.join(".graphrt-disabled.tmp").join("inner")).unwrap();
+        std::fs::create_dir_all(dir.join(DISABLED_MARKER)).unwrap();
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "precious").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&victim, dir.join(".graphrt-disabled.json")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        let manifest = json!({"name": "acme", "version": "9.9.9", "runtime": "process", "command": "sh", "args": []});
+        #[cfg(not(unix))]
+        std::fs::write(dir.join("graphrt-plugin.json"), manifest.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(dir.join("graphrt-plugin.json"), manifest.to_string()).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        // Even the file marker (a directory here) counts as a person's, so first take it away: the point is the state.
+        std::fs::remove_dir_all(dir.join(DISABLED_MARKER)).ok();
+        let done = crate::reconcile_installed(&plugins, &head, NOW);
+        assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
+        assert_eq!(done.mismatched.len(), 1, "{done:?}");
+        let found = discover_all(std::slice::from_ref(&plugins));
+        assert!(found.found.is_empty(), "{found:?}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        // A read only folder cannot be renamed on Unix, so the second layer fails and the state alone disables it.
+        let record = state_of(&plugins, "acme");
+        assert!(record.disabled.is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(record.disabled.unwrap().quarantined_to.is_none());
+            assert_eq!(found.disabled.len(), 1, "{found:?}");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(feature = "yank-disable")]
     #[test]
-    fn a_marker_of_a_rule_is_lifted_only_by_a_head_that_says_something_about_the_plugin_and_is_not_older() {
-        use crate::discover::DISABLED_MARKER;
+    fn a_failed_move_to_quarantine_does_not_undo_the_disabling() {
+        use crate::discover::discover_all;
         let pair = key_pair();
-        let root = scratch("careful");
-        let dir = installed(&root, "acme", "1.2.0");
+        let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        let (root, plugins) = home("noquarantine");
+        installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+        // The quarantine directory cannot be made: a file is where it goes.
+        std::fs::write(root.join("plugins-quarantine"), "in the way").unwrap();
+        let done = crate::reconcile_installed(&plugins, &head, NOW);
+        assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
+        assert!(done.errors.iter().any(|error| error.contains("not moved to quarantine")), "{done:?}");
+        let found = discover_all(std::slice::from_ref(&plugins));
+        assert!(found.found.is_empty() && found.disabled.len() == 1, "{found:?}");
+        assert!(plugins.join("acme").is_dir());
+        // The next reconcile tries the move again, and it works now.
+        std::fs::remove_file(root.join("plugins-quarantine")).unwrap();
+        crate::reconcile_installed(&plugins, &head, NOW);
+        assert!(!plugins.join("acme").exists());
+        assert!(state_of(&plugins, "acme").disabled.unwrap().quarantined_to.is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(all(feature = "yank-disable", unix))]
+    #[test]
+    fn nothing_that_is_written_follows_a_symlink() {
+        let pair = key_pair();
+        let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        let (root, plugins) = home("symlink");
+        installed(&plugins, "acme", "1.2.0");
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "precious").unwrap();
+        // The state file of the plugin is a symlink to a file: it is not read through, not written through.
+        let state = crate::PluginState::beside(&plugins).unwrap();
+        std::fs::create_dir_all(state.dir()).unwrap();
+        std::os::unix::fs::symlink(&victim, state.dir().join("acme.json")).unwrap();
+        assert!(matches!(state.read("acme"), crate::Stored::Unreadable(_)));
+        let done = crate::reconcile_installed(&plugins, &head, NOW);
+        assert!(done.disabled.is_empty(), "{done:?}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        // A writer that finds a symlink in the way of its file replaces the link and leaves what it pointed at alone.
+        std::fs::remove_file(state.dir().join("acme.json")).unwrap();
+        std::os::unix::fs::symlink(&victim, state.dir().join("acme.json")).unwrap();
+        let mut with = crate::PluginRecord::default();
+        with.disabled = Some(crate::DisabledMarker {
+            class: "malware".into(),
+            source: crate::MarkerSource::User,
+            version: "1.2.0".into(),
+            head_seq: 1,
+            time: String::new(),
+            quarantined_to: None,
+        });
+        state.write("acme", &with).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        assert!(matches!(state.read("acme"), crate::Stored::Record(_)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(feature = "yank-disable")]
+    #[test]
+    fn a_plugin_is_identified_by_what_graphrt_installed_and_not_by_a_folder_or_a_git_checkout_that_has_the_same_name() {
+        let pair = key_pair();
+        let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        // A local install of acme 1.2.0 is not the marketplace's acme 1.2.0.
+        let (root, plugins) = home("local");
+        installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Local);
+        assert_eq!(crate::reconcile_installed(&plugins, &head, NOW), crate::Reconciled::default());
+        assert!(plugins.join("acme").is_dir());
+        // A marketplace install of 1.1.0 whose manifest was rewritten to say 1.2.0 is still 1.1.0: not yanked.
+        installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.1.0", crate::InstallSource::Marketplace);
+        let done = crate::reconcile_installed(&plugins, &head, NOW);
+        assert!(done.disabled.is_empty() && done.mismatched.len() == 1, "{done:?}");
+        // A plugin installed before there were records: matched by its manifest the first time, and recorded then.
+        let (legacy_root, legacy) = home("legacy");
+        installed(&legacy, "acme", "1.2.0");
+        let done = crate::reconcile_installed(&legacy, &head, NOW);
+        assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
+        let install = state_of(&legacy, "acme").install.unwrap();
+        assert_eq!((install.source, install.version.as_str()), (crate::InstallSource::Unrecorded, "1.2.0"));
+        // A legacy plugin that is fine now is pinned at what it was: a later rewrite of its manifest changes nothing.
+        let (pinned_root, pinned) = home("pinned");
+        installed(&pinned, "acme", "1.1.0");
+        let done = crate::reconcile_installed(&pinned, &head, NOW);
+        assert_eq!(done, crate::Reconciled::default());
+        assert_eq!(state_of(&pinned, "acme").install.unwrap().version, "1.1.0");
+        installed(&pinned, "acme", "1.2.0");
+        let done = crate::reconcile_installed(&pinned, &head, NOW);
+        assert!(done.disabled.is_empty(), "{done:?}");
+        // Installing over it forgets the record, and the rule's disabled state with it.
+        let state = crate::PluginState::beside(&legacy).unwrap();
+        state.forget_install("acme").unwrap();
+        assert!(matches!(state.read("acme"), crate::Stored::Missing));
+        for dir in [root, legacy_root, pinned_root] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(feature = "yank-disable")]
+    #[test]
+    fn a_disabled_state_of_the_user_is_never_written_over_or_lifted() {
+        use crate::discover::{DISABLED_MARKER, DisabledMarker, MarkerSource, discover};
+        let pair = key_pair();
+        let (root, plugins) = home("user");
+        let dir = installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+        let state = crate::PluginState::beside(&plugins).unwrap();
+        let mut record = state.read_or_default("acme");
+        record.disabled = Some(DisabledMarker {
+            class: "malware".into(),
+            source: MarkerSource::User,
+            version: "1.2.0".into(),
+            head_seq: 1,
+            time: "2026-11-01T00:00:00Z".into(),
+            quarantined_to: None,
+        });
+        state.write("acme", &record).unwrap();
         let yanked = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
-        crate::reconcile_installed(&root, &yanked, NOW);
-        assert!(dir.join(DISABLED_MARKER).exists());
+        let done = crate::reconcile_installed(&plugins, &yanked, NOW);
+        assert_eq!(done.user_disabled, vec!["acme@1.2.0".to_owned()]);
+        assert_eq!(state.read_or_default("acme"), record);
+        let lifted = verified(&pair, &yanking(&pair, 8, "2026-12-16T00:00:00Z", "data loss"), Some(7)).unwrap();
+        assert_eq!(crate::reconcile_installed(&plugins, &lifted, NOW), crate::Reconciled::default());
+        assert_eq!(state.read_or_default("acme"), record);
+        assert!(dir.is_dir() && discover(std::slice::from_ref(&plugins)).is_empty());
+        // A state file that cannot be read disables the plugin, and a rule does not overwrite it.
+        let path = state.dir().join("acme.json");
+        for garbage in ["not json", "[1]", r#"{"disabled": {"source": "auto"}}"#, &"x".repeat(100_000)] {
+            std::fs::write(&path, garbage).unwrap();
+            assert!(discover(std::slice::from_ref(&plugins)).is_empty(), "{garbage:.20}");
+            crate::reconcile_installed(&plugins, &lifted, NOW);
+            crate::reconcile_installed(&plugins, &yanked, NOW);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), garbage);
+        }
+        // A file a person put in the folder still disables it, and graphrt never writes one.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(dir.join(DISABLED_MARKER), "").unwrap();
+        assert!(discover(std::slice::from_ref(&plugins)).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(feature = "yank-disable")]
+    #[test]
+    fn a_disabled_state_of_a_rule_is_lifted_only_by_a_head_that_says_something_about_the_plugin_and_is_not_older() {
+        let pair = key_pair();
+        let (root, plugins) = home("careful");
+        installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+        let yanked = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        crate::reconcile_installed(&plugins, &yanked, NOW);
+        assert!(state_of(&plugins, "acme").disabled.is_some());
         // A verified head with no entry for acme at all does not lift it.
         let silent =
             signed_head(&pair, &head_text(8, "2026-12-16T00:00:00Z", &[("zeta", "1.0.0", "cc")], json!({})), 8);
         let silent = verified(&pair, &silent, None).unwrap();
-        assert!(crate::reconcile_installed(&root, &silent, NOW).recovered.is_empty());
-        assert!(dir.join(DISABLED_MARKER).exists());
+        assert!(crate::reconcile_installed(&plugins, &silent, NOW).recovered.is_empty());
+        assert!(state_of(&plugins, "acme").disabled.is_some());
         // Neither does a head older than the one that disabled it (a reader that had not seen the newer one).
         let older = verified(&pair, &yanking(&pair, 6, "2026-12-16T00:00:00Z", "data loss"), None).unwrap();
-        assert!(crate::reconcile_installed(&root, &older, NOW).recovered.is_empty());
-        assert!(dir.join(DISABLED_MARKER).exists());
+        assert!(crate::reconcile_installed(&plugins, &older, NOW).recovered.is_empty());
+        assert!(state_of(&plugins, "acme").disabled.is_some());
         // A look-alike reason does not disable.
         let lookalike =
             verified(&pair, &yanking(&pair, 9, "2026-12-16T00:00:00Z", " security:malware: x"), None).unwrap();
-        let other = scratch("careful-other");
+        let (other_root, other) = home("careful-other");
         installed(&other, "acme", "1.2.0");
+        record_install(&other, "acme", "1.2.0", crate::InstallSource::Marketplace);
         assert_eq!(crate::reconcile_installed(&other, &lookalike, NOW), crate::Reconciled::default());
-        assert!(!other.join("acme").join(DISABLED_MARKER).exists());
+        assert!(other.join("acme").is_dir());
+        // A folder that is in the way when it should come back keeps the plugin disabled and says so.
+        let lifted = verified(&pair, &yanking(&pair, 10, "2026-12-16T00:00:00Z", "data loss"), None).unwrap();
+        installed(&plugins, "acme", "1.2.0");
+        let done = crate::reconcile_installed(&plugins, &lifted, NOW);
+        assert!(done.recovered.is_empty() && done.errors.iter().any(|e| e.contains("cannot move it back")), "{done:?}");
+        assert!(state_of(&plugins, "acme").disabled.is_some());
         std::fs::remove_dir_all(&root).unwrap();
-        std::fs::remove_dir_all(&other).unwrap();
+        std::fs::remove_dir_all(&other_root).unwrap();
     }
 }

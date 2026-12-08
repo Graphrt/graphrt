@@ -20,6 +20,7 @@
 //! knowledge: kb.yaml              # like --knowledge
 //! workflows: workflows            # like run --workflows
 //! model: openai/gpt-5.4-mini      # like --model
+//! plugin_yank_check: false        # no check of the installed plugins against the marketplace at start
 //! plugin_env:                     # settings of process plugins, by plugin name
 //!   pptx-template:
 //!     PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates   # ./ and ../ items: against this folder
@@ -72,6 +73,7 @@ struct ProjectFile {
     #[serde(default)]
     plugins: Vec<String>,
     default_plugins: Option<bool>,
+    plugin_yank_check: Option<bool>,
     #[serde(default)]
     trust_plugins: Vec<String>,
     env_file: Option<EnvFileSetting>,
@@ -122,6 +124,8 @@ pub struct Project {
     pub path: PathBuf,
     pub plugins: Vec<PathBuf>,
     pub default_plugins: Option<bool>,
+    /// `plugin_yank_check`: `false` turns off the check of the installed plugins against the marketplace at start.
+    pub plugin_yank_check: Option<bool>,
     pub trust_plugins: Vec<String>,
     pub env_file: Option<PathBuf>,
     /// `env_file.optional`: a missing env file is skipped instead of refused.
@@ -216,6 +220,7 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
         path: path.to_path_buf(),
         plugins: file.plugins.iter().map(|dir| resolve(dir)).collect(),
         default_plugins: file.default_plugins,
+        plugin_yank_check: file.plugin_yank_check,
         trust_plugins: file.trust_plugins,
         env_file: file.env_file.as_ref().map(|setting| match setting {
             EnvFileSetting::Path(raw) | EnvFileSetting::Spec(EnvFileSpec { path: raw, .. }) => resolve(raw),
@@ -361,6 +366,10 @@ impl Project {
         if self.default_plugins == Some(false) {
             plugins.no_default_plugins = true;
         }
+        #[cfg(feature = "plugin-yank")]
+        if self.plugin_yank_check == Some(false) {
+            crate::plugin_guard::turn_off();
+        }
         for name in &self.trust_plugins {
             if !plugins.trusted.contains(name) {
                 plugins.trusted.push(name.clone());
@@ -380,6 +389,9 @@ impl Project {
         }
         if let Some(on) = self.default_plugins {
             lines.push(format!("default_plugins: {on}"));
+        }
+        if let Some(on) = self.plugin_yank_check {
+            lines.push(format!("plugin_yank_check: {on}"));
         }
         if !self.trust_plugins.is_empty() {
             lines.push(format!("trust_plugins: {}", self.trust_plugins.join(", ")));

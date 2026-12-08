@@ -84,6 +84,7 @@ it sets.
 # graphrt.yaml at the root of the project
 plugins: [plugins]                   # like --plugins, searched before the default paths
 default_plugins: false               # like --no-default-plugins
+# plugin_yank_check: false           # no check of installed plugins against the marketplace at start (offline machines)
 trust_plugins: [sales]               # like --trust-plugin
 env_file: ~/.config/shop/report.env  # like --env-file: a missing or shared file is an error
 # env_file: { path: ~/.config/shop/report.env, optional: true }   # missing: use the process environment
@@ -518,11 +519,29 @@ class is read only from a head that verified (signature, not expired, `seq` not 
 
 - `graphrt plugin install` refuses such a version, and `--allow-yanked` does not change that: it takes
   `--allow-malware name@version`. A plain `graphrt plugin install name` never follows the channel pointer to a yanked version.
-- A plugin that is installed in `~/.graphrt/plugins` at a version yanked as malware is disabled when `install` or
-  `search` has read a verified head: its folder gets a `.graphrt-disabled` file (JSON: `class`, `source` `auto`, `version`,
-  `head_seq`, `time`) and every command that loads plugins skips the folder and says why on stderr. When a later verified head no longer
-  yanks that version, the file that a rule made is removed and the plugin is loaded again. A `.graphrt-disabled` file that you made
-  (or any file that is not what a rule writes) is never written over or removed; delete it yourself to enable the plugin.
+- A plugin that is installed in `~/.graphrt/plugins` at a version yanked as malware is disabled when `install`, `search`
+  or the check at start (below) has applied a verified head. What decides is graphrt's own state, not the plugin's folder,
+  which the plugin can write: `~/.graphrt/plugins-state/<folder>.json` holds `install` (what graphrt installed: `name`,
+  `version`, `sha256` of the tarball, `source` `marketplace`, `catalog`, `local` or `unrecorded`, `origin`, `time`) and
+  `disabled` (`class` `malware`, `source` `auto` or `user`, `version`, `head_seq`, `time`, `quarantined_to`). The version
+  that is matched against a yank is the one in `install`, never the manifest in the folder. A plugin installed from a folder
+  or a git checkout (`local`) is not yanked by the marketplace. A plugin installed before the record existed is matched by
+  its manifest the first time graphrt sees it (best effort: a plugin that rewrote its own manifest before that is not
+  recognised), and recorded as it was then. Every command that loads plugins skips a disabled plugin and says why on stderr.
+  As a second layer the folder is moved to `~/.graphrt/plugins-quarantine/` when that can be done (it cannot when the folder
+  is read only or in use: the plugin stays disabled all the same), and moved back when it is enabled again.
+- When a later verified head no longer yanks that version, a disabled state that a rule made is removed and the folder
+  is moved back. A disabled state that you made (`source: user`), one that cannot be read, and a `.graphrt-disabled` file that
+  you put in a plugin's folder (graphrt never writes one) are never changed or removed by a rule; delete it yourself to
+  enable the plugin.
+- Check at start. `graphrt run` and `graphrt serve` keep the last head that verified
+  (`~/.graphrt/plugin-marketplace-head.json`) and check the installed plugins against it before loading plugins, offline
+  (it must verify again: signature, not expired, `seq` not lower than the highest seen). When the last request for a head
+  was 6 hours ago or more, one more is made in a background thread that waits 2 seconds at most; loading does not wait for it,
+  and a failure means going on with the cache and the state as they are. It only runs when something is installed. Turn it
+  off with `plugin_yank_check: false` in `graphrt.yaml`, `GRAPHRT_PLUGIN_YANK_CHECK=off`, `GRAPHRT_MARKETPLACE=off`,
+  `GRAPHRT_PLUGIN_INDEX` or `--no-default-plugins`. The slim builds (no `plugin-yank` feature) do not have the check, the state
+  or the quarantine: they still refuse to install a malware yank and skip a folder with a `.graphrt-disabled` file.
 - Old graphrt versions show the yank as an ordinary one: they refuse a new install and warn, and do not disable.
 
 ### The plugin catalog

@@ -86,6 +86,8 @@ pub mod plugin_check;
 pub mod plugin_env;
 #[cfg(all(feature = "files", feature = "plugins"))]
 pub mod plugin_files;
+#[cfg(feature = "plugin-yank")]
+pub mod plugin_guard;
 #[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
 mod plugin_pack;
 #[cfg(feature = "plugin-publish")]

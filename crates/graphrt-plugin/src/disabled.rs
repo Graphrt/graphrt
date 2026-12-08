@@ -1,16 +1,25 @@
 //! Disabling an installed plugin that the marketplace yanked as malware, and enabling it again when the yank is lifted.
 //!
 //! The rule (G8 of the auto-yank plan): the installed version of a plugin is yanked as malware in a head that verified
-//! (so the class was read by [`crate::marketplace::VerifiedHead::yank`]), then the plugin directory gets a
-//! [`DISABLED_MARKER`] with `source: auto` and [`crate::discover`] stops finding it. When a later verified head no longer
-//! yanks that version as malware, the marker that a rule made is removed. A marker that a person made is never written,
-//! changed or removed here, and neither is one that cannot be read.
+//! (so the class was read by [`crate::marketplace::VerifiedHead::yank`]). Then the plugin is disabled in graphrt's own
+//! state (see [`crate::state`]: outside the plugin's folder, which the plugin can write), and [`crate::discover`]
+//! stops finding it. As a second layer its folder is moved to the quarantine directory when that can be done; a
+//! failed move does not undo the disabling. When a later verified head no longer yanks that version, a disabled state
+//! that a rule made is removed and the folder is moved back. One that a person made is never written, changed or
+//! removed here, and neither is one that cannot be read.
+//!
+//! Which version is installed is what graphrt recorded when it installed it. A plugin installed before that record
+//! existed is identified by its manifest the first time it is seen (best effort: a plugin that rewrote its own manifest
+//! before that is not recognised), and recorded as it was then. A plugin installed from a folder or a git checkout is
+//! not one the marketplace can yank.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::discover::{DISABLED_MARKER, DisabledMarker, MarkerSource};
-use crate::manifest::{PluginManifest, manifest_in};
+use crate::discover::{DisabledMarker, MarkerSource};
+use crate::manifest::{PluginManifest, is_valid_name, manifest_in};
 use crate::marketplace::{ReleaseKind, VerifiedHead, YankClass};
+use crate::state::{InstallRecord, InstallSource, PluginRecord, PluginState, Stored};
 
 /// What [`reconcile_installed`] did, as `name@version` (and why, for a failure).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -21,71 +30,182 @@ pub struct Reconciled {
     pub recovered: Vec<String>,
     /// Plugins that are yanked as malware and that a person had disabled already: left as they are.
     pub user_disabled: Vec<String>,
-    /// A plugin that could not be disabled or enabled (a marker that cannot be written or removed).
+    /// Plugins whose manifest names another version than the one graphrt installed (the record decides).
+    pub mismatched: Vec<String>,
+    /// A plugin that could not be disabled or enabled, or a quarantine that did not work.
     pub errors: Vec<String>,
 }
 
 /// Applies a verified head to the plugins installed under `install_dir` (each in its own folder).
 pub fn reconcile_installed(install_dir: &Path, head: &VerifiedHead, now_unix: i64) -> Reconciled {
     let mut done = Reconciled::default();
-    let Ok(entries) = std::fs::read_dir(install_dir) else { return done };
-    let mut dirs: Vec<_> =
-        entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
-    dirs.sort_unstable();
-    for dir in dirs {
-        let Some(manifest) = manifest_in(&dir) else { continue };
-        let Ok(plugin) = PluginManifest::from_file(&manifest) else { continue };
-        let (name, version) = (plugin.name.clone(), plugin.version.clone());
-        let label = format!("{name}@{version}");
-        let marker = DisabledMarker::read(&dir);
-        let malware =
-            head.yank(ReleaseKind::Plugin, &name, &version).is_some_and(|yank| yank.class == YankClass::Malware);
-        if malware {
-            match marker {
-                Some(marker) if marker.source == MarkerSource::User => done.user_disabled.push(label),
-                Some(marker) if marker.version == version && marker.class == "malware" => {}
-                _ => {
-                    let new = DisabledMarker {
-                        class: "malware".to_owned(),
-                        source: MarkerSource::Auto,
-                        version,
-                        head_seq: head.head.seq,
-                        time: format_utc_seconds(now_unix),
-                    };
-                    match write_marker(&dir, &new) {
-                        Ok(()) => done.disabled.push(label),
-                        Err(error) => done.errors.push(format!("{label}: cannot disable it: {error}")),
-                    }
-                }
-            }
-            continue;
-        }
-        // Not yanked as malware by this head. A marker that a rule made is lifted, but only by a head that says
-        // something about this plugin (its name is there) and that is not older than the one that disabled it.
-        let Some(marker) = marker else { continue };
-        let says_something = head.head.entry(ReleaseKind::Plugin, &name).is_some();
-        if marker.source == MarkerSource::Auto && says_something && head.head.seq >= marker.head_seq {
-            match std::fs::remove_file(dir.join(DISABLED_MARKER)) {
-                Ok(()) => done.recovered.push(label),
-                Err(error) => done.errors.push(format!("{label}: cannot enable it: {error}")),
-            }
-        }
+    let Some(state) = PluginState::beside(install_dir) else { return done };
+    let mut folders: BTreeSet<String> = state.folders().into_iter().collect();
+    if let Ok(entries) = std::fs::read_dir(install_dir) {
+        folders.extend(
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_dir())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| is_valid_name(name)),
+        );
+    }
+    for folder in folders {
+        reconcile_one(install_dir, &state, &folder, head, now_unix, &mut done);
     }
     done
 }
 
-/// Writes the marker next to the manifest, whole or not at all.
-fn write_marker(dir: &Path, marker: &DisabledMarker) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(marker).map_err(std::io::Error::other)?;
-    let temporary = dir.join(format!("{DISABLED_MARKER}.tmp"));
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, dir.join(DISABLED_MARKER)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })
+fn reconcile_one(
+    install_dir: &Path,
+    state: &PluginState,
+    folder: &str,
+    head: &VerifiedHead,
+    now_unix: i64,
+    done: &mut Reconciled,
+) {
+    let dir = install_dir.join(folder);
+    let mut record = match state.read(folder) {
+        Stored::Record(record) => *record,
+        Stored::Missing => PluginRecord::default(),
+        // It disables the plugin (see `discover`) and is not ours to overwrite.
+        Stored::Unreadable(why) => {
+            done.errors.push(format!("{folder}: its state file cannot be read ({why}); it stays disabled"));
+            return;
+        }
+    };
+    let mut changed = false;
+    // The identity of the installed version: the record of the install, not the manifest in the folder.
+    if record.install.is_none() {
+        let manifest = manifest_in(&dir).and_then(|path| PluginManifest::from_file(&path).ok());
+        let Some(manifest) = manifest else { return };
+        record.install = Some(InstallRecord {
+            name: manifest.name,
+            version: manifest.version,
+            sha256: None,
+            source: InstallSource::Unrecorded,
+            origin: None,
+            time: format_utc_seconds(now_unix),
+        });
+        changed = true;
+    }
+    let Some(install) = record.install.clone() else { return };
+    if !install.can_be_yanked() {
+        return;
+    }
+    let (name, version) = (install.name.clone(), install.version.clone());
+    let label = format!("{name}@{version}");
+    if let Some(manifest) = manifest_in(&dir).and_then(|path| PluginManifest::from_file(&path).ok())
+        && (manifest.name != name || manifest.version != version)
+    {
+        done.mismatched.push(format!("{label} (its manifest says {}@{})", manifest.name, manifest.version));
+    }
+    let malware = head.yank(ReleaseKind::Plugin, &name, &version).is_some_and(|yank| yank.class == YankClass::Malware);
+    if malware {
+        match &record.disabled {
+            Some(marker) if marker.source == MarkerSource::User => {
+                done.user_disabled.push(label);
+                return;
+            }
+            Some(marker) if marker.version == version && marker.class == "malware" => {
+                // Already disabled. A folder that could not be moved before may be movable now.
+                if marker.quarantined_to.is_none() && dir.is_dir() {
+                    let mut marker = marker.clone();
+                    if quarantine_into(state, &dir, &name, &version, now_unix, &mut marker, done) {
+                        record.disabled = Some(marker);
+                        write(state, folder, &record, &label, done);
+                    }
+                } else if changed {
+                    write(state, folder, &record, &label, done);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let mut marker = DisabledMarker {
+            class: "malware".to_owned(),
+            source: MarkerSource::Auto,
+            version: version.clone(),
+            head_seq: head.head.seq,
+            time: format_utc_seconds(now_unix),
+            quarantined_to: None,
+        };
+        // The state first: it is what disables the plugin. The move is the second layer, whatever the first did.
+        record.disabled = Some(marker.clone());
+        let recorded = state.write(folder, &record);
+        let moved = dir.is_dir() && quarantine_into(state, &dir, &name, &version, now_unix, &mut marker, done);
+        match recorded {
+            Ok(()) => {
+                if moved {
+                    record.disabled = Some(marker);
+                    write(state, folder, &record, &label, done);
+                }
+                done.disabled.push(label);
+            }
+            Err(error) if moved => {
+                done.errors.push(format!("{label}: cannot record that it is disabled: {error}"));
+                done.disabled.push(label);
+            }
+            Err(error) => done.errors.push(format!("{label}: cannot disable it: {error}")),
+        }
+        return;
+    }
+    // Not yanked as malware by this head. A disabled state that a rule made is lifted, but only by a head that says
+    // something about this plugin (its name is there) and that is not older than the one that disabled it.
+    let Some(marker) = record.disabled.clone() else {
+        if changed {
+            write(state, folder, &record, &label, done);
+        }
+        return;
+    };
+    let says_something = head.head.entry(ReleaseKind::Plugin, &name).is_some();
+    if marker.source != MarkerSource::Auto || !says_something || head.head.seq < marker.head_seq {
+        return;
+    }
+    if let Some(quarantined) = &marker.quarantined_to
+        && let Err(error) = state.restore(Path::new(quarantined), &dir)
+    {
+        done.errors.push(format!("{label}: cannot move it back from {quarantined}: {error}; it stays disabled"));
+        return;
+    }
+    record.disabled = None;
+    match state.write(folder, &record) {
+        Ok(()) => done.recovered.push(label),
+        Err(error) => done.errors.push(format!("{label}: cannot enable it: {error}")),
+    }
+}
+
+/// Moves the folder to the quarantine directory and says where in `marker`. `false` (and a note) when it cannot.
+fn quarantine_into(
+    state: &PluginState,
+    dir: &Path,
+    name: &str,
+    version: &str,
+    now_unix: i64,
+    marker: &mut DisabledMarker,
+    done: &mut Reconciled,
+) -> bool {
+    match state.quarantine(dir, name, version, now_unix) {
+        Ok(target) => {
+            marker.quarantined_to = Some(target.display().to_string());
+            true
+        }
+        Err(error) => {
+            done.errors
+                .push(format!("{name}@{version}: not moved to quarantine ({error}); it is disabled all the same"));
+            false
+        }
+    }
+}
+
+fn write(state: &PluginState, folder: &str, record: &PluginRecord, label: &str, done: &mut Reconciled) {
+    if let Err(error) = state.write(folder, record) {
+        done.errors.push(format!("{label}: cannot write its state: {error}"));
+    }
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for seconds since the Unix epoch (UTC).
-fn format_utc_seconds(seconds: i64) -> String {
+pub fn format_utc_seconds(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let of_day = seconds.rem_euclid(86_400);
     // Civil from days (Howard Hinnant's algorithm).

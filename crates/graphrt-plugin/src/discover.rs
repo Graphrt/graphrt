@@ -28,7 +28,9 @@ pub fn default_install_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".graphrt").join("plugins"))
 }
 
-/// The file that disables a plugin directory: [`discover`] skips a directory that has it.
+/// A file a person puts in a plugin directory to switch it off: [`discover`] skips a directory that has it. graphrt
+/// never writes it (a plugin can write in its own directory, so what a rule decides is kept in
+/// [`crate::state`], outside it).
 pub const DISABLED_MARKER: &str = ".graphrt-disabled";
 
 /// Who made a [`DisabledMarker`].
@@ -44,7 +46,7 @@ pub enum MarkerSource {
 }
 
 #[cfg(feature = "yank-disable")]
-/// The content of `.graphrt-disabled`: why a plugin is not loaded, and who decided it.
+/// `disabled` in the state file of a plugin: why it is not loaded, and who decided it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DisabledMarker {
     /// What it was disabled for: `malware`.
@@ -57,34 +59,18 @@ pub struct DisabledMarker {
     pub head_seq: u64,
     /// When, UTC, `YYYY-MM-DDTHH:MM:SSZ`.
     pub time: String,
+    /// Where the plugin folder was moved to, when it could be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantined_to: Option<String>,
 }
 
 #[cfg(feature = "yank-disable")]
 impl DisabledMarker {
-    /// The marker of `dir`, if it has one. A marker that cannot be read (not JSON, not this shape, too large) still
-    /// disables the plugin, and is a marker of a person: whatever it is, a rule did not write it, so a rule does not
-    /// lift it.
-    pub fn read(dir: &Path) -> Option<Self> {
-        let path = dir.join(DISABLED_MARKER);
-        let metadata = std::fs::symlink_metadata(&path).ok()?;
-        let unreadable = Self {
-            class: "unknown".to_owned(),
-            source: MarkerSource::User,
-            version: String::new(),
-            head_seq: 0,
-            time: String::new(),
-        };
-        if !metadata.is_file() || metadata.len() > 4096 {
-            return Some(unreadable);
-        }
-        Some(std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(unreadable))
-    }
-
     /// The sentence that says why a plugin is not loaded.
     pub fn explain(&self) -> String {
         let who = match self.source {
             MarkerSource::Auto => "automatically, because the marketplace yanked it".to_owned(),
-            MarkerSource::User => "by you (a `.graphrt-disabled` file in its folder)".to_owned(),
+            MarkerSource::User => "by you".to_owned(),
         };
         let what = match (self.source, self.class.as_str()) {
             (MarkerSource::Auto, "malware") => {
@@ -96,13 +82,15 @@ impl DisabledMarker {
             MarkerSource::Auto => {
                 "It is enabled again when a later marketplace head no longer yanks that version; `graphrt plugin remove` removes it."
             }
-            MarkerSource::User => "Delete that file to enable it again.",
+            MarkerSource::User => {
+                "Delete its file in the `plugins-state` directory next to `plugins` to enable it again."
+            }
         };
         format!("disabled {who}{what}. {undo}")
     }
 }
 
-/// A plugin directory that has [`DISABLED_MARKER`], and so was not found by [`discover`].
+/// A plugin directory that is disabled, and so was not found by [`discover`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisabledPlugin {
     /// The plugin directory.
@@ -114,18 +102,39 @@ pub struct DisabledPlugin {
     pub explanation: String,
 }
 
-/// The sentence that says why `dir` is disabled, `None` when it is not.
-fn disabled_explanation(dir: &Path) -> Option<String> {
-    #[cfg(feature = "yank-disable")]
-    {
-        DisabledMarker::read(dir).map(|marker| marker.explain())
+/// The sentence that says why the plugin in `dir` is disabled, `None` when it is not. `state` is the state of the
+/// install directory it is in (its disabled record decides first), then a file that a person put in the directory.
+#[cfg(feature = "yank-disable")]
+fn disabled_explanation(dir: &Path, state: Option<&crate::state::PluginState>) -> Option<String> {
+    use crate::state::Stored;
+    if let (Some(state), Some(folder)) = (state, dir.file_name().and_then(|name| name.to_str())) {
+        match state.read(folder) {
+            Stored::Record(record) => {
+                if let Some(marker) = record.disabled {
+                    return Some(marker.explain());
+                }
+            }
+            Stored::Unreadable(why) => {
+                return Some(format!(
+                    "disabled: its state file in `{}` cannot be read ({why}). Fix or delete that file to enable it.",
+                    state.dir().display()
+                ));
+            }
+            Stored::Missing => {}
+        }
     }
-    #[cfg(not(feature = "yank-disable"))]
-    {
-        std::fs::symlink_metadata(dir.join(DISABLED_MARKER))
-            .ok()
-            .map(|_| format!("disabled: it has a `{DISABLED_MARKER}` file; delete the file to enable it"))
-    }
+    folder_marker_explanation(dir)
+}
+
+#[cfg(not(feature = "yank-disable"))]
+fn disabled_explanation(dir: &Path, _state: Option<&()>) -> Option<String> {
+    folder_marker_explanation(dir)
+}
+
+fn folder_marker_explanation(dir: &Path) -> Option<String> {
+    std::fs::symlink_metadata(dir.join(DISABLED_MARKER))
+        .ok()
+        .map(|_| format!("disabled: it has a `{DISABLED_MARKER}` file; delete the file to enable it"))
 }
 
 /// What [`discover_all`] found: the plugins to load and the ones that are disabled.
@@ -137,8 +146,9 @@ pub struct Discovery {
 
 /// Find plugin manifests under `paths`. A path that is itself a plugin directory
 /// is returned directly; otherwise its direct subdirectories are scanned.
-/// Missing paths are skipped. Results are sorted for determinism. A directory
-/// with a [`DISABLED_MARKER`] is not returned (see [`discover_all`] to know which).
+/// Missing paths are skipped. Results are sorted for determinism. A plugin that is disabled (a disabled record in the
+/// state directory next to the one it is in, or a [`DISABLED_MARKER`] file) is not returned (see [`discover_all`] to
+/// know which). The decision is read from graphrt's own files, never from the plugin's manifest.
 pub fn discover(paths: &[PathBuf]) -> Vec<PathBuf> {
     discover_all(paths).found
 }
@@ -146,23 +156,27 @@ pub fn discover(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// [`discover`], and the plugins it skipped because they are disabled, so that a caller can say so.
 pub fn discover_all(paths: &[PathBuf]) -> Discovery {
     let mut discovery = Discovery::default();
-    let mut take = |manifest: PathBuf| {
+    let mut take = |manifest: PathBuf, state: Option<&_>| {
         let dir = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
-        match disabled_explanation(&dir) {
+        match disabled_explanation(&dir, state) {
             Some(explanation) => discovery.disabled.push(DisabledPlugin { dir, manifest, explanation }),
             None => discovery.found.push(manifest),
         }
     };
     for path in paths {
         if let Some(manifest) = manifest_in(path) {
-            take(manifest);
+            take(manifest, None);
             continue;
         }
         let Ok(entries) = std::fs::read_dir(path) else { continue };
         let mut dirs: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort_unstable();
+        #[cfg(feature = "yank-disable")]
+        let state = crate::state::PluginState::beside(path);
+        #[cfg(not(feature = "yank-disable"))]
+        let state: Option<()> = None;
         for manifest in dirs.iter().filter_map(|d| manifest_in(d)) {
-            take(manifest);
+            take(manifest, state.as_ref());
         }
     }
     discovery
@@ -228,6 +242,11 @@ pub fn install_from_dir(src: &Path, dest_root: &Path) -> Result<LoadedManifest, 
         std::fs::remove_dir_all(&target).map_err(|e| io(&target, e))?;
     }
     std::fs::rename(&staging, &target).map_err(|e| io(&target, e))?;
+    // What graphrt knew about the plugin that was there is not about this one (the caller records the new install).
+    #[cfg(feature = "yank-disable")]
+    if let Some(state) = crate::state::PluginState::beside(dest_root) {
+        let _ = state.forget_install(&source.manifest.name);
+    }
     LoadedManifest::from_dir(&target)
 }
 

@@ -493,9 +493,10 @@ mod tests {
     #[cfg(feature = "plugins")]
     #[test]
     fn a_disabled_plugin_is_not_loaded_and_says_why_without_anything_a_terminal_acts_on() {
-        let root = std::env::temp_dir().join(format!("graphrt-disabled-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for name in ["good", "bad", "mine"] {
+        let base = std::env::temp_dir().join(format!("graphrt-disabled-{}", std::process::id()));
+        let root = base.join("plugins");
+        let _ = std::fs::remove_dir_all(&base);
+        for name in ["good", "bad", "mine", "marked"] {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
@@ -506,37 +507,54 @@ mod tests {
             )
             .unwrap();
         }
+        // A person put a file in `marked`: every build honours it.
+        std::fs::write(root.join("marked").join(".graphrt-disabled"), "off").unwrap();
         // A rule disabled `bad` (with a time field that holds an escape sequence and a bidi control: it is a local file,
-        // and still it is cleaned), the owner disabled `mine`.
-        std::fs::write(
-            root.join("bad").join(".graphrt-disabled"),
-            "{\"class\":\"malware\",\"source\":\"auto\",\"version\":\"1.2.0\",\"head_seq\":7,\"time\":\"2026-12-02T00:00:00Z\\u001b[2J\\u202e\"}",
-        )
-        .unwrap();
-        std::fs::write(root.join("mine").join(".graphrt-disabled"), "off").unwrap();
+        // and still it is cleaned), the owner disabled `mine`. Both are in graphrt's own state, next to `plugins`.
+        #[cfg(feature = "plugin-yank")]
+        {
+            let state = base.join("plugins-state");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(
+                state.join("bad.json"),
+                "{\"disabled\":{\"class\":\"malware\",\"source\":\"auto\",\"version\":\"1.2.0\",\"head_seq\":7,\"time\":\"2026-12-02T00:00:00Z\\u001b[2J\\u202e\"}}",
+            )
+            .unwrap();
+            std::fs::write(
+                state.join("mine.json"),
+                r#"{"disabled":{"class":"malware","source":"user","version":"1.2.0","head_seq":1,"time":""}}"#,
+            )
+            .unwrap();
+        }
         let options = PluginOptions { dirs: vec![root.clone()], no_default: true, ..PluginOptions::default() };
         let extensions = Extensions::load(&options).unwrap();
         let by_name = |name: &str| {
             extensions.plugins.iter().find(|plugin| plugin.name == name).unwrap_or_else(|| panic!("{name}"))
         };
         assert!(by_name("good").error.is_none(), "{:?}", by_name("good").error);
-        let bad = by_name("bad").error.clone().unwrap();
-        assert!(
-            bad.contains("disabled automatically")
-                && bad.contains("malware")
-                && bad.contains("1.2.0")
-                && bad.contains("head 7"),
-            "{bad}"
-        );
-        assert!(!bad.chars().any(crate::terminal_text::unsafe_char), "{bad:?}");
-        let mine = by_name("mine").error.clone().unwrap();
+        assert!(by_name("marked").error.clone().unwrap().contains("delete the file"));
         #[cfg(feature = "plugin-yank")]
-        assert!(mine.contains("disabled by you") && mine.contains("Delete that file"), "{mine}");
+        {
+            let bad = by_name("bad").error.clone().unwrap();
+            assert!(
+                bad.contains("disabled automatically")
+                    && bad.contains("malware")
+                    && bad.contains("1.2.0")
+                    && bad.contains("head 7"),
+                "{bad}"
+            );
+            assert!(!bad.chars().any(crate::terminal_text::unsafe_char), "{bad:?}");
+            let mine = by_name("mine").error.clone().unwrap();
+            assert!(mine.contains("disabled by you") && mine.contains("plugins-state"), "{mine}");
+        }
+        // None of them registered a node kind or started a process: only the good one is a loaded plugin (and, without
+        // the `plugin-yank` feature, the two that only graphrt's state disables, which that build does not read).
+        let loaded: Vec<String> = extensions.loaded().map(|plugin| plugin.name.clone()).collect();
+        #[cfg(feature = "plugin-yank")]
+        assert_eq!(loaded, vec!["good".to_owned()]);
         #[cfg(not(feature = "plugin-yank"))]
-        assert!(mine.contains("delete the file"), "{mine}");
-        // Neither registered a node kind or started a process: only the good one is a loaded plugin.
-        assert_eq!(extensions.loaded().map(|plugin| plugin.name.clone()).collect::<Vec<_>>(), vec!["good".to_owned()]);
-        std::fs::remove_dir_all(&root).unwrap();
+        assert!(loaded.contains(&"good".to_owned()) && !loaded.contains(&"marked".to_owned()), "{loaded:?}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub mod skills;
 #[cfg(feature = "plugins")]
 mod trust;
 
+#[cfg(feature = "plugin-yank")]
+pub use installer::trust_keys;
 #[cfg(feature = "plugins")]
 pub use installer::{CatalogInstall, install_from_catalog, search_catalog};
 #[cfg(feature = "plugins")]
@@ -137,13 +139,39 @@ mod installer {
             };
             let listed: Listed<CatalogEntry> = marketplace.entry(ReleaseKind::Plugin, &ask)?;
             listed.warn(ReleaseKind::Plugin);
-            return install_entry(&listed.entry, &marketplace.location(), request.assume_yes, install_root, out);
+            return install_entry(
+                &listed.entry,
+                &marketplace.location(),
+                request.assume_yes,
+                install_root,
+                out,
+                #[cfg(feature = "plugin-yank")]
+                graphrt_plugin::InstallSource::Marketplace,
+            );
         }
         warn_static_channel(request.channel);
         let index_location = resolve_index_location(request.index)?;
         let catalog = load_index(&index_location, request.trust)?;
         let entry = select_entry(&catalog, &request.spec).map_err(|error| CliError::usage(error.to_string()))?;
-        install_entry(entry, &index_location, request.assume_yes, install_root, out)
+        install_entry(
+            entry,
+            &index_location,
+            request.assume_yes,
+            install_root,
+            out,
+            #[cfg(feature = "plugin-yank")]
+            graphrt_plugin::InstallSource::Catalog,
+        )
+    }
+
+    /// The keys the marketplace at `base_url` is verified with (the built-in ones, or the one `$GRAPHRT_PLUGIN_INDEX_KEY` names).
+    #[cfg(feature = "plugin-yank")]
+    pub fn trust_keys(
+        base_url: &str,
+        trust: TrustOptions<'_>,
+    ) -> Result<graphrt_plugin::catalog_signature::CatalogKeys, CliError> {
+        let trust = IndexTrust::resolve(trust, &Location::Https(base_url.to_owned()))?;
+        trust.keys().cloned().ok_or_else(|| CliError::usage("a marketplace is always signed"))
     }
 
     /// The static index has no channels: a beta request gets its stable versions.
@@ -190,6 +218,7 @@ mod installer {
         assume_yes: bool,
         install_root: &Path,
         out: &mut impl Write,
+        #[cfg(feature = "plugin-yank")] source: graphrt_plugin::InstallSource,
     ) -> Result<graphrt_plugin::LoadedManifest, CliError> {
         print_labels(entry, out)?;
         require_confirmation(entry, assume_yes)?;
@@ -198,7 +227,36 @@ mod installer {
         let label = format!("{} {}", entry.name, entry.version);
         extract_tar_gz(&tarball, scratch.path(), EXTRACT_LIMITS).map_err(|error| tarball_failure(&label, error))?;
         let plugin_dir = staged_plugin_dir(scratch.path(), entry)?;
-        graphrt_plugin::install_from_dir(&plugin_dir, install_root).map_err(|error| tarball_failure(&label, error))
+        let installed = graphrt_plugin::install_from_dir(&plugin_dir, install_root)
+            .map_err(|error| tarball_failure(&label, error))?;
+        #[cfg(feature = "plugin-yank")]
+        record_install(entry, &tarball, install_root, index_location, source);
+        Ok(installed)
+    }
+
+    /// Writes what was installed where graphrt keeps its own state (not in the plugin's folder): the identity of the
+    /// installed version that a later yank is matched against. A failure is a warning: the plugin is installed, and
+    /// would be identified by its manifest the first time it is checked.
+    #[cfg(feature = "plugin-yank")]
+    fn record_install(
+        entry: &CatalogEntry,
+        tarball: &[u8],
+        install_root: &Path,
+        origin: &Location,
+        source: graphrt_plugin::InstallSource,
+    ) {
+        let Some(state) = graphrt_plugin::PluginState::beside(install_root) else { return };
+        let install = graphrt_plugin::InstallRecord {
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            sha256: Some(Sha256::digest(tarball).iter().map(|byte| format!("{byte:02x}")).collect()),
+            source,
+            origin: Some(origin.to_string()),
+            time: graphrt_plugin::format_utc_seconds(graphrt_plugin::marketplace::now_unix_seconds()),
+        };
+        if let Err(error) = state.record_install(&entry.name, install) {
+            eprintln!("warning: cannot record the install of {} in {}: {error}", entry.name, state.dir().display());
+        }
     }
 
     /// A failure whose message may quote the tarball's contents (entry paths,

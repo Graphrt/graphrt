@@ -1036,3 +1036,42 @@ fn local_directory_installs_need_no_signature() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(installed_files(&home), 1);
 }
+
+/// What graphrt knows about an install is kept next to the install directory, never in the plugin's folder.
+#[cfg(feature = "plugin-yank")]
+#[test]
+fn an_install_is_recorded_outside_the_plugin_folder_and_forgotten_when_it_is_replaced_or_removed() {
+    let home = scratch("install-record");
+    let index = write_catalog(&home.join("catalog"), &[FixturePlugin::valid("demo", "0.2.0")]);
+    let output = install(&home, "demo", &index, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let record_path = home.join("installed-state/demo.json");
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(record["install"]["name"], "demo");
+    assert_eq!(record["install"]["version"], "0.2.0");
+    assert_eq!(record["install"]["source"], "catalog");
+    assert_eq!(record["install"]["sha256"].as_str().map(str::len), Some(64), "{record}");
+    // Nothing of it is in the plugin's folder, and the install directory holds only plugins.
+    assert_eq!(installed_files(&home), 1);
+    assert!(
+        std::fs::read_dir(home.join("installed/demo")).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("graphrt-disabled"))
+    );
+    // A disabled state that a rule made does not survive a new install: the new version is judged on its own.
+    std::fs::write(
+        &record_path,
+        r#"{"install": {"name":"demo","version":"0.2.0","source":"catalog"}, "disabled": {"class":"malware","source":"auto","version":"0.2.0","head_seq":3,"time":""}}"#,
+    )
+    .unwrap();
+    let output = install(&home, "demo", &index, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert!(record.get("disabled").is_none(), "{record}");
+    // Removing the plugin removes the record.
+    let removed = graphrt(&home, &["plugin", "remove", "demo", "--dir", home.join("installed").to_str().unwrap()]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(!record_path.exists());
+}

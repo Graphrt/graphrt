@@ -55,7 +55,17 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             search(query.as_deref(), catalog)
         }
         PluginCommand::Publish { dir, publisher, publisher_name, marketplace, collab, status, sign_out } => {
-            publish(crate_publish_request(dir, publisher, publisher_name, marketplace, collab, status, sign_out))
+            #[cfg(feature = "plugin-publish")]
+            {
+                publish(crate_publish_request(dir, publisher, publisher_name, marketplace, collab, status, sign_out))
+            }
+            #[cfg(not(feature = "plugin-publish"))]
+            {
+                let _ = (dir, publisher, publisher_name, marketplace, collab, status, sign_out);
+                Err(CliError::usage(
+                    "publishing to the plugin marketplace requires a build with the `plugin-publish` feature",
+                ))
+            }
         }
         #[cfg(feature = "plugin-check")]
         PluginCommand::Check { target, profile, format, baseline, write_baseline, strict } => {
@@ -385,6 +395,13 @@ fn remove(name: &str, dir: Option<PathBuf>) -> Result<u8, CliError> {
     }
     std::fs::remove_dir_all(&target)
         .map_err(|e| CliError::failed(format!("cannot remove {}: {e}", target.display())))?;
+    // What graphrt recorded about it goes too (the state of a person who disabled it stays).
+    #[cfg(feature = "plugin-yank")]
+    if let Some(state) = graphrt_plugin::PluginState::beside(&root)
+        && let Err(error) = state.forget_install(name)
+    {
+        eprintln!("warning: cannot forget the install record of {name}: {error}");
+    }
     writeln!(std::io::stdout().lock(), "removed {name} from {}", root.display()).map_err(io_err)?;
     Ok(EXIT_OK)
 }
@@ -532,22 +549,4 @@ fn crate_publish_request(
 #[cfg(feature = "plugin-publish")]
 fn publish(request: crate::plugin_publish::PublishRequest) -> Result<u8, CliError> {
     crate::plugin_publish::publish(&request, &mut std::io::stdout().lock())
-}
-
-#[cfg(not(feature = "plugin-publish"))]
-#[allow(clippy::too_many_arguments)]
-fn crate_publish_request(
-    _dir: Option<PathBuf>,
-    _publisher: Option<String>,
-    _publisher_name: Option<String>,
-    _marketplace: Option<String>,
-    _collab: Option<String>,
-    _status: bool,
-    _sign_out: bool,
-) {
-}
-
-#[cfg(not(feature = "plugin-publish"))]
-fn publish(_request: ()) -> Result<u8, CliError> {
-    Err(CliError::usage("publishing to the plugin marketplace requires a build with the `plugin-publish` feature"))
 }

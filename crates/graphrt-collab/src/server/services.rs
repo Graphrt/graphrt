@@ -90,8 +90,8 @@ impl Services {
         let discovery = graphrt_plugin::discover_all(&config.dirs);
         for disabled in &discovery.disabled {
             // Not loaded: yanked as malware by the marketplace, or switched off by its owner.
-            let why: String = disabled.explanation.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
-            eprintln!("  plugin at {} is not loaded: {why}", disabled.dir.display());
+            let why = printable(&disabled.explanation);
+            eprintln!("  plugin at {} is not loaded: {why}", printable(&disabled.dir.display().to_string()));
         }
         for path in discovery.found {
             let plugin = LoadedManifest::from_path(&path)
@@ -398,4 +398,16 @@ impl Server {
             server.services.emit(&server, &workspace, event, project.as_deref(), details).await;
         });
     }
+}
+
+/// `text` for one line of a terminal: control characters, line and paragraph separators, bidirectional controls and
+/// zero width characters are shown as `?` (the text of a state file or a folder name is not trusted).
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let hidden = c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+            if hidden { '?' } else { c }
+        })
+        .collect()
 }
