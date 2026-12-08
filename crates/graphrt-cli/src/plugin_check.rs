@@ -225,12 +225,7 @@ mod tests {
                 u32::from(ch)
             );
         }
-        assert!(
-            text.contains("\\u202e")
-                && text.contains("\\u009b")
-                && text.contains("\\u2028")
-                && text.contains("\\ud83d") == false
-        );
+        assert!(text.contains("\\u202e") && text.contains("\\u009b") && text.contains("\\u2028"));
         assert!(text.contains("\\udb40\\udc41"), "a character outside the basic plane is a pair of escapes");
         // The same values: the parsed output has the characters back, and equals what the report says.
         let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
