@@ -481,6 +481,10 @@ fn as_u64(v: Option<&Json>) -> u64 {
     v.and_then(Json::as_u64).unwrap_or(0)
 }
 
+fn tokens_u32(v: Option<&Json>) -> u32 {
+    u32::try_from(as_u64(v)).unwrap_or(u32::MAX)
+}
+
 fn finish_reason(s: &str) -> FinishReason {
     match s {
         "stop" => FinishReason::Stop,
@@ -553,7 +557,15 @@ impl SseDecoder for OpenAiDecoder {
                 completion_tokens: as_u64(usage.get("completion_tokens")),
                 total_tokens: as_u64(usage.get("total_tokens")),
                 cost_micros: 0,
-                ..Default::default()
+                // OpenAI counts cached tokens inside `prompt_tokens` and says how many in
+                // `prompt_tokens_details.cached_tokens`; the Graphrt router also gives the tokens a call wrote to the
+                // cache (`prompt_tokens_details.cache_write_tokens`, and `cache_write_tokens` for OpenRouter-style clients).
+                cache_read_tokens: tokens_u32(usage.pointer("/prompt_tokens_details/cached_tokens")),
+                cache_write_tokens: tokens_u32(
+                    usage
+                        .pointer("/prompt_tokens_details/cache_write_tokens")
+                        .or_else(|| usage.get("cache_write_tokens")),
+                ),
             }));
         }
         // A router in front of the model says how it served the call (the Graphrt router's `x_graphrt`).
@@ -772,6 +784,35 @@ mod tests {
         assert_eq!(r.tool_calls[0].arguments_json().unwrap()["x"], 1);
         assert_eq!(r.tool_calls[1].name, "two");
         assert_eq!(r.tool_calls[1].arguments_json().unwrap()["y"], 2);
+    }
+
+    #[tokio::test]
+    async fn cache_reads_and_writes_of_the_usage_chunk_are_kept() {
+        // The usage chunk of the Graphrt router for an Anthropic answer: 4 new tokens, 32,196 read from the cache,
+        // 6,430 written (round 17 of the builder measure: the client showed 0 and 0).
+        let fixture = concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":38630,\"completion_tokens\":6877,\"total_tokens\":45507,",
+            "\"prompt_tokens_details\":{\"cached_tokens\":32196,\"cache_write_tokens\":6430},",
+            "\"completion_tokens_details\":{\"reasoning_tokens\":0},\"cache_write_tokens\":6430}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (deltas, end) = decode_all(fixture);
+        assert!(end.unwrap());
+        let r =
+            crate::types::collect(Box::pin(futures::stream::iter(deltas.into_iter().map(Ok))), |_| {}).await.unwrap();
+        assert_eq!(r.usage.prompt_tokens, 38_630);
+        assert_eq!(r.usage.cache_read_tokens, 32_196);
+        assert_eq!(r.usage.cache_write_tokens, 6_430);
+        // A provider that says nothing about the cache leaves zeros.
+        let (deltas, _) = decode_all(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}],",
+            "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        let r =
+            crate::types::collect(Box::pin(futures::stream::iter(deltas.into_iter().map(Ok))), |_| {}).await.unwrap();
+        assert_eq!((r.usage.cache_read_tokens, r.usage.cache_write_tokens), (0, 0));
     }
 
     #[tokio::test]
