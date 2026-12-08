@@ -86,6 +86,7 @@ struct Inner {
     signals: Arc<Signals>,
     keeper_started: AtomicBool,
     /// The pool was stopped for good (the plugin is disabled): the keeper starts nothing more.
+    #[cfg(feature = "yank-disable")]
     stopped: AtomicBool,
 }
 
@@ -131,6 +132,7 @@ impl ProcessPool {
                 epoch: Instant::now(),
                 signals: Arc::default(),
                 keeper_started: AtomicBool::new(false),
+                #[cfg(feature = "yank-disable")]
                 stopped: AtomicBool::new(false),
             }),
         }
@@ -261,6 +263,7 @@ impl Transport for ProcessPool {
         })
     }
 
+    #[cfg(feature = "yank-disable")]
     fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.inner.stopped.store(true, Ordering::SeqCst);
@@ -314,12 +317,14 @@ async fn keep(pool: Weak<Inner>, signals: Arc<Signals>) {
     let mut failures = 0u64;
     loop {
         let Some(inner) = pool.upgrade() else { return };
+        #[cfg(feature = "yank-disable")]
         if inner.stopped.load(Ordering::SeqCst) {
             return;
         }
         let fills = inner.members.iter().map(|member| member.transport.started(&clock));
         let started: Vec<Arc<Connection>> =
             futures::future::join_all(fills).await.into_iter().filter_map(Result::ok).collect();
+        #[cfg(feature = "yank-disable")]
         if inner.stopped.load(Ordering::SeqCst) {
             // Stopped while it was filling: what started in the meantime goes too.
             drop(started);

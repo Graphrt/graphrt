@@ -536,6 +536,7 @@ impl Transport for ProcessTransport {
         self.is_ready()
     }
 
+    #[cfg(feature = "yank-disable")]
     fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(ProcessTransport::stop(self, reason))
     }

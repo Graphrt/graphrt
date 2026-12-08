@@ -74,6 +74,7 @@ pub trait Transport: Send + Sync + fmt::Debug {
 
     /// Stops what runs for this plugin now (its process, a pool of processes), for good: used when the plugin is
     /// disabled while the host runs. Requests in flight fail. Default: nothing to stop.
+    #[cfg(feature = "yank-disable")]
     fn stop<'a>(&'a self, reason: &'a str) -> BoxFuture<'a, ()> {
         let _ = reason;
         Box::pin(async {})
