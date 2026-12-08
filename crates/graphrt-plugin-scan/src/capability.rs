@@ -84,7 +84,8 @@ pub struct Capabilities {
 }
 
 /// One capability a version has that the base version did not.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Added {
     /// `manifest`, `exec`, `observed`, `domain`, `command` or `dependency`.
     pub group: String,

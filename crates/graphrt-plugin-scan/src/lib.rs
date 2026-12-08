@@ -28,6 +28,7 @@
 mod archive;
 pub mod capability;
 mod code;
+mod compare;
 mod deps;
 mod files;
 mod finding;
@@ -53,11 +54,14 @@ pub fn is_invisible_text_char(ch: char) -> bool {
     manifest::unsafe_text_char_no_markup(ch)
 }
 
+pub use compare::{
+    COMPARISON_SCHEMA, Comparison, FileFindings, MIN_APPROVED_RULESET, MIN_APPROVED_SCHEMA, VersionChange, compare,
+};
 pub use manifest::{
     MANIFEST_FILE, permission_problems, runtime_problems, text_findings, text_problems, warning_problem,
 };
 pub use options::{Limits, Options, Profile};
-pub use report::{REPORT_SCHEMA, RULESET, Report, Stats, Verdict};
+pub use report::{FileClass, FileReport, REPORT_SCHEMA, RULESET, Report, Stats, Verdict};
 
 use archive::FileEntry;
 
@@ -82,12 +86,14 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
     let mut capabilities = Capabilities::default();
     let mut plugin = None;
     let mut version = None;
+    let mut file_records: Vec<FileReport> = Vec::new();
     if !archive.aborted {
         let mut context = Context { options, findings: &mut findings, complete: &mut complete };
         if let Some(layout) = context.layout(archive.files) {
             stats.files = layout.files.len();
             let outcome = context.scan_tree(&layout);
             stats.source_files = outcome.source_files;
+            file_records = file_records_of(&layout, &outcome.read_as_source);
             capabilities = outcome.capabilities;
             plugin = outcome.plugin;
             version = outcome.version;
@@ -110,6 +116,7 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
             .then_with(|| left.line.cmp(&right.line))
     });
     let verdict = verdict_of(&findings, complete);
+    attach_findings(&mut file_records, &findings);
     Report {
         schema: REPORT_SCHEMA,
         ruleset: RULESET.to_owned(),
@@ -124,6 +131,95 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
         baseline_compared,
         permissions_added,
         stats,
+        files: file_records,
+    }
+}
+
+/// The record of each file: its hash, its size, how it was read. The findings are attached once they are sorted.
+fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>) -> Vec<FileReport> {
+    let mut records: Vec<FileReport> = layout
+        .files
+        .iter()
+        .map(|file| {
+            let fields = top_level_fields(&file.path, &file.data);
+            let class = if read_as_source.contains(&file.path) {
+                FileClass::Source
+            } else if files::binary_kind(&file.data).is_some() {
+                FileClass::Binary
+            } else {
+                match files::kind(&file.path) {
+                    files::Kind::Source => FileClass::Source,
+                    files::Kind::Data(files::Inert::Json) => FileClass::Json,
+                    files::Kind::Data(_) => FileClass::Data,
+                    files::Kind::Unclassified => FileClass::Other,
+                }
+            };
+            FileReport {
+                path: file.path.clone(),
+                sha256: manifest::hex(&Sha256::digest(&file.data)),
+                bytes: file.data.len() as u64,
+                class,
+                findings: Vec::new(),
+                fields: fields.as_ref().map(|top| top.fields.clone()),
+                version: fields.as_ref().and_then(|top| top.version.clone()),
+                root_version: fields.and_then(|top| top.root_version),
+            }
+        })
+        .collect();
+    records.sort_by(|left, right| left.path.cmp(&right.path));
+    records
+}
+
+/// The largest manifest or `package.json` that is read field by field.
+const MAX_FIELDS_BYTES: usize = 4 * 1024 * 1024;
+
+/// What `compare` needs of a manifest, a `package.json` or a lockfile.
+struct TopFields {
+    fields: BTreeMap<String, String>,
+    version: Option<String>,
+    root_version: Option<String>,
+}
+
+/// For the manifest, a `package.json` and `package-lock.json`: the sha256 of each top level field, so that a version bump
+/// can be told from any other change. In a lockfile the version of the root package (`packages[""]`) is left out of the
+/// hash of `packages` and given as `root_version`.
+fn top_level_fields(path: &str, data: &[u8]) -> Option<TopFields> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if path != MANIFEST_FILE && name != "package.json" && name != "package-lock.json" {
+        return None;
+    }
+    if data.len() > MAX_FIELDS_BYTES {
+        return None;
+    }
+    let serde_json::Value::Object(mut map) = serde_json::from_slice::<serde_json::Value>(data).ok()? else {
+        return None;
+    };
+    let version = map.get("version").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let mut root_version = None;
+    if name == "package-lock.json"
+        && let Some(serde_json::Value::Object(packages)) = map.get_mut("packages")
+        && let Some(serde_json::Value::Object(root)) = packages.get_mut("")
+    {
+        root_version = root.remove("version").and_then(|value| value.as_str().map(str::to_owned));
+    }
+    // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
+    let fields = map
+        .iter()
+        .map(|(key, value)| (key.clone(), manifest::hex(&Sha256::digest(value.to_string().as_bytes()))))
+        .collect();
+    Some(TopFields { fields, version, root_version })
+}
+
+/// Puts the index of each finding on the file it is about.
+fn attach_findings(records: &mut [FileReport], findings: &[Finding]) {
+    let by_path: BTreeMap<String, usize> =
+        records.iter().enumerate().map(|(at, record)| (record.path.clone(), at)).collect();
+    for (index, finding) in findings.iter().enumerate() {
+        if let Some(at) = finding.file.as_ref().and_then(|path| by_path.get(path))
+            && let Some(record) = records.get_mut(*at)
+        {
+            record.findings.push(index);
+        }
     }
 }
 
@@ -171,6 +267,8 @@ struct TreeOutcome {
     plugin: Option<String>,
     version: Option<String>,
     source_files: usize,
+    /// The paths the code rules read.
+    read_as_source: BTreeSet<String>,
 }
 
 impl Context<'_> {
@@ -380,6 +478,12 @@ impl Context<'_> {
             if scans.contains_key(&file.path) || files::binary_kind(&file.data).is_some() {
                 continue;
             }
+            if manifest::is_document(&file.path)
+                && let Ok(text) = std::str::from_utf8(&file.data)
+            {
+                // A README is read by people and shown in the catalog: its text is held to the rules of the manifest's.
+                self.findings.extend(manifest::document_findings(&file.path, text));
+            }
             let ext = files::extension(&file.path);
             let problem = match files::kind(&file.path) {
                 files::Kind::Data(inert) if files::inert_ok(inert, &ext, &file.data, limits.max_lockfile_bytes) => {
@@ -413,6 +517,7 @@ impl Context<'_> {
         let mut commands = BTreeSet::new();
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
+        let read_as_source: BTreeSet<String> = scans.keys().cloned().collect();
         let mut runtime_mentions = package_mentions.clone();
         for (path, scan) in &scans {
             if !is_test_path(path) {
@@ -457,6 +562,7 @@ impl Context<'_> {
                 .filter(|text| text.len() as u64 <= limits.max_manifest_bytes)
                 .and_then(|text| manifest_version(text)),
             source_files,
+            read_as_source,
         }
     }
 }

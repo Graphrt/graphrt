@@ -213,17 +213,74 @@ cannot start is a `review`.
 ## The report and what is planned for it
 
 The report is JSON with `schema`, `ruleset`, `sha256` of the archive, `verdict`, `complete`, `findings` (each with
-`code`, `class`, `file`, `line`, `message`), `capabilities`, `permissions_added` and `stats`. It only grows: a field is
+`code`, `class`, `file`, `line`, `message`), `capabilities`, `permissions_added`, `stats` and `files`. It only grows: a field is
 added with `#[serde(default)]` so that older reports still read, and `schema` changes only when a field is removed or
 means something else. A reader ignores fields it does not know.
 
-Planned, in a separate change, on that shape: `files`, one entry per file of the archive with `path`, `sha256`, `bytes`,
-its class (source, json, data, ...) and the indices of its findings, and a function `compare(approved, new)` that
-sets a new report against the report of the approved version. It says a version is eligible for the automatic path only
-when every file that changed or is new has no finding above `info`, and the capabilities, the domains, the commands and
-the dependencies of the new version are each a subset of the approved one. Everything that function needs is already in
-the report: `capabilities.{manifest,exec,observed,domains,commands,dependencies}` are sets, and `Capabilities` and
-`added()` are what it will call.
+`files` has one entry per file of the archive, by path: `path`, `sha256` of its bytes, `bytes`, `class` (`source`, `json`,
+`data`, `binary`, `other`: how the scan read it), `findings` (the indices into `findings` of the findings whose `file` is
+that path), `fields` (for the manifest and a `package.json`: each top level field and the sha256 of its value) and
+`inert` (the file is not code and nothing can name it as code). A report made before this field existed has no `files`
+and reads as an empty list.
+
+### What `compare` answers
+
+`compare(approved, approved_sha256, new)` sets the report of a new version against the report of the last version a
+person approved, and answers two things. It is the function a reviewer's report is built from, and the function that
+says whether an update takes the automatic path.
+
+**The rule of the automatic path is one sentence: the update only raises the version number.** `Comparison::eligible`
+is true only when
+
+- every file of the new archive is the file of the approved archive: the same path, the same sha256 and the same class
+  (`source`, `json`, `data`, `binary`, `other`), except that the manifest and a `package.json` may differ in the field
+  `version` alone after parsing, and `package-lock.json` may differ in the `version` of the root package and its top
+  level `version` alone, to the `version` of the `package.json` next to it and no other. Whenever the bytes of such a
+  file differ (white space and key order included), the `version` of both sides has to be there, a string, a strict
+  semantic version, and the new one higher; a version that is missing, `null`, a number, an array or an object on
+  either side is never "the same" and never eligible. The same holds for the version of the root package of a lockfile;
+- no file is new and no file was removed;
+- the `version` of the manifest changed and is higher by the rules of semver 2.0.0 (strictly `major.minor.patch` of
+  numbers without leading zeros that fit in 64 bits, then `-prerelease` and `+build` of `[0-9A-Za-z-]` identifiers,
+  ASCII, at most 64 characters; numeric prerelease identifiers are compared as numbers of any length, build metadata does
+  not count), and a `package.json` that changed its version rose too. The same version is not an update;
+- the approved report can be trusted: `schema` and `ruleset` known and not older than `MIN_APPROVED_SCHEMA` and
+  `MIN_APPROVED_RULESET`, its sha256 is the one of the approved archive that the caller holds (`approved_sha256`), the
+  scan was complete and did not reject, and the findings and the file records agree (each index points at a finding about
+  that file, each finding about a file is listed by it, each path once); the new report was made by the scan of today and
+  is complete, not rejected, about the same plugin and profile, and agrees with itself;
+- the new version has no finding above `info` that the approved one did not have, and its capabilities (the manifest,
+  how the plugin starts, what the code was seen to do, domains, commands, dependencies) are a subset of the approved
+  ones. With the files identical this holds by itself, and a scan with newer rules is what could break it.
+
+An update that changes code, data, a document or a dependency is read by a person: there is no class of change other than
+the version that is judged safe by the scan. It does not say the plugin is safe, and `compare` does not know that the
+approved report was approved by a person: the caller hands it the report of a version a person approved, and nothing else.
+
+**The account.** Whatever the answer, `Comparison` (`COMPARISON_SCHEMA`, a field is only added) has these fields:
+
+| Field | What it holds |
+|---|---|
+| `schema` | the layout of this answer |
+| `eligible` | the rule above holds |
+| `reasons` | why not, one sentence each, naming the file |
+| `inherited` | paths of files identical in both versions |
+| `version_only` | paths of files that differ in the version field alone (the manifest, a `package.json`, a lockfile) |
+| `changed` | paths of files of both versions that differ in anything else, or are read in another class |
+| `new_files`, `removed` | paths only the new version has, paths only the approved one has |
+| `findings_new` | the findings above `info` of the new version that the approved one did not have, per file (`path` is `null` for a finding about no file) |
+| `findings_inherited` | the findings above `info` the approved version had too: what a person saw |
+| `added` | the capabilities the new version has and the approved one did not, by `group` (`manifest`, `exec`, `observed`, `domain`, `command`, `dependency`) and `item` |
+| `version` | `from` and `to` of the manifest, when it changed |
+
+When a report cannot be trusted or the two are not about the same plugin, only `reasons` is filled. A reader of a
+`Comparison` ignores the fields it does not know and takes a missing one as its default (`eligible` is `false`, a list is
+empty, `schema` is 0), at every level (`FileFindings`, `VersionChange`, `Added`); the findings inside keep the fields a
+finding needs (`code`, `class`, `message`), as a finding without a class is not one.
+
+`FileReport` has, besides `path`, `sha256`, `bytes`, `class` and `findings`: `fields` and `version` (for the manifest, a
+`package.json` and `package-lock.json`: the sha256 of each top level field, and the version when it is a string) and
+`root_version` (for a lockfile: the version of the root package, which is left out of the hash of its `packages`).
 
 ## What is not here
 

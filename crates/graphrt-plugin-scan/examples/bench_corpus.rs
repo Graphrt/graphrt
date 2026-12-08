@@ -306,6 +306,9 @@ fn plugins(dir: &Path, profile: Profile) {
         ms(times.iter().sum())
     );
     println!("Verdicts: {verdicts:?}\n");
+    if std::env::var("BENCH_COMPARE").is_ok() {
+        compare_updates(&folders, profile);
+    }
     println!(
         "Without `code.dynamic_member` and `code.net_dynamic` the clean ones would be {relaxed_clean} of {}.\n",
         folders.len()
@@ -326,12 +329,17 @@ fn plugins(dir: &Path, profile: Profile) {
 }
 
 fn pack(folder: &Path, name: &str) -> Vec<u8> {
+    pack_edited(folder, name, &|_, data| data)
+}
+
+/// The plugin packed with `edit` applied to the bytes of each file (by its path).
+fn pack_edited(folder: &Path, name: &str, edit: &dyn Fn(&str, Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     let mut files = Vec::new();
     collect(folder, folder, &mut files);
     files.sort();
     let mut entries = vec![Entry::dir(name)];
     entries.extend(files.iter().map(|relative| {
-        let data = std::fs::read(folder.join(relative)).unwrap();
+        let data = edit(relative, std::fs::read(folder.join(relative)).unwrap());
         Entry::file(&format!("{name}/{relative}"), Content::Bytes(data))
     }));
     tar_gz(&entries)
@@ -366,4 +374,37 @@ fn ms(time: Duration) -> String {
 
 fn plugins_with(by_plugin: &BTreeMap<String, std::collections::BTreeSet<String>>, code: &str) -> usize {
     by_plugin.get(code).map_or(0, std::collections::BTreeSet::len)
+}
+
+/// `BENCH_COMPARE=1`: for each plugin, the scan of today is the approved version and the new one only raises the version
+/// of the manifest (to `999.0.0`). Prints how many of them the automatic path takes.
+fn compare_updates(folders: &[PathBuf], profile: Profile) {
+    let (mut eligible, mut total) = (0, 0);
+    let mut why: BTreeMap<String, usize> = BTreeMap::new();
+    for folder in folders {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let options = Options { profile, ..Options::default() };
+        let approved = scan(&pack(folder, &name), &options);
+        let bumped = scan(
+            &pack_edited(folder, &name, &|path, data| {
+                if path != "graphrt-plugin.json" {
+                    return data;
+                }
+                let mut value: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                value["version"] = serde_json::json!("999.0.0");
+                serde_json::to_vec_pretty(&value).unwrap()
+            }),
+            &options,
+        );
+        total += 1;
+        let answer = graphrt_plugin_scan::compare(&approved, &approved.sha256, &bumped);
+        if answer.eligible {
+            eligible += 1;
+        } else if let Some(reason) = answer.reasons.first() {
+            *why.entry(reason.chars().take(90).collect()).or_default() += 1;
+        }
+    }
+    println!("### The automatic path on a version bump ({total} plugins, the scan of today is the approved version)\n");
+    println!("- the manifest says 999.0.0 and nothing else changed: {eligible} eligible");
+    println!("- not eligible, by the first reason: {why:?}\n");
 }
