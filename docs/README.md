@@ -22,6 +22,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 
 ## Evaluating
 
+- [Recording and replaying runs](recording.md): `graphrt run --record` keeps every model, tool, plugin and HTTP call of a run in one file, `--replay` serves them again offline, with the same answers and no cost, plus the file format for programs that read recordings
 - [Evaluation](evals.md): `graphrt eval` test suites, judges as workflows, trials, baselines, calibration, the `replay` provider, CI gates, and online evaluation with `serve --evaluators`
 
 ## Running and serving

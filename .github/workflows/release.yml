@@ -44,11 +44,11 @@ env:
   # docs/learning.md), and the admin console (docs/console.md, off unless
   # `--console` is given). The slim agent builds of bench/budgets.toml are
   # built with their own feature lists and stay without them.
-  EXTRA_FEATURES: eval,online-eval,skills,learning,console
+  EXTRA_FEATURES: eval,online-eval,skills,learning,console,record
   # The gateway build (`graphrt-gateway-<target>` archives, `:<version>-gateway`
   # image): the same binary plus `graphrt gateway` / `graphrt deploy` with every
   # provider. Separate so the agent binary stays without mimalloc (decision 10).
-  GATEWAY_FEATURES: gateway-all,eval,online-eval,skills,learning,console
+  GATEWAY_FEATURES: gateway-all,eval,online-eval,skills,learning,console,record
   # Opt-in usage telemetry endpoint compiled into release binaries (docs/telemetry.md).
   # Telemetry stays off until a user runs `graphrt telemetry enable`.
   GRAPHRT_TELEMETRY_URL: https://graphrt-telemetry.bimapangestu280.workers.dev/v1/report

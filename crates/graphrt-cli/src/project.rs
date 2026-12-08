@@ -24,6 +24,11 @@
 //!   pptx-template:
 //!     PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates   # ./ and ../ items: against this folder
 //!     PPTX_TEMPLATE_OUTPUT_DIR: ./out
+//! recording:                      # like --record / --replay, for every run
+//!   file: recordings/{workflow}.jsonl
+//!   mode: replay                  # record | replay | auto
+//!   redact: [customer.email]      # like --redact
+//!   ignore: [request_id]          # like --ignore
 //! run:
 //!   timeout_ms: 900000            # like --timeout-ms
 //!   max_steps: 5000               # like --max-steps
@@ -86,6 +91,8 @@ struct ProjectFile {
     plugin_env: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     #[serde(default)]
     run: RunDefaults,
+    #[cfg(feature = "record")]
+    recording: Option<graphrt_record::RecordingConfig>,
 }
 
 /// `env_file`: a path, or `{path, optional}`.
@@ -140,6 +147,9 @@ pub struct Project {
     pub max_tokens_per_run: Option<u64>,
     /// In millionths of the price unit, as `--max-cost-per-run` keeps it.
     pub max_cost_per_run: Option<u64>,
+    /// `recording`: record or replay every run, its file made absolute.
+    #[cfg(feature = "record")]
+    pub recording: Option<graphrt_record::RecordingConfig>,
 }
 
 /// The project config of `workflow` as `lookup` says, `None` when there is none.
@@ -241,6 +251,11 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
         max_steps: file.run.max_steps,
         max_tokens_per_run: file.run.max_tokens_per_run,
         max_cost_per_run,
+        #[cfg(feature = "record")]
+        recording: file.recording.map(|mut recording| {
+            recording.file = resolve(&recording.file.to_string_lossy());
+            recording
+        }),
     })
 }
 
@@ -430,6 +445,10 @@ impl Project {
             let amount = micros as f64 / 1_000_000.0;
             lines.push(format!("run.max_cost_per_run: {amount}"));
         }
+        #[cfg(feature = "record")]
+        if let Some(recording) = &self.recording {
+            lines.push(format!("recording: {} ({:?})", path(&recording.file), recording.mode));
+        }
         lines
     }
 }
@@ -586,5 +605,17 @@ mod tests {
         let mut plugins = PluginArgs::default();
         project.apply_plugins(&mut plugins);
         assert!(!plugins.no_default_plugins);
+    }
+
+    #[cfg(feature = "record")]
+    #[test]
+    fn recording_is_read_with_its_file_against_the_project_folder() {
+        let project = parsed("recording:\n  file: recordings/{workflow}.jsonl\n  mode: auto\n  redact: [email]\n  ignore: [request_id]\n").unwrap();
+        let recording = project.recording.unwrap();
+        assert_eq!(recording.file, Path::new("/repo/recordings/{workflow}.jsonl"));
+        assert_eq!(recording.mode, graphrt_record::Mode::Auto);
+        assert_eq!((recording.redact, recording.ignore), (vec!["email".to_owned()], vec!["request_id".to_owned()]));
+        assert!(parsed("recording: { file: a.jsonl, mood: replay }\n").is_err(), "unknown keys are errors");
+        assert!(parsed("recording: { mode: replay }\n").is_err(), "the file is required");
     }
 }

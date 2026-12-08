@@ -58,6 +58,10 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--session-id ID`, `--user-id ID`, `--tag TAG`, `--metadata key=value` | Caller context stamped on every OpenTelemetry span of the run (`session.id`, `user.id`, `langfuse.*`); see [observability](observability.md#sessions-users-tags-and-metadata). `--tag` and `--metadata` repeat. |
 | `--plugins DIR` | Plugin directory: one plugin, a directory of plugins, or a `.wasm` module. Searched before `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. Repeatable. Also accepted by `serve`, `validate`, `inspect`, `nodes` and `plugin list/info`. |
 | `--no-default-plugins` | Ignore `$GRAPHRT_PLUGIN_PATH` and `~/.graphrt/plugins`. |
+| `--record FILE` | Make every call for real and write it to a recording: models, tools, plugins and HTTP requests, with their inputs and outputs, credentials removed. See [recording and replaying runs](recording.md). |
+| `--replay FILE` | Serve the calls from a recording: same answers, no network, no cost. A call the recording does not have fails the run and names the node and what differs. |
+| `--record-missing` | With `--replay`: make the calls the recording lacks for real and add them to it. |
+| `--redact FIELD`, `--ignore FIELD` | With `--record` or `--replay`: a field to keep out of the recording, and a field a replay does not compare (a name or a dotted path). Repeatable. |
 | `--config FILE` | Project config to read instead of the one found next to the workflow (see [project config](#project-config-graphrtyaml)). Also on `validate`, `inspect` and `serve`. |
 | `--no-config` | Read no project config. |
 
@@ -96,6 +100,11 @@ plugin_env:                          # settings of process plugins, by plugin na
   pptx-template:
     PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates
     PPTX_TEMPLATE_OUTPUT_DIR: ./out
+recording:                           # like --record / --replay, for every run
+  file: recordings/{workflow}.jsonl  # {workflow}: the workflow file's name without its extension
+  mode: replay                       # record | replay | auto (replay and add what is missing)
+  redact: [customer.email]           # like --redact
+  ignore: [request_id]               # like --ignore
 run:
   timeout_ms: 900000                 # like --timeout-ms
   max_steps: 5000                    # like --max-steps

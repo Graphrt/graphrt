@@ -1289,6 +1289,34 @@ pub struct RunArgs {
     pub services: ServiceArgs,
     #[command(flatten)]
     pub project: ProjectArgs,
+    #[cfg(feature = "record")]
+    #[command(flatten)]
+    pub recording: RecordingArgs,
+}
+
+/// Recording and replaying a run (`graphrt run`).
+#[cfg(feature = "record")]
+#[derive(Debug, Args, Clone, Default)]
+pub struct RecordingArgs {
+    /// Make every call for real (models, tools, plugins, HTTP) and write it to the recording FILE.
+    /// Credentials are removed. An existing file is replaced.
+    #[arg(long, value_name = "FILE", conflicts_with = "replay")]
+    pub record: Option<PathBuf>,
+    /// Serve the calls from the recording FILE: the same answers, no network, no cost. A call the
+    /// recording does not have fails the run and names the node and what differs.
+    #[arg(long, value_name = "FILE")]
+    pub replay: Option<PathBuf>,
+    /// With `--replay`: make the calls the recording does not have for real, and add them to it.
+    #[arg(long, requires = "replay")]
+    pub record_missing: bool,
+    /// A field to keep out of the recording, as a name (`email`) or a dotted path (`customer.email`).
+    /// Credentials are always removed. Repeatable.
+    #[arg(long = "redact", value_name = "FIELD")]
+    pub redact: Vec<String>,
+    /// A field a replay does not compare, as a name or a dotted path (ids and times of your own).
+    /// Repeatable.
+    #[arg(long = "ignore", value_name = "FIELD")]
+    pub ignore: Vec<String>,
 }
 
 /// Options of `graphrt eval`.

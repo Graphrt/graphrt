@@ -1729,6 +1729,7 @@ dependencies = [
  "graphrt-provider-aws",
  "graphrt-provider-fly",
  "graphrt-rag",
+ "graphrt-record",
  "graphrt-skill",
  "graphrt-ui",
  "graphrt-wasm",
@@ -2253,6 +2254,21 @@ dependencies = [
  "sha2 0.11.0",
  "thiserror 2.0.21",
  "tokenizers",
+ "tokio",
+]
+
+[[package]]
+name = "graphrt-record"
+version = "0.12.1"
+dependencies = [
+ "futures",
+ "graphrt-core",
+ "graphrt-llm",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
