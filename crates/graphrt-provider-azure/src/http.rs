@@ -20,16 +20,15 @@ pub(crate) fn build_client_with(
     request_timeout: Duration,
     overrides: &[(String, std::net::SocketAddr)],
 ) -> Result<reqwest::Client, String> {
-    // reqwest is built without a bundled provider; an error only means one is installed.
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    let mut builder = reqwest::Client::builder()
+    let options = graphrt_util::client::ClientOptions::new()
         .connect_timeout(Duration::from_secs(5))
         .timeout(request_timeout)
-        .redirect(reqwest::redirect::Policy::none());
+        .no_redirects();
+    let mut builder = options.builder();
     for (host, address) in overrides {
         builder = builder.resolve(host, *address);
     }
-    builder.build().map_err(|error| format!("cannot build HTTP client: {error}"))
+    options.finish(builder).map_err(|error| error.to_string())
 }
 
 static JSON_NULL: serde_json::Value = serde_json::Value::Null;
@@ -86,7 +85,7 @@ pub(crate) fn is_retryable_status(status: u16) -> bool {
 /// `Retry-After` in seconds (the only form Azure sends), capped at 60 s.
 pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    graphrt_provider_api::http::parse_retry_after(value).map(|delay| delay.min(Duration::from_secs(60)))
+    graphrt_util::parse_retry_after(value).map(|delay| delay.min(Duration::from_secs(60)))
 }
 
 #[cfg(test)]

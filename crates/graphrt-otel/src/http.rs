@@ -127,15 +127,14 @@ impl OtlpHttpExporter {
         settings: ExportSettings,
     ) -> Result<Self, ExportError> {
         let handle = tokio::runtime::Handle::try_current().map_err(|_| ExportError::NoRuntime)?;
-        install_crypto_provider();
-        let client = reqwest::Client::builder()
+        let client = graphrt_util::client::ClientOptions::new()
             .timeout(settings.timeout)
             .no_proxy()
             // Vendor key headers (`x-honeycomb-team`, `api-key`...) are not stripped by
             // reqwest on cross-host redirects; point the endpoint at the final URL instead.
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .build()
-            .map_err(|e| ExportError::Client(e.without_url().to_string()))?;
+            .map_err(|e| ExportError::Client(e.message().to_owned()))?;
         let (tx, rx) = mpsc::channel(settings.queue_capacity.max(1));
         let counters = Arc::new(Counters::default());
         let worker = Worker {
@@ -328,11 +327,4 @@ impl Worker {
         }
         false
     }
-}
-
-fn install_crypto_provider() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    });
 }

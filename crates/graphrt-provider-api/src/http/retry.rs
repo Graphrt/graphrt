@@ -102,11 +102,7 @@ impl RetryPolicy {
     }
 }
 
-/// Parses a `Retry-After` header given in seconds (the HTTP-date form is not
-/// used by the provider APIs graphrt talks to and is ignored).
-pub fn parse_retry_after(value: &str) -> Option<Duration> {
-    value.trim().parse::<u64>().ok().map(Duration::from_secs)
-}
+pub use graphrt_util::parse_retry_after;
 
 #[cfg(test)]
 mod tests {

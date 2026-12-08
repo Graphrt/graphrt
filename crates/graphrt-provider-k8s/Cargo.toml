@@ -27,6 +27,7 @@ deploy = ["dep:base64"]
 fake-api-server = ["deploy", "dep:axum", "dep:futures", "tokio/net", "graphrt-provider-api/conformance"]
 
 [dependencies]
+graphrt-util = { workspace = true, features = ["http"] }
 # Provider / DeployDriver traits, ProviderHttp (token bucket, jittered retry,
 # refresh-once-on-401), TokenSource and SecretString shared by every provider.
 graphrt-provider-api = { workspace = true, features = ["http"] }
@@ -34,7 +35,6 @@ graphrt-provider-api = { workspace = true, features = ["http"] }
 # reqwest + rustls with the ring provider (client CA / identity are set here).
 # No `json`/`stream` reqwest features: watch streams are read with `Response::chunk`.
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { workspace = true, features = ["rt", "time", "sync", "fs"] }
 serde.workspace = true
 serde_json.workspace = true

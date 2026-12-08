@@ -192,14 +192,13 @@ impl CredentialChain {
     ///
     /// @throws `AuthError` when the HTTP client cannot be built.
     pub fn new(config: ChainConfig, clock: Clock) -> Result<Self, AuthError> {
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
+        let http = graphrt_util::client::ClientOptions::new()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(10))
             .build()
-            .map_err(|e| AuthError::new("chain", format!("cannot build HTTP client: {e}")))?;
+            .map_err(|e| AuthError::new("chain", e.to_string()))?;
         Ok(Self { config, clock, http, cache: Mutex::new(None) })
     }
 

@@ -183,13 +183,13 @@ impl S3Store {
                 (format!("https://{host}"), host, String::new())
             }
         };
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let http = graphrt_util::client::ClientOptions::new()
+            .no_redirects()
             .connect_timeout(Duration::from_secs(5))
             .timeout(config.request_timeout)
             .pool_idle_timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| config_error(format!("cannot build the HTTP client: {e}")))?;
+            .map_err(|e| config_error(e.to_string()))?;
         Ok(Self { http, chain, origin, host, bucket_path, region: config.region.clone(), prefix })
     }
 

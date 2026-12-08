@@ -16,7 +16,7 @@ repository.workspace = true
 [features]
 default = ["http", "qdrant", "fs", "sqlite", "yaml", "doc", "regex"]
 # OpenAI-compatible embeddings, generic HTTP retriever and HTTP reranker (reqwest + rustls/ring).
-http = ["dep:reqwest", "dep:rustls"]
+http = ["dep:reqwest", "dep:graphrt-util", "graphrt-util/http"]
 # Qdrant vector store over its REST API.
 qdrant = ["http", "dep:sha2"]
 # File persistence for `MemoryStore`.
@@ -35,6 +35,7 @@ regex = ["dep:regex"]
 doc = ["dep:graphrt-doc"]
 
 [dependencies]
+graphrt-util = { workspace = true, optional = true }
 graphrt-core = { workspace = true, features = ["memory"] }
 graphrt-doc = { workspace = true, optional = true, features = ["default"] }
 futures.workspace = true
@@ -50,7 +51,6 @@ candle-nn = { version = "0.11", optional = true, default-features = false }
 candle-transformers = { version = "0.11", optional = true, default-features = false }
 tokenizers = { version = "0.23", optional = true, default-features = false, features = ["fancy-regex"] }
 rusqlite = { version = "0.43", optional = true, features = ["bundled"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["executor"] }

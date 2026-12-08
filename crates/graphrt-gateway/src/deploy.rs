@@ -23,14 +23,17 @@ pub struct LocalDeployDriver {
 
 impl LocalDeployDriver {
     /// A driver for the gateway at `gateway_url`.
-    pub fn new(gateway_url: &str, admin_token: &str) -> Self {
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default();
-        Self {
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built (it would have no timeout).
+    pub fn new(gateway_url: &str, admin_token: &str) -> Result<Self, reqwest::Error> {
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
+        Ok(Self {
             gateway_url: gateway_url.trim_end_matches('/').to_owned(),
             admin_token: admin_token.to_owned(),
             client,
             secret_inputs: None,
-        }
+        })
     }
 
     /// Registers versions with the start inputs the workflow declares

@@ -126,15 +126,7 @@ pub trait FileStore: Send + Sync + fmt::Debug {
 }
 
 /// Lowercase hex of a digest.
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(DIGITS.get(usize::from(byte >> 4)).copied().unwrap_or(b'0')));
-        out.push(char::from(DIGITS.get(usize::from(byte & 0x0f)).copied().unwrap_or(b'0')));
-    }
-    out
-}
+pub use graphrt_util::to_hex as hex;
 
 #[cfg(test)]
 mod tests {

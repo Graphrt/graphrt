@@ -1,7 +1,7 @@
 //! Policy-enforcing HTTP client service.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -53,7 +53,7 @@ impl HttpClient {
     ///
     /// @throws `ClientError::Proxy` when `policy.proxy` is not a valid proxy URL.
     pub fn new(policy: EgressPolicy) -> Result<Self, ClientError> {
-        install_crypto_provider();
+        graphrt_util::client::install_tls_provider();
         if let Some(proxy_url) = &policy.proxy {
             reqwest::Proxy::all(proxy_url).map_err(|e| ClientError::Proxy(proxy_url.clone(), e.to_string()))?;
         }
@@ -110,15 +110,6 @@ impl HttpClient {
 pub const DEFAULT_USER_AGENT: &str =
     concat!("graphrt/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Graphrt/graphrt)");
 
-/// Use the small `ring` crypto backend. Installing fails harmlessly if the
-/// process already chose a provider.
-fn install_crypto_provider() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    });
-}
-
 fn build(policy: &Arc<EgressPolicy>, verify_tls: bool, follow_redirects: bool) -> Result<reqwest::Client, ClientError> {
     let redirect_policy = if !follow_redirects {
         redirect::Policy::none()
@@ -134,21 +125,23 @@ fn build(policy: &Arc<EgressPolicy>, verify_tls: bool, follow_redirects: bool) -
             }
         })
     };
-    let mut builder = reqwest::Client::builder()
+    let options = graphrt_util::client::ClientOptions::new()
         .user_agent(DEFAULT_USER_AGENT)
         .no_proxy()
+        .connect_timeout(policy.connect_timeout)
+        .pool_idle_timeout(Duration::from_secs(90));
+    let mut builder = options
+        .builder()
         .redirect(redirect_policy)
         .dns_resolver(Arc::new(GuardedResolver { policy: Arc::clone(policy) }))
-        .connect_timeout(policy.connect_timeout)
         .read_timeout(policy.read_timeout)
-        .pool_idle_timeout(Duration::from_secs(90))
         .tls_danger_accept_invalid_certs(!verify_tls);
     if let Some(proxy_url) = &policy.proxy {
         // The proxy resolves target hosts itself; it is expected to enforce its own egress rules.
         let proxy = reqwest::Proxy::all(proxy_url).map_err(|e| ClientError::Proxy(proxy_url.clone(), e.to_string()))?;
         builder = builder.proxy(proxy);
     }
-    builder.build().map_err(|e| ClientError::Build(e.to_string()))
+    options.finish(builder).map_err(|e| ClientError::Build(e.message().to_owned()))
 }
 
 /// DNS resolver that refuses names resolving to non-public addresses.

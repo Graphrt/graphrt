@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/graphrt-util",
     "crates/graphrt-core",
     "crates/graphrt-llm",
     "crates/graphrt-http",
@@ -47,6 +48,7 @@ keywords = ["workflow", "agent", "llm", "runtime", "graph"]
 categories = ["asynchronous", "development-tools"]
 
 [workspace.dependencies]
+graphrt-util = { path = "crates/graphrt-util", version = "0.12.1", default-features = false }
 graphrt-core = { path = "crates/graphrt-core", version = "0.12.1", default-features = false }
 graphrt-llm = { path = "crates/graphrt-llm", version = "0.12.1", default-features = false }
 graphrt-http = { path = "crates/graphrt-http", version = "0.12.1", default-features = false }

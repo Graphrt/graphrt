@@ -38,6 +38,8 @@ pub struct Built {
     pub backup: Option<crate::store::backup::BackupPolicy>,
     /// TTL of finished runs.
     pub ttl: Duration,
+    /// HTTP client of the callback outbox (built once in [`build`], where a failure is an error).
+    pub callback_client: reqwest::Client,
 }
 
 fn env_value(name: &str) -> Result<String, String> {
@@ -239,6 +241,7 @@ pub async fn build_on(config: &GatewayConfig, store: SqliteStore) -> Result<Buil
         callback_secrets,
         backup,
         ttl: Duration::from_secs(config.store_ttl_days * 86_400),
+        callback_client: client,
     })
 }
 
@@ -363,8 +366,8 @@ pub async fn maintenance(gateway: Arc<Gateway>, ttl: Duration) {
 
 /// Starts the background loops of `built`.
 pub fn spawn_background(built: &Built) {
+    let callback_client = built.callback_client.clone();
     let gateway = built.app.gateway.clone();
-    let callback_client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap_or_default();
     graphrt_core::task::spawn(crate::outbox::run_outbox(
         gateway.clone(),
         callback_client,

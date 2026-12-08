@@ -21,12 +21,13 @@ doc = ["dep:graphrt-doc"]
 # `S3Store`: keep workspace files in S3 or an S3 compatible object store (MinIO,
 # Cloudflare R2, Ceph, Garage...). A small signed HTTP client over reqwest and the
 # SigV4 signer and credential chain of graphrt-provider-aws: no AWS SDK.
-s3 = ["tokio", "tokio/time", "dep:graphrt-provider-aws", "dep:reqwest", "dep:bytes"]
+s3 = ["tokio", "tokio/time", "dep:graphrt-provider-aws", "dep:reqwest", "graphrt-util/http", "dep:bytes"]
 # `files/search` takes regular expressions (`regex: true`). The engine matches in
 # linear time, and the size of a compiled pattern is bounded.
 regex = ["dep:regex"]
 
 [dependencies]
+graphrt-util = { workspace = true }
 # `tool-files`: the files the tools return reach the `files` output of `tool` nodes.
 graphrt-core = { workspace = true, features = ["tool-files"] }
 graphrt-doc = { workspace = true, optional = true, features = ["default"] }

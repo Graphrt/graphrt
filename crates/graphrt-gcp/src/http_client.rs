@@ -22,18 +22,13 @@ pub(crate) struct ClientOptions {
 ///
 /// @throws `ProviderError` (fatal) when the TLS backend cannot be initialised.
 pub(crate) fn build_client(options: ClientOptions) -> Result<reqwest::Client, ProviderError> {
-    // reqwest is built without a bundled crypto provider; install ring once per process.
-    // An error only means a provider is already installed, which is fine.
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .http1_only();
+    let mut client =
+        graphrt_util::client::ClientOptions::new().connect_timeout(CONNECT_TIMEOUT).no_redirects().http1_only();
     if let Some(timeout) = options.request_timeout {
-        builder = builder.timeout(timeout);
+        client = client.timeout(timeout);
     }
     if options.bypass_proxy {
-        builder = builder.no_proxy();
+        client = client.no_proxy();
     }
-    builder.build().map_err(|error| ProviderError::fatal(format!("cannot build HTTP client: {error}")))
+    client.build().map_err(|error| ProviderError::fatal(error.to_string()))
 }

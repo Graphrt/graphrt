@@ -18,7 +18,7 @@ default = []
 # App Service `IDENTITY_ENDPOINT`, VM IMDS), client credentials (secret or
 # PS256 certificate assertion) and workload identity federation, cached until
 # `exp - 5 min`. Uses the `ring` and `reqwest`/`rustls` the workspace already links.
-auth-azure = ["dep:reqwest", "dep:rustls", "dep:ring", "dep:base64", "dep:tokio", "dep:serde_json", "graphrt-provider-api/http"]
+auth-azure = ["dep:reqwest", "dep:graphrt-util", "graphrt-util/http", "dep:ring", "dep:base64", "dep:tokio", "dep:serde_json", "graphrt-provider-api/http"]
 # Run-time Azure Container Apps provider over ARM REST
 # (`Microsoft.App/containerApps`): label URLs per deployment version, warm-up,
 # replica listing and retirement of old versions.
@@ -29,11 +29,11 @@ provider-aca = ["auth-azure"]
 deploy-aca = ["provider-aca"]
 
 [dependencies]
+graphrt-util = { workspace = true, optional = true }
 graphrt-provider-api.workspace = true
 thiserror.workspace = true
 serde_json = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 ring = { version = "0.17", optional = true, default-features = false, features = ["alloc"] }
 base64 = { version = "0.23", optional = true }
 tokio = { workspace = true, optional = true, features = ["time", "sync", "fs"] }

@@ -526,7 +526,7 @@ async fn remote_deploy_applies_on_the_platform_then_registers_the_target() {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let driver = graphrt_gateway::deploy::RegisteringDriver::new(
         Box::new(RecordingPlatform(seen.clone())),
-        graphrt_gateway::deploy::LocalDeployDriver::new(&gateway.url, "admin"),
+        graphrt_gateway::deploy::LocalDeployDriver::new(&gateway.url, "admin").expect("deploy driver"),
     );
     let spec: graphrt_provider_api::DeploymentSpec = serde_json::from_value(json!({
         "name": DEPLOYMENT, "version": "v2", "image": "ghcr.io/acme/shop:2", "command": [], "max_active_runs": 8,

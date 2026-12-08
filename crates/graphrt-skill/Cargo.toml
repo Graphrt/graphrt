@@ -13,6 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+graphrt-util = { workspace = true }
 graphrt-core = { workspace = true, features = ["yaml"] }
 futures.workspace = true
 thiserror.workspace = true

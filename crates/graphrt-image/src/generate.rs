@@ -149,16 +149,14 @@ mod transport {
         pub(super) fn client(&self) -> Result<&reqwest::Client, ImageError> {
             self.client
                 .get_or_init(|| {
-                    // An error only means a provider is installed already.
-                    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-                    reqwest::Client::builder()
+                    graphrt_util::client::ClientOptions::new()
                         .connect_timeout(Duration::from_secs(10))
-                        .redirect(reqwest::redirect::Policy::none())
+                        .no_redirects()
                         .build()
                         .map_err(|e| e.to_string())
                 })
                 .as_ref()
-                .map_err(|message| ImageError::Generation(format!("cannot build the HTTP client: {message}")))
+                .map_err(|message| ImageError::Generation(message.clone()))
         }
 
         /// `text` without the key, cut to what an error message may hold.

@@ -34,15 +34,7 @@ pub(super) struct VolumeAgent {
     pub(super) sha256: String,
 }
 
-fn to_hex(bytes: &[u8]) -> String {
-    let digit = |nibble: u8| char::from_digit(u32::from(nibble), 16).unwrap_or('0');
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(digit(byte >> 4));
-        out.push(digit(byte & 0x0f));
-    }
-    out
-}
+use graphrt_util::to_hex;
 
 /// Where `request`'s agent lives on the volume.
 pub(super) fn volume_agent(request: &DeployRequest, workflow: &str) -> VolumeAgent {

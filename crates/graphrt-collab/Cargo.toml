@@ -17,20 +17,21 @@ default = []
 # The collaboration server: accounts and sign in, team workspaces with the
 # console's roles, live rooms, versions, the audit log and secrets per workspace.
 server = [
-    "dep:graphrt-console", "dep:graphrt-core", "dep:axum", "dep:tokio", "dep:futures", "dep:ring",
+    "dep:graphrt-util", "dep:graphrt-console", "dep:graphrt-core", "dep:axum", "dep:tokio", "dep:futures", "dep:ring",
     "dep:base64", "dep:rustls", "dep:tokio-rustls",
 ]
 # Plugin services on the server: plugins that declare server side services
 # (`services` in their manifest), run with the plugin host, sandboxed like every plugin.
 services = ["server", "dep:graphrt-plugin", "graphrt-plugin/process", "graphrt-plugin/http", "graphrt-plugin/yaml"]
 # The client: sign in, workspaces and projects over HTTP, live sync over a WebSocket.
-client = ["dep:tokio", "dep:futures", "dep:reqwest", "dep:tokio-tungstenite", "dep:rustls", "dep:rustls-platform-verifier", "dep:ring", "dep:base64"]
+client = ["dep:graphrt-util", "graphrt-util/http", "dep:tokio", "dep:futures", "dep:reqwest", "dep:tokio-tungstenite", "dep:rustls", "dep:rustls-platform-verifier", "dep:ring", "dep:base64"]
 
 [dependencies]
 yrs = { version = "0.26", default-features = false, features = ["sync"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+graphrt-util = { workspace = true, optional = true }
 graphrt-console = { workspace = true, optional = true }
 graphrt-core = { workspace = true, optional = true, features = ["yaml"] }
 graphrt-plugin = { workspace = true, optional = true }

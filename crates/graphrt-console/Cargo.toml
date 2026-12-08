@@ -14,12 +14,11 @@ repository.workspace = true
 
 [dependencies]
 graphrt-core = { workspace = true, features = ["yaml"] }
+graphrt-util = { workspace = true, features = ["hmac", "http"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23"
 futures.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider", "form"] }
-# The TLS provider of the HTTP client to the identity provider (the one the workspace uses).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -92,15 +92,13 @@ impl Provider {
         redirect_uri: String,
         verifiers: Arc<dyn VerifierSource>,
     ) -> Result<Self> {
-        // reqwest is built without a default TLS provider: use ring, as the rest of graphrt does.
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
+        let http = graphrt_util::client::ClientOptions::new()
             .connect_timeout(PROVIDER_TIMEOUT)
             .timeout(PROVIDER_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent(concat!("graphrt-console/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|error| ConsoleError::Config(format!("cannot build the HTTP client: {error}")))?;
+            .map_err(|error| ConsoleError::Config(error.to_string()))?;
         Ok(Self { config, client_secret, redirect_uri, http, verifiers, connected: Mutex::new(None) })
     }
 

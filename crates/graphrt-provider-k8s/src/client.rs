@@ -115,14 +115,14 @@ impl KubeClient {
         if !(server.starts_with("https://") || server.starts_with("http://")) {
             return Err(ProviderError::fatal(format!("server {server:?} is not an http(s) URL")));
         }
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
         // No total timeout on the client: watches are long-lived. Requests set their own.
-        let mut builder = reqwest::Client::builder()
+        let client_options = graphrt_util::client::ClientOptions::new()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(90))
             // Never follow redirects: the bearer token must only reach the API server.
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent(concat!("graphrt-gateway/", env!("CARGO_PKG_VERSION")));
+        let mut builder = client_options.builder();
         if let Some(ca_pem) = &config.ca_pem {
             let certificates = reqwest::Certificate::from_pem_bundle(ca_pem)
                 .map_err(|error| ProviderError::fatal(format!("cluster CA: {error}")))?;
@@ -133,7 +133,7 @@ impl KubeClient {
                 .map_err(|_| ProviderError::fatal("client certificate / key is not valid PEM"))?;
             builder = builder.identity(identity);
         }
-        let client = builder.build().map_err(|error| ProviderError::fatal(format!("HTTP client: {error}")))?;
+        let client = client_options.finish(builder).map_err(|error| ProviderError::fatal(error.to_string()))?;
         let bucket = Arc::new(TokenBucket::new(options.qps, options.burst));
         let http = ProviderHttp::new(client, bucket).with_policy(options.retry).with_classifier(classify);
         Ok(Self {
