@@ -342,7 +342,7 @@ jobs:
           sudo tar -xJf "$RUNNER_TEMP/$archive" -C /usr/local/bin postgrest
           postgrest --version
       # The features of the chatbot container image.
-      - run: cargo build -p graphrt-cli --no-default-features --features llm,serve,jwt,plugins
+      - run: cargo build -p graphrt-cli --no-default-features --features slim,jwt
       - run: examples/supabase-chatbot/tests/run.sh target/debug/graphrt
 
   web:

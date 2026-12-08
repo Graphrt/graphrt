@@ -23,6 +23,18 @@ path = "src/main.rs"
 
 [features]
 default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost"]
+# Feature groups (see the README of this crate): named sets of the features below, so that
+# a build, a script or a document names one word instead of a list. Listing the members of
+# a group is the same as naming the group.
+#
+# `slim`: the smallest agent worth shipping, a `graphrt serve` that runs `llm` nodes and
+# plugins. The size budgets of bench/budgets.toml start from it (`--no-default-features
+# --features slim`), and so does the container image of examples/supabase-chatbot.
+slim = ["serve", "llm", "plugins"]
+# `full`: what the release binaries and the GHCR image ship, the defaults plus the opt-in
+# features that releases add (`.github/workflows/release.yml`). The gateway build adds
+# `gateway-all` to it.
+full = ["default", "eval", "online-eval", "skills", "learning", "console", "record", "heal"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not

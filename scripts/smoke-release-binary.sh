@@ -25,7 +25,7 @@ case "$version_output" in
     *) fail "\`--version\` printed \`$version_output\`, expected version $expected_version" ;;
 esac
 
-# Release builds add the opt-in features in release.yml's EXTRA_FEATURES.
+# Release builds are the `full` feature group (release.yml's EXTRA_FEATURES).
 default_features="eval online-eval skills learning deploy-fly deploy-cloud-run deploy-aws"
 required_features=${SMOKE_REQUIRED_FEATURES-$default_features}
 features_output=$("$binary" version | tr -d '\r') || fail "\`version\` exited with $?"

@@ -116,7 +116,7 @@ leak, so the test is known to catch a leak.
 ## Deploy
 
 The [container](../examples/supabase-chatbot/README.md#container) is a static
-musl `graphrt` with only `llm,serve,jwt,plugins` plus the plugin on distroless
+musl `graphrt` with only `slim,jwt` (`llm,serve,jwt,plugins`) plus the plugin on distroless
 Node.js; every secret is an environment variable. Ready-made notes for
 [Fly.io, Cloud Run and a VPS behind Caddy](../examples/supabase-chatbot/README.md#deploy-notes).
 Keep:
