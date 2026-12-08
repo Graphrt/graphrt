@@ -16,6 +16,9 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
 }
 
+/// What a child keeps of the environment. Windows needs `SYSTEMROOT` for Winsock.
+const KEPT_ENV: [&str; 6] = ["PATH", "HOME", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"];
+
 fn has(program: &str) -> bool {
     Command::new(program).arg("--version").output().is_ok_and(|o| o.status.success())
 }
@@ -100,10 +103,7 @@ fn run(workflow: &Path, stamp: &str, extra: &[&str], env: &[(String, String)]) -
         .args(["--no-default-plugins", "--no-config", "--allow-private-network"])
         .args(extra)
         .env_clear()
-        .envs(
-            std::env::vars()
-                .filter(|(name, _)| matches!(name.as_str(), "PATH" | "HOME" | "SystemRoot" | "TEMP" | "TMP")),
-        )
+        .envs(std::env::vars().filter(|(name, _)| KEPT_ENV.contains(&name.to_ascii_uppercase().as_str())))
         .env("GRAPHRT_TELEMETRY", "0")
         .envs(env.iter().cloned());
     command.output().expect("spawn graphrt")
@@ -237,10 +237,7 @@ fn the_project_config_records_and_replays_every_run() {
             .arg(repo().join("examples/evals/agent/plugins"))
             .args(["--no-default-plugins", "--allow-private-network"])
             .env_clear()
-            .envs(
-                std::env::vars()
-                    .filter(|(name, _)| matches!(name.as_str(), "PATH" | "HOME" | "SystemRoot" | "TEMP" | "TMP")),
-            )
+            .envs(std::env::vars().filter(|(name, _)| KEPT_ENV.contains(&name.to_ascii_uppercase().as_str())))
             .env("GRAPHRT_TELEMETRY", "0")
             .envs(env.iter().cloned());
         command.output().expect("spawn graphrt")
