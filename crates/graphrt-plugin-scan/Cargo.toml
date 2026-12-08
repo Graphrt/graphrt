@@ -19,7 +19,7 @@ testkit = []
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 # Reads the gzip member (pure Rust backend, the same crate the document extractor links).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 sha2 = { version = "0.11", default-features = false }

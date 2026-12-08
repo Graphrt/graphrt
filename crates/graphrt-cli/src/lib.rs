@@ -90,6 +90,8 @@ pub mod plugin_files;
 mod plugin_pack;
 #[cfg(feature = "plugin-publish")]
 pub mod plugin_publish;
+#[cfg(all(feature = "plugin-publish", feature = "plugin-check"))]
+mod plugin_publish_scan;
 #[cfg(feature = "plugin-run")]
 pub mod plugin_run;
 #[cfg(feature = "project")]
@@ -108,6 +110,8 @@ pub mod skill_cmd;
 pub mod skills_api;
 #[cfg(feature = "serve")]
 pub mod sse_ids;
+#[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
+pub mod terminal_text;
 // Only the gateway starts standby agents, and only of its own binary.
 #[cfg(feature = "gateway")]
 pub mod standby;

@@ -183,6 +183,11 @@ struct TopFields {
 /// For the manifest, a `package.json` and `package-lock.json`: the sha256 of each top level field, so that a version bump
 /// can be told from any other change. In a lockfile the version of the root package (`packages[""]`) is left out of the
 /// hash of `packages` and given as `root_version`.
+///
+/// The hash of a field is of its value as `serde_json` reads it (white space does not count, an escape and the
+/// character it stands for are the same) and of the text of every number in it as written: a parser rounds a number, and
+/// two texts that it rounds to the same value (`3e30` and `3.0000000000000003e30`) can be different numbers to the code
+/// that reads the file, so the number is not compared as a value.
 fn top_level_fields(path: &str, data: &[u8]) -> Option<TopFields> {
     let name = path.rsplit('/').next().unwrap_or(path);
     if path != MANIFEST_FILE && name != "package.json" && name != "package-lock.json" {
@@ -191,23 +196,66 @@ fn top_level_fields(path: &str, data: &[u8]) -> Option<TopFields> {
     if data.len() > MAX_FIELDS_BYTES {
         return None;
     }
-    let serde_json::Value::Object(mut map) = serde_json::from_slice::<serde_json::Value>(data).ok()? else {
-        return None;
-    };
-    let version = map.get("version").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let raw: BTreeMap<String, Box<serde_json::value::RawValue>> = serde_json::from_slice(data).ok()?;
+    let mut fields = BTreeMap::new();
+    let mut version = None;
     let mut root_version = None;
-    if name == "package-lock.json"
-        && let Some(serde_json::Value::Object(packages)) = map.get_mut("packages")
-        && let Some(serde_json::Value::Object(root)) = packages.get_mut("")
-    {
-        root_version = root.remove("version").and_then(|value| value.as_str().map(str::to_owned));
+    for (key, raw_value) in &raw {
+        let mut value: serde_json::Value = serde_json::from_str(raw_value.get()).ok()?;
+        if key == "version" {
+            version = value.as_str().map(str::to_owned);
+        }
+        if name == "package-lock.json"
+            && key == "packages"
+            && let Some(serde_json::Value::Object(root)) = value.get_mut("")
+        {
+            root_version = root.remove("version").and_then(|version| version.as_str().map(str::to_owned));
+        }
+        // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
+        let mut text = value.to_string();
+        for number in number_texts(raw_value.get()) {
+            text.push('\u{1}');
+            text.push_str(number);
+        }
+        fields.insert(key.clone(), manifest::hex(&Sha256::digest(text.as_bytes())));
     }
-    // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
-    let fields = map
-        .iter()
-        .map(|(key, value)| (key.clone(), manifest::hex(&Sha256::digest(value.to_string().as_bytes()))))
-        .collect();
     Some(TopFields { fields, version, root_version })
+}
+
+/// The text of each number in JSON text, as written, in order. Strings are skipped.
+fn number_texts(json: &str) -> Vec<&str> {
+    let bytes = json.as_bytes();
+    let mut numbers = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes.get(at) {
+            Some(b'"') => {
+                at += 1;
+                while let Some(byte) = bytes.get(at) {
+                    match byte {
+                        b'\\' => at += 2,
+                        b'"' => break,
+                        _ => at += 1,
+                    }
+                }
+                at += 1;
+            }
+            Some(byte) if byte.is_ascii_digit() || *byte == b'-' => {
+                let start = at;
+                while bytes
+                    .get(at)
+                    .is_some_and(|byte| byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E'))
+                {
+                    at += 1;
+                }
+                if let Some(text) = json.get(start..at) {
+                    numbers.push(text);
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    numbers
 }
 
 /// Puts the index of each finding on the file it is about.

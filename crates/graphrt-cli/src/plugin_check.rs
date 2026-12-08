@@ -59,7 +59,7 @@ pub fn check(request: &CheckRequest, out: &mut impl Write) -> Result<u8, CliErro
         }
         CheckFormat::Json => {
             let json = report.to_json().map_err(|error| CliError::failed(error.to_string()))?;
-            writeln!(out, "{json}").map_err(io)?;
+            writeln!(out, "{}", escape_invisible(&json)).map_err(io)?;
         }
         CheckFormat::Md => write!(out, "{}", report.to_markdown()).map_err(io)?,
     }
@@ -67,13 +67,18 @@ pub fn check(request: &CheckRequest, out: &mut impl Write) -> Result<u8, CliErro
         if report.verdict == Verdict::Reject {
             return Err(CliError::failed(format!(
                 "not writing {}: the plugin is rejected, a baseline must come from a version that passes",
-                path.display()
+                crate::terminal_text::path(path)
             )));
         }
         let json =
             serde_json::to_string_pretty(&report.capabilities).map_err(|error| CliError::failed(error.to_string()))?;
-        std::fs::write(path, format!("{json}\n"))
-            .map_err(|error| CliError::failed(format!("cannot write {}: {error}", path.display())))?;
+        std::fs::write(path, format!("{json}\n")).map_err(|error| {
+            CliError::failed(format!(
+                "cannot write {}: {}",
+                crate::terminal_text::path(path),
+                crate::terminal_text::message(&error)
+            ))
+        })?;
     }
     let failed = match report.verdict {
         Verdict::Reject => true,
@@ -83,21 +88,43 @@ pub fn check(request: &CheckRequest, out: &mut impl Write) -> Result<u8, CliErro
     Ok(if failed { EXIT_FAILED } else { EXIT_OK })
 }
 
+/// JSON text with every character a terminal acts on or that hides what a text says (control, C1, bidi, zero width, line
+/// and paragraph separators) written as `\uXXXX`: still the same JSON, and a parser reads the same values back, but
+/// nothing in it moves a cursor or turns a name backwards when the output is shown in a terminal. `serde_json` writes the
+/// C0 controls that way already and leaves the rest as they are.
+fn escape_invisible(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        // The line ends between the tokens of pretty JSON are the only controls outside a string.
+        if ch != '\n' && graphrt_plugin_scan::is_invisible_text_char(ch) {
+            let mut units = [0_u16; 2];
+            for unit in ch.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// The archive to scan: the packed folder, or the bytes of the file (at most one byte over the limit, so the scan
 /// reports it as too large instead of this reading a huge file into memory).
 fn archive_bytes(target: &Path, max: u64) -> Result<Vec<u8>, CliError> {
-    let metadata =
-        std::fs::metadata(target).map_err(|error| CliError::usage(format!("{}: {error}", target.display())))?;
+    let metadata = std::fs::metadata(target).map_err(|error| {
+        CliError::usage(format!("{}: {}", crate::terminal_text::path(target), crate::terminal_text::message(&error)))
+    })?;
     if metadata.is_dir() {
         let name = plugin_name(target);
         return Ok(crate::plugin_pack::pack_dir(target, &name)?.bytes);
     }
-    let file =
-        std::fs::File::open(target).map_err(|error| CliError::usage(format!("{}: {error}", target.display())))?;
+    let file = std::fs::File::open(target).map_err(|error| {
+        CliError::usage(format!("{}: {}", crate::terminal_text::path(target), crate::terminal_text::message(&error)))
+    })?;
     let mut bytes = Vec::new();
-    file.take(max.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| CliError::usage(format!("{}: {error}", target.display())))?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| {
+        CliError::usage(format!("{}: {}", crate::terminal_text::path(target), crate::terminal_text::message(&error)))
+    })?;
     Ok(bytes)
 }
 
@@ -117,15 +144,29 @@ fn plugin_name(dir: &Path) -> String {
 
 /// The capabilities in a file written by `--write-baseline`, or in the JSON report of an earlier check.
 fn read_baseline(path: &Path) -> Result<Capabilities, CliError> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| CliError::usage(format!("cannot read the baseline {}: {error}", path.display())))?;
-    let mut value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| CliError::usage(format!("the baseline {} is not JSON: {error}", path.display())))?;
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        CliError::usage(format!(
+            "cannot read the baseline {}: {}",
+            crate::terminal_text::path(path),
+            crate::terminal_text::message(&error)
+        ))
+    })?;
+    let mut value: serde_json::Value = serde_json::from_str(&text).map_err(|error| {
+        CliError::usage(format!(
+            "the baseline {} is not JSON: {}",
+            crate::terminal_text::path(path),
+            crate::terminal_text::message(&error)
+        ))
+    })?;
     if let Some(capabilities) = value.get_mut("capabilities") {
         value = capabilities.take();
     }
     serde_json::from_value(value).map_err(|error| {
-        CliError::usage(format!("the baseline {} is not a capabilities file: {error}", path.display()))
+        CliError::usage(format!(
+            "the baseline {} is not a capabilities file: {}",
+            crate::terminal_text::path(path),
+            crate::terminal_text::message(&error)
+        ))
     })
 }
 
@@ -166,6 +207,60 @@ mod tests {
         let code = check(request, &mut out).unwrap();
         let report = serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
         (code, report)
+    }
+
+    #[test]
+    fn json_output_writes_what_a_terminal_acts_on_as_escapes_and_parses_to_the_same_values() {
+        // A path in a string of the code, with bidi, a line separator, C1, zero width and a BOM, and a tag character.
+        let hostile = "/etc/\u{202e}\u{2066}\u{2028}\u{85}\u{9b}31m\u{200b}\u{feff}\u{e0041}x";
+        let source = format!("import fs from 'node:fs';\nfs.readFileSync('{hostile}');\nexport const run = () => 1;\n");
+        let dir = plugin_dir("json-escapes", &[("plugin.mjs", &source)]);
+        let mut out = Vec::new();
+        check(&request(&dir), &mut out).unwrap();
+        let text = String::from_utf8(out.clone()).unwrap();
+        for ch in text.chars() {
+            assert!(
+                ch == '\n' || !graphrt_plugin_scan::is_invisible_text_char(ch),
+                "U+{:04X} in the output",
+                u32::from(ch)
+            );
+        }
+        assert!(text.contains("\\u202e") && text.contains("\\u009b") && text.contains("\\u2028"));
+        assert!(text.contains("\\udb40\\udc41"), "a character outside the basic plane is a pair of escapes");
+        // The same values: the parsed output has the characters back, and equals what the report says.
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let messages: Vec<&str> =
+            parsed["findings"].as_array().unwrap().iter().filter_map(|finding| finding["message"].as_str()).collect();
+        assert!(
+            messages.iter().any(|message| message.contains('\u{202e}')
+                && message.contains('\u{9b}')
+                && message.contains('\u{e0041}')),
+            "{messages:?}"
+        );
+        // The escaping changes nothing but the spelling.
+        let raw = scan_json(&dir);
+        let raw_value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(raw_value, parsed);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // And the function leaves JSON that has none of them as it is.
+        assert_eq!(escape_invisible("{\n  \"a\": \"b\"\n}"), "{\n  \"a\": \"b\"\n}");
+        assert_eq!(escape_invisible("\"\u{85}\""), "\"\\u0085\"");
+    }
+
+    /// The JSON of the report as `serde_json` writes it, before the escaping.
+    fn scan_json(dir: &Path) -> String {
+        let bytes = archive_bytes(dir, Limits::default().max_archive_bytes).unwrap();
+        scan(&bytes, &Options { profile: Profile::Publish, limits: Limits::default(), baseline: None })
+            .to_json()
+            .unwrap()
+    }
+
+    #[test]
+    fn errors_that_name_a_file_of_the_user_are_cleaned() {
+        let target = std::env::temp_dir().join("graphrt-check-\u{1b}[2J\u{202e}-missing");
+        let error = check(&request(&target), &mut Vec::new()).unwrap_err().to_string();
+        assert!(!error.chars().any(crate::terminal_text::unsafe_char), "{error:?}");
+        assert!(error.contains("graphrt-check-?[2J?-missing"), "{error:?}");
     }
 
     #[test]
