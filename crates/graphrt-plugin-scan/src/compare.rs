@@ -39,6 +39,7 @@ pub const COMPARISON_SCHEMA: u32 = 1;
 
 /// The findings of one file, or of no file (`path` is `None`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FileFindings {
     /// The path inside the plugin directory, or `None` for findings that are about no file (the layout, the lockfile
     /// against the manifest, a capability the baseline lacks).
@@ -49,6 +50,7 @@ pub struct FileFindings {
 
 /// A version number that changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VersionChange {
     /// The `version` of the approved manifest.
     pub from: Option<String>,
@@ -56,8 +58,10 @@ pub struct VersionChange {
     pub to: Option<String>,
 }
 
-/// The answer of [`compare`]: what the update changed, and whether it may take the automatic path.
+/// The answer of [`compare`]: what the update changed, and whether it may take the automatic path. A reader of an
+/// answer ignores the fields it does not know, and a field that is missing is its default (`eligible` is `false`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Comparison {
     /// [`COMPARISON_SCHEMA`].
     pub schema: u32,
@@ -135,11 +139,14 @@ pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Compar
             ));
         } else if old.sha256 == file.sha256 {
             out.inherited.push(file.path.clone());
-        } else if only_the_version_differs(old, file, &new_files) {
-            out.version_only.push(file.path.clone());
         } else {
-            out.changed.push(file.path.clone());
-            out.reasons.push(format!("`{}` changed: only the version number may change", file.path));
+            match only_the_version_differs(old, file, &new_files) {
+                Ok(()) => out.version_only.push(file.path.clone()),
+                Err(why) => {
+                    out.changed.push(file.path.clone());
+                    out.reasons.push(format!("`{}` changed: {why}", file.path));
+                }
+            }
         }
     }
 
@@ -152,64 +159,71 @@ pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Compar
     out
 }
 
-/// Whether the two versions of a file differ in the field `version` and nothing else: the manifest and a `package.json`
-/// in that field, the lockfile in the `version` of the root package (and its top level `version`), which then has to be
-/// the version of the `package.json` next to it in the new archive.
-fn only_the_version_differs(old: &FileReport, new: &FileReport, new_files: &BTreeMap<&str, &FileReport>) -> bool {
+/// Whether the two versions of a file (the bytes differ) differ in the field `version` and nothing else: the manifest
+/// and a `package.json` in that field, the lockfile in the `version` of the root package and its top level `version`,
+/// which then have to be the version of the `package.json` next to it in the new archive. Whenever the bytes differ, the
+/// versions of both sides have to be there, strings, strict semantic versions, and the new one higher: a version that is
+/// missing or is not a string on either side is never "the same".
+fn only_the_version_differs(
+    old: &FileReport,
+    new: &FileReport,
+    new_files: &BTreeMap<&str, &FileReport>,
+) -> Result<(), String> {
     let name = new.path.rsplit('/').next().unwrap_or(&new.path);
     let is_lockfile = name == "package-lock.json";
     if new.path != MANIFEST_FILE && name != "package.json" && !is_lockfile {
-        return false;
+        return Err("only the version number may change".to_owned());
     }
     let (Some(old_fields), Some(new_fields)) = (old.fields.as_ref(), new.fields.as_ref()) else {
-        return false;
+        return Err("it cannot be read field by field, and only the version number may change".to_owned());
     };
     let keys: BTreeSet<&String> = old_fields.keys().chain(new_fields.keys()).collect();
     if keys.into_iter().any(|key| key != "version" && old_fields.get(key) != new_fields.get(key)) {
-        return false;
+        return Err("only the version number may change".to_owned());
     }
+    rises(old.version.as_deref(), new.version.as_deref(), "`version`")?;
     if !is_lockfile {
-        return true;
+        return Ok(());
     }
-    // The lockfile follows the `package.json` next to it, and no further.
+    // The root package of the lockfile follows the `package.json` next to it, and no further.
+    rises(old.root_version.as_deref(), new.root_version.as_deref(), "`version` of the root package")?;
     let directory = new.path.rsplit_once('/').map_or("", |(directory, _)| directory);
     let sibling = if directory.is_empty() { "package.json".to_owned() } else { format!("{directory}/package.json") };
-    let Some(package_version) = new_files.get(sibling.as_str()).and_then(|file| file.version.as_deref()) else {
-        return false;
-    };
-    let follows = |old: &Option<String>, new: &Option<String>| old == new || new.as_deref() == Some(package_version);
-    follows(&old.version, &new.version) && follows(&old.root_version, &new.root_version)
+    let package_version = new_files.get(sibling.as_str()).and_then(|file| file.version.as_deref());
+    for version in [new.version.as_deref(), new.root_version.as_deref()] {
+        if package_version.is_none() || version != package_version {
+            return Err("its versions are not the version of the `package.json` next to it".to_owned());
+        }
+    }
+    Ok(())
 }
 
-/// The version of the manifest changed and is higher, and a `package.json` that changed rose too.
-fn versions(approved: &Report, new: &Report, out: &mut Comparison) {
-    let version_of = |report: &Report, path: &str| {
-        report.files.iter().find(|file| file.path == path).map(|file| file.version.clone())
+/// A version that is a strict semantic version on both sides and higher in the new one. A missing version, a version
+/// that is not a string and the same version are all a failure.
+fn rises(from: Option<&str>, to: Option<&str>, what: &str) -> Result<(), String> {
+    let (Some(from), Some(to)) = (from, to) else {
+        return Err(format!("the {what} is missing or is not a string on one side"));
     };
-    let old_manifest = version_of(approved, MANIFEST_FILE).flatten();
-    let new_manifest = version_of(new, MANIFEST_FILE).flatten();
+    let (Some(from_parsed), Some(to_parsed)) = (Semver::parse(from), Semver::parse(to)) else {
+        return Err(format!("the {what} is not a strict semantic version (digits, ASCII, at most 64 characters)"));
+    };
+    if to_parsed.precedence(&from_parsed) != std::cmp::Ordering::Greater {
+        return Err(format!("the {what} (`{to}`) does not rise from `{from}`"));
+    }
+    Ok(())
+}
+
+/// The version of the manifest changed and is higher: an update that does not raise it is not an update.
+fn versions(approved: &Report, new: &Report, out: &mut Comparison) {
+    let version_of = |report: &Report| {
+        report.files.iter().find(|file| file.path == MANIFEST_FILE).and_then(|file| file.version.clone())
+    };
+    let (old_manifest, new_manifest) = (version_of(approved), version_of(new));
     if old_manifest != new_manifest {
         out.version = Some(VersionChange { from: old_manifest.clone(), to: new_manifest.clone() });
     }
-    let rises = |from: Option<&str>, to: Option<&str>| match (from.and_then(Semver::parse), to.and_then(Semver::parse))
-    {
-        (Some(from), Some(to)) => to.precedence(&from) == std::cmp::Ordering::Greater,
-        _ => false,
-    };
-    if !rises(old_manifest.as_deref(), new_manifest.as_deref()) {
-        out.reasons.push(
-            "the `version` of the manifest did not rise: it has to be a strict semantic version (ASCII, at most 64 characters) and higher than the approved one"
-                .to_owned(),
-        );
-    }
-    for file in new.files.iter().filter(|file| file.path.rsplit('/').next() == Some("package.json")) {
-        let Some(old) = approved.files.iter().find(|old| old.path == file.path) else { continue };
-        if old.version != file.version && !rises(old.version.as_deref(), file.version.as_deref()) {
-            out.reasons.push(format!(
-                "`{}` changed its `version` and it did not rise (a strict semantic version, higher)",
-                file.path
-            ));
-        }
+    if let Err(why) = rises(old_manifest.as_deref(), new_manifest.as_deref(), "`version` of the manifest") {
+        out.reasons.push(why);
     }
 }
 

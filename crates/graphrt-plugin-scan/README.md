@@ -234,8 +234,11 @@ is true only when
 
 - every file of the new archive is the file of the approved archive: the same path, the same sha256 and the same class
   (`source`, `json`, `data`, `binary`, `other`), except that the manifest and a `package.json` may differ in the field
-  `version` alone after parsing (key order and white space do not count), and `package-lock.json` may differ in
-  the `version` of the root package alone, to the `version` of the `package.json` next to it and no other;
+  `version` alone after parsing, and `package-lock.json` may differ in the `version` of the root package and its top
+  level `version` alone, to the `version` of the `package.json` next to it and no other. Whenever the bytes of such a
+  file differ (white space and key order included), the `version` of both sides has to be there, a string, a strict
+  semantic version, and the new one higher; a version that is missing, `null`, a number, an array or an object on
+  either side is never "the same" and never eligible. The same holds for the version of the root package of a lockfile;
 - no file is new and no file was removed;
 - the `version` of the manifest changed and is higher by the rules of semver 2.0.0 (strictly `major.minor.patch` of
   numbers without leading zeros that fit in 64 bits, then `-prerelease` and `+build` of `[0-9A-Za-z-]` identifiers,
@@ -270,7 +273,10 @@ approved report was approved by a person: the caller hands it the report of a ve
 | `added` | the capabilities the new version has and the approved one did not, by `group` (`manifest`, `exec`, `observed`, `domain`, `command`, `dependency`) and `item` |
 | `version` | `from` and `to` of the manifest, when it changed |
 
-When a report cannot be trusted or the two are not about the same plugin, only `reasons` is filled.
+When a report cannot be trusted or the two are not about the same plugin, only `reasons` is filled. A reader of a
+`Comparison` ignores the fields it does not know and takes a missing one as its default (`eligible` is `false`, a list is
+empty, `schema` is 0), at every level (`FileFindings`, `VersionChange`, `Added`); the findings inside keep the fields a
+finding needs (`code`, `class`, `message`), as a finding without a class is not one.
 
 `FileReport` has, besides `path`, `sha256`, `bytes`, `class` and `findings`: `fields` and `version` (for the manifest, a
 `package.json` and `package-lock.json`: the sha256 of each top level field, and the version when it is a string) and
