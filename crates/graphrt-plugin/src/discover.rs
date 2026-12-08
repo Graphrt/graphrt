@@ -233,8 +233,25 @@ pub fn verify_checksums(plugin: &LoadedManifest) -> Result<(), PluginError> {
 /// Copy the plugin in `src` into `<dest_root>/<name>` (replacing an existing copy)
 /// and return the installed manifest.
 pub fn install_from_dir(src: &Path, dest_root: &Path) -> Result<LoadedManifest, PluginError> {
+    install_from_dir_with(src, dest_root, &|_| Ok(()))
+}
+
+/// What a host decides about a plugin before it replaces the installed copy: `Err` stops the install and leaves the
+/// installed copy as it is (the permissions it asks for were not approved, see [`crate::approval`]).
+pub type InstallReview<'a> = &'a dyn Fn(&LoadedManifest) -> Result<(), PluginError>;
+
+/// [`install_from_dir`], after `review` has looked at the verified manifest of `src` and let it through.
+///
+/// # Errors
+/// Those of [`install_from_dir`], and what `review` returns.
+pub fn install_from_dir_with(
+    src: &Path,
+    dest_root: &Path,
+    review: InstallReview<'_>,
+) -> Result<LoadedManifest, PluginError> {
     let source = LoadedManifest::from_dir(src)?;
     verify_checksums(&source)?;
+    review(&source)?;
     let target = dest_root.join(&source.manifest.name);
     let staging = dest_root.join(format!(".{}.installing", source.manifest.name));
     let io = |path: &Path, e: std::io::Error| PluginError::Io { path: path.to_path_buf(), message: e.to_string() };
@@ -262,7 +279,21 @@ pub fn install_from_dir(src: &Path, dest_root: &Path) -> Result<LoadedManifest, 
 /// [`install_from_git_subdir`].
 #[cfg(feature = "git")]
 pub fn install_from_git(url: &str, rev: Option<&str>, dest_root: &Path) -> Result<LoadedManifest, PluginError> {
-    clone_and_install(url, rev, None, dest_root)
+    clone_and_install(url, rev, None, dest_root, &|_| Ok(()))
+}
+
+/// [`install_from_git`], after `review` has looked at the manifest and let it through.
+///
+/// # Errors
+/// Those of [`install_from_git`], and what `review` returns.
+#[cfg(feature = "git")]
+pub fn install_from_git_with(
+    url: &str,
+    rev: Option<&str>,
+    dest_root: &Path,
+    review: InstallReview<'_>,
+) -> Result<LoadedManifest, PluginError> {
+    clone_and_install(url, rev, None, dest_root, review)
 }
 
 /// Clone a git repository (optionally at `rev`, a branch or tag) and install the
@@ -297,8 +328,23 @@ pub fn install_from_git_subdir(
     subdir: &str,
     dest_root: &Path,
 ) -> Result<LoadedManifest, PluginError> {
+    install_from_git_subdir_with(url, rev, subdir, dest_root, &|_| Ok(()))
+}
+
+/// [`install_from_git_subdir`], after `review` has looked at the manifest and let it through.
+///
+/// # Errors
+/// Those of [`install_from_git_subdir`], and what `review` returns.
+#[cfg(feature = "git")]
+pub fn install_from_git_subdir_with(
+    url: &str,
+    rev: Option<&str>,
+    subdir: &str,
+    dest_root: &Path,
+    review: InstallReview<'_>,
+) -> Result<LoadedManifest, PluginError> {
     let relative = validate_subdir(subdir)?;
-    clone_and_install(url, rev, Some(&relative), dest_root)
+    clone_and_install(url, rev, Some(&relative), dest_root, review)
 }
 
 #[cfg(feature = "git")]
@@ -307,6 +353,7 @@ fn clone_and_install(
     rev: Option<&str>,
     subdir: Option<&Path>,
     dest_root: &Path,
+    review: InstallReview<'_>,
 ) -> Result<LoadedManifest, PluginError> {
     if url.starts_with('-') || rev.is_some_and(|r| r.starts_with('-')) {
         return Err(PluginError::Install("invalid git url or revision".into()));
@@ -314,8 +361,10 @@ fn clone_and_install(
     let scratch = create_private_temp_dir()?;
     let checkout = scratch.join("repository");
     let result = clone_repository(url, rev, &checkout).and_then(|()| match subdir {
-        Some(relative) => resolve_subdir(&checkout, relative).and_then(|dir| install_from_dir(&dir, dest_root)),
-        None => install_from_dir(&checkout, dest_root),
+        Some(relative) => {
+            resolve_subdir(&checkout, relative).and_then(|dir| install_from_dir_with(&dir, dest_root, review))
+        }
+        None => install_from_dir_with(&checkout, dest_root, review),
     });
     let _cleanup = std::fs::remove_dir_all(&scratch);
     result

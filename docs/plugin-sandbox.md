@@ -29,19 +29,29 @@ fields are in the [manifest reference](plugin-manifest.md#permissions).
 
 | Field | What the plugin may do |
 | --- | --- |
-| `domains` | Open TCP connections to these hosts and no others (a guard, not a wall against a hostile plugin). `host` means port 443, `host:port` another port, `*.suffix` any subdomain of `suffix` (not `suffix` itself, and not a suffix other people can register: `*.com`, `*.co.uk`, `*.amazonaws.com`, `*.github.io` are refused, name the host). Needs HTTPS through the proxy, see below. |
-| `fs.read` | Read these folders or files. Absolute, or relative to the plugin directory. |
-| `fs.write` | Read and write these folders. |
+| `domains` | Open TCP connections to these hosts and no others. With bubblewrap installed this is a boundary (the plugin runs in a network namespace and the proxy is its only way out), without it a guard for honest plugins, see [Two levels](#two-levels-isolated-and-guard). `host` means port 443, `host:port` another port, `*.suffix` any subdomain of `suffix` (not `suffix` itself, and not a suffix other people can register: `*.com`, `*.co.uk`, `*.amazonaws.com`, `*.github.io` are refused, name the host). Needs HTTPS through the proxy, see below. |
+| `fs.read` | Read these folders or files. Absolute, relative to the plugin directory, or `${NAME}` (see below). |
+| `fs.write` | Read and write these folders. Same forms. |
 | `exec` | `false`: no other program. A list of names (looked up on `PATH`) or absolute paths: those programs. `true`: any program. |
 | `env` | The host variables the process receives (as before). |
 | `secrets` / `secret_names` | The plaintext secrets the plugin receives, for a trusted plugin: `true` all of them, or the listed names only. Others stay `******`. A name is the last part of the selector (`user_jwt` for `{{#start.user_jwt#}}`) and the key of a tool call `context`. |
 
-**What this protects from.** Files, the environment of graphrt and secrets
-are confined by the kernel, also against a hostile plugin. `domains` and `exec`
-are weaker, see [What it does not do](#what-it-does-not-do): treat them as a guard
-that keeps an honest plugin, or one with a bug or a hijacked dependency, to what it
+**What is a boundary and what is a guard.** Files, the environment of graphrt and secrets
+are confined by the kernel, also against a hostile plugin. So is the network of a plugin
+with `domains` when it runs in the isolated level (below). The network at the guard level
+and `exec` are weaker, see [What it does not do](#what-it-does-not-do): treat them as a
+guard that keeps an honest plugin, or one with a bug or a hijacked dependency, to what it
 declared. For plugins of people you do not trust, add a container or a virtual
 machine.
+
+`${NAME}` (or `${NAME}/sub`) in `fs.read` and `fs.write` is a folder chosen by the person who runs
+the plugin: the value of the variable `NAME` in graphrt's own environment. `NAME` must be listed in
+`env`, so the plugin is told the same folder it may use (an upload folder, a download folder), and it
+must end in `_DIR` (`ACME_UPLOAD_DIR`): `HOME`, `PWD`, `TMPDIR`, `PATH`, `SSH_AUTH_SOCK`, `XDG_*` and
+the like are not accepted, because they would let a manifest grant what the person owns. A variable that
+is not set, or is not an absolute path, grants nothing, and a value that is the root, your home or a folder
+above it stops the start with a message (a subfolder of your home is fine). A relative `fs` entry that is
+a symlink leading out of the plugin's folder is refused for the same reason.
 
 A plugin always has, without declaring them: read access to its own directory
 and to the system's libraries, certificates and name resolution files, write
@@ -80,6 +90,39 @@ An older graphrt refuses a manifest with these keys (unknown keys are errors),
 so set `min_graphrt_version` to the first release that has the sandbox (see
 `CHANGELOG.md`) and the error says to upgrade instead of naming a key.
 
+## Two levels: isolated and guard
+
+A plugin with `domains` is confined in one of two ways, and graphrt says which in the
+warning next to the plugin.
+
+| Level | What it is | `domains` is |
+| --- | --- | --- |
+| **isolated** | The plugin runs in a network namespace made by [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), on top of the kernel rules of the guard level. The namespace has a loopback and nothing else. The only way out is a forwarder on `127.0.0.1:3128` inside it that carries the connection to graphrt's proxy over a Unix socket in a directory the plugin cannot reach. | **a boundary.** Whatever the plugin does, no address outside the namespace is reachable except through the proxy, which only tunnels the declared hosts. |
+| **guard** | Landlock and seccomp only. The proxy listens on `127.0.0.1` and the plugin may connect to its port. | **a guard** for honest plugins. Landlock limits TCP by port, not address, so a hostile plugin can reach a server that listens on that port elsewhere. |
+
+`--plugin-sandbox-level auto|guard` (or `GRAPHRT_PLUGIN_SANDBOX_LEVEL`, default `auto`):
+
+- `auto` uses the isolated level whenever bubblewrap works on this machine, in `warn` and in
+  `enforce`. If it does not, `warn` runs the plugin at the guard level and says what to install.
+  **`enforce` refuses the plugin** with the same message, because `enforce` promises a boundary.
+- `guard` never uses bubblewrap. It is the explicit way to say "I accept that `domains` only
+  keeps an honest plugin to its hosts", for `enforce` on a machine without bubblewrap.
+
+A plugin without `domains` needs no bubblewrap: its network is closed by seccomp, which holds
+against a hostile plugin.
+
+**Installing it.** `apt install bubblewrap` (Debian, Ubuntu), `dnf install bubblewrap` (Fedora,
+RHEL), `apk add bubblewrap` (Alpine), `pacman -S bubblewrap` (Arch). It needs unprivileged user
+namespaces. On Ubuntu 24.04 AppArmor restricts them (`kernel.apparmor_restrict_unprivileged_userns`).
+The `bubblewrap` package ships a profile that allows `bwrap`, or set the sysctl to `0`. In a
+container they need a seccomp profile that allows them. graphrt tries `bwrap` once, the way it will
+start a plugin, and prints what failed. The probe must see what only a namespace of its own shows (the
+loopback interface and nothing else), so a program called `bwrap` that does not isolate is not used.
+`bwrap` is looked for in `/usr/bin`, `/bin` and `/usr/local/bin`, owned by root and not writable by others, never
+on `PATH`. `GRAPHRT_BWRAP` names another one by absolute path and goes through the same probe.
+`bwrap` runs with `--die-with-parent`: the plugin, its forwarder and the namespace end with graphrt, also when
+graphrt is killed or a timeout ends the call.
+
 ## Modes
 
 `--plugin-sandbox off|warn|enforce` (or `GRAPHRT_PLUGIN_SANDBOX`) sets what
@@ -89,10 +132,10 @@ the host does. The default is `warn`.
 | --- | --- | --- |
 | `off` | Runs as before, nothing is said. | Same. |
 | `warn` (default) | Runs confined. If this host cannot confine it, it runs unconfined and says the declaration is **not enforced**. | Runs as before, with a warning that it has every access of your user. |
-| `enforce` | Runs confined, or does not load. | Does not load. |
+| `enforce` | Runs confined, or does not load. With `domains`, at the isolated level, unless `--plugin-sandbox-level guard`. | Does not load. |
 
 So existing plugins keep working, authors get a warning to add declarations, and
-an operator who wants every process plugin to declare and be confined turns on `enforce`. That is not a guarantee against a hostile plugin: `domains` and `exec` stay guards for honest plugins. Warnings show in
+an operator who wants every process plugin to declare and be confined turns on `enforce`. Warnings show in
 `graphrt plugin list` and when a workflow loads the plugin. A sandbox that
 cannot be set up at start time (no proxy port, no scratch directory) stops the
 start. The plugin never runs unconfined when it was loaded to run confined.
@@ -101,13 +144,14 @@ start. The plugin never runs unconfined when it was loaded to run confined.
 
 | System | Today |
 | --- | --- |
-| Linux, kernel 5.13 or newer with Landlock | Files, secrets, the environment, no sockets without a declaration. `domains` and `exec` as guards. |
-| Linux, kernel 6.7 or newer | Also `domains` (Landlock can limit TCP ports from that version). |
-| macOS, Windows | No sandbox yet. A plugin that declares permissions loads with a warning that they are **not enforced**, and `enforce` refuses it. |
+| Linux, kernel 5.13 or newer with Landlock | Files, secrets, the environment, no sockets without a declaration. `exec` as a guard. |
+| Linux, with bubblewrap | Also `domains` as a boundary (the isolated level). Works from kernel 5.13, it does not need Landlock's port rules. |
+| Linux, kernel 6.7 or newer, without bubblewrap | `domains` as a guard (Landlock can limit TCP ports from that version). `enforce` refuses unless `--plugin-sandbox-level guard`. |
+| macOS, Windows | No sandbox yet. A plugin that declares permissions loads with a warning that they are **not enforced**, and `enforce` refuses it. See [macOS and Windows](#macos-and-windows). |
 | Builds without the `plugin-sandbox` feature (the slim images) | They do not know the keys: a manifest with `domains`, `fs`, `exec` or `secret_names` is refused as an unknown field, like on an old graphrt. Run those plugins with a full build, or in a container. |
 
 Landlock is a kernel feature, so it needs no root, no helper binary and no
-container runtime. `cat /sys/kernel/security/lsm` should list `landlock`. Most
+container runtime (bubblewrap is the only thing the isolated level adds). `cat /sys/kernel/security/lsm` should list `landlock`. Most
 current distributions enable it. On a host that does not, `warn` reports that
 the declaration is not enforced and `enforce` refuses the plugin.
 
@@ -131,6 +175,14 @@ On Linux graphrt starts the plugin through itself:
    starts and cannot be lifted, and the helper fails closed: if either cannot be
    fully applied the plugin does not run.
 
+At the isolated level graphrt starts that helper inside `bwrap --unshare-net --unshare-pid
+--unshare-ipc --unshare-uts --bind / / --proc /proc --dev /dev`: the same files, a new network
+namespace, a new `/proc` (the host's processes are not in it) and `/dev`. Before it confines itself
+the helper starts the forwarder, a copy of the graphrt executable that listens on `127.0.0.1:3128`,
+then keeps only the right to use the proxy's socket (Landlock), and says `ready`. Landlock and
+seccomp then apply to the plugin as at the guard level, so the isolated level is the guard plus the
+namespace, never less. The namespace ends with the plugin and takes the forwarder with it.
+
 The scratch directory and the proxy live as long as the process.
 
 ### Why this and not another way
@@ -138,27 +190,35 @@ The scratch directory and the proxy live as long as the process.
 | Option | Verdict |
 | --- | --- |
 | **Landlock plus seccomp (chosen)** | In the kernel, unprivileged, nothing to install, works under containers and for any language, fine grained for files and TCP ports, cost of a few milliseconds per start. Needs a recent kernel for ports. Domains need a proxy. |
-| bubblewrap | Strong (mount and network namespaces) but an external program, and user namespaces are disabled by AppArmor on Ubuntu 24.04 and in many containers. Filtering by domain still needs a proxy. |
+| **bubblewrap, for the network of plugins with `domains` (chosen as the upper level)** | A network namespace closes the whole class of network bypasses: there is no address to reach. It is an external program and needs user namespaces (blocked by AppArmor on Ubuntu 24.04 until its profile or the sysctl allows them, and in many containers), so it is the level `auto` picks when it works, never a requirement for files. Filtering by domain still needs the proxy, which the namespace makes unavoidable. |
+| `unshare` by graphrt itself | `unshare(CLONE_NEWUSER\|CLONE_NEWNET)` is what bubblewrap does, but it needs `unsafe` (forbidden here) or a re-exec through a helper, and it fails on the same machines. Reusing a tool that is in every distribution is smaller. |
 | WebAssembly | Already how `runtime: wasm` plugins run, with no files and a host mediated `http`. It is not an option for Python and Node plugins, which are what the catalog holds, without porting them. |
 | A proxy alone | Plugins that ignore proxy variables go straight out. Only a kernel rule makes the proxy the only way. |
 | A virtual machine or container per plugin | The strongest and heavy: seconds of startup and an engine to install. Not for a small local runtime. |
 
 ### What it does not do
 
-- **`domains` is not a wall.** Landlock limits TCP connections by port, not by
-  address. The plugin may connect to the proxy's port on any address, so a
-  hostile plugin can reach a server that listens on that port (it is
+- **`domains` at the guard level is not a wall.** Landlock limits TCP connections
+  by port, not by address. The plugin may connect to the proxy's port on any
+  address, so a hostile plugin can reach a server that listens on that port (it is
   announced in `HTTPS_PROXY`), and nothing checks the host name then. The proxy
   decides for every client that goes through it, and a plugin that follows
-  `HTTPS_PROXY` cannot get to a host that is not declared by mistake. A real
-  boundary needs a network namespace (not available without privileges on many
-  systems) or a virtual machine. The warning that `plugin list` and `run` print
-  says so.
-- **`exec` is a guard rail.** Landlock controls `execve`, not the dynamic loader
-  mapping a binary it can read, and a program can be copied into memory (`memfd`).
-  What a plugin starts that way is confined by the same rules and filters, so it
-  gains nothing the plugin did not have. `exec` stops accidental and sloppy shell
-  outs and keeps the declaration honest.
+  `HTTPS_PROXY` cannot get to a host that is not declared by mistake. The warning
+  that `plugin list` and `run` print says so, and says to install bubblewrap. At
+  the isolated level this gap does not exist.
+- **`domains` at the isolated level** holds against a plugin that runs code in its
+  own process. It does not hold if the kernel, bubblewrap or the namespace code has
+  a bug, as for any sandbox that shares the kernel (a virtual machine does not
+  share it). The proxy does not look inside TLS, see below.
+- **`exec` is a guard rail, also at the isolated level.** Landlock controls `execve`,
+  not the dynamic loader mapping a binary it can read (`ld.so /path/to/binary`), and a
+  program can be copied into memory (`memfd`) or written to the scratch folder and
+  loaded the same way. Stopping that needs the folders a plugin writes to to be
+  mounted `noexec` and every readable binary to be hidden, and bubblewrap has no
+  `noexec` option. What a plugin starts that way is confined by the same rules and
+  filters (and, with `domains`, sits in the same network namespace), so it gains nothing
+  the plugin did not have. `exec` stops accidental and sloppy shell outs and keeps the
+  declaration honest.
 - The proxy does not look inside TLS. It decides by the host name the plugin asks
   for, so a plugin allowed to reach a server can send that server anything.
 - **Unix sockets by path** (`docker.sock`, the D-Bus bus, `ssh-agent`) are blocked
@@ -170,10 +230,65 @@ The scratch directory and the proxy live as long as the process.
   count them as TCP.
 - Before Landlock 3 (Linux 6.2) graphrt also refuses `truncate` and `ftruncate`,
   which that kernel does not control.
-- **Not covered yet:** `clone` with `CLONE_NEWUSER` (only `unshare` and `setns` are refused, so a plugin can still make a user namespace without capabilities), `memfd_create`, the x32 system call ABI on x86 kernels built with it, and
+- **Not covered yet:** `clone` with `CLONE_NEWUSER` (only `unshare` and `setns` are refused, so a plugin can still make a user namespace without capabilities, and inside it the plugin has no network beyond the one it is already in), `memfd_create`, the x32 system call ABI on x86 kernels built with it, and
   CPU, memory and time. `limits.timeout_ms` and the process group kill still apply.
 - A plugin can still use what it is given: a secret it may read can be sent to a
   declared host.
+
+## macOS and Windows
+
+There is no sandbox on macOS or Windows yet, and graphrt says so instead of looking safe:
+
+- a plugin that declares `domains`, `fs` or `exec` loads with a warning that the declaration is
+  **not enforced** and runs with every access of your user (`warn`), or does not load (`enforce`),
+  and the message names what to do: run on Linux or in a Linux container or virtual machine.
+- The declaration is still read, shown and compared on update (see below), so a manifest written for
+  Linux is the same on every system.
+
+What exists for them and was not wired in: macOS has `sandbox-exec` (Seatbelt) profiles, which
+can limit files, programs and the network address of a connection (the proxy's `127.0.0.1:port`
+would be a boundary there, not a guard). It is deprecated by Apple, and a profile that is wrong
+fails open or breaks the plugin, so it is not shipped without a macOS machine that tests every
+denial the way `crates/graphrt-cli/tests/plugin_sandbox.rs` does on Linux. Windows has AppContainer
+and job objects (job objects limit processes and memory, not files or addresses). Both are tracked
+as the next slice.
+
+## Permissions approved at install
+
+graphrt keeps, per plugin, the permissions a person approved: those of the installed version,
+in the state directory next to the plugin folder (`~/.graphrt/plugins-state/<name>.json`, never
+inside the folder the plugin can write to). `graphrt plugin install` compares every other version
+to them, from the catalog, a git repository or a folder:
+
+```text
+$ graphrt plugin install acme@1.1.0
+error: `acme` 1.1.0 asks for more permissions than 1.0.0, which you approved:
+  + domain evil.example
+  + exec any program
+the installed version stays. Review the changes, and if you accept them install again with `--approve-permissions`
+```
+
+- The **first install** shows the permissions it asks for and records them: choosing to install
+  is the approval.
+- The **same or fewer** permissions install, and say what was dropped. The smaller set is the new
+  baseline, so a dropped domain that comes back is a question again.
+- **More** stops, before the installed copy is touched, until `--approve-permissions`. More is a
+  new line (a domain, a folder, a program, `network`, a secret name, `env`), a wider one (`exec: true`
+  where there was a list, `secrets: true` where there were names), or **no declaration** where there
+  was one: that plugin runs unconfined in `warn`. Domains and folders are compared as written, not
+  by prefix or wildcard: being asked once too often costs less than missing a widening.
+- A plugin installed **before** this record exists is compared to what is installed now.
+- It covers `graphrt plugin install` (catalog, git, folder). A program that installs plugins through the
+  `graphrt-plugin` crate functions without the `_with` review (the Desktop app, an embedder) is not covered until
+  it passes one, and plugins loaded straight from `--plugins` or `GRAPHRT_PLUGIN_PATH` are never installed, so a
+  changed manifest there is not compared. `--approve-permissions` is one switch for the whole command, and the diff
+  is always printed first.
+- `graphrt plugin remove` forgets the approval.
+
+This is the data the marketplace review can use too: the permissions of a version against the
+approved ones is `graphrt_plugin::approval::diff`. Publishing automatically because the
+declared permissions did not change would still need a boundary that holds against a hostile
+plugin for every permission (at the isolated level `domains` is one, `exec` is not) and is left for later.
 
 ## Try it
 
@@ -185,16 +300,9 @@ graphrt plugin run acme-lookup lookup --plugin-sandbox enforce --input id=42
 In the graphrt repository, `crates/graphrt-cli/tests/plugin_sandbox.rs` is a
 Python plugin that tries to read a key, reach the network around the proxy with
 sockets other than plain TCP, start programs and read the host's environment, with
-the manifest of each case. It does not try to reach another address on the proxy's port,
-which is the known gap of `domains`.
-
-## For the marketplace review (proposal, not implemented)
-
-The declaration is data a review can use: show `domains`, `fs` and `exec` in the
-review report, and ask the human reviewer only about what widens between versions
-(`compare(approved, new)` can include the permissions). Do **not** publish a version
-automatically because its declared permissions are the same or narrower: `domains` and
-`exec` are guards for honest plugins, so a hostile plugin with identical permissions would
-pass. Automatic publishing would need a boundary that holds against a hostile plugin
-(a network namespace or a virtual machine) and a record of the permissions a person approved,
-and is left for later.
+the manifest of each case, and the same for the isolated level (a network namespace that
+shows `lo` only, the tunnel through the forwarder, `enforce` without bubblewrap). Its
+isolated tests need bubblewrap and fail on CI when it does not work. It does not try
+to reach another address on the proxy's port at the guard level, which is the known gap there:
+`bwrap` itself is shown to hide a server of the host in `plugin_sandbox/isolate.rs`, with a control that
+reaches it without the namespace.

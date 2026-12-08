@@ -38,7 +38,7 @@ pub struct PluginOptions {
     pub trusted: Vec<String>,
     /// What to do with the permissions a process plugin declares (`--plugin-sandbox`,
     /// `$GRAPHRT_PLUGIN_SANDBOX`). `None`: `warn`. Builds without the `plugin-sandbox` feature have no sandbox and ignore it.
-    pub sandbox: Option<graphrt_core::plugin_sandbox::SandboxMode>,
+    pub sandbox: Option<SandboxChoice>,
     /// Warm process pool of each process plugin (`serve --plugin-pool`).
     pub pool: PluginPool,
     /// WebAssembly plugins with `permissions.network` may reach private
@@ -71,6 +71,19 @@ pub struct PluginPool {
 /// The sandbox mode when `--plugin-sandbox` is not given: `off`, `warn` or `enforce`.
 pub const PLUGIN_SANDBOX_ENV: &str = "GRAPHRT_PLUGIN_SANDBOX";
 
+/// The sandbox level when `--plugin-sandbox-level` is not given: `auto` or `guard`.
+pub const PLUGIN_SANDBOX_LEVEL_ENV: &str = "GRAPHRT_PLUGIN_SANDBOX_LEVEL";
+
+/// What `--plugin-sandbox` and `--plugin-sandbox-level` ask for. A field that is `None` was not given on the
+/// command line, and the environment and the defaults decide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SandboxChoice {
+    /// `--plugin-sandbox`.
+    pub mode: Option<graphrt_core::plugin_sandbox::SandboxMode>,
+    /// `--plugin-sandbox-level`.
+    pub level: Option<graphrt_core::plugin_sandbox::SandboxLevel>,
+}
+
 /// Comma-separated plugin names trusted in addition to `--trust-plugin`.
 pub const TRUSTED_PLUGINS_ENV: &str = "GRAPHRT_TRUSTED_PLUGINS";
 
@@ -78,7 +91,7 @@ impl PluginOptions {
     /// The sandbox mode: the flag, else `$GRAPHRT_PLUGIN_SANDBOX`, else `warn`.
     pub fn sandbox_mode(&self) -> graphrt_core::plugin_sandbox::SandboxMode {
         use graphrt_core::plugin_sandbox::SandboxMode;
-        if let Some(mode) = self.sandbox {
+        if let Some(mode) = self.sandbox.and_then(|choice| choice.mode) {
             return mode;
         }
         match std::env::var(PLUGIN_SANDBOX_ENV).map(|value| value.parse::<SandboxMode>()) {
@@ -87,6 +100,20 @@ impl PluginOptions {
             Err(_) => {}
         }
         SandboxMode::Warn
+    }
+
+    /// The sandbox level: the flag, else `$GRAPHRT_PLUGIN_SANDBOX_LEVEL`, else `auto`.
+    pub fn sandbox_level(&self) -> graphrt_core::plugin_sandbox::SandboxLevel {
+        use graphrt_core::plugin_sandbox::SandboxLevel;
+        if let Some(level) = self.sandbox.and_then(|choice| choice.level) {
+            return level;
+        }
+        match std::env::var(PLUGIN_SANDBOX_LEVEL_ENV).map(|value| value.parse::<SandboxLevel>()) {
+            Ok(Ok(level)) => return level,
+            Ok(Err(message)) => eprintln!("graphrt: ${PLUGIN_SANDBOX_LEVEL_ENV}: {message}"),
+            Err(_) => {}
+        }
+        SandboxLevel::Auto
     }
 
     /// Trusted plugin names from the options and the environment.
@@ -334,7 +361,8 @@ impl Extensions {
         let mut host = graphrt_plugin::PluginHost::new().with_trusted(trusted.iter().cloned());
         #[cfg(feature = "plugin-sandbox")]
         {
-            host = host.with_sandbox(options.sandbox_mode(), sandbox_backend());
+            host = host
+                .with_sandbox(options.sandbox_mode(), sandbox_backend(options.sandbox_mode(), options.sandbox_level()));
         }
         #[cfg(feature = "plugins")]
         {
@@ -625,6 +653,9 @@ mod tests {
 
 /// The backend that confines process plugins on this machine, if the executable can be its own helper.
 #[cfg(feature = "plugin-sandbox")]
-fn sandbox_backend() -> Option<std::sync::Arc<dyn graphrt_plugin::PluginSandbox>> {
-    crate::plugin_sandbox::ProcessSandbox::new().ok().map(|s| std::sync::Arc::new(s) as _)
+fn sandbox_backend(
+    mode: graphrt_core::plugin_sandbox::SandboxMode,
+    level: graphrt_core::plugin_sandbox::SandboxLevel,
+) -> Option<std::sync::Arc<dyn graphrt_plugin::PluginSandbox>> {
+    crate::plugin_sandbox::ProcessSandbox::new().ok().map(|s| std::sync::Arc::new(s.with_policy(mode, level)) as _)
 }

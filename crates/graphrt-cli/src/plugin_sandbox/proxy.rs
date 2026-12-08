@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use graphrt_plugin::domain_matches;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio::task::{JoinHandle, JoinSet};
 
 /// Longest request head the proxy reads.
@@ -38,6 +38,12 @@ pub struct Proxy {
     task: JoinHandle<()>,
 }
 
+/// Where the proxy listens.
+enum Listening {
+    Tcp(TcpListener),
+    Unix(UnixListener),
+}
+
 impl Proxy {
     /// Listen on a free loopback port for the plugin called `plugin`, letting
     /// through the hosts that `domains` (the manifest's entries) name.
@@ -47,8 +53,20 @@ impl Proxy {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let rules = Arc::new(Rules { plugin: plugin.to_owned(), domains, reported: Mutex::new(HashSet::new()) });
-        let task = tokio::spawn(accept_loop(listener, rules));
+        let task = tokio::spawn(accept_loop(Listening::Tcp(listener), rules));
         Ok(Self { port, task })
+    }
+
+    /// Listen on a Unix socket at `path` instead: for a plugin in its own network namespace, which
+    /// cannot reach this process's loopback at all. A forwarder inside the namespace connects here.
+    ///
+    /// @throws io::Error - The socket could not be bound.
+    #[cfg(target_os = "linux")]
+    pub fn start_unix(plugin: &str, domains: Vec<String>, path: &std::path::Path) -> io::Result<Self> {
+        let listener = UnixListener::bind(path)?;
+        let rules = Arc::new(Rules { plugin: plugin.to_owned(), domains, reported: Mutex::new(HashSet::new()) });
+        let task = tokio::spawn(accept_loop(Listening::Unix(listener), rules));
+        Ok(Self { port: 0, task })
     }
 
     /// The port to give the plugin as its proxy.
@@ -84,28 +102,43 @@ impl Rules {
     }
 }
 
-async fn accept_loop(listener: TcpListener, rules: Arc<Rules>) {
+async fn accept_loop(listener: Listening, rules: Arc<Rules>) {
     // Dropping the set (when the loop is aborted) aborts every tunnel.
     let mut tunnels = JoinSet::new();
     loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else {
-                    // Out of descriptors or a reset: wait instead of spinning.
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
-                };
-                while tunnels.len() >= MAX_TUNNELS {
-                    tunnels.join_next().await;
-                }
-                tunnels.spawn(serve(stream, rules.clone()));
-            }
-            Some(_) = tunnels.join_next(), if !tunnels.is_empty() => {}
+        let accepted = tokio::select! {
+            accepted = accept(&listener) => accepted,
+            Some(_) = tunnels.join_next(), if !tunnels.is_empty() => continue,
+        };
+        let Some(client) = accepted else {
+            // Out of descriptors or a reset: wait instead of spinning.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        while tunnels.len() >= MAX_TUNNELS {
+            tunnels.join_next().await;
         }
+        match client {
+            Client::Tcp(stream) => tunnels.spawn(serve(stream, rules.clone())),
+            Client::Unix(stream) => tunnels.spawn(serve(stream, rules.clone())),
+        };
     }
 }
 
-async fn serve(mut client: TcpStream, rules: Arc<Rules>) {
+/// A connection to the proxy.
+enum Client {
+    Tcp(TcpStream),
+    Unix(tokio::net::UnixStream),
+}
+
+async fn accept(listener: &Listening) -> Option<Client> {
+    match listener {
+        Listening::Tcp(listener) => listener.accept().await.ok().map(|(stream, _)| Client::Tcp(stream)),
+        Listening::Unix(listener) => listener.accept().await.ok().map(|(stream, _)| Client::Unix(stream)),
+    }
+}
+
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut client: S, rules: Arc<Rules>) {
     let outcome = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut client)).await;
     let head = match outcome {
         Ok(Ok(head)) => head,
@@ -139,7 +172,7 @@ async fn serve(mut client: TcpStream, rules: Arc<Rules>) {
 }
 
 /// The first request head: everything up to the blank line.
-async fn read_head(client: &mut TcpStream) -> io::Result<String> {
+async fn read_head<S: AsyncRead + Unpin>(client: &mut S) -> io::Result<String> {
     let mut head = Vec::with_capacity(512);
     let mut chunk = [0u8; 512];
     loop {
@@ -213,7 +246,7 @@ async fn connect(host: &str, port: u16, may_be_private: bool) -> Result<TcpStrea
 }
 
 /// A short plain-text answer, then close.
-async fn reply(client: &mut TcpStream, status: u16, message: &str) {
+async fn reply<S: AsyncWrite + Unpin>(client: &mut S, status: u16, message: &str) {
     let reason = match status {
         400 => "Bad Request",
         403 => "Forbidden",
@@ -309,5 +342,36 @@ mod tests {
         let proxy = Proxy::start("test", vec!["*.localhost".to_owned()]).await.unwrap();
         let answer = ask(proxy.port(), "CONNECT a.localhost:443 HTTP/1.1\r\n\r\n").await;
         assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_unix_socket_proxy_tunnels_the_declared_host_and_refuses_the_rest() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let server_port = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = server.accept().await {
+                let _ = stream.write_all(b"hello from upstream").await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("graphrt-proxy-unix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("p.sock");
+        let _proxy = Proxy::start_unix("test", vec![format!("localhost:{server_port}")], &socket).unwrap();
+        let ask = |request: String| {
+            let socket = socket.clone();
+            async move {
+                let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = Vec::new();
+                let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+                String::from_utf8_lossy(&answer).into_owned()
+            }
+        };
+        assert!(ask("CONNECT example.org:443 HTTP/1.1\r\n\r\n".to_owned()).await.starts_with("HTTP/1.1 403"));
+        let ok = ask(format!("CONNECT localhost:{server_port} HTTP/1.1\r\n\r\n")).await;
+        assert!(ok.starts_with("HTTP/1.1 200") && ok.ends_with("hello from upstream"), "{ok}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -15,6 +15,8 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 
+use std::path::Path;
+
 use super::plan::{Net, Plan};
 
 /// File rules need Landlock 1 (Linux 5.13). The newest rights this crate version knows
@@ -93,12 +95,46 @@ impl Support {
 /// @throws String - The confinement could not be fully applied: the caller must not run the plugin.
 pub fn apply(plan: &Plan) -> Result<(), String> {
     let support = Support::detect();
-    match plan.net {
-        Net::Proxy { .. } => support.proxy()?,
-        _ => support.files()?,
-    }
+    check_support(plan, &support)?;
     restrict_with_landlock(plan, &support)?;
     install_seccomp(&plan.net, support.landlock)
+}
+
+/// Whether this kernel can enforce `plan`. A plugin in a network namespace (`plan.forward`) has nothing to reach but
+/// the forwarder, so it does not need Landlock's TCP port rule (Linux 6.7): the namespace is the boundary there.
+///
+/// @throws String - Why not.
+fn check_support(plan: &Plan, support: &Support) -> Result<(), String> {
+    match plan.net {
+        Net::Proxy { .. } if plan.forward.is_none() => support.proxy(),
+        _ => support.files(),
+    }
+}
+
+/// Confine the network forwarder of an isolated plugin: from now on it may use what is in `socket_dir` (the
+/// proxy's Unix socket) and nothing else, no new TCP connection or listener either. It keeps the listener
+/// it already has.
+///
+/// @throws String - The confinement could not be fully applied.
+pub fn apply_forwarder(socket_dir: &Path) -> Result<(), String> {
+    let support = Support::detect();
+    support.files()?;
+    let mut ruleset =
+        Ruleset::default().handle_access(AccessFs::from_all(FS_ABI)).map_err(|e| format!("landlock: {e}"))?;
+    if support.landlock >= NET_ABI as u8 {
+        ruleset = ruleset.handle_access(AccessNet::from_all(NET_ABI)).map_err(|e| format!("landlock: {e}"))?;
+    }
+    let ruleset = ruleset.create().map_err(|e| format!("landlock: {e}"))?;
+    let fd = PathFd::new(socket_dir).map_err(|e| format!("landlock: {}: {e}", socket_dir.display()))?;
+    let status = ruleset
+        .add_rule(PathBeneath::new(fd, AccessFs::from_all(FS_ABI)))
+        .map_err(|e| format!("landlock: {e}"))?
+        .restrict_self()
+        .map_err(|e| format!("landlock: {e}"))?;
+    match status.ruleset {
+        RulesetStatus::NotEnforced => Err("landlock: the kernel did not enforce the forwarder's rules".to_owned()),
+        RulesetStatus::FullyEnforced | RulesetStatus::PartiallyEnforced => Ok(()),
+    }
 }
 
 fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> {
@@ -269,4 +305,33 @@ fn socket_rule(tests: &[(u8, Cmp)]) -> Result<SeccompRule, String> {
         conditions.push(SeccompCondition::new(*index, SeccompCmpArgLen::Dword, op, value as u64).map_err(bad)?);
     }
     SeccompRule::new(conditions).map_err(bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::plan::Forward;
+    use super::*;
+
+    fn plan(forward: bool) -> Plan {
+        Plan {
+            read: vec![],
+            write: vec![],
+            exec: vec![],
+            net: Net::Proxy { port: 3128 },
+            forward: forward.then(|| Forward { socket: "/tmp/x/p.sock".into() }),
+            optional: vec![],
+        }
+    }
+
+    #[test]
+    fn a_plugin_in_a_namespace_does_not_need_landlock_port_rules_and_one_without_does() {
+        // Linux 5.13 to 6.6: Landlock has files and no TCP rules (versions 1 to 3).
+        let old = Support { landlock: 1, seccomp: true };
+        assert!(check_support(&plan(true), &old).is_ok(), "the namespace is the boundary");
+        let error = check_support(&plan(false), &old).unwrap_err();
+        assert!(error.contains("Landlock 4"), "{error}");
+        // No Landlock at all is a no in both.
+        let none = Support { landlock: 0, seccomp: true };
+        assert!(check_support(&plan(true), &none).is_err());
+    }
 }

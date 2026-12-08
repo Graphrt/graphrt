@@ -386,6 +386,14 @@ pub struct PluginArgs {
     #[cfg(feature = "plugin-sandbox")]
     #[arg(long = "plugin-sandbox", value_name = "MODE")]
     pub sandbox: Option<graphrt_core::plugin_sandbox::SandboxMode>,
+    /// How strong a sandbox a plugin with `permissions.domains` needs: `auto` (default) runs it
+    /// in a network namespace with bubblewrap when this machine can, so the proxy is its only way
+    /// out, and with `--plugin-sandbox enforce` refuses it when it cannot (the error says what to
+    /// install). `guard` settles for the kernel's file and port rules, which keep an honest
+    /// plugin to its domains and do not stop a hostile one. Also `$GRAPHRT_PLUGIN_SANDBOX_LEVEL`.
+    #[cfg(feature = "plugin-sandbox")]
+    #[arg(long = "plugin-sandbox-level", value_name = "LEVEL")]
+    pub sandbox_level: Option<graphrt_core::plugin_sandbox::SandboxLevel>,
     /// Run the Python process plugins a bundle carries (plugins with an
     /// `environment`, which graphrt provisions). They run as native code with
     /// this process's privileges, so only for bundles you trust; without the
@@ -406,7 +414,8 @@ impl PluginArgs {
             no_default: self.no_default_plugins,
             trusted: self.trusted.clone(),
             #[cfg(feature = "plugin-sandbox")]
-            sandbox: self.sandbox,
+            sandbox: (self.sandbox.is_some() || self.sandbox_level.is_some())
+                .then_some(crate::extensions::SandboxChoice { mode: self.sandbox, level: self.sandbox_level }),
             #[cfg(not(feature = "plugin-sandbox"))]
             sandbox: None,
             pool: crate::extensions::PluginPool::default(),
@@ -942,6 +951,12 @@ pub enum PluginCommand {
         /// unlabelled (graphrt has no interactive prompt).
         #[arg(long, short = 'y')]
         yes: bool,
+        /// Install a version that asks for more permissions than the installed one was approved
+        /// for (a new domain, folder or program, wider secrets). Without it the install stops and
+        /// shows what is added. The first install of a plugin needs no flag.
+        #[cfg(feature = "plugin-sandbox")]
+        #[arg(long)]
+        approve_permissions: bool,
     },
     /// Search the plugin catalog: name, version, status and description.
     ///

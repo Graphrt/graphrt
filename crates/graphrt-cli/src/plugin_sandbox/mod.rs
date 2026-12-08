@@ -19,6 +19,8 @@
 //! What the choice was made against is in `docs/plugin-sandbox.md`.
 
 #[cfg(target_os = "linux")]
+mod isolate;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod plan;
@@ -29,6 +31,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use futures::future::BoxFuture;
+use graphrt_core::plugin_sandbox::{SandboxLevel, SandboxMode};
 use graphrt_plugin::{Permissions, PluginSandbox, SandboxLaunch, SandboxRequest};
 
 #[cfg(target_os = "linux")]
@@ -45,6 +48,24 @@ const PLAN_ENV: &str = "GRAPHRT_PLUGIN_SANDBOX_PLAN";
 #[derive(Clone, Debug)]
 pub struct ProcessSandbox {
     helper: PathBuf,
+    // Only the Linux sandbox has tiers to choose between.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    mode: SandboxMode,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    level: SandboxLevel,
+}
+
+/// How the network of a plugin that declares `domains` is confined on this machine.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum Tier {
+    /// In a network namespace (bubblewrap): the proxy is the only way out, whatever the plugin does.
+    Isolated(&'static isolate::Bwrap),
+    /// Landlock's port rule: keeps an honest plugin to its hosts. `why` is what stopped the better level when it
+    /// was wanted and did not work (bubblewrap installed, user namespaces off).
+    Guard { why: Option<String> },
+    /// Needed and not there (`enforce` without bubblewrap): the reason, with how to fix it.
+    Missing(String),
 }
 
 impl ProcessSandbox {
@@ -52,13 +73,34 @@ impl ProcessSandbox {
     ///
     /// @throws std::io::Error - The path of this executable is not known.
     pub fn new() -> std::io::Result<Self> {
-        std::env::current_exe().map(|helper| Self { helper })
+        std::env::current_exe().map(Self::with_helper)
     }
 
     /// A sandbox whose helper is `helper`, an executable that runs
     /// [`run_helper`] first thing in `main` (for tests and embedders).
     pub fn with_helper(helper: impl Into<PathBuf>) -> Self {
-        Self { helper: helper.into() }
+        Self { helper: helper.into(), mode: SandboxMode::Warn, level: SandboxLevel::Auto }
+    }
+
+    /// The same sandbox for a host in `mode` that settles for `level`: `enforce` with the `auto` level refuses a
+    /// plugin with `domains` on a machine that cannot isolate its network, instead of guarding it.
+    #[must_use]
+    pub fn with_policy(mut self, mode: SandboxMode, level: SandboxLevel) -> Self {
+        self.mode = mode;
+        self.level = level;
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tier(&self) -> Tier {
+        if self.level == SandboxLevel::Guard {
+            return Tier::Guard { why: None };
+        }
+        match isolate::detect() {
+            Ok(bwrap) => Tier::Isolated(bwrap),
+            Err(why) if self.mode == SandboxMode::Enforce => Tier::Missing(why.clone()),
+            Err(why) => Tier::Guard { why: Some(why.clone()) },
+        }
     }
 }
 
@@ -67,36 +109,58 @@ impl PluginSandbox for ProcessSandbox {
         #[cfg(target_os = "linux")]
         {
             let support = linux::Support::detect();
-            if permissions.domains.is_empty() { support.files() } else { support.proxy() }
+            if permissions.domains.is_empty() {
+                return support.files();
+            }
+            match self.tier() {
+                // The namespace is the boundary: the kernel's port rule is not needed for it.
+                Tier::Isolated(_) => support.files(),
+                Tier::Guard { .. } => support.proxy(),
+                Tier::Missing(why) => Err(why),
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = permissions;
-            Err(format!(
-                "plugin sandboxes exist for Linux only so far, this is {}",
-                match std::env::consts::OS {
-                    "macos" => "macOS",
-                    "windows" => "Windows",
-                    other => other,
+            Err(match std::env::consts::OS {
+                "macos" => "graphrt has no plugin sandbox on macOS yet (there is no Landlock, and `sandbox-exec` is \
+                            deprecated and not wired in): run the plugin on Linux, in a Linux container or virtual \
+                            machine, or use `--plugin-sandbox warn`"
+                    .to_owned(),
+                "windows" => {
+                    "graphrt has no plugin sandbox on Windows yet (AppContainer and job objects are not wired \
+                              in): run the plugin on Linux, in a Linux container or virtual machine, or use \
+                              `--plugin-sandbox warn`"
+                        .to_owned()
                 }
-            ))
+                other => format!("graphrt has no plugin sandbox on {other}: only Linux has one so far"),
+            })
         }
     }
 
     fn limits(&self, permissions: &Permissions) -> Vec<String> {
         let mut limits = Vec::new();
-        if !permissions.domains.is_empty() {
-            limits.push(
+        #[cfg(target_os = "linux")]
+        let (isolated, why_not) = match self.tier() {
+            Tier::Isolated(_) => (true, None),
+            Tier::Guard { why } => (false, why),
+            Tier::Missing(why) => (false, Some(why)),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (isolated, why_not): (bool, Option<String>) = (false, None);
+        if !permissions.domains.is_empty() && !isolated {
+            let advice = why_not.unwrap_or_else(|| {
+                "install bubblewrap (`bwrap`) to run the plugin in a network namespace, where the proxy is its only way out"
+                    .to_owned()
+            });
+            limits.push(format!(
                 "`domains` keeps an honest plugin to its hosts, it does not stop a hostile one: Landlock limits \
-                 connections to the proxy's port, not to its address"
-                    .to_owned(),
-            );
-            #[cfg(target_os = "linux")]
-            if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
-                limits.push(
-                    "`domains` names this machine or an IP address, so private addresses are reachable".to_owned(),
-                );
-            }
+                 connections to the proxy's port, not to its address. The network namespace was not used: {advice}"
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
+            limits.push("`domains` names this machine or an IP address, so private addresses are reachable".to_owned());
         }
         if permissions.exec.is_some() {
             limits.push(
@@ -120,26 +184,59 @@ impl ProcessSandbox {
             Scratch::create(request.plugin).map_err(|e| format!("cannot create its scratch directory: {e}"))?;
         let mut env: Vec<(String, String)> = Vec::new();
         let mut helper_env: Vec<(String, String)> = Vec::new();
+        let mut program = self.helper.clone();
+        let mut program_args: Vec<OsString> = vec![OsString::from(HELPER_ARG)];
+        let mut forward = None;
         let net = match plan::wanted_net(request.permissions) {
             Net::Proxy { .. } => {
-                let proxy = proxy::Proxy::start(request.plugin, request.permissions.domains.clone())
-                    .await
-                    .map_err(|e| format!("cannot start its network proxy: {e}"))?;
-                let port = proxy.port();
-                let url = format!("http://127.0.0.1:{port}");
+                let proxy_url;
+                let port;
+                match self.tier() {
+                    Tier::Isolated(bwrap) => {
+                        // The proxy listens on a Unix socket in a directory the plugin cannot reach, and a
+                        // forwarder inside the plugin's network namespace carries its 127.0.0.1 port there.
+                        let dir = Scratch::create_short("proxy")
+                            .map_err(|e| format!("cannot create a directory for its proxy: {e}"))?;
+                        let socket = dir.path().join("p.sock");
+                        let proxy =
+                            proxy::Proxy::start_unix(request.plugin, request.permissions.domains.clone(), &socket)
+                                .map_err(|e| format!("cannot start its network proxy: {e}"))?;
+                        dir.keep(proxy);
+                        scratch.keep(dir);
+                        port = isolate::FORWARD_PORT;
+                        proxy_url = format!("http://127.0.0.1:{port}");
+                        let mut args = bwrap.args();
+                        args.push(self.helper.clone().into_os_string());
+                        args.append(&mut program_args);
+                        program_args = args;
+                        program = bwrap.program().to_path_buf();
+                        forward = Some(plan::Forward { socket });
+                    }
+                    Tier::Missing(why) => return Err(why),
+                    Tier::Guard { .. } => {
+                        let proxy = proxy::Proxy::start(request.plugin, request.permissions.domains.clone())
+                            .await
+                            .map_err(|e| format!("cannot start its network proxy: {e}"))?;
+                        port = proxy.port();
+                        proxy_url = format!("http://127.0.0.1:{port}");
+                        scratch.keep(proxy);
+                    }
+                }
                 for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
-                    env.push((name.to_owned(), url.clone()));
+                    env.push((name.to_owned(), proxy_url.clone()));
                 }
                 // Nothing bypasses the proxy; Node reads these variables only when asked.
                 env.push(("NO_PROXY".to_owned(), String::new()));
                 env.push(("no_proxy".to_owned(), String::new()));
                 env.push(("NODE_USE_ENV_PROXY".to_owned(), "1".to_owned()));
-                scratch.keep(proxy);
                 Net::Proxy { port }
             }
             other => other,
         };
-        let plan = plan::build(request, scratch.path(), net, std::env::var_os("PATH").as_deref())?;
+        let mut plan = plan::build(request, scratch.path(), net, std::env::var_os("PATH").as_deref(), &|name| {
+            std::env::var(name).ok()
+        })?;
+        plan.forward = forward;
         let plan_json = serde_json::to_string(&plan).map_err(|e| format!("cannot write its sandbox plan: {e}"))?;
         // Only the helper sees the plan: it is removed before the plugin runs.
         helper_env.push((PLAN_ENV.to_owned(), plan_json));
@@ -149,13 +246,7 @@ impl ProcessSandbox {
         }
         // The plugin directory is read only: Python would only fail to write its caches.
         env.push(("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned()));
-        Ok(SandboxLaunch {
-            program: self.helper.clone(),
-            args: vec![OsString::from(HELPER_ARG)],
-            env,
-            helper_env,
-            guard: Box::new(scratch),
-        })
+        Ok(SandboxLaunch { program, args: program_args, env, helper_env, guard: Box::new(scratch) })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -176,12 +267,28 @@ struct Scratch {
 
 #[cfg(target_os = "linux")]
 impl Scratch {
-    fn create(plugin: &str) -> std::io::Result<Self> {
+    /// Like [`Self::create`], in a place whose path is short enough for a Unix socket (108 bytes): the temp
+    /// directory, or `/tmp` when a long `TMPDIR` would make `<dir>/p.sock` too long.
+    fn create_short(label: &str) -> std::io::Result<Self> {
+        let mut scratch = Self::create_in(&std::env::temp_dir(), label)?;
+        if scratch.path.join("p.sock").as_os_str().len() >= 100 {
+            // Remove the one made in the long place (Drop does it) and make another in `/tmp`.
+            drop(scratch);
+            scratch = Self::create_in(std::path::Path::new("/tmp"), label)?;
+        }
+        Ok(scratch)
+    }
+
+    fn create(label: &str) -> std::io::Result<Self> {
+        Self::create_in(&std::env::temp_dir(), label)
+    }
+
+    fn create_in(base: &std::path::Path, label: &str) -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = format!("graphrt-sandbox-{}-{plugin}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let path = std::env::temp_dir().join(name);
+        let name = format!("graphrt-sandbox-{}-{label}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let path = base.join(name);
         // Fails when the name exists, so nobody else's directory is used.
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self { path, kept: std::sync::Mutex::new(Vec::new()) })
@@ -216,7 +323,19 @@ impl Drop for Scratch {
 pub fn run_helper() -> Option<u8> {
     let mut args = std::env::args_os();
     let _executable = args.next();
-    if args.next().as_deref() != Some(std::ffi::OsStr::new(HELPER_ARG)) {
+    let first = args.next();
+    #[cfg(target_os = "linux")]
+    if first.as_deref() == Some(std::ffi::OsStr::new(isolate::FORWARD_ARG)) {
+        let socket = args.next().map(PathBuf::from).unwrap_or_default();
+        return Some(match isolate::run_forwarder(&socket) {
+            Ok(never) => match never {},
+            Err(message) => {
+                eprintln!("graphrt sandbox: network forwarder: {message}");
+                126
+            }
+        });
+    }
+    if first.as_deref() != Some(std::ffi::OsStr::new(HELPER_ARG)) {
         return None;
     }
     let program: Vec<OsString> = args.collect();
@@ -240,6 +359,10 @@ fn confine_and_exec(program: &[OsString]) -> Result<std::convert::Infallible, St
         Ok(json) => serde_json::from_str(&json).map_err(|e| format!("bad plugin environment: {e}"))?,
         Err(_) => return Err("no plugin environment".to_owned()),
     };
+    // Inside a network namespace the way out is made first, while the helper may still start programs.
+    if let Some(forward) = &plan.forward {
+        isolate::start_forwarder(&forward.socket)?;
+    }
     linux::apply(&plan)?;
     // Only now does the plugin get its environment, so nothing of the manifest (`LD_PRELOAD`)
     // ran before the confinement. It is not told how it is confined: the plan is not passed on.

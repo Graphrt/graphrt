@@ -78,6 +78,8 @@ pub mod online_eval;
 pub mod otel;
 #[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod plugin;
+#[cfg(feature = "plugins")]
+pub mod plugin_approval;
 #[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod plugin_catalog;
 #[cfg(feature = "plugin-check")]

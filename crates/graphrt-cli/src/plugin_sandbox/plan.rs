@@ -78,10 +78,21 @@ pub struct Plan {
     pub exec: Vec<PathBuf>,
     /// The network.
     pub net: Net,
+    /// The plugin is in a network namespace of its own (`bwrap --unshare-net`), where nothing reaches the host:
+    /// the helper starts a forwarder first that carries `Net::Proxy`'s port to the host's proxy through this socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<Forward>,
     /// Paths of the lists above that need not exist (the system's own: not every system has `/lib32`),
     /// so that only a missing path the manifest asked for is reported.
     #[serde(default)]
     pub optional: Vec<PathBuf>,
+}
+
+/// The way out of a network namespace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forward {
+    /// The Unix socket of the host's proxy.
+    pub socket: PathBuf,
 }
 
 /// How the network of this plugin is confined, before the proxy has a port.
@@ -100,14 +111,22 @@ pub fn wanted_net(permissions: &graphrt_plugin::Permissions) -> Net {
 /// programs are looked up in.
 ///
 /// @throws String - A program the plugin needs cannot be found.
-pub fn build(request: &SandboxRequest<'_>, scratch: &Path, net: Net, path: Option<&OsStr>) -> Result<Plan, String> {
+pub fn build(
+    request: &SandboxRequest<'_>,
+    scratch: &Path,
+    net: Net,
+    path: Option<&OsStr>,
+    host_env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Plan, String> {
     let permissions = request.permissions;
     let mut read: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
     let mut write: Vec<PathBuf> = SYSTEM_WRITE.iter().map(PathBuf::from).collect();
     let mut exec = Vec::new();
 
-    read.push(request.dir.to_path_buf());
-    read.push(request.cwd.to_path_buf());
+    // `--plugins ./plugins` gives relative paths, and a rule must name the real folder: the helper runs in the plugin's.
+    let dir = absolute(request.dir);
+    read.push(dir.clone());
+    read.push(absolute(request.cwd));
     write.push(scratch.to_path_buf());
     if let Some(files) = &request.files_dir {
         if request.files_write {
@@ -117,8 +136,12 @@ pub fn build(request: &SandboxRequest<'_>, scratch: &Path, net: Net, path: Optio
         }
     }
     if let Some(fs) = &permissions.fs {
-        read.extend(fs.read.iter().map(|p| resolve(p, request.dir)));
-        write.extend(fs.write.iter().map(|p| resolve(p, request.dir)));
+        for path in &fs.read {
+            read.extend(resolve(path, &dir, host_env)?);
+        }
+        for path in &fs.write {
+            write.extend(resolve(path, &dir, host_env)?);
+        }
     }
 
     // The plugin's own program, and what it needs to start: its shebang
@@ -139,13 +162,63 @@ pub fn build(request: &SandboxRequest<'_>, scratch: &Path, net: Net, path: Optio
         Some(ExecPermission::Any(false)) | None => {}
     }
     let optional = SYSTEM_READ.iter().chain(SYSTEM_WRITE).chain(SYSTEM_EXEC).map(PathBuf::from).collect();
-    Ok(Plan { read: unique(read), write: unique(write), exec: unique(exec), net, optional })
+    Ok(Plan { read: unique(read), write: unique(write), exec: unique(exec), net, forward: None, optional })
 }
 
-/// A path of `permissions.fs`: absolute, or inside the plugin directory.
-fn resolve(path: &str, dir: &Path) -> PathBuf {
+/// `path` as an absolute path: the real folder when it exists, else the working directory joined to it.
+fn absolute(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// A path of `permissions.fs`: absolute, inside the plugin directory, or `${NAME}` (with an optional `/sub`): the
+/// folder the host's variable `NAME` names, which the manifest lists in `permissions.env`. A variable that is not set,
+/// or is not an absolute path, grants nothing: the plugin was not told a folder either.
+///
+/// @throws String - The variable names the root, or the person's home or a folder that holds it: a folder variable
+///   is for a folder of the plugin, not for everything the person owns.
+fn resolve(path: &str, dir: &Path, host_env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
+    if let Ok(Some(name)) = graphrt_plugin::fs_path_variable(path) {
+        let Some(value) = host_env(name).filter(|value| Path::new(value).is_absolute()) else { return Ok(None) };
+        let rest = path.strip_prefix("${").and_then(|p| p.split_once('}')).map_or("", |(_, after)| after);
+        let base = PathBuf::from(&value);
+        let folder = if rest.is_empty() { base } else { base.join(rest.trim_start_matches('/')) };
+        refuse_wide_folder(name, &folder, host_env)?;
+        return Ok(Some(folder));
+    }
     let path = Path::new(path);
-    if path.is_absolute() { path.to_path_buf() } else { dir.join(path) }
+    if path.is_absolute() {
+        return Ok(Some(path.to_path_buf()));
+    }
+    // A relative entry is inside the plugin's folder. A symlink in that folder must not lead out of it: the rule would
+    // follow it, and the entry that reads `data` would grant what `data` points to.
+    let inside = dir.join(path);
+    if let (Ok(real), Ok(home)) = (std::fs::canonicalize(&inside), std::fs::canonicalize(dir))
+        && !real.starts_with(&home)
+    {
+        return Err(format!(
+            "`permissions.fs` entry `{}` is a symlink that leads to `{}`, outside the plugin's folder",
+            path.display(),
+            real.display()
+        ));
+    }
+    Ok(Some(inside))
+}
+
+/// Refuse the root, the person's home and the folders above it, as the value of a folder variable.
+fn refuse_wide_folder(name: &str, folder: &Path, host_env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut homes: Vec<PathBuf> =
+        ["HOME", "USERPROFILE"].iter().filter_map(|v| host_env(v)).map(PathBuf::from).collect();
+    homes.extend(homes.clone().iter().filter_map(|home| std::fs::canonicalize(home).ok()));
+    let wide = |candidate: &Path| candidate.parent().is_none() || homes.iter().any(|home| home.starts_with(candidate));
+    if wide(folder) || wide(&real) {
+        return Err(format!(
+            "`${{{name}}}` is `{}`, which is the root, your home or a folder above it: a folder variable must name a \
+             folder made for the plugin (a subfolder of your home is fine)",
+            folder.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The file `program` names: itself when it has a directory part, else the
@@ -289,8 +362,14 @@ mod tests {
         let tmp = tempfile_dir("plan-default");
         let program = script(&tmp, "run.sh", "#!/bin/sh\n");
         let permissions = Permissions { exec: Some(ExecPermission::Any(false)), ..Permissions::default() };
-        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("scratch"), wanted_net(&permissions), None)
-            .unwrap();
+        let plan = build(
+            &request(&tmp, &program, &permissions),
+            &tmp.join("scratch"),
+            wanted_net(&permissions),
+            None,
+            &no_env,
+        )
+        .unwrap();
         assert_eq!(plan.net, Net::Closed);
         assert!(plan.read.contains(&tmp));
         assert!(plan.write.contains(&tmp.join("scratch")));
@@ -304,6 +383,21 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_plugin_directory_is_granted_as_an_absolute_path() {
+        let tmp = tempfile_dir("plan-relative");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let permissions = Permissions::default();
+        let relative = Path::new("no-such-relative-plugin-dir");
+        let mut request = request(&tmp, &program, &permissions);
+        request.dir = relative;
+        request.cwd = relative;
+        let plan = build(&request, &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
+        let expected = std::env::current_dir().unwrap().join(relative);
+        assert!(plan.read.contains(&expected), "{:?}", plan.read);
+        assert!(plan.read.iter().all(|p| p.is_absolute()), "{:?}", plan.read);
+    }
+
+    #[test]
     fn declared_folders_resolve_against_the_plugin_directory() {
         let tmp = tempfile_dir("plan-fs");
         let program = script(&tmp, "run.sh", "#!/bin/sh\n");
@@ -311,7 +405,7 @@ mod tests {
             fs: Some(FsPermissions { read: vec!["/srv/in".into(), "assets".into()], write: vec!["out".into()] }),
             ..Permissions::default()
         };
-        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None).unwrap();
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
         assert!(plan.read.contains(&PathBuf::from("/srv/in")));
         assert!(plan.read.contains(&tmp.join("assets")));
         assert!(plan.write.contains(&tmp.join("out")));
@@ -325,14 +419,16 @@ mod tests {
         let mut permissions =
             Permissions { exec: Some(ExecPermission::Programs(vec!["tool".into()])), ..Permissions::default() };
         let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", tmp.display()));
-        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path)).unwrap();
+        let plan =
+            build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path), &no_env).unwrap();
         assert!(plan.exec.contains(&tool));
         permissions.exec = Some(ExecPermission::Programs(vec!["no-such-program-anywhere".into()]));
-        let error =
-            build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path)).unwrap_err();
+        let error = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path), &no_env)
+            .unwrap_err();
         assert!(error.contains("no-such-program-anywhere"), "{error}");
         permissions.exec = Some(ExecPermission::Any(true));
-        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path)).unwrap();
+        let plan =
+            build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path), &no_env).unwrap();
         assert!(plan.exec.contains(&PathBuf::from("/usr")));
     }
 
@@ -365,13 +461,58 @@ mod tests {
         let permissions = Permissions::default();
         let mut request = request(&tmp, &program, &permissions);
         request.files_dir = Some(PathBuf::from("/tmp/x-files"));
-        let plan = build(&request, &tmp.join("s"), Net::Closed, None).unwrap();
+        let plan = build(&request, &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
         assert!(
             plan.read.contains(&PathBuf::from("/tmp/x-files")) && !plan.write.contains(&PathBuf::from("/tmp/x-files"))
         );
         request.files_write = true;
-        let plan = build(&request, &tmp.join("s"), Net::Closed, None).unwrap();
+        let plan = build(&request, &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
         assert!(plan.write.contains(&PathBuf::from("/tmp/x-files")));
+    }
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn a_folder_named_by_a_variable_is_granted_when_the_host_sets_it_and_not_otherwise() {
+        let tmp = tempfile_dir("plan-var");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let permissions = Permissions {
+            env: vec!["UPLOAD_DIR".into()],
+            fs: Some(FsPermissions { read: vec!["${UPLOAD_DIR}".into()], write: vec!["${UPLOAD_DIR}/out".into()] }),
+            ..Permissions::default()
+        };
+        let env = |name: &str| (name == "UPLOAD_DIR").then(|| "/srv/uploads".to_owned());
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap();
+        assert!(plan.read.contains(&PathBuf::from("/srv/uploads")));
+        assert!(plan.write.contains(&PathBuf::from("/srv/uploads/out")));
+        // Not set: nothing is granted, and the literal text is never taken for a path.
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
+        assert!(!plan.read.iter().chain(&plan.write).any(|p| p.to_string_lossy().contains("UPLOAD_DIR")));
+        // Neither is the root, the home, or a folder above it.
+        for wide in ["/", "/home", "/home/someone"] {
+            let env = |name: &str| match name {
+                "UPLOAD_DIR" => Some(wide.to_owned()),
+                "HOME" => Some("/home/someone".to_owned()),
+                _ => None,
+            };
+            let error =
+                build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
+            assert!(error.contains("your home"), "{wide}: {error}");
+        }
+        // A subfolder of the home is the normal case, and works.
+        let sub = |name: &str| match name {
+            "UPLOAD_DIR" => Some("/home/someone/uploads".to_owned()),
+            "HOME" => Some("/home/someone".to_owned()),
+            _ => None,
+        };
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &sub).unwrap();
+        assert!(plan.read.contains(&PathBuf::from("/home/someone/uploads")));
+        // A relative value is not a folder to grant.
+        let relative = |_: &str| Some("uploads".to_owned());
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &relative).unwrap();
+        assert!(!plan.read.contains(&PathBuf::from("uploads")));
     }
 
     fn tempfile_dir(tag: &str) -> PathBuf {

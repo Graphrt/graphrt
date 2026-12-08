@@ -383,9 +383,13 @@ They honour standard proxy environment variables, except the OTel exporter and
   is the exception: on Linux it runs under Landlock and seccomp. Its files, the
   environment of graphrt and its secrets (`secret_names`) are confined by the kernel,
   also against a hostile plugin. `domains` (a local proxy that only tunnels the declared
-  hosts) and `exec` only keep an honest plugin to what it declared: they are not a
-  boundary against a hostile one, so use a container or a virtual machine for plugins
-  you do not trust. Elsewhere, and for a plugin
+  hosts) is a boundary when bubblewrap is installed, because the plugin then runs in a
+  network namespace whose only way out is that proxy, and a guard for honest plugins
+  otherwise (`--plugin-sandbox enforce` then refuses the plugin, unless
+  `--plugin-sandbox-level guard` accepts that). `exec` only keeps an honest plugin to what
+  it declared: it is not a boundary against a hostile one, so use a container or a virtual
+  machine for plugins you do not trust. An update that asks for more permissions than the
+  installed version was approved for stops until `--approve-permissions`. Elsewhere, and for a plugin
   that declares nothing, `--plugin-sandbox` (default `warn`) says that nothing
   is enforced, and `enforce` refuses the plugin ([plugin-sandbox.md](plugin-sandbox.md)).
 - **Bundles.**

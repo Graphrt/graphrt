@@ -114,6 +114,8 @@ mod installer {
         pub trust: TrustOptions<'a>,
         /// `--yes`: install experimental and high-ToS-risk plugins without stopping.
         pub assume_yes: bool,
+        /// `--approve-permissions`: install although the version asks for more permissions than were approved.
+        pub approve_permissions: bool,
     }
 
     /// Install a catalog plugin into `<install_root>/<name>`, printing its labels to `out`.
@@ -143,6 +145,7 @@ mod installer {
                 &listed.entry,
                 &marketplace.location(),
                 request.assume_yes,
+                request.approve_permissions,
                 install_root,
                 out,
                 #[cfg(feature = "plugin-yank")]
@@ -157,6 +160,7 @@ mod installer {
             entry,
             &index_location,
             request.assume_yes,
+            request.approve_permissions,
             install_root,
             out,
             #[cfg(feature = "plugin-yank")]
@@ -216,6 +220,7 @@ mod installer {
         entry: &CatalogEntry,
         index_location: &Location,
         assume_yes: bool,
+        approve_permissions: bool,
         install_root: &Path,
         out: &mut impl Write,
         #[cfg(feature = "plugin-yank")] source: graphrt_plugin::InstallSource,
@@ -227,7 +232,8 @@ mod installer {
         let label = format!("{} {}", entry.name, entry.version);
         extract_tar_gz(&tarball, scratch.path(), EXTRACT_LIMITS).map_err(|error| tarball_failure(&label, error))?;
         let plugin_dir = staged_plugin_dir(scratch.path(), entry)?;
-        let installed = graphrt_plugin::install_from_dir(&plugin_dir, install_root)
+        let review = crate::plugin_approval::reviewer(install_root, approve_permissions);
+        let installed = graphrt_plugin::install_from_dir_with(&plugin_dir, install_root, &review)
             .map_err(|error| tarball_failure(&label, error))?;
         #[cfg(feature = "plugin-yank")]
         record_install(entry, &tarball, install_root, index_location, source);
