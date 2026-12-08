@@ -32,6 +32,7 @@ explains each one.
 | `assigner` | `items: [{variable_selector, operation, input_type, value}]` | changes `conversation` or loop variables |
 | `list-operator` | `variable`, `filter_by`, `order_by`, `limit`, `extract_by` | `result`, `first_record`, `last_record` |
 | `text-check` | `text`, `forbid`, `require`, `paragraphs`, `on_fail` | `passed`, `issues`, `notes`, `fixed` |
+| `fact-set` | `facts: [{id, label, value, unit, source: {query, file, row, column}}]`, `on_missing` | `facts`, `count`, `skipped`, `listing` |
 | `rule-check` | `values`, `rules: [{id, when, for_each, severity, message}]`, `on_fail` | `passed`, `flags`, `errors`, `warnings`, `notes` |
 
 ## Models

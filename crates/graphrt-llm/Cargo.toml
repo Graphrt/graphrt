@@ -13,7 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution", "revise"]
+default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution", "revise", "provenance"]
 # The `files` output of the `agent` node: files that native tools return in their
 # structured result (for example what the `files` tools of graphrt-files wrote).
 # Plugins and MCP servers cannot return file values, so builds that have no native
@@ -28,6 +28,10 @@ vision-preparer = []
 # the entity whose facts hold it. Builds without it refuse a document that sets it, and the
 # small builds leave it out.
 grounding-attribution = []
+# `grounding.cite` of the `llm` node: a narrative cites the facts of a `fact-set` node by id
+# and every figure must match a fact its sentence cites. Builds without it refuse a document
+# that sets it, and the small builds leave it out.
+provenance = ["graphrt-core/fact-set"]
 # `revise` of the `llm` node: while the answer has issues (numbers the grounding
 # does not find, the `checks` of the `text-check` rules), the model is asked again
 # with them, up to `max_rounds` times. Builds without it refuse a document that

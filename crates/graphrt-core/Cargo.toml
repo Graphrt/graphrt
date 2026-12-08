@@ -62,6 +62,9 @@ prompt-files = []
 # contact details that must not appear in a text, texts that must, and the number
 # of paragraphs of a field. Left out of the slim builds.
 text-check = ["dep:regex"]
+# The `fact-set` node: the facts of a report with an id, a value and where each came
+# from (`graphrt trace`, `grounding.cite` of the `llm` node). Left out of the slim builds.
+fact-set = []
 # The `rule-check` node: declarative checks of values (an expression, a severity
 # and a message per rule), on the template engine. Left out of the slim builds.
 rule-check = ["jinja", "number-format"]

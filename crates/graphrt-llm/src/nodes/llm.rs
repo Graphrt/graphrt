@@ -313,9 +313,18 @@ impl LlmNode {
                 if !report.grounded && grounding.fails_the_node() {
                     return Err(super::grounding::GroundingConfig::failure(&report));
                 }
-                let mut outputs = vec![("grounded", Value::from(report.grounded)), ("unsupported", report.unsupported)];
+                let mut outputs = vec![("grounded", Value::from(report.grounded))];
+                outputs.extend(report.cite_outputs());
+                let stripped = report.cited.as_ref().and_then(|cited| cited.text.clone());
+                outputs.push(("unsupported", report.unsupported));
                 let text = if report.grounded || grounding.keeps_the_answer() {
-                    text
+                    match stripped {
+                        Some(stripped) => {
+                            outputs.push(("draft", Value::from(text.as_str())));
+                            stripped
+                        }
+                        None => text,
+                    }
                 } else {
                     outputs.push(("draft", Value::from(text.as_str())));
                     grounding.fallback_text(&ctx.pool)
@@ -384,6 +393,9 @@ impl LlmNode {
                 let report = grounding.check_numbers_fields(&ctx.pool, context.as_deref(), &parsed)?;
                 if !report.grounded && grounding.fails_the_node() {
                     return Err(super::grounding::GroundingConfig::failure(&report));
+                }
+                for (name, value) in report.cite_outputs() {
+                    output = output.with(name, value);
                 }
                 output = output.with("grounded", report.grounded).with("unsupported", report.unsupported);
             }

@@ -86,6 +86,7 @@ use super::common::{ModelConfig, StreamMode, context_text, invoke};
 use super::grounding_attribution::{Attribution, AttributionConfig};
 #[cfg(not(feature = "grounding-attribution"))]
 use super::grounding_attribution_off::{Attribution, AttributionConfig};
+use super::grounding_cite::{Citations, CiteConfig, strip};
 use crate::types::{ChatModel, Message};
 
 /// Whether a model may confirm sentences the words check left out.
@@ -179,6 +180,10 @@ pub struct GroundingConfig {
     /// Every figure must stand next to an entity that holds it (`check: numbers`).
     #[serde(default)]
     pub attribution: Option<AttributionConfig>,
+    /// The facts a narrative cites by id, each figure checked against the facts its sentence
+    /// cites (`check: numbers`, feature `provenance`).
+    #[serde(default)]
+    pub cite: Option<CiteConfig>,
     #[serde(default)]
     pub on_fail: OnFail,
 }
@@ -188,6 +193,36 @@ pub(super) struct NumbersReport {
     pub grounded: bool,
     /// `[{field, number, sentence, reason}]`, and `named` and `owners` for `reason: attribution`.
     pub unsupported: Value,
+    /// With `cite`: the answer without its markers (a text answer), the ids cited and their sources.
+    pub cited: Option<Cited>,
+}
+
+/// What a narrative cited.
+pub(super) struct Cited {
+    pub text: Option<String>,
+    pub ids: Vec<String>,
+    pub sources: String,
+}
+
+impl NumbersReport {
+    /// The outputs `cite` adds: `cited` and `sources`.
+    pub(super) fn cite_outputs(&self) -> Vec<(&'static str, Value)> {
+        match &self.cited {
+            Some(cited) => vec![
+                ("cited", Value::array(cited.ids.iter().map(|id| Value::from(id.as_str())))),
+                ("sources", Value::from(cited.sources.as_str())),
+            ],
+            None => Vec::new(),
+        }
+    }
+}
+
+/// The state of one numbers check: what the facts hold, and what it found so far.
+struct Scan {
+    figures: Figures,
+    attribution: Option<Attribution>,
+    citations: Option<Citations>,
+    found: Vec<Value>,
 }
 
 /// What the check made of an answer.
@@ -217,6 +252,10 @@ impl GroundingConfig {
                 Some("with structured output, `grounding` reports what it found: set `on_fail: output` (or `error`)")
             }
             _ if self.numbers.is_some() && self.check != Check::Numbers => Some("`numbers` goes with `check: numbers`"),
+            _ if self.cite.is_some() && self.check != Check::Numbers => Some("`cite` goes with `check: numbers`"),
+            _ if self.cite.as_ref().and_then(CiteConfig::problem).is_some() => {
+                self.cite.as_ref().and_then(CiteConfig::problem)
+            }
             _ if self.attribution.is_some() && self.check != Check::Numbers => {
                 Some("`attribution` goes with `check: numbers`")
             }
@@ -253,6 +292,7 @@ impl GroundingConfig {
         if let Some(attribution) = &self.attribution {
             selectors.extend(attribution.selectors());
         }
+        selectors.extend(self.cite.iter().map(|cite| cite.facts.clone()));
         selectors
     }
 
@@ -280,6 +320,29 @@ impl GroundingConfig {
         figures
     }
 
+    /// The state of a numbers check: the facts it reads, read once.
+    fn scan(&self, pool: &VariablePool, context: Option<&str>) -> Result<Scan, NodeError> {
+        let citations = match &self.cite {
+            Some(cite) => Some(cite.read(pool).map_err(|problem| NodeError::fatal("grounding", problem))?),
+            None => None,
+        };
+        Ok(Scan {
+            figures: self.figures(pool, context),
+            attribution: self.attribution(pool)?,
+            citations,
+            found: Vec::new(),
+        })
+    }
+
+    fn report(scan: Scan, text: Option<String>) -> NumbersReport {
+        let cited = scan.citations.as_ref().map(|citations| Cited {
+            text,
+            ids: citations.cited(),
+            sources: citations.sources(),
+        });
+        NumbersReport { grounded: scan.found.is_empty(), unsupported: Value::array(scan.found), cited }
+    }
+
     /// The numbers check of `text` (`check: numbers`), reported under the field `text`.
     pub(super) fn check_numbers_text(
         &self,
@@ -287,11 +350,10 @@ impl GroundingConfig {
         context: Option<&str>,
         text: &str,
     ) -> Result<NumbersReport, NodeError> {
-        let figures = self.figures(pool, context);
-        let attribution = self.attribution(pool)?;
-        let mut found = Vec::new();
-        self.check_field(&figures, attribution.as_ref(), "text", text, &mut found);
-        Ok(NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) })
+        let mut scan = self.scan(pool, context)?;
+        self.check_field(&mut scan, "text", text);
+        let stripped = scan.citations.is_some().then(|| strip(text));
+        Ok(Self::report(scan, stripped))
     }
 
     /// The numbers check of every string of a structured output, each reported by its path
@@ -302,57 +364,46 @@ impl GroundingConfig {
         context: Option<&str>,
         output: &serde_json::Value,
     ) -> Result<NumbersReport, NodeError> {
-        let figures = self.figures(pool, context);
-        let attribution = self.attribution(pool)?;
-        let mut found = Vec::new();
-        self.walk(&figures, attribution.as_ref(), String::new(), output, &mut found);
-        Ok(NumbersReport { grounded: found.is_empty(), unsupported: Value::array(found) })
+        let mut scan = self.scan(pool, context)?;
+        self.walk(&mut scan, String::new(), output);
+        Ok(Self::report(scan, None))
     }
 
-    fn walk(
-        &self,
-        figures: &Figures,
-        attribution: Option<&Attribution>,
-        path: String,
-        value: &serde_json::Value,
-        found: &mut Vec<Value>,
-    ) {
+    fn walk(&self, scan: &mut Scan, path: String, value: &serde_json::Value) {
         match value {
-            serde_json::Value::String(text) => self.check_field(figures, attribution, &path, text, found),
+            serde_json::Value::String(text) => self.check_field(scan, &path, text),
             serde_json::Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    self.walk(figures, attribution, format!("{path}[{index}]"), item, found);
+                    self.walk(scan, format!("{path}[{index}]"), item);
                 }
             }
             serde_json::Value::Object(fields) => {
                 for (name, item) in fields {
                     let path = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
-                    self.walk(figures, attribution, path, item, found);
+                    self.walk(scan, path, item);
                 }
             }
             _ => {}
         }
     }
 
-    fn check_field(
-        &self,
-        figures: &Figures,
-        attribution: Option<&Attribution>,
-        field: &str,
-        text: &str,
-        found: &mut Vec<Value>,
-    ) {
+    fn check_field(&self, scan: &mut Scan, field: &str, text: &str) {
         let rules = self.numbers.unwrap_or_default().rules();
-        for unsupported in figures.unsupported(text, rules) {
-            found.push(Value::object([
-                ("field", Value::from(field)),
-                ("number", Value::from(unsupported.number)),
-                ("sentence", Value::from(unsupported.sentence)),
-                ("reason", Value::from("value")),
-            ]));
+        match &mut scan.citations {
+            Some(citations) => citations.check(field, text, rules, &mut scan.found),
+            None => {
+                for unsupported in scan.figures.unsupported(text, rules) {
+                    scan.found.push(Value::object([
+                        ("field", Value::from(field)),
+                        ("number", Value::from(unsupported.number)),
+                        ("sentence", Value::from(unsupported.sentence)),
+                        ("reason", Value::from("value")),
+                    ]));
+                }
+            }
         }
-        if let Some(attribution) = attribution {
-            attribution.findings(field, text, found);
+        if let Some(attribution) = &scan.attribution {
+            attribution.findings(field, text, &mut scan.found);
         }
     }
 

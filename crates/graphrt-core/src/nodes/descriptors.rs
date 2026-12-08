@@ -130,6 +130,47 @@ pub(crate) fn text_check() -> NodeDescriptor {
         )
 }
 
+#[cfg(feature = "fact-set")]
+pub(crate) fn fact_set() -> NodeDescriptor {
+    let source = json!({
+        "type": "object",
+        "properties": {
+            "node": { "type": "string", "description": "The node the value came from (default: the node of `value`)" },
+            "query": { "type": "string", "description": "The query that produced it, a template" },
+            "file": { "type": "string", "description": "The file it was read from, a template" },
+            "row": { "type": ["integer", "string"], "description": "The row in the result or file" },
+            "column": { "type": "string", "description": "The column in the result or file" }
+        },
+        "additionalProperties": false
+    });
+    let fact = nested(
+        json!({
+            "id": { "type": "string", "minLength": 1, "description": "What a narrative cites: letters, digits, `_`, `-`, `.`" },
+            "label": { "type": "string" },
+            "value": selector(),
+            "unit": { "type": "string" },
+            "source": source
+        }),
+        &["id", "value"],
+    );
+    base("fact-set", "Fact Set", NodeCategory::Transform, "list-tree")
+        .describe(
+            "Collects the figures of a report as facts: an id, the value and where it came from (node, query, file, \
+             row, column, time). A model's narrative cites the ids and `graphrt trace` follows them back.",
+        )
+        .schema(object(
+            json!({
+                "facts": { "type": "array", "items": fact, "minItems": 1 },
+                "on_missing": { "type": "string", "enum": ["error", "skip"], "default": "error" }
+            }),
+            &["facts"],
+        ))
+        .output(OutputDescriptor::new("facts", ValueType::ArrayObject).describe("[{id, label?, value, unit?, source}]"))
+        .output(OutputDescriptor::new("count", ValueType::Integer))
+        .output(OutputDescriptor::new("skipped", ValueType::ArrayString).describe("Ids left out (`on_missing: skip`)"))
+        .output(OutputDescriptor::new("listing", ValueType::String).describe("One fact per line, for a prompt"))
+}
+
 #[cfg(feature = "rule-check")]
 pub(crate) fn rule_check() -> NodeDescriptor {
     let rule = nested(

@@ -423,3 +423,8 @@ fn split_sentences(text: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests;
+
+/// `text` cut into its sentences, as the checks here read them.
+pub fn sentences(text: &str) -> Vec<String> {
+    split_sentences(&unwrapped(text)).into_iter().map(|(sentence, _)| sentence).collect()
+}

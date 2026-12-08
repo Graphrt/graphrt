@@ -555,6 +555,38 @@ node, so the quality checks of a report are one file a business reader edits.
 `rule-check` is in the default CLI and in builds of `graphrt-core` with the
 `rule-check` feature. The slim agent builds leave it out.
 
+### `fact-set`
+
+The figures of a report, each with an id, its value and where it came from. A narrative
+cites the ids ([Cited figures](#cited-figures-cite)) and `graphrt trace` follows them back
+(see [Provenance](provenance.md)):
+
+```yaml
+- id: facts
+  type: fact-set
+  facts:
+    - id: won_value
+      label: Value of the deals won
+      value: [totals, won_value]            # read from an earlier node
+      unit: IDR
+      source:                               # all optional, query, file and column are templates
+        query: "sum(value) where stage = won"
+        file: deals.csv
+        row: 1
+        column: value
+  on_missing: error                         # or skip
+```
+
+The source of a fact is its `node` (the node `value` names, or `source.node`), the `query`,
+`file`, `row` and `column` you give, and `at`, the UTC time the node collected it. A fact
+whose value is missing fails the node (kind `fact_missing`), or with `on_missing: skip` is left
+out and named in `skipped`. Ids use letters, digits, `_`, `-` and `.`.
+
+Outputs: `facts` (`[{id, label?, value, unit?, source}]`), `count`, `skipped` and `listing`
+(`[[won_value]] Value of the deals won: 245500000 IDR`, one fact per line, to put in a prompt).
+`fact-set` is in the default CLI and in builds of `graphrt-core` with the `fact-set` feature.
+The slim agent builds leave it out.
+
 ### `iteration` (container)
 
 ```yaml
@@ -852,6 +884,33 @@ with an unsupported number, with the answer in `draft`.
 `on_fail: error` fails the node with the unsupported numbers in the error
 message (kind `ungrounded`). A node `retry` asks the model again, and
 `on_error: { strategy: fail-branch }` sends the run down another branch.
+
+#### Cited figures (`cite`)
+
+With `cite`, the model names the fact behind each figure and the check follows the citation
+instead of searching all the facts. A sentence may state a figure only if a fact it cites holds
+it (`facts` is the `facts` output of a [`fact-set`](#fact-set) node):
+
+```yaml
+grounding:
+  check: numbers
+  numbers: { ratios_as_percent: true }
+  cite: { facts: [facts, facts], allow: ["2026"] }   # allow: figures that need no source (a year)
+  on_fail: output                                    # or error, to stop the run
+```
+
+The prompt asks for `[[id]]` after each figure (`{{#facts.listing#}}` lists the ids). Each
+unsupported figure is reported in `unsupported` with `reason`:
+
+- `unsourced`: the sentence cites no fact;
+- `mismatch`: the sentence cites facts, none of which holds the figure (an invented number);
+- `unknown_fact`: the marker names no fact of the list.
+
+Each item also has a `message` for a reader or for `revise`. Extra outputs: `cited` (the ids
+cited), `sources` (one line per cited fact with its value and where it came from, to print under
+the report) and `text` without the markers (`draft` keeps them). With structured output the
+markers stay in the fields. `on_fail: error` fails the node (kind `ungrounded`) with the findings.
+`cite` needs the `provenance` feature (the default CLI has it) and goes with `check: numbers`.
 
 #### Grounded attribution (`attribution`)
 
