@@ -1,0 +1,13 @@
+# cargo-nextest settings of ci.yml and cross-platform.yml.
+#
+# nextest starts the tests of every binary at once, where `cargo test` ran one binary
+# after the other. On a Windows runner a test that starts a python process and waits for
+# it can then lose more than 10 s to the processes around it (the same failure,
+# "python code exceeded the 10000 ms time limit", also happened with `cargo test`, at
+# lower odds). The tests that start python share two slots: they still all run.
+[test-groups]
+python-processes = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'test(/python/) | binary(plugins) | binary(plugin_env) | binary(local_provider) | package(graphrt-plugin)'
+test-group = 'python-processes'
