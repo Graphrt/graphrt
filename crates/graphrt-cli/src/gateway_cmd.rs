@@ -268,7 +268,8 @@ fn ha(action: &HaAction, config: Option<PathBuf>) -> Result<u8, CliError> {
         HaAction::Status => {
             let lease =
                 FileLease::peek(&dir).map_err(|error| CliError::failed(format!("{}: {error}", dir.display())))?;
-            let tenure = FileLease::tenure_held(&dir).map_err(|error| CliError::failed(error.to_string()))?;
+            let tenure = FileLease::tenure_held(&dir)
+                .map_err(|_| CliError::failed("cannot build the HTTP client of the deploy driver"))?;
             let status = serde_json::json!({
                 "lease_dir": dir.display().to_string(),
                 "lease": lease,
@@ -375,6 +376,7 @@ pub fn deploy(args: DeployArgs) -> Result<u8, CliError> {
         .or_else(|| std::env::var("GRAPHRT_GATEWAY_URL").ok())
         .unwrap_or_else(|| "http://127.0.0.1:8700".to_owned());
     let registrar = graphrt_gateway::deploy::LocalDeployDriver::new(&gateway, &token)
+        .map_err(|error| CliError::failed(error.to_string()))?
         .with_secret_inputs(declared_secret_inputs(&workflow));
     let driver: Box<dyn DeployDriver> = if local {
         Box::new(registrar)

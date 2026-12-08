@@ -23,7 +23,7 @@ pub mod warm;
 /// Installs rustls' ring crypto provider for the process (idempotent). The
 /// gateway's HTTP clients (JWKS, callbacks, provider APIs) need it.
 pub fn install_crypto_provider() {
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
+    graphrt_util::client::install_tls_provider();
 }
 pub mod agent_client;
 #[cfg(feature = "gw-local")]

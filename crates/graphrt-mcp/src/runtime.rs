@@ -98,10 +98,6 @@ impl McpToolRuntime {
         use rmcp::transport::StreamableHttpClientTransport;
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 
-        // reqwest is built without a bundled crypto provider; install ring once.
-        // An error only means a provider is already installed, which is fine.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-
         let mut headers = HashMap::with_capacity(http_cfg.headers.len());
         for (name, value) in &http_cfg.headers {
             let invalid = || McpError::InvalidHeader { server: config.name.clone(), header: name.clone() };
@@ -119,12 +115,11 @@ impl McpToolRuntime {
                 )));
             }
             (None, Some(source)) => {
-                let inner = reqwest::Client::builder()
-                    // Same as rmcp's default client: no idle pooling (avoids delayed-ACK stalls).
-                    .pool_max_idle_per_host(0)
-                    // Never replay the access token to another location.
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
+                // Never replay the access token to another location.
+                let options = graphrt_util::client::ClientOptions::new().no_redirects();
+                // Same as rmcp's default client: no idle pooling (avoids delayed-ACK stalls).
+                let inner = options
+                    .finish(options.builder().pool_max_idle_per_host(0))
                     .map_err(|e| McpError::Initialize { server: config.name.clone(), message: e.to_string() })?;
                 let client = crate::auth::TokenAuthClient::new(inner, source.clone());
                 let transport = StreamableHttpClientTransport::with_client(client, transport_cfg);

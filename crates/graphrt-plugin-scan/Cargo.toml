@@ -18,6 +18,7 @@ default = []
 testkit = []
 
 [dependencies]
+graphrt-util = { workspace = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 # Reads the gzip member (pure Rust backend, the same crate the document extractor links).

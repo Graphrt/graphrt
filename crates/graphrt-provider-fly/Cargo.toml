@@ -28,6 +28,7 @@ direct = ["dep:sha2", "graphrt-provider-api/direct"]
 fake = ["graphrt-provider-api/conformance", "dep:sha2"]
 
 [dependencies]
+graphrt-util = { workspace = true, features = ["http"] }
 graphrt-provider-api = { workspace = true, features = ["http"] }
 # Hand-rolled Machines REST client: reqwest + rustls the binary already links,
 # no Fly SDK. The binary installs the rustls crypto provider (ring).

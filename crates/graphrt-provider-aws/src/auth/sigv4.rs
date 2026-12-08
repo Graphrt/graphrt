@@ -6,8 +6,6 @@
 
 use std::fmt;
 
-use sha2::{Digest, Sha256};
-
 /// Long-term or temporary AWS credentials.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AwsCredentials {
@@ -47,42 +45,11 @@ pub struct SigningRequest<'a> {
     pub double_encode_path: bool,
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
+pub use graphrt_util::{sha256_hex, to_hex as hex};
 
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(char::from(DIGITS.get(usize::from(b >> 4)).copied().unwrap_or(b'0')));
-        out.push(char::from(DIGITS.get(usize::from(b & 0x0f)).copied().unwrap_or(b'0')));
-    }
-    out
-}
-
-/// HMAC-SHA256 (RFC 2104).
+/// HMAC-SHA256 (RFC 2104) of `data` under `key`.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut block = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let digest = Sha256::digest(key);
-        for (slot, b) in block.iter_mut().zip(digest.iter()) {
-            *slot = *b;
-        }
-    } else {
-        for (slot, b) in block.iter_mut().zip(key.iter()) {
-            *slot = *b;
-        }
-    }
-    let mut inner = Sha256::new();
-    inner.update(block.map(|b| b ^ 0x36));
-    inner.update(data);
-    let inner = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(block.map(|b| b ^ 0x5c));
-    outer.update(inner);
-    outer.finalize().into()
+    graphrt_util::hmac_sha256(key, &[data])
 }
 
 /// SigV4 URI encoding: everything except unreserved characters (and `/` when `keep_slash`).

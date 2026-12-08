@@ -549,7 +549,7 @@ pub async fn start_gateway(options: Options) -> TestGateway {
     first.target = options.target.clone();
     deployment.add_version(first, graphrt_core::store::now_ms());
     gateway.add_deployment(deployment.clone());
-    let mut app = App::new(gateway.clone());
+    let mut app = App::new(gateway.clone(), reqwest::Client::new());
     if let Some(configure) = options.configure_app {
         configure(&mut app);
     }

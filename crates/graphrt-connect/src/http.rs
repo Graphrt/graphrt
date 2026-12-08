@@ -268,11 +268,7 @@ async fn error_detail(response: reqwest::Response) -> String {
 }
 
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
+    headers.get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(graphrt_util::parse_retry_after)
 }
 
 fn backoff(attempt: u32, asked: Option<Duration>) -> Duration {

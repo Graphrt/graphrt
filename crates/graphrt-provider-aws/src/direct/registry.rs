@@ -155,13 +155,12 @@ impl RegistryReader {
     /// A reader of `image`. `ecr_authorization` is the `Basic ...` value of an
     /// ECR authorization token, for an image in a private ECR registry.
     pub(crate) fn new(image: ImageRef, ecr_authorization: Option<String>) -> Result<Self, DirectError> {
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
+        let http = graphrt_util::client::ClientOptions::new()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(600))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .limited_redirects(5)
             .build()
-            .map_err(|error| DirectError::new(ErrorCode::Internal, format!("cannot build an HTTP client: {error}")))?;
+            .map_err(|error| DirectError::new(ErrorCode::Internal, error.to_string()))?;
         Ok(Self { http, image, authorization: ecr_authorization })
     }
 

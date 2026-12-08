@@ -13,6 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+graphrt-util = { workspace = true, features = ["http"] }
 graphrt-core.workspace = true
 futures.workspace = true
 serde.workspace = true
@@ -20,7 +21,6 @@ serde_json.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { workspace = true, features = ["net"] }
 url = "2"
 base64 = "0.23"

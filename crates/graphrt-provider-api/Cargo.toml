@@ -25,6 +25,7 @@ direct = []
 conformance = ["tokio/net", "tokio/io-util", "tokio/rt", "tokio/macros"]
 
 [dependencies]
+graphrt-util.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

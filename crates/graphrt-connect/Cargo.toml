@@ -32,6 +32,7 @@ sqlite = ["dep:rusqlite"]
 rag = ["dep:graphrt-rag"]
 
 [dependencies]
+graphrt-util.workspace = true
 graphrt-core = { workspace = true, features = ["cron"] }
 graphrt-http.workspace = true
 graphrt-rag = { workspace = true, optional = true, features = ["doc"] }

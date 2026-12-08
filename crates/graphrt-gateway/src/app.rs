@@ -152,7 +152,7 @@ pub async fn build_on(config: &GatewayConfig, store: SqliteStore) -> Result<Buil
     }
     let client =
         reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|error| error.to_string())?;
-    let mut app = App::new(gateway.clone());
+    let mut app = App::new(gateway.clone(), client.clone());
     let wake_gate = Arc::new(WakeGate::new(config.wake_storm));
     app.wake_gate = Some(wake_gate.clone());
     let frozen = Arc::clone(&provider);
@@ -363,8 +363,8 @@ pub async fn maintenance(gateway: Arc<Gateway>, ttl: Duration) {
 
 /// Starts the background loops of `built`.
 pub fn spawn_background(built: &Built) {
+    let callback_client = built.app.callback_client.clone();
     let gateway = built.app.gateway.clone();
-    let callback_client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap_or_default();
     graphrt_core::task::spawn(crate::outbox::run_outbox(
         gateway.clone(),
         callback_client,
@@ -475,6 +475,37 @@ mod tests {
         let own = command(&["graphrt", "serve", "--max-active-runs=4", "a.yaml"]);
         assert_eq!(agent_command(&own, 1000), own);
         assert!(agent_command(&[], 8).is_empty());
+    }
+
+    #[tokio::test]
+    async fn spawn_background_starts_every_loop() {
+        crate::install_crypto_provider();
+        let dir = std::env::temp_dir().join(format!("graphrt-gw-background-{}", std::process::id()));
+        let _cleanup = std::fs::remove_dir_all(&dir);
+        let gateway = Gateway::new(SqliteStore::in_memory().unwrap(), SupervisorSettings::default());
+        let built = Built {
+            app: Arc::new(App::new(gateway, reqwest::Client::new())),
+            crons: Vec::new(),
+            callback_secrets: HashMap::new(),
+            backup: Some(crate::store::backup::BackupPolicy {
+                dir: dir.clone(),
+                interval: Duration::from_millis(20),
+                keep: 2,
+            }),
+            ttl: Duration::from_secs(60),
+        };
+        spawn_background(&built);
+        // The backup loop is one of the loops `spawn_background` starts: it writes a file.
+        let mut written = false;
+        for _ in 0..200 {
+            if crate::store::backup::newest_backup(&dir).is_some() {
+                written = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let _cleanup = std::fs::remove_dir_all(&dir);
+        assert!(written, "the backup loop did not run");
     }
 
     #[tokio::test]

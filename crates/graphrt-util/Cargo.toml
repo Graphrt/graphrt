@@ -1,0 +1,32 @@
+[package]
+name = "graphrt-util"
+description = "Small helpers every graphrt crate shares: hex, constant time comparison, HMAC-SHA256, Retry-After parsing and a reqwest client factory."
+readme = "README.md"
+documentation = "https://docs.rs/graphrt-util"
+homepage = "https://github.com/Graphrt/graphrt"
+keywords = ["hex", "hmac", "constant-time", "http", "graphrt"]
+categories = ["cryptography", "development-tools"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# `sha256_hex` and `hmac_sha256` (RFC 2104) over the `sha2` crate.
+hmac = ["dep:sha2"]
+# `client::ClientOptions`: the one place a reqwest client is built (rustls with
+# the ring provider, installed here once per process).
+http = ["dep:reqwest", "dep:rustls"]
+
+[dependencies]
+sha2 = { version = "0.11", optional = true, default-features = false }
+reqwest = { workspace = true, optional = true, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }
+
+[lints]
+workspace = true

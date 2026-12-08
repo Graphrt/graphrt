@@ -74,17 +74,14 @@ impl Default for HttpSettings {
 
 /// Build a reqwest client using rustls with the ring crypto provider.
 pub(crate) fn build_client(settings: &HttpSettings) -> Result<reqwest::Client, RagError> {
-    // reqwest is built without a bundled crypto provider; install ring once per process.
-    // An error only means a provider is already installed, which is fine.
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    graphrt_util::client::ClientOptions::new()
         // Credentials may travel in custom headers (`api-key`, `headers`), which
         // reqwest does not strip on cross-host redirects; never follow redirects.
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_millis(settings.timeout_ms.max(1)))
         .build()
-        .map_err(|e| RagError::Config(format!("cannot build HTTP client: {}", e.without_url())))
+        .map_err(|e| RagError::Config(e.to_string()))
 }
 
 fn apply_settings(mut req: reqwest::RequestBuilder, settings: &HttpSettings) -> reqwest::RequestBuilder {

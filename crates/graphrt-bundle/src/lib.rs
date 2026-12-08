@@ -52,28 +52,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&digest)
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(char::from(DIGITS.get(usize::from(b >> 4)).copied().unwrap_or(b'0')));
-        out.push(char::from(DIGITS.get(usize::from(b & 0x0f)).copied().unwrap_or(b'0')));
-    }
-    out
-}
+pub(crate) use graphrt_util::to_hex as hex;
 
+/// The bytes of a hex string, surrounding whitespace ignored.
 pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim();
-    if !text.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() / 2);
-    let bytes = text.as_bytes();
-    for pair in bytes.chunks(2) {
-        let s = std::str::from_utf8(pair).ok()?;
-        out.push(u8::from_str_radix(s, 16).ok()?);
-    }
-    Some(out)
+    graphrt_util::from_hex(text.trim())
 }
 
 #[cfg(test)]
@@ -87,6 +70,9 @@ mod tests {
         assert_eq!(unhex("0001abff").unwrap(), bytes);
         assert!(unhex("abc").is_none());
         assert!(unhex("zz").is_none());
+        // Surrounding whitespace is ignored, a sign inside a pair is not a digit.
+        assert_eq!(unhex(" 0001abff\n").unwrap(), bytes);
+        assert!(unhex("+f").is_none());
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

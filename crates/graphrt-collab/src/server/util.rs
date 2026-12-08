@@ -50,25 +50,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _infallible = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-/// Compare without early exit, so timing does not reveal a prefix.
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    for i in 0..a.len().max(b.len()) {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        diff |= usize::from(x ^ y);
-    }
-    diff == 0
-}
+pub(crate) use graphrt_util::{constant_time_eq, to_hex as hex};
 
 /// Whether `id` looks like an id this server made (`prefix` + 24 hex digits),
 /// checked before it becomes part of a path.

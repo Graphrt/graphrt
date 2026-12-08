@@ -28,12 +28,13 @@ heic = ["process", "dep:heifer"]
 tools = ["process", "dep:graphrt-files", "dep:serde", "dep:serde_json"]
 # `OpenAiImages`: an `ImageGenerator` for the OpenAI images API and compatible servers
 # (reqwest + rustls with the ring provider).
-generate-openai = ["dep:reqwest", "dep:rustls", "dep:serde_json", "dep:tokio", "tokio/time"]
+generate-openai = ["dep:reqwest", "dep:graphrt-util", "graphrt-util/http", "dep:serde_json", "dep:tokio", "tokio/time"]
 # `GeminiImages`: an `ImageGenerator` for the image models of the Gemini API (the same
 # HTTP stack as `generate-openai`).
-generate-gemini = ["dep:reqwest", "dep:rustls", "dep:serde_json", "dep:tokio", "tokio/time"]
+generate-gemini = ["dep:reqwest", "dep:graphrt-util", "graphrt-util/http", "dep:serde_json", "dep:tokio", "tokio/time"]
 
 [dependencies]
+graphrt-util = { workspace = true, optional = true }
 graphrt-core = { workspace = true, features = ["tool-error-types"] }
 graphrt-files = { workspace = true, optional = true }
 futures.workspace = true
@@ -44,7 +45,6 @@ tokio = { workspace = true, optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
 heifer = { version = "0.7.3", default-features = false, optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 # The real `llm` and `agent` nodes with a scripted model, for the end-to-end tests.

@@ -19,14 +19,14 @@ default = []
 # Telegram Bot API: updates (long polling and webhook), the webhook secret check.
 telegram = ["dep:serde_json"]
 # WhatsApp Cloud API: webhook verification, the `X-Hub-Signature-256` check, messages and statuses.
-whatsapp = ["dep:serde_json", "dep:sha2"]
+whatsapp = ["dep:serde_json", "graphrt-util/hmac"]
 # The HTTP side: send replies, download and upload media, poll Telegram. The caller
 # brings the `reqwest::Client`, so TLS and proxies are its choice. Without this
 # feature the crate only parses, verifies and formats, and links no HTTP client.
 client = ["dep:reqwest", "dep:tokio", "dep:serde_json"]
 # Slack: the Events API (the `X-Slack-Signature` check, `url_verification`),
 # interactive button taps, `mrkdwn` and Block Kit.
-slack = ["dep:serde_json", "dep:sha2"]
+slack = ["dep:serde_json", "graphrt-util/hmac"]
 # Slack Socket Mode: the app connects out over a WebSocket, so no public address is
 # needed. Brings a WebSocket client (tungstenite) on the TLS the rest already uses.
 socket-mode = ["slack", "client", "dep:tokio-tungstenite", "dep:tokio-rustls", "dep:rustls", "dep:rustls-platform-verifier", "dep:futures-util", "tokio/net", "tokio/sync"]
@@ -36,8 +36,8 @@ teams = ["dep:serde_json", "dep:ring", "dep:base64"]
 
 [dependencies]
 thiserror.workspace = true
+graphrt-util = { workspace = true }
 serde_json = { workspace = true, optional = true }
-sha2 = { version = "0.11", optional = true, default-features = false }
 reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["time"] }
 ring = { version = "0.17", optional = true, default-features = false, features = ["alloc"] }

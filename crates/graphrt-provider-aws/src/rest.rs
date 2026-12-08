@@ -187,7 +187,7 @@ fn auth_error(error: AuthError) -> ProviderError {
 
 fn retry_after_ms(response: &reqwest::Response) -> Option<u64> {
     let value = response.headers().get("retry-after")?.to_str().ok()?;
-    value.trim().parse::<u64>().ok().map(|secs| secs.saturating_mul(1000))
+    graphrt_util::parse_retry_after(value).map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Read at most `MAX_ERROR_BODY_BYTES` of an error body.
@@ -208,13 +208,12 @@ impl AwsRestClient {
         endpoint: ServiceEndpoint,
         limits: ApiLimits,
     ) -> Result<Self, ProviderError> {
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
+        let http = graphrt_util::client::ClientOptions::new()
             .connect_timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .pool_idle_timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| ProviderError::fatal(format!("cannot build HTTP client: {e}")))?;
+            .map_err(|e| ProviderError::fatal(e.to_string()))?;
         let bucket = Arc::new(TokenBucket::new(limits.rate_per_sec.max(0.001), limits.burst.max(1)));
         Ok(Self { http, chain, endpoint, limits, bucket, jitter: Arc::new(JitterRng::from_entropy()) })
     }

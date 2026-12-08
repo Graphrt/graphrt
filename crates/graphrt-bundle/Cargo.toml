@@ -18,6 +18,7 @@ default = ["wasm"]
 wasm = ["dep:graphrt-wasm"]
 
 [dependencies]
+graphrt-util = { workspace = true }
 graphrt-core = { workspace = true, features = ["yaml"] }
 graphrt-wasm = { workspace = true, optional = true }
 serde.workspace = true

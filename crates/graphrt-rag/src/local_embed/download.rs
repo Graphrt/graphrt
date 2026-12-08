@@ -47,18 +47,15 @@ pub(super) async fn ensure_model(
 /// Hub downloads redirect to a CDN, so this client follows up to five redirects,
 /// each of which must stay on `https`. It never carries credentials.
 fn download_client() -> Result<reqwest::Client, RagError> {
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         let secure = attempt.url().scheme() == "https";
         if attempt.previous().len() >= 5 || !secure { attempt.stop() } else { attempt.follow() }
     });
-    reqwest::Client::builder()
-        .redirect(policy)
+    let options = graphrt_util::client::ClientOptions::new()
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
-        .user_agent(concat!("graphrt-rag/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| RagError::Config(format!("cannot build HTTP client: {}", e.without_url())))
+        .user_agent(concat!("graphrt-rag/", env!("CARGO_PKG_VERSION")));
+    let builder = options.builder().redirect(policy).read_timeout(Duration::from_secs(60));
+    options.finish(builder).map_err(|e| RagError::Config(e.to_string()))
 }
 
 async fn download(client: &reqwest::Client, url: &str, target: &Path) -> Result<(), RagError> {

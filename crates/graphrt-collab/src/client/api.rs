@@ -139,14 +139,13 @@ impl Api {
     /// @throws ClientError - `Address` for an unusable address, `Internal` when the HTTP client cannot be built.
     pub fn new(url: &str) -> ClientResult<Self> {
         let base = normalize_url(url)?;
-        super::install_tls_provider();
-        let http = reqwest::Client::builder()
+        let http = graphrt_util::client::ClientOptions::new()
             .user_agent(concat!("graphrt-collab/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .build()
-            .map_err(|error| ClientError::Internal(error.to_string()))?;
+            .map_err(|error| ClientError::Internal(error.message().to_owned()))?;
         Ok(Self { base, http })
     }
 

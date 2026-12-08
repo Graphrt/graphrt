@@ -90,12 +90,12 @@ impl MachinesClient {
         if !(api_base_url.starts_with("https://") || api_base_url.starts_with("http://")) {
             return Err(ProviderError::fatal(format!("Fly Machines API URL must be http(s): {api_base_url:?}")));
         }
-        let reqwest_client = reqwest::Client::builder()
+        let reqwest_client = graphrt_util::client::ClientOptions::new()
             .timeout(policy.request_timeout)
             .connect_timeout(Duration::from_secs(10))
             .http1_only()
             .build()
-            .map_err(|error| ProviderError::fatal(format!("building the HTTP client: {error}")))?;
+            .map_err(|error| ProviderError::fatal(error.to_string()))?;
         let bucket = Arc::new(TokenBucket::new(policy.requests_per_second, policy.burst));
         let http =
             ProviderHttp::new(reqwest_client, bucket).with_policy(policy.retry).with_classifier(classify_fly_response);
