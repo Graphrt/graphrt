@@ -108,22 +108,6 @@ jobs:
       - name: Keep LF line endings
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
-      # Real-time scanning of every process start and file write: the build and test
-      # directories, the toolchain and the interpreters are left out of it. A python
-      # process that never finished in 10 s, only on a Windows runner, is what this is for.
-      - name: Exclude the build and test directories from Defender
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
-          try {
-            Add-MpPreference -ExclusionPath $paths -ExclusionProcess 'python.exe','python3.exe','cargo.exe','rustc.exe','link.exe' -ErrorAction Stop
-          } catch {
-            Write-Warning "Defender exclusions not set: $_"
-          }
-          $preference = Get-MpPreference
-          Write-Output "Excluded paths: $($preference.ExclusionPath -join '; ')"
-          Write-Output "Excluded processes: $($preference.ExclusionProcess -join '; ')"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
