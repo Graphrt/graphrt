@@ -543,7 +543,6 @@ fn split_domain_entry(entry: &str) -> (String, u16) {
     }
 }
 
-#[cfg(feature = "sandbox")]
 /// Domains whose subdomains anyone can get (hosting and storage services): a `*.` entry on one of them allows
 /// the attacker's own tenant. A short list of the common ones, not the public suffix list.
 #[cfg(feature = "sandbox")]
@@ -575,6 +574,7 @@ const SHARED_SUFFIXES: &[&str] = &[
 const REGISTRY_SUFFIXES: &[&str] = &["co.uk", "org.uk", "com.au", "co.jp", "co.id", "co.nz", "com.br"];
 
 /// Checks `permissions.domains`, `fs`, `exec` and `secret_names`.
+#[cfg(feature = "sandbox")]
 fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
     for name in &permissions.secret_names {
         let valid = !name.is_empty()
