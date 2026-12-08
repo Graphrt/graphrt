@@ -234,7 +234,9 @@ is true only when
 
 - every file of the new archive is the file of the approved archive: the same path, the same sha256 and the same class
   (`source`, `json`, `data`, `binary`, `other`), except that the manifest and a `package.json` may differ in the field
-  `version` alone after parsing, and `package-lock.json` may differ in the `version` of the root package and its top
+  `version` alone after parsing (white space and key order of the top level do not count; the numbers are compared as
+  written, as a parser rounds `3e30` and `3.0000000000000003e30` to one value and the code that reads the file does not),
+  and `package-lock.json` may differ in the `version` of the root package and its top
   level `version` alone, to the `version` of the `package.json` next to it and no other. Whenever the bytes of such a
   file differ (white space and key order included), the `version` of both sides has to be there, a string, a strict
   semantic version, and the new one higher; a version that is missing, `null`, a number, an array or an object on

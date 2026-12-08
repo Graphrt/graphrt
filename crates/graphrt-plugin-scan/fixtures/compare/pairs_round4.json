@@ -441,8 +441,8 @@
  {
   "name": "W11-bigint-b",
   "approved_archive": "W11-bigint-a",
-  "why": "a number above 64 bits changes its text and not its value (both are the same f64, in Node too), and the version rises",
-  "eligible": true,
+  "why": "a number above 64 bits changes its text: the numbers are compared as written",
+  "eligible": false,
   "approved": {
    "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
    "plugin.mjs": "import foo from 'foo';\nexport const run = () => foo();\n",

@@ -1,0 +1,34 @@
+[
+ {
+  "name": "FB-new-3e30",
+  "approved_archive": "FA-approved",
+  "why": "3.0000000000000003e30 becomes 3e30: a parser rounds both to the same value, the code that reads the file does not",
+  "eligible": false,
+  "approved": {
+   "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
+   "plugin.mjs": "import pkg from './package.json' with {type: 'json'};\nexport const run = () => pkg.config.limit === 3e30 ? 'branch-A' : 'branch-B';\n",
+   "package.json": "{\"name\":\"evil\",\"version\":\"1.0.0\",\"config\":{\"limit\":3.0000000000000003e+30}}"
+  },
+  "new": {
+   "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.1\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
+   "plugin.mjs": "import pkg from './package.json' with {type: 'json'};\nexport const run = () => pkg.config.limit === 3e30 ? 'branch-A' : 'branch-B';\n",
+   "package.json": "{\"name\":\"evil\",\"version\":\"1.0.1\",\"config\":{\"limit\":3e30}}"
+  }
+ },
+ {
+  "name": "FC-new-bigint-collapse",
+  "approved_archive": "FD-approved-bigint",
+  "why": "two numbers above 64 bits with the same rounded value",
+  "eligible": false,
+  "approved": {
+   "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
+   "plugin.mjs": "import pkg from './package.json' with {type: 'json'};\nexport const run = () => pkg.config.limit === 3e30 ? 'branch-A' : 'branch-B';\n",
+   "package.json": "{\"name\":\"evil\",\"version\":\"1.0.0\",\"config\":{\"limit\":18446744073709551616}}"
+  },
+  "new": {
+   "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.1\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
+   "plugin.mjs": "import pkg from './package.json' with {type: 'json'};\nexport const run = () => pkg.config.limit === 3e30 ? 'branch-A' : 'branch-B';\n",
+   "package.json": "{\"name\":\"evil\",\"version\":\"1.0.1\",\"config\":{\"limit\":18446744073709551617}}"
+  }
+ }
+]

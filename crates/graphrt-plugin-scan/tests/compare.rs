@@ -605,7 +605,7 @@ fn archive_report(files: &Value) -> Report {
 fn the_pairs_of_the_reviews_are_as_decided() {
     let mut tried = 0;
     let mut failures = Vec::new();
-    for file in ["pairs.json", "pairs_round2.json", "pairs_round3.json", "pairs_round4.json"] {
+    for file in ["pairs.json", "pairs_round2.json", "pairs_round3.json", "pairs_round4.json", "pairs_round5.json"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/compare").join(file);
         let pairs: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         for pair in &pairs {
@@ -826,4 +826,35 @@ fn a_record_of_schema_1_with_new_fields_or_without_optional_ones_still_reads() {
     // An empty record reads, and is not eligible.
     let empty: Comparison = serde_json::from_str("{}").unwrap();
     assert!(!empty.eligible);
+}
+
+#[test]
+fn numbers_are_compared_as_written_and_everything_else_as_parsed() {
+    let with = |version: &str, config: &str| {
+        let package = format!(r#"{{"name":"acme","version":"{version}","config":{config}}}"#);
+        report(version, &[("plugin.mjs", ENTRY), ("package.json", &package)])
+    };
+    let approved = with("1.0.0", r#"{"limit":3.0000000000000003e+30,"n":[1,2]}"#);
+    let mut failures = Vec::new();
+    // The same number written another way is another number to the code that reads the file.
+    for (label, config) in [
+        ("rounded to the same f64", r#"{"limit":3e30,"n":[1,2]}"#),
+        ("the same value, an exponent", r#"{"limit":3.0000000000000003e30,"n":[1,2]}"#),
+        ("a trailing zero", r#"{"limit":3.0000000000000003e+30,"n":[1,2.0]}"#),
+        ("1 and 1e0", r#"{"limit":3.0000000000000003e+30,"n":[1e0,2]}"#),
+        ("a number above 64 bits", r#"{"limit":3.0000000000000003e+30,"n":[1,18446744073709551617]}"#),
+    ] {
+        if cmp(&approved, &with("1.0.1", config)).eligible {
+            failures.push(label);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    // The same numbers with other white space and another escape for a letter: the same field.
+    let spaced = with("1.0.1", "{ \"limit\" : 3.0000000000000003e+30 ,\n \"n\" : [ 1 , 2 ] }");
+    let answer = cmp(&approved, &spaced);
+    assert!(answer.eligible, "{:?}", answer.reasons);
+    // A string that looks like a number is a string.
+    let text_a = with("1.0.0", r#"{"label":"3e30 and 1.0"}"#);
+    let text_b = with("1.0.1", r#"{"label":"3e30 and 1.0"}"#);
+    assert!(cmp(&text_a, &text_b).eligible);
 }
