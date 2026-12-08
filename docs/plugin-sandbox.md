@@ -29,12 +29,19 @@ fields are in the [manifest reference](plugin-manifest.md#permissions).
 
 | Field | What the plugin may do |
 | --- | --- |
-| `domains` | Open TCP connections to these hosts and no others. `host` means port 443, `host:port` another port, `*.suffix` any subdomain of `suffix` (not `suffix` itself). Needs HTTPS through the proxy, see below. |
+| `domains` | Open TCP connections to these hosts and no others (a guard, not a wall against a hostile plugin). `host` means port 443, `host:port` another port, `*.suffix` any subdomain of `suffix` (not `suffix` itself, and not a suffix other people can register: `*.com`, `*.co.uk`, `*.amazonaws.com`, `*.github.io` are refused, name the host). Needs HTTPS through the proxy, see below. |
 | `fs.read` | Read these folders or files. Absolute, or relative to the plugin directory. |
 | `fs.write` | Read and write these folders. |
 | `exec` | `false`: no other program. A list of names (looked up on `PATH`) or absolute paths: those programs. `true`: any program. |
 | `env` | The host variables the process receives (as before). |
 | `secrets` / `secret_names` | The plaintext secrets the plugin receives, for a trusted plugin: `true` all of them, or the listed names only. Others stay `******`. A name is the last part of the selector (`user_jwt` for `{{#start.user_jwt#}}`) and the key of a tool call `context`. |
+
+**What this protects from.** Files, the environment of graphrt, secrets and programs
+are confined by the kernel, also against a hostile plugin. `domains` and `exec`
+are weaker, see [What it does not do](#what-it-does-not-do): treat them as a guard
+that keeps an honest plugin, or one with a bug or a hijacked dependency, to what it
+declared. For plugins of people you do not trust, add a container or a virtual
+machine.
 
 A plugin always has, without declaring them: read access to its own directory
 and to the system's libraries, certificates and name resolution files, write
@@ -112,12 +119,15 @@ On Linux graphrt starts the plugin through itself:
 1. sets Landlock rules: read the system folders, the plugin directory and
    `fs.read`, read and write the scratch directory and `fs.write`, start the
    plugin's program and `exec`, and connect to one TCP port (the proxy) or none
-   at all, and cannot signal or connect to abstract sockets of processes outside
+   at all (see the limit of that below), and cannot signal or connect to abstract sockets of processes outside
    the sandbox on kernels that support it (Linux 6.12);
-2. installs a seccomp filter that refuses datagram and raw sockets (no UDP),
-   `AF_PACKET`, `AF_NETLINK`, `AF_VSOCK`, and `ptrace`, `mount`, `bpf`,
-   `perf_event_open`, kernel module and keyring calls, then
-3. replaces itself with the plugin. Both are inherited by everything the plugin
+2. installs a seccomp filter that refuses every socket family but the ones
+   the plugin may use, anything but plain TCP on those (no UDP, SCTP, MPTCP),
+   `io_uring`, and `ptrace`, `mount`, `unshare`, `bpf`, `perf_event_open`, kernel
+   module and keyring calls, then
+3. replaces itself with the plugin, with the environment the manifest gives it. The
+   helper itself starts with an empty environment, so nothing the manifest sets
+   (`LD_PRELOAD`) runs before the confinement. Both are inherited by everything the plugin
    starts and cannot be lifted, and the helper fails closed: if either cannot be
    fully applied the plugin does not run.
 
@@ -135,21 +145,33 @@ The scratch directory and the proxy live as long as the process.
 
 ### What it does not do
 
-- It does not look inside TLS. The proxy decides by the host name the plugin
-  asks for, so a plugin allowed to reach a server can send that server anything,
-  and a declared host that serves arbitrary content is as trusted as the plugin.
-- Connecting to a Unix socket by path (such as `docker.sock`) is only restricted
-  on kernels with Landlock 9 (a plugin may then connect to sockets under folders
-  it can write, nowhere else). On older kernels such a socket is reachable when
-  its permissions allow it, and abstract sockets are open before Landlock 6.
-  Kernel interfaces beyond the seccomp list are open.
-- `exec` is a guard rail, not a wall. Landlock controls `execve`, not the dynamic
-  loader mapping a binary it can read, so a hostile plugin can still run a
-  program it can read through `ld.so`. What it starts is confined by the same
-  rules and filters, so it gains nothing the plugin did not have. `exec` stops
-  accidental and sloppy shell outs and keeps the declaration honest.
-- CPU, memory and time are not limited by it. `limits.timeout_ms` and the
-  process group kill still apply.
+- **`domains` is not a wall.** Landlock limits TCP connections by port, not by
+  address. The plugin may connect to the proxy's port on any address, so a
+  hostile plugin can reach a server that listens on that port (it is
+  announced in `HTTPS_PROXY`), and nothing checks the host name then. The proxy
+  decides for every client that goes through it, and a plugin that follows
+  `HTTPS_PROXY` cannot get to a host that is not declared by mistake. A real
+  boundary needs a network namespace (not available without privileges on many
+  systems) or a virtual machine. The warning that `plugin list` and `run` print
+  says so.
+- **`exec` is a guard rail.** Landlock controls `execve`, not the dynamic loader
+  mapping a binary it can read, and a program can be copied into memory (`memfd`).
+  What a plugin starts that way is confined by the same rules and filters, so it
+  gains nothing the plugin did not have. `exec` stops accidental and sloppy shell
+  outs and keeps the declaration honest.
+- The proxy does not look inside TLS. It decides by the host name the plugin asks
+  for, so a plugin allowed to reach a server can send that server anything.
+- **Unix sockets by path** (`docker.sock`, the D-Bus bus, `ssh-agent`) are blocked
+  everywhere: with Landlock 9 the kernel only lets a plugin reach sockets under its
+  writable folders, and before that graphrt refuses `socket(AF_UNIX)` (plugins have
+  `socketpair`, `pipe` and their own stdio). Abstract sockets are scoped from Landlock 6.
+- **io_uring is refused**, because `IORING_OP_SOCKET` makes sockets that skip the
+  rules on the `socket` call. MPTCP and SCTP are refused too: Landlock does not
+  count them as TCP.
+- Before Landlock 3 (Linux 6.2) graphrt also refuses `truncate` and `ftruncate`,
+  which that kernel does not control.
+- **Not covered yet:** the x32 system call ABI on x86 kernels built with it, and
+  CPU, memory and time. `limits.timeout_ms` and the process group kill still apply.
 - A plugin can still use what it is given: a secret it may read can be sent to a
   declared host.
 

@@ -23,6 +23,9 @@ use super::plan::{Net, Plan};
 const FS_ABI: ABI = ABI::V9;
 /// Rules on TCP ports need Landlock 4 (Linux 6.7).
 const NET_ABI: ABI = ABI::V4;
+/// Connecting to a Unix socket by path is a Landlock right from version 9 (Linux 7.0). Before it
+/// seccomp refuses `socket(AF_UNIX)` instead, so a plugin cannot reach `docker.sock` or a D-Bus bus.
+const UNIX_ABI: ABI = ABI::V9;
 /// Scopes (no signals or abstract sockets outside the sandbox) need Landlock 6 (Linux 6.12).
 const SCOPE_ABI: ABI = ABI::V6;
 
@@ -42,10 +45,14 @@ impl Support {
         let supported = |ask: &dyn Fn(Ruleset) -> Result<Ruleset, landlock::RulesetError>| {
             ask(Ruleset::default().set_compatibility(CompatLevel::HardRequirement)).and_then(|r| r.create()).is_ok()
         };
-        let landlock = if supported(&|r| r.scope(Scope::from_all(SCOPE_ABI))) {
+        let landlock = if supported(&|r| r.handle_access(AccessFs::from_all(UNIX_ABI))) {
+            UNIX_ABI as u8
+        } else if supported(&|r| r.scope(Scope::from_all(SCOPE_ABI))) {
             SCOPE_ABI as u8
         } else if supported(&|r| r.handle_access(AccessNet::from_all(NET_ABI))) {
             NET_ABI as u8
+        } else if supported(&|r| r.handle_access(AccessFs::from_all(ABI::V3))) {
+            ABI::V3 as u8
         } else if supported(&|r| r.handle_access(AccessFs::from_all(ABI::V1))) {
             ABI::V1 as u8
         } else {
@@ -91,7 +98,7 @@ pub fn apply(plan: &Plan) -> Result<(), String> {
         _ => support.files()?,
     }
     restrict_with_landlock(plan, &support)?;
-    install_seccomp(&plan.net)
+    install_seccomp(&plan.net, support.landlock)
 }
 
 fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> {
@@ -114,7 +121,13 @@ fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> 
     // there is skipped: nothing can be read from it anyway.
     for (paths, access) in [(&plan.read, read), (&plan.write, write), (&plan.exec, run)] {
         for path in paths {
-            let Ok(fd) = PathFd::new(path) else { continue };
+            let Ok(fd) = PathFd::new(path) else {
+                // Rules are made at start: a folder created later is not covered.
+                if !plan.optional.contains(path) {
+                    eprintln!("graphrt sandbox: {} does not exist, so it is not granted", path.display());
+                }
+                continue;
+            };
             ruleset = ruleset.add_rule(PathBeneath::new(fd, access)).map_err(|e| format!("landlock: {path:?}: {e}"))?;
         }
     }
@@ -131,22 +144,23 @@ fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> 
     }
 }
 
-/// Socket families that reach the network or the machine's other interfaces.
-const NET_FAMILIES: [i32; 2] = [libc::AF_INET, libc::AF_INET6];
-/// Families no plugin has a reason for.
-const OTHER_FAMILIES: [i32; 4] = [libc::AF_PACKET, libc::AF_VSOCK, libc::AF_BLUETOOTH, libc::AF_NETLINK];
-/// Socket types besides streams: datagrams and raw packets get around a TCP proxy.
-const NON_STREAM_TYPES: [i32; 4] = [libc::SOCK_DGRAM, libc::SOCK_RAW, libc::SOCK_RDM, libc::SOCK_SEQPACKET];
+/// Every socket type number besides streams (1), as `socket(2)` takes it (the low nibble).
+const NON_STREAM_TYPES: [i32; 15] = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-/// Calls a plugin never needs and that would let it reach other processes or the kernel.
+/// Calls a plugin never needs and that would let it reach other processes, new
+/// namespaces, the network around the socket rules, or the kernel.
 const DENIED_CALLS: &[i64] = &[
     libc::SYS_ptrace,
     libc::SYS_process_vm_readv,
     libc::SYS_process_vm_writev,
+    libc::SYS_pidfd_getfd,
+    libc::SYS_kcmp,
     libc::SYS_mount,
     libc::SYS_umount2,
     libc::SYS_pivot_root,
     libc::SYS_chroot,
+    libc::SYS_unshare,
+    libc::SYS_setns,
     libc::SYS_kexec_load,
     libc::SYS_init_module,
     libc::SYS_finit_module,
@@ -161,33 +175,65 @@ const DENIED_CALLS: &[i64] = &[
     libc::SYS_reboot,
     libc::SYS_swapon,
     libc::SYS_swapoff,
+    // `IORING_OP_SOCKET` makes sockets without the `socket` call that the rules below look at.
+    libc::SYS_io_uring_setup,
+    libc::SYS_io_uring_enter,
+    libc::SYS_io_uring_register,
 ];
 
-fn install_seccomp(net: &Net) -> Result<(), String> {
-    let program = seccomp_program(net)?;
+/// Before Landlock 3 `truncate(2)` is not a right, so any file the user can write could be emptied.
+const TRUNCATE_CALLS: &[i64] = &[libc::SYS_truncate, libc::SYS_ftruncate];
+
+fn install_seccomp(net: &Net, landlock: u8) -> Result<(), String> {
+    let program = seccomp_program(net, landlock)?;
     seccompiler::apply_filter(&program).map_err(|e| format!("seccomp: {e}"))
 }
 
-/// The syscall filter for `net`.
-fn seccomp_program(net: &Net) -> Result<BpfProgram, String> {
+/// The syscall filter for `net` on a kernel with Landlock `landlock`.
+fn seccomp_program(net: &Net, landlock: u8) -> Result<BpfProgram, String> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    for call in DENIED_CALLS {
+    let truncate = if landlock < ABI::V3 as u8 { TRUNCATE_CALLS } else { &[] };
+    for call in DENIED_CALLS.iter().chain(truncate) {
         // An empty list matches the call whatever its arguments.
         rules.insert(*call, Vec::new());
     }
+    let unix_by_path_open = landlock >= UNIX_ABI as u8;
     let mut sockets = Vec::new();
-    if !matches!(net, Net::Open) {
-        for family in OTHER_FAMILIES {
-            sockets.push(socket_rule(family, None)?);
+    match net {
+        // The network is open on purpose. Unix sockets by path still need the right kernel.
+        Net::Open => {
+            if !unix_by_path_open {
+                sockets.push(socket_rule(&[(0, Cmp::Eq(libc::AF_UNIX))])?);
+            }
         }
-        for family in NET_FAMILIES {
-            match net {
-                // No Internet at all.
-                Net::Closed => sockets.push(socket_rule(family, None)?),
-                // Streams only (to the proxy, which Landlock pins down): no datagrams to anywhere.
-                _ => {
+        _ => {
+            // Only these families exist for the plugin: Unix sockets when Landlock 9 pins them to
+            // folders, and the Internet's two when there is a proxy. Packet, netlink, vsock and
+            // the rest never.
+            let mut allowed = Vec::new();
+            if unix_by_path_open {
+                allowed.push(libc::AF_UNIX);
+            }
+            if matches!(net, Net::Proxy { .. }) {
+                allowed.extend([libc::AF_INET, libc::AF_INET6]);
+            }
+            if allowed.is_empty() {
+                // Not a socket of any family: an empty list of rules matches the call whatever it asks for.
+                rules.insert(libc::SYS_socket, Vec::new());
+            } else {
+                sockets.push(socket_rule(&allowed.iter().map(|family| (0, Cmp::Ne(*family))).collect::<Vec<_>>())?);
+            }
+            if matches!(net, Net::Proxy { .. }) {
+                for family in [libc::AF_INET, libc::AF_INET6] {
+                    // TCP only: not datagrams, raw packets, SCTP, or MPTCP, which Landlock does not
+                    // count as TCP and would pass its port rule to anywhere.
+                    sockets.push(socket_rule(&[
+                        (0, Cmp::Eq(family)),
+                        (2, Cmp::Ne(0)),
+                        (2, Cmp::Ne(libc::IPPROTO_TCP)),
+                    ])?);
                     for kind in NON_STREAM_TYPES {
-                        sockets.push(socket_rule(family, Some(kind))?);
+                        sockets.push(socket_rule(&[(0, Cmp::Eq(family)), (1, Cmp::TypeIs(kind))])?);
                     }
                 }
             }
@@ -202,16 +248,25 @@ fn seccomp_program(net: &Net) -> Result<BpfProgram, String> {
     filter.try_into().map_err(|e| format!("seccomp: {e}"))
 }
 
-/// A rule matching `socket(family, kind, ...)`: any type when `kind` is `None`.
-fn socket_rule(family: i32, kind: Option<i32>) -> Result<SeccompRule, String> {
+/// A comparison of one argument of `socket(family, type, protocol)`.
+enum Cmp {
+    Eq(i32),
+    Ne(i32),
+    /// The type, without the flags (`SOCK_NONBLOCK`, `SOCK_CLOEXEC`) in the high bits.
+    TypeIs(i32),
+}
+
+/// A rule matching `socket` calls whose arguments all satisfy `tests` (argument index, comparison).
+fn socket_rule(tests: &[(u8, Cmp)]) -> Result<SeccompRule, String> {
     let bad = |e: seccompiler::BackendError| format!("seccomp: {e}");
-    let mut conditions =
-        vec![SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, family as u64).map_err(bad)?];
-    if let Some(kind) = kind {
-        // The low nibble is the type, the rest are flags (`SOCK_NONBLOCK`, `SOCK_CLOEXEC`).
-        conditions.push(
-            SeccompCondition::new(1, SeccompCmpArgLen::Dword, SeccompCmpOp::MaskedEq(0xf), kind as u64).map_err(bad)?,
-        );
+    let mut conditions = Vec::with_capacity(tests.len());
+    for (index, test) in tests {
+        let (op, value) = match test {
+            Cmp::Eq(value) => (SeccompCmpOp::Eq, *value),
+            Cmp::Ne(value) => (SeccompCmpOp::Ne, *value),
+            Cmp::TypeIs(value) => (SeccompCmpOp::MaskedEq(0xf), *value),
+        };
+        conditions.push(SeccompCondition::new(*index, SeccompCmpArgLen::Dword, op, value as u64).map_err(bad)?);
     }
     SeccompRule::new(conditions).map_err(bad)
 }

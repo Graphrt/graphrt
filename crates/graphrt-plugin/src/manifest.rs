@@ -544,6 +544,36 @@ fn split_domain_entry(entry: &str) -> (String, u16) {
 }
 
 #[cfg(feature = "sandbox")]
+/// Domains whose subdomains anyone can get (hosting and storage services): a `*.` entry on one of them allows
+/// the attacker's own tenant. A short list of the common ones, not the public suffix list.
+#[cfg(feature = "sandbox")]
+const SHARED_SUFFIXES: &[&str] = &[
+    "amazonaws.com",
+    "cloudfront.net",
+    "github.io",
+    "githubusercontent.com",
+    "herokuapp.com",
+    "azurewebsites.net",
+    "blob.core.windows.net",
+    "cloudapp.azure.com",
+    "vercel.app",
+    "netlify.app",
+    "pages.dev",
+    "workers.dev",
+    "appspot.com",
+    "blogspot.com",
+    "web.app",
+    "firebaseapp.com",
+    "ngrok.io",
+    "trycloudflare.com",
+    "fly.dev",
+    "onrender.com",
+];
+
+/// Registry suffixes with two labels: `*.co.uk` is every company, `*.acme.co.uk` is one.
+#[cfg(feature = "sandbox")]
+const REGISTRY_SUFFIXES: &[&str] = &["co.uk", "org.uk", "com.au", "co.jp", "co.id", "co.nz", "com.br"];
+
 /// Checks `permissions.domains`, `fs`, `exec` and `secret_names`.
 fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
     for name in &permissions.secret_names {
@@ -570,6 +600,19 @@ fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<
         if body.is_empty() || body.starts_with('.') || body.ends_with("..") || body.contains("..") || !valid_chars {
             return Err(format!(
                 "`permissions.domains` entry `{}` must be a host name (`example.com`, `example.com:8443` or `*.example.com`)",
+                entry.escape_debug()
+            ));
+        }
+    }
+    for entry in &permissions.domains {
+        let (name, _) = split_domain_entry(entry);
+        if let Some(suffix) = name.strip_prefix("*.")
+            && (!suffix.contains('.')
+                || REGISTRY_SUFFIXES.contains(&suffix)
+                || SHARED_SUFFIXES.iter().any(|shared| suffix == *shared || suffix.ends_with(&format!(".{shared}"))))
+        {
+            return Err(format!(
+                "`permissions.domains` entry `{}` would allow every site under `{suffix}`, which other people can register or rent: name the hosts",
                 entry.escape_debug()
             ));
         }
@@ -1484,6 +1527,12 @@ mod tests {
         assert!(bad(serde_json::json!({"domains": ["https://a.com"]})).contains("domains"));
         assert!(bad(serde_json::json!({"domains": ["*"]})).contains("domains"));
         assert!(bad(serde_json::json!({"domains": ["a..com"]})).contains("domains"));
+        // Subdomains anyone can get: a whole top level domain, a hosting service.
+        assert!(bad(serde_json::json!({"domains": ["*.com"]})).contains("other people"));
+        assert!(bad(serde_json::json!({"domains": ["*.amazonaws.com"]})).contains("other people"));
+        assert!(bad(serde_json::json!({"domains": ["*.s3.amazonaws.com"]})).contains("other people"));
+        assert!(bad(serde_json::json!({"domains": ["*.co.uk"]})).contains("other people"));
+        assert!(with_permissions(serde_json::json!({"domains": ["*.acme.com", "bucket.s3.amazonaws.com"]})).is_ok());
         assert!(bad(serde_json::json!({"domains": ["a.com/path"]})).contains("domains"));
         assert!(bad(serde_json::json!({"fs": {"read": ["../x"]}})).contains("fs"));
         assert!(bad(serde_json::json!({"fs": {"write": [" "]}})).contains("fs"));

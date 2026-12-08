@@ -464,12 +464,26 @@ pub(crate) fn ensure_exchange_base(plugin: &str) -> std::io::Result<PathBuf> {
     match private_dir(&base) {
         Ok(()) => Ok(base),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Ours from an earlier request, not a link somebody planted.
+            // Ours from an earlier request, not a link or a folder somebody else made first.
             let metadata = std::fs::symlink_metadata(&base)?;
-            if metadata.is_dir() { Ok(base) } else { Err(e) }
+            if metadata.is_dir() && is_ours_and_private(&metadata) { Ok(base) } else { Err(e) }
         }
         Err(e) => Err(e),
     }
+}
+
+/// Whether `metadata` is of a folder of this user that nobody else can enter.
+#[cfg(unix)]
+fn is_ours_and_private(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // `/proc/self` belongs to the user the process runs as; where it is missing, only the mode can be checked.
+    let ours = std::fs::metadata("/proc/self").map(|own| own.uid() == metadata.uid()).unwrap_or(true);
+    ours && metadata.permissions().mode() & 0o077 == 0
+}
+
+#[cfg(not(unix))]
+fn is_ours_and_private(_metadata: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// The temporary directory of one request of a process plugin: `in/` holds

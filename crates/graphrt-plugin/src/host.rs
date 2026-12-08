@@ -225,8 +225,9 @@ impl PluginHost {
         match decision {
             SandboxDecision::Refuse(message) => return Err(PluginError::Manifest(message)),
             SandboxDecision::Unconfined(warning) => warnings.extend(warning),
-            SandboxDecision::Confined => {
+            SandboxDecision::Confined(limits) => {
                 process.sandbox = self.sandbox.clone().map(SandboxSetup::new);
+                warnings.extend(limits.into_iter().map(|limit| format!("plugin `{name}`: {limit}")));
             }
         }
         Ok(())

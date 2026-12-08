@@ -24,6 +24,11 @@ use graphrt_core::plugin_sandbox::SandboxMode;
 
 use crate::manifest::Permissions;
 
+/// The variable that carries the plugin's own environment (a JSON list of name and value pairs) to
+/// the helper, which sets it after it has confined itself. The helper itself starts with an empty
+/// environment, so nothing of the manifest runs inside it before the confinement.
+pub const SANDBOX_PLUGIN_ENV: &str = "GRAPHRT_PLUGIN_SANDBOX_ENV";
+
 /// What a backend needs to confine one process start.
 #[derive(Debug)]
 pub struct SandboxRequest<'a> {
@@ -53,9 +58,11 @@ pub struct SandboxLaunch {
     pub program: PathBuf,
     /// Arguments of `program`, before the plugin's own program and arguments.
     pub args: Vec<OsString>,
-    /// Environment the process needs besides the plugin's own (proxy settings,
-    /// a private temp directory).
+    /// Environment the plugin needs besides its own (proxy settings, a private
+    /// temp directory). Set on the plugin, after its manifest's.
     pub env: Vec<(String, String)>,
+    /// Environment of the helper only, never seen by the plugin (the confinement plan).
+    pub helper_env: Vec<(String, String)>,
     /// Dropped when the process ends: a proxy, a scratch directory.
     pub guard: Box<dyn Any + Send + Sync>,
 }
@@ -77,6 +84,12 @@ pub trait PluginSandbox: Send + Sync + fmt::Debug {
     ///
     /// @throws String - The host cannot enforce these permissions.
     fn check(&self, permissions: &Permissions) -> Result<(), String>;
+
+    /// What the confinement of `permissions` does not give, shown next to the plugin so
+    /// that "confined" is not read as "safe against a hostile plugin".
+    fn limits(&self, _permissions: &Permissions) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Prepare one process start.
     ///
@@ -118,8 +131,8 @@ impl PartialEq for SandboxSetup {
 pub(crate) enum SandboxDecision {
     /// Start it unconfined, with this warning if any.
     Unconfined(Option<String>),
-    /// Start it through the backend.
-    Confined,
+    /// Start it through the backend, with what the confinement does not cover.
+    Confined(Vec<String>),
     /// Do not load it.
     Refuse(String),
 }
@@ -158,7 +171,7 @@ pub(crate) fn decide(
         None => Err("this build of graphrt has no plugin sandbox".to_owned()),
     };
     match (verdict, mode) {
-        (Ok(()), _) => SandboxDecision::Confined,
+        (Ok(()), _) => SandboxDecision::Confined(backend.map(|b| b.limits(permissions)).unwrap_or_default()),
         (Err(why), SandboxMode::Enforce) => SandboxDecision::Refuse(format!(
             "plugin `{plugin}` declares permissions that this host cannot enforce ({why}), and --plugin-sandbox \
              enforce does not run it without"
@@ -218,7 +231,7 @@ mod tests {
     #[test]
     fn warn_confines_a_declaration_and_warns_about_a_legacy_plugin() {
         let backend = Backend(Ok(()));
-        assert!(matches!(decide(SandboxMode::Warn, Some(&backend), "p", &declared()), SandboxDecision::Confined));
+        assert!(matches!(decide(SandboxMode::Warn, Some(&backend), "p", &declared()), SandboxDecision::Confined(_)));
         let SandboxDecision::Unconfined(Some(warning)) =
             decide(SandboxMode::Warn, Some(&backend), "p", &Permissions::default())
         else {
@@ -249,6 +262,6 @@ mod tests {
             decide(SandboxMode::Enforce, Some(&backend), "p", &Permissions::default()),
             SandboxDecision::Refuse(_)
         ));
-        assert!(matches!(decide(SandboxMode::Enforce, Some(&backend), "p", &declared()), SandboxDecision::Confined));
+        assert!(matches!(decide(SandboxMode::Enforce, Some(&backend), "p", &declared()), SandboxDecision::Confined(_)));
     }
 }

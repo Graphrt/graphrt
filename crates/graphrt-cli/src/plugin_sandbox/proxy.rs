@@ -74,7 +74,12 @@ impl Rules {
     fn refused(&self, host: &str, port: u16, why: &str) {
         let Ok(mut reported) = self.reported.lock() else { return };
         if reported.len() < MAX_REPORTED && reported.insert(format!("{host}:{port}")) {
-            eprintln!("graphrt: plugin `{}` was refused a connection to {host}:{port}: {why}", self.plugin);
+            // The host name comes from the plugin: print it escaped.
+            eprintln!(
+                "graphrt: plugin `{}` was refused a connection to {}:{port}: {why}",
+                self.plugin,
+                host.escape_debug()
+            );
         }
     }
 }
@@ -85,7 +90,11 @@ async fn accept_loop(listener: TcpListener, rules: Arc<Rules>) {
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else { continue };
+                let Ok((stream, _)) = accepted else {
+                    // Out of descriptors or a reset: wait instead of spinning.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
                 while tunnels.len() >= MAX_TUNNELS {
                     tunnels.join_next().await;
                 }

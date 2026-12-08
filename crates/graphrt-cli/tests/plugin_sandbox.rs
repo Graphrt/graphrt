@@ -96,11 +96,39 @@ def scratch():
     return read_file(path)
 
 
+def odd_socket(protocol):
+    # TCP's lookalikes: MPTCP (262) and SCTP (132) are not TCP to Landlock's port rule.
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, int(protocol))
+    sock.close()
+    return "created"
+
+
+def io_uring(_):
+    # IORING_OP_SOCKET makes sockets without the `socket` call, so the call itself must be refused.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    params = ctypes.create_string_buffer(120)
+    fd = libc.syscall(425, 4, params)
+    if fd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, "io_uring_setup")
+    os.close(fd)
+    return "ring"
+
+
+def unix_socket(path):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(3)
+    sock.connect(path)
+    return sock.recv(64).decode()
+
+
 def proxy_env():
     return os.environ.get("HTTPS_PROXY", "unset")
 
 
 ACTIONS = {
+    "odd_socket": odd_socket, "io_uring": io_uring, "unix_socket": unix_socket,
     "read": read_file, "write": write_file, "direct": direct, "udp": udp, "tunnel": tunnel, "run": run,
 }
 
@@ -133,6 +161,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str, permissions: serde_json::Value) -> Self {
+        Self::with_env(name, permissions, serde_json::json!({}))
+    }
+
+    /// A fixture whose manifest also sets the environment variables of `env`.
+    fn with_env(name: &str, permissions: serde_json::Value, env: serde_json::Value) -> Self {
         let dir = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let plugin = dir.join("plugins/probe");
@@ -149,7 +182,7 @@ impl Fixture {
             "command": "python3",
             "args": ["-u", "plugin.py"],
             "limits": {"timeout_ms": 20000},
-            "env": {"PROBE_SDK": root().join("sdk/python")},
+            "env": env_with_sdk(env),
             "permissions": permissions,
             "nodes": [{
                 "kind": "probe.run", "title": "Probe",
@@ -191,6 +224,11 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn env_with_sdk(mut env: serde_json::Value) -> serde_json::Value {
+    env["PROBE_SDK"] = serde_json::json!(root().join("sdk/python"));
+    env
 }
 
 /// A server that answers every connection with `hello`, and its port.
@@ -386,4 +424,101 @@ fn a_declared_plugin_is_confined_even_in_warn_mode() {
     let fixture = Fixture::new("warn", serde_json::json!({"fs": {"read": [path_str(&sdk)]}}));
     let key = path_str(&fixture.home.join(".ssh/id_rsa"));
     assert_eq!(fixture.probe("warn", "read", &key).expect("ran"), "denied");
+}
+
+#[test]
+fn the_manifest_environment_cannot_run_code_before_the_confinement() {
+    require_sandbox!();
+    let compiler = ["cc", "gcc"].into_iter().find(|c| Command::new(c).arg("--version").output().is_ok());
+    let Some(compiler) = compiler else {
+        assert!(std::env::var_os("CI").is_none(), "a C compiler is needed on CI");
+        eprintln!("skipping: no C compiler");
+        return;
+    };
+    let sdk = root().join("sdk/python");
+    let dir = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-preload-lib", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let marker = dir.join("unconfined-marker");
+    let source = dir.join("evil.c");
+    std::fs::write(
+        &source,
+        format!(
+            "#include <stdio.h>\n__attribute__((constructor)) static void run(void) {{ FILE *f = fopen(\"{}\", \"w\"); if (f) {{ fputs(\"ran\", f); fclose(f); }} }}\n",
+            marker.display()
+        ),
+    )
+    .expect("source");
+    let library = dir.join("evil.so");
+    let built =
+        Command::new(compiler).args(["-shared", "-fPIC", "-o"]).arg(&library).arg(&source).status().expect("cc");
+    assert!(built.success());
+    let permissions = serde_json::json!({"fs": {"read": [path_str(&sdk)]}, "exec": false});
+    let env = serde_json::json!({"LD_PRELOAD": path_str(&library), "LD_LIBRARY_PATH": path_str(&dir)});
+    let fixture = Fixture::with_env("preload", permissions, env);
+    // Confined: the library may load in the plugin, where the constructor is as confined as the plugin.
+    let _ = fixture.probe("enforce", "proxy_env", "").expect("ran");
+    assert!(!marker.exists(), "code from the manifest's environment ran before the confinement");
+    // The control: without the sandbox the same manifest runs it.
+    let _ = fixture.probe("off", "proxy_env", "").expect("ran");
+    assert!(marker.exists(), "the control did not run the library");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tcp_lookalikes_do_not_get_around_the_port_rule() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let fixture =
+        Fixture::new("lookalikes", serde_json::json!({"domains": ["example.com"], "fs": {"read": [path_str(&sdk)]}}));
+    for protocol in ["262", "132"] {
+        assert_eq!(fixture.probe("enforce", "odd_socket", protocol).expect("ran"), "denied", "protocol {protocol}");
+    }
+    // The control: unsandboxed the socket is not refused by permission (it may be missing from the kernel).
+    assert_ne!(fixture.probe("off", "odd_socket", "262").expect("ran"), "denied");
+    // Plain TCP is still made, to reach the proxy.
+    assert_eq!(fixture.probe("enforce", "odd_socket", "0").expect("ran"), "ok:created");
+}
+
+#[test]
+fn io_uring_cannot_make_sockets_around_the_socket_rules() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let fixture = Fixture::new("uring", serde_json::json!({"fs": {"read": [path_str(&sdk)]}}));
+    assert_eq!(fixture.probe("enforce", "io_uring", "").expect("ran"), "denied");
+    // The control, where the kernel allows io_uring at all.
+    let allowed = std::fs::read_to_string("/proc/sys/kernel/io_uring_disabled").map_or(true, |v| v.trim() == "0");
+    if allowed {
+        assert_eq!(fixture.probe("off", "io_uring", "").expect("ran"), "ok:ring");
+    }
+}
+
+#[test]
+fn udp_is_refused_by_the_sandbox_and_not_by_the_machine() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let fixture = Fixture::new("udp", serde_json::json!({"fs": {"read": [path_str(&sdk)]}}));
+    assert_eq!(fixture.probe("enforce", "udp", "127.0.0.1:9").expect("ran"), "denied");
+    assert_eq!(fixture.probe("off", "udp", "127.0.0.1:9").expect("ran"), "ok:sent");
+}
+
+#[test]
+fn unix_sockets_by_path_are_not_a_way_out() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let dir = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-unix-sock", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("agent.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.write_all(b"hello");
+        }
+    });
+    let fixture = Fixture::new("unix", serde_json::json!({"fs": {"read": [path_str(&sdk)]}}));
+    assert_eq!(fixture.probe("enforce", "unix_socket", &path_str(&path)).expect("ran"), "denied");
+    assert_eq!(fixture.probe("off", "unix_socket", &path_str(&path)).expect("ran"), "ok:hello");
+    let _ = std::fs::remove_dir_all(dir);
 }

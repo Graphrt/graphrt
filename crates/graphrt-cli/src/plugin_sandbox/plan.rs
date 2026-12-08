@@ -78,6 +78,10 @@ pub struct Plan {
     pub exec: Vec<PathBuf>,
     /// The network.
     pub net: Net,
+    /// Paths of the lists above that need not exist (the system's own: not every system has `/lib32`),
+    /// so that only a missing path the manifest asked for is reported.
+    #[serde(default)]
+    pub optional: Vec<PathBuf>,
 }
 
 /// How the network of this plugin is confined, before the proxy has a port.
@@ -134,7 +138,8 @@ pub fn build(request: &SandboxRequest<'_>, scratch: &Path, net: Net, path: Optio
         }
         Some(ExecPermission::Any(false)) | None => {}
     }
-    Ok(Plan { read: unique(read), write: unique(write), exec: unique(exec), net })
+    let optional = SYSTEM_READ.iter().chain(SYSTEM_WRITE).chain(SYSTEM_EXEC).map(PathBuf::from).collect();
+    Ok(Plan { read: unique(read), write: unique(write), exec: unique(exec), net, optional })
 }
 
 /// A path of `permissions.fs`: absolute, or inside the plugin directory.

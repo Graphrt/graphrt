@@ -91,5 +91,5 @@ pub use process::{DEFAULT_PASS_ENV, MAX_CONSECUTIVE_TIMEOUTS, ProcessTransport};
 pub use protocol::Notification;
 pub use render::{SecretExposure, collect_selectors, render_config};
 #[cfg(feature = "sandbox")]
-pub use sandbox::{PluginSandbox, SandboxLaunch, SandboxRequest, SandboxSetup};
+pub use sandbox::{PluginSandbox, SANDBOX_PLUGIN_ENV, SandboxLaunch, SandboxRequest, SandboxSetup};
 pub use transport::{HOST_FEATURES, IoTransport, Transport};

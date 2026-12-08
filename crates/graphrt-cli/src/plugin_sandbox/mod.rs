@@ -83,6 +83,30 @@ impl PluginSandbox for ProcessSandbox {
         }
     }
 
+    fn limits(&self, permissions: &Permissions) -> Vec<String> {
+        let mut limits = Vec::new();
+        if !permissions.domains.is_empty() {
+            limits.push(
+                "`domains` keeps an honest plugin to its hosts, it does not stop a hostile one: Landlock limits \
+                 connections to the proxy's port, not to its address"
+                    .to_owned(),
+            );
+            if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
+                limits.push(
+                    "`domains` names this machine or an IP address, so private addresses are reachable".to_owned(),
+                );
+            }
+        }
+        if permissions.exec.is_some() {
+            limits.push(
+                "`exec` is a guard rail: a hostile plugin can still run a program it can read through the dynamic \
+                 loader (what it starts stays confined)"
+                    .to_owned(),
+            );
+        }
+        limits
+    }
+
     fn launch<'a>(&'a self, request: &'a SandboxRequest<'a>) -> BoxFuture<'a, Result<SandboxLaunch, String>> {
         Box::pin(async move { self.launch_confined(request).await })
     }
@@ -94,6 +118,7 @@ impl ProcessSandbox {
         let scratch =
             Scratch::create(request.plugin).map_err(|e| format!("cannot create its scratch directory: {e}"))?;
         let mut env: Vec<(String, String)> = Vec::new();
+        let mut helper_env: Vec<(String, String)> = Vec::new();
         let net = match plan::wanted_net(request.permissions) {
             Net::Proxy { .. } => {
                 let proxy = proxy::Proxy::start(request.plugin, request.permissions.domains.clone())
@@ -115,7 +140,8 @@ impl ProcessSandbox {
         };
         let plan = plan::build(request, scratch.path(), net, std::env::var_os("PATH").as_deref())?;
         let plan_json = serde_json::to_string(&plan).map_err(|e| format!("cannot write its sandbox plan: {e}"))?;
-        env.push((PLAN_ENV.to_owned(), plan_json));
+        // Only the helper sees the plan: it is removed before the plugin runs.
+        helper_env.push((PLAN_ENV.to_owned(), plan_json));
         let tmp = scratch.path().display().to_string();
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.push((name.to_owned(), tmp.clone()));
@@ -126,6 +152,7 @@ impl ProcessSandbox {
             program: self.helper.clone(),
             args: vec![OsString::from(HELPER_ARG)],
             env,
+            helper_env,
             guard: Box::new(scratch),
         })
     }
@@ -208,9 +235,14 @@ fn confine_and_exec(program: &[OsString]) -> Result<std::convert::Infallible, St
     let (command, args) = program.split_first().ok_or("no program to run")?;
     let json = std::env::var(PLAN_ENV).map_err(|_| "no sandbox plan".to_owned())?;
     let plan: Plan = serde_json::from_str(&json).map_err(|e| format!("bad sandbox plan: {e}"))?;
+    let plugin_env: Vec<(String, String)> = match std::env::var(graphrt_plugin::SANDBOX_PLUGIN_ENV) {
+        Ok(json) => serde_json::from_str(&json).map_err(|e| format!("bad plugin environment: {e}"))?,
+        Err(_) => return Err("no plugin environment".to_owned()),
+    };
     linux::apply(&plan)?;
-    // The plugin is not told how it is confined.
-    let error = std::process::Command::new(command).args(args).env_remove(PLAN_ENV).exec();
+    // Only now does the plugin get its environment, so nothing of the manifest (`LD_PRELOAD`)
+    // ran before the confinement. It is not told how it is confined: the plan is not passed on.
+    let error = std::process::Command::new(command).args(args).env_clear().envs(plugin_env).exec();
     Err(format!("cannot run {}: {error}", Path::new(command).display()))
 }
 

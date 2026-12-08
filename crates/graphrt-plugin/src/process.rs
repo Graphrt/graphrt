@@ -339,8 +339,7 @@ impl ProcessTransport {
 
     /// [`Self::command`] with explicit AppImage `fixes` (see `graphrt_core::child_env`).
     fn command_with(&self, program: &Path, launch: Option<&Launch>, fixes: &[EnvFix]) -> tokio::process::Command {
-        // Through a sandbox the helper starts first, confines itself, then runs the plugin.
-        let mut cmd = base_command(launch, program);
+        let mut cmd = tokio::process::Command::new(program);
         cmd.args(&self.runtime.args);
         let cwd = match &self.runtime.cwd {
             Some(rel) => self.plugin.resolve(rel),
@@ -356,10 +355,18 @@ impl ProcessTransport {
             cmd.env("PYTHONPATH", python_path);
         }
         cmd.envs(&self.runtime.env);
-        // After the manifest's own: a plugin cannot point its proxy elsewhere.
-        add_launch_env(&mut cmd, launch);
         cmd.env("GRAPHRT_PLUGIN", &self.plugin.manifest.name);
         cmd.env("GRAPHRT_PLUGIN_PROTOCOL", crate::manifest::PROTOCOL_VERSION.to_string());
+        // Through a sandbox the helper starts first, confines itself, then runs the plugin.
+        // The sandbox's own variables (proxy, scratch directory) come after the manifest's:
+        // a plugin cannot point its proxy elsewhere.
+        #[cfg(feature = "sandbox")]
+        let mut cmd = match launch {
+            Some(launch) => through_helper(cmd, launch, program),
+            None => cmd,
+        };
+        #[cfg(not(feature = "sandbox"))]
+        let _ = launch;
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -411,35 +418,34 @@ impl ProcessTransport {
     }
 }
 
-/// The command to start: the program, or the sandbox's helper that confines
-/// itself and then runs the program.
+/// Put the sandbox's helper in front of `plugin`, the command that would run the plugin.
+///
+/// The helper is a dynamically linked program that runs before anything is
+/// confined, so it gets no variable of the manifest: `LD_PRELOAD` or
+/// `LD_LIBRARY_PATH` there would run the plugin's code unconfined. The plugin's
+/// environment travels as data (`SANDBOX_PLUGIN_ENV`) and the helper sets it
+/// after it has confined itself, right before it runs the plugin.
 #[cfg(feature = "sandbox")]
-fn base_command(launch: Option<&Launch>, program: &Path) -> tokio::process::Command {
-    match launch {
-        Some(launch) => {
-            let mut cmd = tokio::process::Command::new(&launch.program);
-            cmd.args(&launch.args).arg(program);
-            cmd
-        }
-        None => tokio::process::Command::new(program),
+fn through_helper(plugin: tokio::process::Command, launch: &Launch, program: &Path) -> tokio::process::Command {
+    let std = plugin.as_std();
+    let mut pairs: Vec<(String, String)> = std
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_string_lossy().into_owned(), value?.to_string_lossy().into_owned())))
+        .collect();
+    pairs.extend(launch.env.iter().cloned());
+    let mut helper = tokio::process::Command::new(&launch.program);
+    helper.args(&launch.args).arg(program).args(std.get_args());
+    if let Some(cwd) = std.get_current_dir() {
+        helper.current_dir(cwd);
     }
-}
-
-#[cfg(not(feature = "sandbox"))]
-fn base_command(_launch: Option<&Launch>, program: &Path) -> tokio::process::Command {
-    tokio::process::Command::new(program)
-}
-
-/// The sandbox's own variables (proxy, scratch directory), set after the manifest's.
-#[cfg(feature = "sandbox")]
-fn add_launch_env(cmd: &mut tokio::process::Command, launch: Option<&Launch>) {
-    if let Some(launch) = launch {
-        cmd.envs(launch.env.iter().map(|(name, value)| (name, value)));
+    helper.env_clear();
+    // `serde_json` writes a list of pairs: it cannot fail on strings.
+    if let Ok(json) = serde_json::to_string(&pairs) {
+        helper.env(crate::sandbox::SANDBOX_PLUGIN_ENV, json);
     }
+    helper.envs(launch.helper_env.iter().map(|(name, value)| (name, value)));
+    helper
 }
-
-#[cfg(not(feature = "sandbox"))]
-fn add_launch_env(_cmd: &mut tokio::process::Command, _launch: Option<&Launch>) {}
 
 /// Delay before the next start after `failures` consecutive failed starts or
 /// crashes: none for the first start, then 200 ms doubling up to [`MAX_BACKOFF`].
