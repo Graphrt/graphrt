@@ -326,7 +326,9 @@ pub struct PluginArgs {
     /// What to do with the permissions a process plugin declares (`permissions.domains`,
     /// `fs`, `exec`): `off`, `warn` (confine plugins that declare them, warn about the ones
     /// that declare nothing) or `enforce` (refuse plugins that cannot be confined). Default
-    /// `warn`, or `$GRAPHRT_PLUGIN_SANDBOX`. Sandboxes exist for Linux only so far.
+    /// `warn`, or `$GRAPHRT_PLUGIN_SANDBOX`. Sandboxes exist for Linux only so far. `fs` is
+    /// enforced by the kernel. `domains` and `exec` keep an honest plugin to what it declared and
+    /// are not a security boundary against a hostile plugin, also with `enforce`.
     #[cfg(feature = "plugin-sandbox")]
     #[arg(long = "plugin-sandbox", value_name = "MODE")]
     pub sandbox: Option<graphrt_core::plugin_sandbox::SandboxMode>,

@@ -380,9 +380,12 @@ They honour standard proxy environment variables, except the OTel exporter and
   Treat installing one like installing any program: the manifest's own
   requests are honoured, and only plaintext secrets and bearer tokens need
   `--trust-plugin`. A plugin that declares `permissions.domains`, `fs` or `exec`
-  is the exception: on Linux it runs confined to them with Landlock and seccomp,
-  its network goes through a local proxy that only tunnels the declared hosts
-  and `secret_names` limits the secrets it receives. Elsewhere, and for a plugin
+  is the exception: on Linux it runs under Landlock and seccomp. Its files, the
+  environment of graphrt and its secrets (`secret_names`) are confined by the kernel,
+  also against a hostile plugin. `domains` (a local proxy that only tunnels the declared
+  hosts) and `exec` only keep an honest plugin to what it declared: they are not a
+  boundary against a hostile one, so use a container or a virtual machine for plugins
+  you do not trust. Elsewhere, and for a plugin
   that declares nothing, `--plugin-sandbox` (default `warn`) says that nothing
   is enforced, and `enforce` refuses the plugin ([plugin-sandbox.md](plugin-sandbox.md)).
 - **Bundles.**

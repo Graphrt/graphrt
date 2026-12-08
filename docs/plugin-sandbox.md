@@ -36,7 +36,7 @@ fields are in the [manifest reference](plugin-manifest.md#permissions).
 | `env` | The host variables the process receives (as before). |
 | `secrets` / `secret_names` | The plaintext secrets the plugin receives, for a trusted plugin: `true` all of them, or the listed names only. Others stay `******`. A name is the last part of the selector (`user_jwt` for `{{#start.user_jwt#}}`) and the key of a tool call `context`. |
 
-**What this protects from.** Files, the environment of graphrt, secrets and programs
+**What this protects from.** Files, the environment of graphrt and secrets
 are confined by the kernel, also against a hostile plugin. `domains` and `exec`
 are weaker, see [What it does not do](#what-it-does-not-do): treat them as a guard
 that keeps an honest plugin, or one with a bug or a hijacked dependency, to what it
@@ -92,7 +92,7 @@ the host does. The default is `warn`.
 | `enforce` | Runs confined, or does not load. | Does not load. |
 
 So existing plugins keep working, authors get a warning to add declarations, and
-an operator who wants the guarantee turns on `enforce`. Warnings show in
+an operator who wants every process plugin to declare and be confined turns on `enforce`. That is not a guarantee against a hostile plugin: `domains` and `exec` stay guards for honest plugins. Warnings show in
 `graphrt plugin list` and when a workflow loads the plugin. A sandbox that
 cannot be set up at start time (no proxy port, no scratch directory) stops the
 start. The plugin never runs unconfined when it was loaded to run confined.
@@ -101,7 +101,7 @@ start. The plugin never runs unconfined when it was loaded to run confined.
 
 | System | Today |
 | --- | --- |
-| Linux, kernel 5.13 or newer with Landlock | Files, programs, `no network`. |
+| Linux, kernel 5.13 or newer with Landlock | Files, secrets, the environment, no sockets without a declaration. `domains` and `exec` as guards. |
 | Linux, kernel 6.7 or newer | Also `domains` (Landlock can limit TCP ports from that version). |
 | macOS, Windows | No sandbox yet. A plugin that declares permissions loads with a warning that they are **not enforced**, and `enforce` refuses it. |
 | Builds without the `plugin-sandbox` feature (the slim images) | They do not know the keys: a manifest with `domains`, `fs`, `exec` or `secret_names` is refused as an unknown field, like on an old graphrt. Run those plugins with a full build, or in a container. |
@@ -170,7 +170,7 @@ The scratch directory and the proxy live as long as the process.
   count them as TCP.
 - Before Landlock 3 (Linux 6.2) graphrt also refuses `truncate` and `ftruncate`,
   which that kernel does not control.
-- **Not covered yet:** the x32 system call ABI on x86 kernels built with it, and
+- **Not covered yet:** `clone` with `CLONE_NEWUSER` (only `unshare` and `setns` are refused, so a plugin can still make a user namespace without capabilities), `memfd_create`, the x32 system call ABI on x86 kernels built with it, and
   CPU, memory and time. `limits.timeout_ms` and the process group kill still apply.
 - A plugin can still use what it is given: a secret it may read can be sent to a
   declared host.
@@ -183,15 +183,18 @@ graphrt plugin run acme-lookup lookup --plugin-sandbox enforce --input id=42
 ```
 
 In the graphrt repository, `crates/graphrt-cli/tests/plugin_sandbox.rs` is a
-Python plugin that tries to read a key, connect around the proxy, start
-programs and read the host's environment, with the manifest of each case.
+Python plugin that tries to read a key, reach the network around the proxy with
+sockets other than plain TCP, start programs and read the host's environment, with
+the manifest of each case. It does not try to reach another address on the proxy's port,
+which is the known gap of `domains`.
 
 ## For the marketplace review (proposal, not implemented)
 
-The declaration is data a review can use. The proposal for the marketplace:
-show `domains`, `fs` and `exec` in the review report, ask the human reviewer
-only about what widens between versions (`compare(approved, new)` can include
-the permissions), and consider publishing a version automatically when its code
-changes but its declared permissions are the same or narrower and the host
-enforces them. That last step needs the marketplace's clients to run with
-`enforce`, so it is left to a later decision.
+The declaration is data a review can use: show `domains`, `fs` and `exec` in the
+review report, and ask the human reviewer only about what widens between versions
+(`compare(approved, new)` can include the permissions). Do **not** publish a version
+automatically because its declared permissions are the same or narrower: `domains` and
+`exec` are guards for honest plugins, so a hostile plugin with identical permissions would
+pass. Automatic publishing would need a boundary that holds against a hostile plugin
+(a network namespace or a virtual machine) and a record of the permissions a person approved,
+and is left for later.

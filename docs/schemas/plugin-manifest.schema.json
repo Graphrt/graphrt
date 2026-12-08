@@ -315,13 +315,13 @@
           "default": []
         },
         "domains": {
-          "description": "Process plugins: hosts the plugin may connect to, as `host` (port 443), `host:port` or `*.suffix`. Enforced by a sandbox through a local proxy.",
+          "description": "Process plugins: hosts the plugin may connect to, as `host` (port 443), `host:port` or `*.suffix`. With a sandbox, TCP goes through a local proxy that only tunnels these hosts. A guard for an honest plugin, not a security boundary against a hostile one.",
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "default": []
         },
         "fs": {
-          "description": "Process plugins: folders or files the plugin may read and write, absolute or relative to the plugin directory. Enforced by a sandbox.",
+          "description": "Process plugins: folders or files the plugin may read and write, absolute or relative to the plugin directory. Enforced by the kernel through a sandbox, also against a hostile plugin.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -330,7 +330,7 @@
           }
         },
         "exec": {
-          "description": "Process plugins: `false` no other program, a list of program names or absolute paths, or `true` any program. Enforced by a sandbox.",
+          "description": "Process plugins: `false` no other program, a list of program names or absolute paths, or `true` any program. A guard rail with a sandbox, not a security boundary against a hostile plugin.",
           "oneOf": [
             { "type": "boolean" },
             { "type": "array", "items": { "type": "string", "minLength": 1 } }

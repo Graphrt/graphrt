@@ -116,7 +116,10 @@ behaviour in [docs/security.md](docs/security.md),
   documented as **not** a sandbox: code runs with the host user's privileges.
 - **Process plugins, MCP servers and the remote sandbox service.** They are
   native code or services you chose to run. We still accept reports about the
-  env and file hygiene graphrt promises for them.
+  env and file hygiene graphrt promises for them. A process plugin that declares
+  `permissions.fs` is confined by the kernel (reports of a way out are in scope).
+  `permissions.domains` and `exec` are guards for honest plugins, documented as not a
+  boundary against a hostile one (`docs/plugin-sandbox.md`).
 - **Operator configuration choices**, such as `--allow-private-network`,
   serving without an API key on a public interface, unsigned bundles without
   `GRAPHRT_TRUSTED_KEYS`, or `env` entries not declared `type: secret`.
