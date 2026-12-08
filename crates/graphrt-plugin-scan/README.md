@@ -225,57 +225,56 @@ and reads as an empty list.
 
 ### What `compare` answers
 
-`compare(approved, approved_sha256, new)` answers one narrow question: **does this update change only code that was
-proven to be in the safe subset the scan understands, and version numbers?** It does not say the plugin is safe, it does
-not say what the code does with files that did not change, and it does not replace a person for a version that is
-different in any other way. `Comparison::eligible` says yes, and `reasons` say why not, one sentence per file.
+`compare(approved, approved_sha256, new)` sets the report of a new version against the report of the last version a
+person approved, and answers two things. It is the function a reviewer's report is built from, and the function that
+says whether an update takes the automatic path.
 
-It is a list of what may change, the same posture as the code rules. Every file that changed, is new or was removed is
-in one of four classes, and anything else is not eligible:
+**The rule of the automatic path is one sentence: the update only raises the version number.** `Comparison::eligible`
+is true only when
 
-1. A source file that read clean (no finding above `info`). The capabilities, domains, commands and dependencies of
-   the new version are each a subset of the approved one (`added()` is empty). And only in a plugin without a dynamic
-   sink: if the approved report or the new one has a finding above `info` that is not on the safe list
-   (`SAFE_FINDING_CODES`: environment listing, paths outside the plugin, permissions the manifest does not match,
-   generic secrets, manifest text), then code takes a command, a destination, a path or a module from a value that
-   is not a literal, and a constant in any source file, changed, can fill it. No source file of such a plugin may
-   change or be added. A code that is not on the safe list, a new one included, counts as a sink. The way to the
-   automatic path for a change of code is a plugin whose sinks are all literal.
-2. The manifest, compared field by field after parsing: only `version` may change. A new field, a removed field, the
-   entrypoint (`args`), `nodes`, `tools`, `permissions`, the text the model reads, `runtime`: not eligible.
-3. A `package.json`, compared field by field: only `version` may change (`dependencies`, `imports`, `exports`, `main`,
-   `type`, `scripts`, `bin`, `overrides` and every other field: not eligible).
-   The `version` of the manifest and of a `package.json` has to be a strict semantic version (`major.minor.patch` of
-   numbers without leading zeros, then `-prerelease` and `+build` of `[0-9A-Za-z.-]`, ASCII, at most 64 characters), and
-   it has to be higher than the approved one (the build metadata does not count). The manifest check of the scan
-   refuses any other `version` too.
-4. A plain document of a closed list (`README`, `CHANGELOG`, `LICENSE` at the root, as `md`, `txt` or without an
-   extension) that no string of the code or of a `package.json` names, that no import loads, in a plugin where no
-   file can load code that is not written in it and no file reads files from a path that is not a literal (`readFile`,
-   `readdir`, `glob`, `open`, or a package, whose code can do the same), in the approved version as well as in the new
-   one. The text of a document is held to the rules of the manifest: control, bidi and zero width characters
-   (`manifest.hidden_text`) and phrases aimed at the model (`manifest.injection`) are findings, and every host or
-   address a changed or new document names (in a URL, a link or bare) has to be one the approved version named, in
-   its code or in a document (`FileReport.domains`).
+- every file of the new archive is the file of the approved archive: the same path, the same sha256 and the same class
+  (`source`, `json`, `data`, `binary`, `other`), except that the manifest and a `package.json` may differ in the field
+  `version` alone after parsing (key order and white space do not count), and `package-lock.json` may differ in
+  the `version` of the root package alone, to the `version` of the `package.json` next to it and no other;
+- no file is new and no file was removed;
+- the `version` of the manifest changed and is higher by the rules of semver 2.0.0 (strictly `major.minor.patch` of
+  numbers without leading zeros that fit in 64 bits, then `-prerelease` and `+build` of `[0-9A-Za-z-]` identifiers,
+  ASCII, at most 64 characters; numeric prerelease identifiers are compared as numbers of any length, build metadata does
+  not count), and a `package.json` that changed its version rose too. The same version is not an update;
+- the approved report can be trusted: `schema` and `ruleset` known and not older than `MIN_APPROVED_SCHEMA` and
+  `MIN_APPROVED_RULESET`, its sha256 is the one of the approved archive that the caller holds (`approved_sha256`), the
+  scan was complete and did not reject, and the findings and the file records agree (each index points at a finding about
+  that file, each finding about a file is listed by it, each path once); the new report was made by the scan of today and
+  is complete, not rejected, about the same plugin and profile, and agrees with itself;
+- the new version has no finding above `info` that the approved one did not have, and its capabilities (the manifest,
+  how the plugin starts, what the code was seen to do, domains, commands, dependencies) are a subset of the approved
+  ones. With the files identical this holds by itself, and a scan with newer rules is what could break it.
 
-Not eligible, for a file that changed, is new or was removed: the lockfile in any form (the whole content is
-compared, not the names of the top level packages), JSON, YAML, text, data, `wasm`, binaries, a file that was removed,
-a file that is read in another class than before (`payload.txt` was data and a changed file loads it now). The
-reason is that a file that code reads is an input of that code: the domain in `config.json`, the program in
-`tools.json` and the `imports` of `package.json` are not literals of the code, and the scan cannot see them
-change the capabilities.
+An update that changes code, data, a document or a dependency is read by a person: there is no class of change other than
+the version that is judged safe by the scan. It does not say the plugin is safe, and `compare` does not know that the
+approved report was approved by a person: the caller hands it the report of a version a person approved, and nothing else.
 
-A file with the same sha256 and the same class as in the approved version inherits the approval, and so do the findings
-it had then (a finding the approved report did not have, because the rules grew, is not inherited). A finding about no
-file (the layout, the lockfile against the manifest) has to be in the approved report too.
+**The account.** Whatever the answer, `Comparison` (`COMPARISON_SCHEMA`, a field is only added) has these fields:
 
-The approved report is checked before it is trusted, and a report that fails is not eligible: the layout (`schema`) and
-the rules (`ruleset`) are known and not older than `MIN_APPROVED_SCHEMA` and `MIN_APPROVED_RULESET`, the sha256 of the
-report is the one of the approved archive that the caller holds (`approved_sha256`), the scan was complete and did not
-reject, and the findings and the file records agree (each index points at a finding about that file, each finding
-about a file is listed by it, each path once). The report of the new version is checked the same way and must have been
-made by the scan of today. The function does not know that the approved report was approved by a person: the caller
-hands it the report of a version a person approved, and nothing else.
+| Field | What it holds |
+|---|---|
+| `schema` | the layout of this answer |
+| `eligible` | the rule above holds |
+| `reasons` | why not, one sentence each, naming the file |
+| `inherited` | paths of files identical in both versions |
+| `version_only` | paths of files that differ in the version field alone (the manifest, a `package.json`, a lockfile) |
+| `changed` | paths of files of both versions that differ in anything else, or are read in another class |
+| `new_files`, `removed` | paths only the new version has, paths only the approved one has |
+| `findings_new` | the findings above `info` of the new version that the approved one did not have, per file (`path` is `null` for a finding about no file) |
+| `findings_inherited` | the findings above `info` the approved version had too: what a person saw |
+| `added` | the capabilities the new version has and the approved one did not, by `group` (`manifest`, `exec`, `observed`, `domain`, `command`, `dependency`) and `item` |
+| `version` | `from` and `to` of the manifest, when it changed |
+
+When a report cannot be trusted or the two are not about the same plugin, only `reasons` is filled.
+
+`FileReport` has, besides `path`, `sha256`, `bytes`, `class` and `findings`: `fields` and `version` (for the manifest, a
+`package.json` and `package-lock.json`: the sha256 of each top level field, and the version when it is a string) and
+`root_version` (for a lockfile: the version of the root package, which is left out of the hash of its `packages`).
 
 ## What is not here
 

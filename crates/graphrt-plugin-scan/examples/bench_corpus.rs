@@ -376,46 +376,15 @@ fn plugins_with(by_plugin: &BTreeMap<String, std::collections::BTreeSet<String>>
     by_plugin.get(code).map_or(0, std::collections::BTreeSet::len)
 }
 
-/// `BENCH_COMPARE=1`: for each plugin, the scan of today is the approved version and a small update is the new one:
-/// one comment added to the entry file (code), the patch number of the manifest (version) and a line added to the README
-/// (document). Prints how many of them the automatic path takes.
+/// `BENCH_COMPARE=1`: for each plugin, the scan of today is the approved version and the new one only raises the version
+/// of the manifest (to `999.0.0`). Prints how many of them the automatic path takes.
 fn compare_updates(folders: &[PathBuf], profile: Profile) {
-    let (mut code, mut version, mut readme, mut readmes, mut without_sink) = (0, 0, 0, 0, 0);
+    let (mut eligible, mut total) = (0, 0);
     let mut why: BTreeMap<String, usize> = BTreeMap::new();
     for folder in folders {
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
         let options = Options { profile, ..Options::default() };
-        let approved_bytes = pack(folder, &name);
-        let approved = scan(&approved_bytes, &options);
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(folder.join("graphrt-plugin.json")).unwrap()).unwrap();
-        let entry =
-            manifest["args"].as_array().and_then(|args| args.first()).and_then(|arg| arg.as_str()).map(str::to_owned);
-        let entry = entry.filter(|entry| folder.join(entry).is_file());
-        let Some(entry) = entry else { continue };
-        let new = scan(
-            &pack_edited(folder, &name, &|path, mut data| {
-                if path == entry {
-                    data.extend_from_slice(b"\n// an edit\n");
-                }
-                data
-            }),
-            &options,
-        );
-        let answer = graphrt_plugin_scan::compare(&approved, &approved.sha256, &new);
-        if answer.eligible {
-            code += 1;
-        } else {
-            for reason in answer.reasons.iter().take(1) {
-                let kind = if reason.contains("dynamic sink") { "a dynamic sink" } else { "another reason" };
-                *why.entry(kind.to_owned()).or_default() += 1;
-            }
-        }
-        if !approved.findings.iter().any(|finding| {
-            finding.class != Class::Info && !graphrt_plugin_scan::SAFE_FINDING_CODES.contains(&finding.code.as_str())
-        }) {
-            without_sink += 1;
-        }
+        let approved = scan(&pack(folder, &name), &options);
         let bumped = scan(
             &pack_edited(folder, &name, &|path, data| {
                 if path != "graphrt-plugin.json" {
@@ -427,32 +396,15 @@ fn compare_updates(folders: &[PathBuf], profile: Profile) {
             }),
             &options,
         );
-        if graphrt_plugin_scan::compare(&approved, &approved.sha256, &bumped).eligible {
-            version += 1;
-        }
-        if folder.join("README.md").is_file() {
-            readmes += 1;
-            let edited = scan(
-                &pack_edited(folder, &name, &|path, mut data| {
-                    if path == "README.md" {
-                        data.extend_from_slice(b"\nAnother line.\n");
-                    }
-                    data
-                }),
-                &options,
-            );
-            if graphrt_plugin_scan::compare(&approved, &approved.sha256, &edited).eligible {
-                readme += 1;
-            }
+        total += 1;
+        let answer = graphrt_plugin_scan::compare(&approved, &approved.sha256, &bumped);
+        if answer.eligible {
+            eligible += 1;
+        } else if let Some(reason) = answer.reasons.first() {
+            *why.entry(reason.chars().take(90).collect()).or_default() += 1;
         }
     }
-    println!(
-        "### The automatic path on a small update ({} plugins, the scan of today is the approved version)\n",
-        folders.len()
-    );
-    println!("- code (a comment added to the entry file): {code} eligible");
-    println!("- plugins whose report has no dynamic sink: {without_sink}");
-    println!("- not eligible for code, by the first reason: {why:?}");
-    println!("- version (the manifest says 999.0.0): {version} eligible");
-    println!("- document (a line added to README.md, {readmes} plugins have one): {readme} eligible\n");
+    println!("### The automatic path on a version bump ({total} plugins, the scan of today is the approved version)\n");
+    println!("- the manifest says 999.0.0 and nothing else changed: {eligible} eligible");
+    println!("- not eligible, by the first reason: {why:?}\n");
 }

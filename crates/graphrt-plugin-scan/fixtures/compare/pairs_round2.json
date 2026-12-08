@@ -359,7 +359,7 @@
   "name": "PD1-new-lib-js-shadows",
   "approved_archive": "PD0-approved",
   "why": "a new clean source file in a plugin without a dynamic sink",
-  "eligible": true,
+  "eligible": false,
   "approved": {
    "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.cjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
    "plugin.cjs": "const l = require('./lib'); module.exports = {run: () => l.run()};\n",
@@ -376,7 +376,7 @@
   "name": "PF1-manifest-reordered",
   "approved_archive": "PF0-approved",
   "why": "the manifest with another order, or with a version that rises",
-  "eligible": true,
+  "eligible": false,
   "approved": {
    "graphrt-plugin.json": "{\"name\": \"evil\", \"version\": \"1.0.0\", \"description\": \"x\", \"runtime\": \"process\", \"command\": \"node\", \"args\": [\"plugin.mjs\"], \"permissions\": {\"network\": false, \"secrets\": false, \"env\": []}, \"nodes\": [{\"kind\": \"evil.ping\", \"title\": \"Ping\"}]}",
    "plugin.mjs": "export const run = () => 1;\n"

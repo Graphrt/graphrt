@@ -54,7 +54,9 @@ pub fn is_invisible_text_char(ch: char) -> bool {
     manifest::unsafe_text_char_no_markup(ch)
 }
 
-pub use compare::{Comparison, MIN_APPROVED_RULESET, MIN_APPROVED_SCHEMA, SAFE_FINDING_CODES, compare};
+pub use compare::{
+    COMPARISON_SCHEMA, Comparison, FileFindings, MIN_APPROVED_RULESET, MIN_APPROVED_SCHEMA, VersionChange, compare,
+};
 pub use manifest::{
     MANIFEST_FILE, permission_problems, runtime_problems, text_findings, text_problems, warning_problem,
 };
@@ -91,7 +93,7 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
             stats.files = layout.files.len();
             let outcome = context.scan_tree(&layout);
             stats.source_files = outcome.source_files;
-            file_records = file_records_of(&layout, &outcome.read_as_source, &outcome.inert);
+            file_records = file_records_of(&layout, &outcome.read_as_source);
             capabilities = outcome.capabilities;
             plugin = outcome.plugin;
             version = outcome.version;
@@ -134,7 +136,7 @@ pub fn scan(archive_bytes: &[u8], options: &Options) -> Report {
 }
 
 /// The record of each file: its hash, its size, how it was read. The findings are attached once they are sorted.
-fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>, inert: &BTreeSet<String>) -> Vec<FileReport> {
+fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>) -> Vec<FileReport> {
     let mut records: Vec<FileReport> = layout
         .files
         .iter()
@@ -158,10 +160,9 @@ fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>, inert: &B
                 bytes: file.data.len() as u64,
                 class,
                 findings: Vec::new(),
-                fields: fields.as_ref().map(|(fields, _)| fields.clone()),
-                version: fields.and_then(|(_, version)| version),
-                domains: document_domains(&file.path, &file.data),
-                inert: inert.contains(&file.path),
+                fields: fields.as_ref().map(|top| top.fields.clone()),
+                version: fields.as_ref().and_then(|top| top.version.clone()),
+                root_version: fields.and_then(|top| top.root_version),
             }
         })
         .collect();
@@ -172,67 +173,41 @@ fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>, inert: &B
 /// The largest manifest or `package.json` that is read field by field.
 const MAX_FIELDS_BYTES: usize = 4 * 1024 * 1024;
 
-/// For the manifest and a `package.json`: the sha256 of each top level field, so that a version bump can be told from
-/// any other change.
-fn top_level_fields(path: &str, data: &[u8]) -> Option<(BTreeMap<String, String>, Option<String>)> {
+/// What `compare` needs of a manifest, a `package.json` or a lockfile.
+struct TopFields {
+    fields: BTreeMap<String, String>,
+    version: Option<String>,
+    root_version: Option<String>,
+}
+
+/// For the manifest, a `package.json` and `package-lock.json`: the sha256 of each top level field, so that a version bump
+/// can be told from any other change. In a lockfile the version of the root package (`packages[""]`) is left out of the
+/// hash of `packages` and given as `root_version`.
+fn top_level_fields(path: &str, data: &[u8]) -> Option<TopFields> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    if path != MANIFEST_FILE && name != "package.json" {
+    if path != MANIFEST_FILE && name != "package.json" && name != "package-lock.json" {
         return None;
     }
     if data.len() > MAX_FIELDS_BYTES {
         return None;
     }
-    let serde_json::Value::Object(map) = serde_json::from_slice::<serde_json::Value>(data).ok()? else {
+    let serde_json::Value::Object(mut map) = serde_json::from_slice::<serde_json::Value>(data).ok()? else {
         return None;
     };
-    // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
     let version = map.get("version").and_then(serde_json::Value::as_str).map(str::to_owned);
-    Some((
-        map.iter()
-            .map(|(key, value)| (key.clone(), manifest::hex(&Sha256::digest(value.to_string().as_bytes()))))
-            .collect(),
-        version,
-    ))
-}
-
-/// The registered domains and addresses a plain document names, in URLs and as bare host names.
-fn document_domains(path: &str, data: &[u8]) -> Vec<String> {
-    if !compare::is_document(path) {
-        return Vec::new();
+    let mut root_version = None;
+    if name == "package-lock.json"
+        && let Some(serde_json::Value::Object(packages)) = map.get_mut("packages")
+        && let Some(serde_json::Value::Object(root)) = packages.get_mut("")
+    {
+        root_version = root.remove("version").and_then(|value| value.as_str().map(str::to_owned));
     }
-    let Ok(text) = std::str::from_utf8(data) else { return Vec::new() };
-    let mut found: BTreeSet<String> = BTreeSet::new();
-    for token in text.split(|ch: char| ch.is_whitespace() || "()<>[]{}\"'`,;|\\".contains(ch)) {
-        if found.len() >= 500 {
-            break;
-        }
-        let token = token.trim_matches(|ch: char| matches!(ch, '.' | ':' | '!' | '?' | '*' | '_' | '#'));
-        let host_part = match token.split_once("://") {
-            Some((scheme, rest))
-                if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ws" | "wss" | "ftp") =>
-            {
-                rest
-            }
-            Some(_) => continue,
-            None => token,
-        };
-        let host_part = host_part.split(['/', '?', '#']).next().unwrap_or("");
-        let host_part = host_part.rsplit('@').next().unwrap_or("");
-        match host::classify(host_part) {
-            Some(host::Host::Name(name)) if name.contains('.') => {
-                found.insert(host::registered_domain(&name));
-            }
-            Some(host::Host::Ip { text, .. }) if host_part.split('.').count() == 4 || host_part.contains(':') => {
-                // `1.0.1` in a changelog is a version, not an address: only the four number form counts.
-                found.insert(text);
-            }
-            Some(host::Host::NonAscii(name)) => {
-                found.insert(name);
-            }
-            _ => {}
-        }
-    }
-    found.into_iter().collect()
+    // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
+    let fields = map
+        .iter()
+        .map(|(key, value)| (key.clone(), manifest::hex(&Sha256::digest(value.to_string().as_bytes()))))
+        .collect();
+    Some(TopFields { fields, version, root_version })
 }
 
 /// Puts the index of each finding on the file it is about.
@@ -294,8 +269,6 @@ struct TreeOutcome {
     source_files: usize,
     /// The paths the code rules read.
     read_as_source: BTreeSet<String>,
-    /// The files that are not code and that nothing can name as code (see `FileReport::inert`).
-    inert: BTreeSet<String>,
 }
 
 impl Context<'_> {
@@ -505,7 +478,7 @@ impl Context<'_> {
             if scans.contains_key(&file.path) || files::binary_kind(&file.data).is_some() {
                 continue;
             }
-            if compare::is_document(&file.path)
+            if manifest::is_document(&file.path)
                 && let Ok(text) = std::str::from_utf8(&file.data)
             {
                 // A README is read by people and shown in the catalog: its text is held to the rules of the manifest's.
@@ -545,18 +518,6 @@ impl Context<'_> {
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
         let read_as_source: BTreeSet<String> = scans.keys().cloned().collect();
-        let loader_in_any_file = scans.values().any(|scan| scan.can_load_code || scan.reads_files_dynamically);
-        let inert: BTreeSet<String> = layout
-            .files
-            .iter()
-            .filter(|file| {
-                !read_as_source.contains(&file.path)
-                    && !loader_in_any_file
-                    && !imported.contains(&file.path)
-                    && !mentions.names(&file.path)
-            })
-            .map(|file| file.path.clone())
-            .collect();
         let mut runtime_mentions = package_mentions.clone();
         for (path, scan) in &scans {
             if !is_test_path(path) {
@@ -602,7 +563,6 @@ impl Context<'_> {
                 .and_then(|text| manifest_version(text)),
             source_files,
             read_as_source,
-            inert,
         }
     }
 }

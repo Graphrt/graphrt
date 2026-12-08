@@ -90,27 +90,17 @@ pub struct FileReport {
     /// Indices into [`Report::findings`] of the findings whose `file` is this path.
     #[serde(default)]
     pub findings: Vec<usize>,
-    /// For the manifest and for a `package.json`: each top level field and the sha256 of its value (as JSON with the
+    /// For the manifest, a `package.json` and `package-lock.json`: each top level field and the sha256 of its value (as JSON with the
     /// keys in order), so that two versions can be told apart field by field. `None` for any other file, and for one
     /// that is not a JSON object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<std::collections::BTreeMap<String, String>>,
-    /// For the manifest and a `package.json`: the `version` when it is a string (a version of any other kind is `None`).
+    /// For the manifest, a `package.json` and `package-lock.json`: the `version` when it is a string (a version of any other kind is `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// For a plain document (a README, a CHANGELOG, a LICENSE): the registered domains and addresses its text names, in
-    /// URLs and as bare host names.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub domains: Vec<String>,
-    /// The file is not code and nothing can name it as code: no string of the plugin names it, no import loads it, and
-    /// no file of the plugin can load code that is not written in it. Only then can a change to a document be told
-    /// apart from a change to something that runs.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub inert: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
+    /// For `package-lock.json`: the `version` of the root package (`packages[""]`), which `fields["packages"]` leaves out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_version: Option<String>,
 }
 
 /// The result of a scan.

@@ -232,11 +232,13 @@ impl Semver {
             (false, true) => Ordering::Less,
             (false, false) => {
                 for (left, right) in self.pre.iter().zip(&other.pre) {
-                    let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
-                        (Ok(left), Ok(right)) => left.cmp(&right),
-                        (Ok(_), Err(_)) => Ordering::Less,
-                        (Err(_), Ok(_)) => Ordering::Greater,
-                        (Err(_), Err(_)) => left.cmp(right),
+                    let numeric = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+                    let ordering = match (numeric(left), numeric(right)) {
+                        // Numbers of any length: the longer is the larger (there are no leading zeros), else by digits.
+                        (true, true) => left.len().cmp(&right.len()).then_with(|| left.cmp(right)),
+                        (true, false) => Ordering::Less,
+                        (false, true) => Ordering::Greater,
+                        (false, false) => left.cmp(right),
                     };
                     if ordering != Ordering::Equal {
                         return ordering;
@@ -246,6 +248,17 @@ impl Semver {
             }
         })
     }
+}
+
+/// Whether a path is a plain document of the closed list: `README`, `CHANGELOG` and `LICENSE` at the root, as `md`, `txt` or
+/// without an extension.
+pub(crate) fn is_document(path: &str) -> bool {
+    if path.contains('/') {
+        return false;
+    }
+    let (stem, extension) = path.rsplit_once('.').map_or((path, ""), |(stem, extension)| (stem, extension));
+    matches!(stem.to_ascii_uppercase().as_str(), "README" | "CHANGELOG" | "LICENSE")
+        && matches!(extension.to_ascii_lowercase().as_str(), "" | "md" | "txt")
 }
 
 /// The findings of a plain document (a README, a CHANGELOG, a LICENSE) under the rules of the text of the manifest: control,
