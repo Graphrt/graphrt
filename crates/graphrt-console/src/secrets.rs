@@ -133,10 +133,10 @@ mod zeroize_lite {
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() != 64 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
+    if text.len() != 64 {
         return None;
     }
-    (0..text.len()).step_by(2).map(|i| text.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect()
+    graphrt_util::from_hex(text)
 }
 
 /// Whether `name` may be a secret: an environment variable name that does

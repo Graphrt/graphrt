@@ -10,6 +10,7 @@ plugin scanner) can use it.
 | `ct` | always | `constant_time_eq`, no early exit on a length difference |
 | `retry` | always | `parse_retry_after` (`Retry-After` in whole seconds) |
 | `digest` | `hmac` | `sha256_hex`, `hmac_sha256` over the `sha2` crate |
+| `sigv4` | `sigv4` | AWS SigV4 header signing: `AwsCredentials`, `SigningRequest`, `authorization`, `amz_date` |
 | `client` | `http` | `ClientOptions`: the one place a `reqwest::Client` is built |
 
 Nothing here is a new primitive: SHA-256 is the `sha2` crate, the HMAC is the

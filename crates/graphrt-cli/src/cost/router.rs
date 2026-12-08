@@ -44,12 +44,10 @@ impl Router {
         if !(base.starts_with("http://") || base.starts_with("https://")) {
             return Err(CliError::usage("the router URL must start with http:// or https://"));
         }
-        // rustls has no default provider in this build; installing it twice is harmless.
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
+        let client = graphrt_util::client::ClientOptions::new()
             .timeout(TIMEOUT)
             .build()
-            .map_err(|e| CliError::failed(format!("cannot build the HTTP client: {e}")))?;
+            .map_err(|e| CliError::failed(e.to_string()))?;
         Ok(Self { base, token, client })
     }
 

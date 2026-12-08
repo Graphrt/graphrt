@@ -327,7 +327,7 @@ impl UvEnvironments {
         let url = format!("https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-{target}.tar.gz");
         let limits = FetchLimits { max_bytes: UV_ARCHIVE_MAX_BYTES, timeout: Duration::from_secs(300) };
         let archive = fetch_bytes(&Location::Https(url), limits)?;
-        let actual = hex(&Sha256::digest(&archive));
+        let actual = graphrt_util::to_hex(&Sha256::digest(&archive));
         if actual != sha256 {
             return Err(format!("uv {UV_VERSION} archive checksum mismatch: expected {sha256}, got {actual}"));
         }
@@ -412,7 +412,7 @@ impl EnvInputs {
             hasher.update((content.len() as u64).to_le_bytes());
             hasher.update(content);
         }
-        hex(&hasher.finalize())
+        graphrt_util::to_hex(&hasher.finalize())
     }
 }
 
@@ -544,14 +544,6 @@ fn remove_dir_if_present(dir: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("cannot remove {}: {e}", dir.display())),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _infallible = write!(out, "{b:02x}");
-        out
-    })
 }
 
 /// The last `max` characters of `text`.

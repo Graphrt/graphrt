@@ -111,7 +111,7 @@ local-embed = ["rag", "graphrt-rag/local-embed"]
 plugins = [
     "dep:graphrt-plugin", "graphrt-plugin/process", "graphrt-plugin/http", "graphrt-plugin/yaml", "graphrt-plugin/git",
     "graphrt-plugin/catalog-signature",
-    "dep:reqwest", "dep:rustls", "dep:flate2", "dep:sha2", "graphrt-core/tool-context",
+    "dep:reqwest", "dep:rustls", "dep:flate2", "dep:sha2", "graphrt-core/tool-context", "graphrt-util/http",
 ]
 # Sandboxes for process plugins that declare `permissions.domains`, `fs` or `exec` (`--plugin-sandbox`):
 # on Linux the plugin is confined with Landlock and seccomp, and its network goes through a local proxy that
@@ -154,7 +154,7 @@ record = ["replay", "dep:graphrt-record", "graphrt-record/llm", "graphrt-record/
 # `graphrt estimate`, `graphrt savings` and `graphrt run --estimate`: what a run costs before it runs,
 # and which model nodes a cheaper model can serve as well. Prices and advice come from a graphrt-router
 # (`--router-url`). Not in the slim builds. See docs/cost.md.
-cost = ["record", "dep:reqwest", "dep:rustls"]
+cost = ["record", "dep:reqwest", "dep:rustls", "graphrt-util/http"]
 # `graphrt heal`: a workflow that broke because something outside it changed gets a proposed fix, a
 # small diff of its YAML that is proved against the recording of the failed run and the recordings of
 # earlier good runs, and shown for a person to approve. Needs `record`. Opt-in (`--features heal`): the
@@ -189,7 +189,7 @@ otel = ["dep:graphrt-otel"]
 mimalloc = ["dep:mimalloc"]
 # `graphrt serve`: HTTP + SSE API, webhook triggers (`--webhooks`). Completion
 # callbacks of webhooks additionally need `http` (they go through its egress policy).
-serve = ["dep:axum", "dep:http-body", "dep:sha2", "tokio/rt-multi-thread", "tokio/net", "tokio/sync"]
+serve = ["dep:axum", "dep:http-body", "dep:sha2", "graphrt-util/hmac", "tokio/rt-multi-thread", "tokio/net", "tokio/sync"]
 # `serve --trust-gateway`: run as an agent behind a graphrt gateway (signed
 # `/internal/v1` API, reclaim of runs whose gateway stream broke). HMAC on the
 # `sha2` crate `serve` already links and a hand-written HTTP/1.1 client for the
@@ -198,7 +198,7 @@ trust-gateway = ["serve"]
 # End-user JWT verification and per-user rate limits for `serve` (`--verify-jwt`,
 # `--user-rate-limit`): HS256 / ES256 / RS256 with `ring` and a JWKS fetched with
 # `reqwest`, both already linked for TLS, so it adds no new crates.
-jwt = ["serve", "dep:reqwest", "dep:rustls", "dep:ring", "dep:base64", "dep:thiserror"]
+jwt = ["serve", "graphrt-util/http", "dep:reqwest", "dep:rustls", "dep:ring", "dep:base64", "dep:thiserror"]
 # Browsers on other origins may call `serve` (`--cors-origin`, off unless given):
 # an explicit origin allowlist, preflight answers, no credentialed wildcard.
 cors = ["serve"]
@@ -235,7 +235,7 @@ web-monitor = ["approvals", "run-follow"]
 # customer writes on the channel, the workflow runs, the answer goes back, with
 # one conversation per customer. `channels` is the shared part; a channel is
 # built in by its own feature, and a build without it has none of its code.
-channels = ["conversations", "approvals", "graphrt-core/human-input-options", "dep:graphrt-channel", "graphrt-channel/client", "dep:graphrt-ui", "dep:reqwest", "dep:rustls", "dep:ring"]
+channels = ["conversations", "approvals", "graphrt-core/human-input-options", "dep:graphrt-channel", "graphrt-channel/client", "dep:graphrt-ui", "dep:reqwest", "dep:rustls", "graphrt-util/http", "dep:ring"]
 # Telegram, through the official Bot API: long polling or a webhook.
 channel-telegram = ["channels", "graphrt-channel/telegram"]
 # WhatsApp, through the official Cloud API: a signed webhook.
@@ -349,6 +349,7 @@ getrandom = { version = "0.4", optional = true }
 # `jwt`: signature checks (the same `ring` rustls uses) and base64url.
 ring = { version = "0.17", optional = true, default-features = false, features = ["alloc"] }
 base64 = { version = "0.23", optional = true }
+graphrt-util = { workspace = true }
 thiserror = { workspace = true, optional = true }
 axum ={ version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 # Already linked through axum/hyper; named for `Frame` in the body drain of `serve`.

@@ -25,7 +25,6 @@
 //!   next turn, as required for extended thinking combined with tool use.
 
 mod eventstream;
-mod sigv4;
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -37,7 +36,8 @@ use futures::future::BoxFuture;
 use graphrt_core::event::Usage;
 use serde_json::{Map, Value as Json, json};
 
-pub use self::sigv4::AwsCredentials;
+use graphrt_util::sigv4;
+
 use crate::credentials::CredentialSource;
 use crate::error::LlmError;
 use crate::http::{byte_stream, send_request};
@@ -45,6 +45,7 @@ use crate::types::{
     ChatDelta, ChatModel, ChatRequest, ChatStream, ContentPart, FinishReason, ResponseFormat, Role, ToolChoice,
     check_extra, tool_images_intro,
 };
+pub use graphrt_util::sigv4::AwsCredentials;
 
 /// `extra` keys placed at the request top level.
 const TOP_LEVEL_EXTRA: &[&str] =
@@ -201,7 +202,7 @@ impl BedrockModel {
                         LlmError::Config("system clock is before 1970; cannot sign AWS requests".into())
                     })?;
                     let date = sigv4::amz_date(now);
-                    let payload_hash = sigv4::sha256_hex(body);
+                    let payload_hash = graphrt_util::sha256_hex(body);
                     let mut headers: Vec<(&str, &str)> = vec![
                         ("content-type", "application/json"),
                         ("host", &host),

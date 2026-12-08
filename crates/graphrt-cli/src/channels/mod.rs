@@ -364,13 +364,12 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The HTTP client of all channels. No redirects: an API never needs one, and
 /// a request carries a credential.
 fn http_client() -> Result<reqwest::Client, CliError> {
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    graphrt_util::client::ClientOptions::new()
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .user_agent(concat!("graphrt/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| CliError::failed(format!("cannot build the HTTP client of the channels: {e}")))
+        .map_err(|e| CliError::failed(format!("cannot build the HTTP client of the channels: {}", e.message())))
 }
 
 #[cfg_attr(not(any(feature = "channel-telegram", feature = "channel-whatsapp")), allow(unused_variables))]

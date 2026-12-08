@@ -83,14 +83,13 @@ impl RemoteKeySet {
     /// @throws String - When the URL is not https (except loopback) or the first fetch fails.
     pub async fn fetch(url: &str) -> Result<Arc<Self>, String> {
         check_url(url)?;
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
+        let client = graphrt_util::client::ClientOptions::new()
             .connect_timeout(FETCH_TIMEOUT)
             .timeout(FETCH_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .user_agent(concat!("graphrt/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| format!("cannot build HTTP client: {e}"))?;
+            .map_err(|e| e.to_string())?;
         let keys = download(&client, url).await?;
         Ok(Arc::new(Self {
             url: url.to_owned(),

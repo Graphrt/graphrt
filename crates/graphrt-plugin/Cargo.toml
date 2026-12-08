@@ -22,7 +22,7 @@ process = ["tokio/process", "dep:rustix"]
 # stderr tail. Off in the slim CLI builds, which then report the timeout only.
 timeout-diagnosis = []
 # Plugins served over HTTP.
-http = ["dep:reqwest", "dep:rustls"]
+http = ["dep:reqwest", "graphrt-util/http"]
 # YAML manifests (`graphrt-plugin.yaml`).
 yaml = ["graphrt-core/yaml"]
 # `install_from_git` (runs the `git` executable; no extra dependencies).
@@ -54,6 +54,7 @@ files = ["tokio/fs"]
 
 [dependencies]
 graphrt-core = { workspace = true, features = ["tokio"] }
+graphrt-util = { workspace = true }
 futures.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -62,7 +63,6 @@ indexmap.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "io-util", "macros"] }
 sha2 = { version = "0.11", default-features = false }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json", "stream"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 minisign-verify = { version = "0.3", optional = true }
 
 [target.'cfg(unix)'.dependencies]

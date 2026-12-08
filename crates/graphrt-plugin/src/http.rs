@@ -35,12 +35,11 @@ impl fmt::Debug for HttpTransport {
 
 impl HttpTransport {
     pub fn new(plugin: &LoadedManifest, runtime: HttpRuntime) -> Result<Self, CallError> {
-        let _already_installed = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
+        let client = graphrt_util::client::ClientOptions::new()
             .connect_timeout(std::time::Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .build()
-            .map_err(|e| CallError::Transport(format!("cannot build HTTP client: {}", e.without_url())))?;
+            .map_err(|e| CallError::Transport(e.to_string()))?;
         Ok(Self {
             name: plugin.manifest.name.clone(),
             runtime,

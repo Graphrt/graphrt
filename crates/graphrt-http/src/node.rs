@@ -945,10 +945,11 @@ fn filename_from_disposition(disposition: &str) -> Option<String> {
 }
 
 /// Parse a `Retry-After` header given in delay-seconds (the HTTP-date form is
-/// ignored: the node's own retry policy then applies). Capped at one hour.
+/// ignored: the node's own retry policy then applies), in milliseconds. Capped at one
+/// hour, which `graphrt_util::parse_retry_after` does not do.
 fn parse_retry_after_ms(value: &str) -> Option<u64> {
-    let seconds: u64 = value.trim().parse().ok()?;
-    Some(seconds.min(3600).saturating_mul(1000))
+    let delay = graphrt_util::parse_retry_after(value)?.min(Duration::from_secs(3600));
+    Some(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn too_large(cap: usize) -> NodeError {
@@ -990,6 +991,18 @@ mod tests {
         assert_eq!(super::parse_retry_after_ms(" 2 "), Some(2000));
         assert_eq!(super::parse_retry_after_ms("999999"), Some(3_600_000));
         assert_eq!(super::parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+    }
+
+    /// The node caps the wait at one hour, `graphrt_util::parse_retry_after` does not: a
+    /// caller that moved to the util parser alone would sleep for the whole value.
+    #[test]
+    fn retry_after_is_capped_unlike_the_util_parser() {
+        assert_eq!(super::parse_retry_after_ms("3600"), Some(3_600_000));
+        assert_eq!(super::parse_retry_after_ms("3601"), Some(3_600_000));
+        assert_eq!(graphrt_util::parse_retry_after("3601"), Some(std::time::Duration::from_secs(3601)));
+        assert_eq!(super::parse_retry_after_ms("18446744073709551615"), Some(3_600_000));
+        assert_eq!(super::parse_retry_after_ms("1.5"), None);
+        assert_eq!(super::parse_retry_after_ms(""), None);
     }
 
     use super::*;

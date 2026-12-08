@@ -20,6 +20,7 @@ graph = []
 [dependencies]
 graphrt-core = { workspace = true, features = ["memory", "tokio"] }
 graphrt-rag = { workspace = true }
+graphrt-util = { workspace = true }
 futures.workspace = true
 thiserror.workspace = true
 serde.workspace = true
