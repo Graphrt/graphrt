@@ -17,8 +17,11 @@
 //!   and a provider that does not answer within [`HEADERS_TIMEOUT`]. A rate
 //!   limit (429) fails over only on the node's last attempt, after the node's
 //!   own retries (`retry.max_retries`) are spent. An exhausted quota or
-//!   credit balance (`model_quota`) fails over at once: another provider has
-//!   its own balance, and waiting does not refill this one. Authentication, invalid
+//!   credit balance of a provider (`insufficient_quota`, a low credit balance)
+//!   fails over at once: another provider has its own balance, and waiting does
+//!   not refill this one. A 402 (`PaymentRequired`: Graphrt credit used up, a
+//!   confirmation or a member limit) does not: it stops the call with the
+//!   service's message, no retry, no other model. Authentication, invalid
 //!   requests, context length and content filtering never fail over: the
 //!   caller gets that error, naming the model that gave it.
 //! - **Streaming**: a candidate is only left before it streamed its first
@@ -297,6 +300,8 @@ fn explain(error: LlmError, candidate: &Candidate, failed: &[FailedModel]) -> Ll
             LlmError::RateLimit { message: with(message), retry_after_ms }
         }
         LlmError::Quota(m) => LlmError::Quota(with(m)),
+        // Verbatim: its first word is the service's code word, which callers read.
+        LlmError::PaymentRequired(m) => LlmError::PaymentRequired(m),
         LlmError::ContextLength(m) => LlmError::ContextLength(with(m)),
         LlmError::BadRequest(m) => LlmError::BadRequest(with(m)),
         LlmError::Server { status, message } => LlmError::Server { status, message: with(message) },
@@ -416,6 +421,37 @@ mod tests {
         let error = ask(&model).await.unwrap_err();
         assert_eq!(error.kind(), "model_quota");
         assert!(error.to_string().contains("openai/m: "), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_402_stops_the_call_with_its_message_and_never_moves_on_or_opens_the_breaker() {
+        let router = "insufficient_credit: not enough credit for this request";
+        let primary = Arc::new(MockModel::default());
+        let backup = Arc::new(MockModel::new(vec![MockModel::text("b")]));
+        let breakers = Arc::new(Breakers::default());
+        for _ in 0..BREAKER_THRESHOLD + 1 {
+            for last_attempt in [false, true] {
+                let model = failover(
+                    vec![candidate("graphrt", "m", primary.clone()), candidate("openai", "c", backup.clone())],
+                    &breakers,
+                    last_attempt,
+                );
+                primary.push_error(LlmError::PaymentRequired(router.into()));
+                let error = ask(&model).await.unwrap_err();
+                assert!(matches!(error, LlmError::PaymentRequired(_)), "{error:?}");
+                assert_eq!(error.kind(), "model_quota");
+                assert_eq!(error, LlmError::PaymentRequired(router.into()));
+            }
+        }
+        assert!(backup.requests().is_empty(), "no other model is paid for");
+        assert!(breakers.allows("graphrt", Instant::now()), "a refusal to bill is not an outage");
+    }
+
+    #[test]
+    fn only_a_provider_quota_and_outages_move_on() {
+        let payment = LlmError::PaymentRequired("x".into());
+        assert!(!fails_over(&payment, false) && !fails_over(&payment, true));
+        assert!(fails_over(&LlmError::Quota("x".into()), false));
     }
 
     #[tokio::test]
