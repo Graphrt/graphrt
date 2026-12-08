@@ -1070,6 +1070,46 @@ mod tests {
 
     #[cfg(feature = "grounding-attribution")]
     #[tokio::test]
+    async fn link_words_and_entity_numbers_are_options_of_the_check() {
+        let report =
+            r#"{"summary": "Harbor Street had 3,120 visits, and 2,045 visits in Old Mill.", "highlights": []}"#;
+        let run = |extra: serde_json::Value| {
+            let report = report.to_owned();
+            async move {
+                let mut attribution = serde_json::json!({
+                    "entities": [{"from": ["shop", "facts", "stores"], "label": "name"}]
+                });
+                attribution.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                let node = LlmNode::from_doc(&doc(serde_json::json!({
+                    "model": {"provider": "openai", "name": "gpt"},
+                    "prompt_template": [{"role": "user", "text": "Write the report."}],
+                    "structured_output": {"schema": {"type": "object", "properties": {
+                        "summary": {"type": "string"},
+                        "highlights": {"type": "array", "items": {"type": "string"}}
+                    }}},
+                    "grounding": {
+                        "facts": [["shop", "facts"]],
+                        "check": "numbers",
+                        "attribution": attribution,
+                        "on_fail": "output"
+                    }
+                })))
+                .unwrap();
+                let model = Arc::new(MockModel::new(vec![answer(&report)]));
+                let (ctx, _) = ctx_with(Arc::clone(&model), shop_pool());
+                completed(node.run(ctx).await)
+            }
+        };
+        // "2,045 visits in Old Mill" is about Old Mill, as the default link words say.
+        let out = run(serde_json::json!({})).await;
+        assert_eq!(out.outputs["grounded"], Value::from(true));
+        // The old behaviour: 2,045 goes to Harbor Street.
+        let out = run(serde_json::json!({"link_words": [], "skip": {"entity_numbers": false}})).await;
+        assert_eq!(out.outputs["unsupported"].to_json()[0]["named"], "Harbor Street");
+    }
+
+    #[cfg(feature = "grounding-attribution")]
+    #[tokio::test]
     async fn a_true_report_passes_and_scopes_come_from_a_value() {
         let report = r#"{"summary": "Across all categories, Electronics led with 48.2k (56%), ahead of Garden Tools at 21,900.",
             "highlights": ["Revenue reached 15,350.", "Old Mill had 2,045 visits."]}"#;

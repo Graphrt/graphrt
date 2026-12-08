@@ -214,7 +214,11 @@ fn attribution() -> Json {
                 "description": "The entity each field is about, for sentences that name none: field patterns (`stores[*].note`) to label templates, or a selector of such an object",
                 "oneOf": [ selector(), { "type": "object", "additionalProperties": { "type": "string" } } ]
             },
-            "skip": nested(json!({ "integers_up_to": { "type": "integer", "minimum": 0, "default": 10 } }), &[])
+            "link_words": { "type": "array", "items": { "type": "string" }, "default": ["in", "for", "di", "pada", "untuk"], "description": "Words that give the figure before them to the entity right after them (`938 followers in X`); [] turns it off" },
+            "skip": nested(json!({
+                "integers_up_to": { "type": "integer", "minimum": 0, "default": 10 },
+                "entity_numbers": { "type": "boolean", "default": true, "description": "Skip a number written as part of an entity's name (`Store 12` for `Store 12 Downtown`)" }
+            }), &[])
         }),
         &["entities"],
     )

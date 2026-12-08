@@ -66,7 +66,8 @@
 //!     entities: [[prep, categories], { from: [figures, json, stores], label: name }]
 //!     groups: [all categories]            # group words that name no entity
 //!     scopes: { "stores[*].note": "{{#prep.top_store#}}" }   # or [prep, scopes]
-//!     skip: { integers_up_to: 10 }
+//!     link_words: [in, for, di, pada, untuk]   # "938 followers in X" is about X, [] = off
+//!     skip: { integers_up_to: 10, entity_numbers: true }
 //!   on_fail: output
 //! ```
 //!
