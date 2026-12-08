@@ -971,6 +971,7 @@ async fn children_spend_the_parents_token_budget_and_the_whole_run_stops_at_it()
                     completion_tokens: 100,
                     total_tokens: 200,
                     cost_micros: 0,
+                    ..Default::default()
                 };
             }
         }

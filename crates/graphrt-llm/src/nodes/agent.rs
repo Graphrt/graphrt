@@ -2037,6 +2037,7 @@ fn usage_since(now: &Usage, before: &Usage) -> Usage {
         completion_tokens: now.completion_tokens.saturating_sub(before.completion_tokens),
         total_tokens: now.total_tokens.saturating_sub(before.total_tokens),
         cost_micros: 0,
+        ..Default::default()
     }
 }
 
@@ -3762,6 +3763,7 @@ mod tests {
                 completion_tokens: 30,
                 total_tokens: 930,
                 cost_micros: 0,
+                ..Default::default()
             }),
             crate::ChatDelta::Finish(FinishReason::Stop),
         ]);

@@ -526,6 +526,8 @@ enum Writer {
 }
 
 /// What the driver gets from [`Batches::poll_next`].
+// An event is a few hundred bytes and `Next` is made once per event: boxing it would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 enum Next {
     /// The engine's next event (`None`: the run's stream ended).
     Event(Option<Event>),

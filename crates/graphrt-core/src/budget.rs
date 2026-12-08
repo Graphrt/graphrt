@@ -277,7 +277,7 @@ mod tests {
     use super::*;
 
     fn usage(total: u64) -> Usage {
-        Usage { prompt_tokens: total, completion_tokens: 0, total_tokens: total, cost_micros: 0 }
+        Usage { prompt_tokens: total, completion_tokens: 0, total_tokens: total, cost_micros: 0, ..Default::default() }
     }
 
     #[test]

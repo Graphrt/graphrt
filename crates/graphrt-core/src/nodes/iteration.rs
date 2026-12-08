@@ -387,7 +387,13 @@ mod tests {
                     pool,
                     outputs: Default::default(),
                     writes: vec![(Selector::of("conversation", "last"), Value::Int(n))],
-                    usage: Usage { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost_micros: 0 },
+                    usage: Usage {
+                        prompt_tokens: 1,
+                        completion_tokens: 1,
+                        total_tokens: 2,
+                        cost_micros: 0,
+                        ..Default::default()
+                    },
                     broke: false,
                 }
             })

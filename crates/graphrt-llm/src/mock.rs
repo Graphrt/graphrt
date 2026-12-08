@@ -30,7 +30,13 @@ impl MockModel {
     pub fn text(text: &str) -> Vec<ChatDelta> {
         vec![
             ChatDelta::Text(text.to_owned()),
-            ChatDelta::Usage(Usage { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost_micros: 0 }),
+            ChatDelta::Usage(Usage {
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                total_tokens: 2,
+                cost_micros: 0,
+                ..Default::default()
+            }),
             ChatDelta::Finish(FinishReason::Stop),
         ]
     }
@@ -47,7 +53,13 @@ impl MockModel {
                 arguments: (*args).to_owned(),
             })
             .collect();
-        out.push(ChatDelta::Usage(Usage { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost_micros: 0 }));
+        out.push(ChatDelta::Usage(Usage {
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            total_tokens: 2,
+            cost_micros: 0,
+            ..Default::default()
+        }));
         out.push(ChatDelta::Finish(FinishReason::ToolCalls));
         out
     }

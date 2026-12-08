@@ -145,6 +145,7 @@ fn with_usage(mut deltas: Vec<graphrt_llm::ChatDelta>, prompt: u64, completion: 
                 completion_tokens: completion,
                 total_tokens: prompt + completion,
                 cost_micros: 0,
+                ..Default::default()
             };
         }
     }
@@ -462,8 +463,13 @@ fn prices_are_checked() {
     }
     // A provider that reports only a total is priced as input.
     let price = Price::new(1_000.0, 3_000.0).unwrap();
-    let total_only =
-        graphrt_core::event::Usage { prompt_tokens: 0, completion_tokens: 0, total_tokens: 2, cost_micros: 0 };
+    let total_only = graphrt_core::event::Usage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 2,
+        cost_micros: 0,
+        ..Default::default()
+    };
     assert_eq!(price.cost_micros(&total_only), 2_000);
 }
 

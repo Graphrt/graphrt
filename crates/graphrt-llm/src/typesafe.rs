@@ -462,6 +462,7 @@ impl SystemOneUsage {
             completion_tokens: self.output_tokens,
             total_tokens: self.input_tokens.saturating_add(self.output_tokens),
             cost_micros: 0,
+            ..Default::default()
         }
     }
 }

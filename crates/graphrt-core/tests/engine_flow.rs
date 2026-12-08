@@ -89,6 +89,7 @@ impl Node for Echo {
                     completion_tokens: 0,
                     total_tokens: self.usage,
                     cost_micros: self.cost,
+                    ..Default::default()
                 });
             }
             out.writes = self.writes.clone();
@@ -209,6 +210,7 @@ impl Node for Turner {
                 completion_tokens: 0,
                 total_tokens: self.per_turn,
                 cost_micros: 0,
+                ..Default::default()
             };
             for turn in from + 1..=self.turns {
                 ctx.charge(&per, self.per_turn_cost)?;
@@ -234,7 +236,13 @@ impl Node for Turner {
             let total = if self.report_last { (self.turns - from) * self.per_turn } else { self.turns * self.per_turn };
             Ok(NodeOutput::new()
                 .with("from", Value::Int(i64::try_from(from).unwrap_or(0)))
-                .usage(Usage { prompt_tokens: total, completion_tokens: 0, total_tokens: total, cost_micros: 0 })
+                .usage(Usage {
+                    prompt_tokens: total,
+                    completion_tokens: 0,
+                    total_tokens: total,
+                    cost_micros: 0,
+                    ..Default::default()
+                })
                 .into())
         })
     }
