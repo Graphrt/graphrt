@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Graphrt/graphrt/main/schema/workflow-v1.schema.json
+# Sales by store with a source for every cell, and a structured answer (JSON) that carries no
+# `[[id]]` markers. Offline: the model is served from recorded responses.
+#   graphrt run examples/provenance/store-report.yaml \
+#     --providers examples/provenance/providers.replay.yaml \
+#     --inputs-json examples/provenance/sales.json \
+#     --provenance-out stores.provenance.json
+#   graphrt trace stores.provenance.json sales.Dago.revenue   # row 1, column revenue
+# With a query result instead of the input (a SQL node, `from: [db, data, rows]`), the query, its
+# parameters and the connection (without credentials) are recorded as the source of each fact.
+version: "1"
+name: store-report
+description: One headline and a note per store, each figure traced to its row and column.
+graph:
+  nodes:
+    - id: start
+      type: start
+      variables:
+        - { variable: sales, type: "array[object]", required: true }
+
+    # One fact per chosen cell: sales.<store>.revenue, sales.<store>.orders. At most 50 facts.
+    - id: facts
+      type: fact-set
+      tables:
+        - id: sales
+          from: [start, sales]
+          key: store
+          columns: [revenue, orders]
+          unit: { revenue: IDR }
+          source: { file: sales.json }
+          max: 50
+
+    - id: write
+      type: llm
+      model: { provider: openai, name: gpt-4o-mini, completion_params: { temperature: 0 } }
+      prompt_template:
+        - role: system
+          text: |
+            Reply with JSON: a headline and one note per store. State a figure only from the facts
+            below and cite the fact right after it as [[id]].
+
+            {{#facts.listing#}}
+      structured_output:
+        schema:
+          type: object
+          properties:
+            headline: { type: string }
+            stores:
+              type: array
+              items:
+                type: object
+                properties: { store: { type: string }, note: { type: string } }
+      grounding:
+        check: numbers
+        numbers: { ratios_as_percent: true }
+        cite: { facts: [facts, facts] }
+        on_fail: output
+
+    - id: end
+      type: end
+      outputs:
+        - { variable: report, value_selector: [write, structured_output] }
+        - { variable: sourced, value_selector: [write, grounded] }
+        - { variable: cited, value_selector: [write, cited] }
+
+  edges:
+    - { source: start, target: facts }
+    - { source: facts, target: write }
+    - { source: write, target: end }

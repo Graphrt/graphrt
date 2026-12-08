@@ -12,6 +12,7 @@ This page describes **format version 1**, which is frozen (see
 version: "1"                 # document format version
 name: my-workflow            # optional
 description: ...             # optional
+pii_guard: block             # optional: default of every `llm` node, see "Personal data in the model input"
 env:                         # optional: variables read as {{#env.NAME#}}
   - { name: API_TOKEN, type: secret }            # value supplied by the host
   - { name: REGION, type: string, value: eu-west-1 }
@@ -574,15 +575,38 @@ cites the ids ([Cited figures](#cited-figures-cite)) and `graphrt trace` follows
         file: deals.csv
         row: 1
         column: value
+  tables:                                   # one fact per cell of a query result or a file
+    - id: sales                             # facts are `sales.<key>.<column>`
+      from: [db, data, rows]                # a list of rows (objects)
+      key: store                            # the column that names a row (default: the row number)
+      columns: [revenue, orders]            # the cells that are facts
+      unit: { revenue: IDR }
+      max: 200                              # most facts of the table (default 200, at most 5000)
+      on_over: error                        # or truncate: keep the first facts, name the rest in `truncated`
   on_missing: error                         # or skip
+  capture_sql: true                         # the query a SQL node ran is the source (below)
 ```
+
+A table gives each cell the id `<id>.<key>.<column>` (characters outside the id set become `_`),
+the `row` (from 1) and the `column`, and the `source` of the table (`query`, `file`, ...). Two cells
+with one id fail the node (`fact_duplicate`: name a `key` column with distinct values). A table with
+more facts than its `max` fails with `fact_limit` rather than lose rows silently.
+
+When the node a fact is read from is a SQL node (a plugin of `postgres`, `mysql`, `sqlite`,
+`duckdb`, `clickhouse`, `bigquery`, `snowflake`, `mssql`, `oracle` or `mariadb` with a `sql` or
+`query` setting, except `execute`, `schema`, `tables` and `columns`), its statement, `params` and the
+database it uses are recorded as the `query`, `params` and `connection` of the source. A fact that
+sets its own `query` keeps it, and `capture_sql: false` turns this off. Parameters are the templates of
+the node, rendered when the fact is collected, and a parameter that is a secret shows as `[secret]`. The
+connection is the plugin and its non secret settings (`host`, `database`, ...); a URL has its user,
+password and query string removed. This is done when the document is read.
 
 The source of a fact is its `node` (the node `value` names, or `source.node`), the `query`,
 `file`, `row` and `column` you give, and `at`, the UTC time the node collected it. A fact
 whose value is missing fails the node (kind `fact_missing`), or with `on_missing: skip` is left
 out and named in `skipped`. Ids use letters, digits, `_`, `-` and `.`.
 
-Outputs: `facts` (`[{id, label?, value, unit?, source}]`), `count`, `skipped` and `listing`
+Outputs: `facts` (`[{id, label?, value, unit?, source}]`), `count`, `skipped`, `truncated` and `listing`
 (`[[won_value]] Value of the deals won: 245500000 IDR`, one fact per line, to put in a prompt).
 `fact-set` is in the default CLI and in builds of `graphrt-core` with the `fact-set` feature.
 The slim agent builds leave it out.
@@ -759,11 +783,36 @@ memory: { window: { enabled: true, size: 10 }, variable_selector: [sys, history]
 structured_output_enabled: true
 structured_output: { schema: { type: object, properties: { score: { type: number } } } }
 context_window: auto            # optional (default auto): see "Context window"
+pii_guard: block                # optional (default off): see "Personal data in the model input"
 ```
 
 Streams `text` (and `reasoning`). Outputs `text`, `reasoning`, `usage`,
 `finish_reason`, and `structured_output` when enabled. `{{#context#}}` inserts
 the context value as data.
+
+#### Personal data in the model input (`pii_guard`)
+
+`pii_guard: block` checks what the model is about to receive (the prompt after its templates, the
+history and the context) for personal data, locally, with no model and no network, so a workflow cannot
+forget to put a guard node in front. The same key at the top of the document is the default of all its
+`llm` nodes; a node's own `pii_guard` wins.
+
+| Value | What happens |
+| --- | --- |
+| `off` (default) | nothing is checked |
+| `warn` | the node runs and its `warnings` list what was found |
+| `block` | the node fails before the call, kind `pii_detected`, and nothing is sent |
+
+Found by shape: email addresses, phone numbers (international and Indonesian), NIK (16 digits with a
+valid province, date and month), NPWP, payment cards (Luhn) and bank account numbers that follow a
+keyword (`rekening`, `account`, ...). The message gives the type, the count and the place, for example
+`2 email (message 2 (user))`, never a value, and nothing about a blocked request is captured in the
+events. Masked tokens such as `[EMAIL_1]` (the [`pii-mask`](https://github.com/Graphrt/graphrt-plugins)
+plugin) are not personal data. Names and addresses have no shape and are not found: use `pii-mask` with
+its `terms` for those, and `pii_guard` as the safety net behind it. The check needs the `pii-guard`
+feature (the default CLI has it, the slim builds leave it out and refuse `warn` and `block`). It covers
+the `llm` node; the `agent`, `question-classifier` and `parameter-extractor` nodes are not checked yet.
+Example: `examples/pii-guard/support-reply.yaml`.
 
 #### Prompt text from a file
 
@@ -909,7 +958,8 @@ unsupported figure is reported in `unsupported` with `reason`:
 Each item also has a `message` for a reader or for `revise`. Extra outputs: `cited` (the ids
 cited), `sources` (one line per cited fact with its value and where it came from, to print under
 the report) and `text` without the markers (`draft` keeps them). With structured output the
-markers stay in the fields. `on_fail: error` fails the node (kind `ungrounded`) with the findings.
+markers are removed from every text field of `structured_output` (and from `text`), and `draft` keeps
+the answer as the model wrote it. `on_fail: error` fails the node (kind `ungrounded`) with the findings.
 `cite` needs the `provenance` feature (the default CLI has it) and goes with `check: numbers`.
 
 #### Grounded attribution (`attribution`)

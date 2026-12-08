@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "key": "c999b5442280c245d283c942f3475f07",
+  "request": {
+    "note": "hand-written fixture: the request is identified by its key",
+    "model": "gpt-4o-mini",
+    "message": "Mail [EMAIL_1] and call [PHONE_1]"
+  },
+  "response": [
+    {
+      "text": "Thank you, we will reach you at the contact you gave us."
+    },
+    {
+      "finish": "stop"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 30,
+        "completion_tokens": 14,
+        "total_tokens": 44
+      }
+    }
+  ]
+}

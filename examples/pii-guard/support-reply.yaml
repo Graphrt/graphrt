@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Graphrt/graphrt/main/schema/workflow-v1.schema.json
+# A support reply drafted by a model that must never be sent personal data. `pii_guard: block` at the
+# top of the document checks what every `llm` node sends, with no guard node to forget. Offline:
+# the model is served from a recorded response (providers.replay.yaml).
+#   graphrt run examples/pii-guard/support-reply.yaml --providers examples/pii-guard/providers.replay.yaml \
+#     -i message="My order is late, please call me back"            # the reply
+#   graphrt run ... -i message="Call me on 0812-3456-7890"           # stops: pii_detected, no model call
+#   graphrt run ... -i message="Mail [EMAIL_1] and call [PHONE_1]"   # masked tokens are not personal data
+# An `llm` node can set its own `pii_guard: warn` (the findings go to the warnings of the node) or
+# `off`; the document key is only the default.
+version: "1"
+name: support-reply
+description: A drafted support reply, with personal data kept away from the model.
+pii_guard: block
+graph:
+  nodes:
+    - id: start
+      type: start
+      variables:
+        - { variable: message, type: text-input, required: true, max_length: 2000 }
+
+    - id: draft
+      type: llm
+      model: { provider: openai, name: gpt-4o-mini, completion_params: { temperature: 0 } }
+      prompt_template:
+        - role: system
+          text: You write one polite sentence replying to a customer message.
+        - role: user
+          text: "{{#start.message#}}"
+
+    - id: end
+      type: end
+      outputs:
+        - { variable: reply, value_selector: [draft, text] }
+
+  edges:
+    - { source: start, target: draft }
+    - { source: draft, target: end }

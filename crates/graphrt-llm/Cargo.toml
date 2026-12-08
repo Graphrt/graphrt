@@ -13,7 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution", "revise", "provenance"]
+default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution", "revise", "provenance", "pii-guard"]
 # The `files` output of the `agent` node: files that native tools return in their
 # structured result (for example what the `files` tools of graphrt-files wrote).
 # Plugins and MCP servers cannot return file values, so builds that have no native
@@ -37,6 +37,10 @@ provenance = ["graphrt-core/fact-set"]
 # with them, up to `max_rounds` times. Builds without it refuse a document that
 # sets it, and the small builds leave it out.
 revise = ["graphrt-core/text-check"]
+# `pii_guard` of the `llm` node: the text a model is sent is checked locally for personal
+# data (email, phone, NIK, NPWP, card, bank account). Builds without it refuse `warn` and
+# `block`, and the small builds leave it out.
+pii-guard = ["graphrt-core/pii-guard"]
 # `mock::MockModel`, a scripted model for tests and offline examples (no dependencies).
 mock = []
 # `kind: replay` providers: record responses to cassette files and replay them

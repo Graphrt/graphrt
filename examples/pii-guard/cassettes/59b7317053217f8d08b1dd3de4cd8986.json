@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "key": "59b7317053217f8d08b1dd3de4cd8986",
+  "request": {
+    "note": "hand-written fixture: the request is identified by its key",
+    "model": "gpt-4o-mini",
+    "message": "My order is late, please call me back"
+  },
+  "response": [
+    {
+      "text": "Sorry for the delay, we are checking your order and will call you back soon."
+    },
+    {
+      "finish": "stop"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 30,
+        "completion_tokens": 14,
+        "total_tokens": 44
+      }
+    }
+  ]
+}

@@ -34,6 +34,19 @@ graphrt run examples/provenance/crm-report.yaml \
 workflow author says the value is; Graphrt cannot know what a SQL plugin ran, so the data nodes
 of a report give it (`query: "{{#sql.query#}}"` reads it from the node that ran it).
 
+## A table as facts
+
+`fact-set` makes one fact per cell of a table (`tables`): the id is `<id>.<key>.<column>`, the source has
+the `row` and `column`, and the number of facts is limited (`max`, default 200) so a large result cannot
+flood a prompt. `examples/provenance/store-report.yaml` runs it offline with a structured answer.
+
+## The query of a SQL node
+
+A fact read from a SQL node (`postgres.query`, `mysql.query`, `sqlite.query`, ...) records the
+statement, its parameters and the connection of that node as its source, with no `source.query` to
+write. Credentials of a URL and secret parameters never reach the trace. `capture_sql: false` turns it
+off. Other nodes (a plugin Graphrt does not know as SQL) keep `source.query: "{{#node.query#}}"`.
+
 ## The narrative
 
 The prompt lists the facts (`{{#facts.listing#}}`) and asks for `[[id]]` after each figure. With
@@ -66,7 +79,9 @@ names no fact is `unknown_fact`. See [`cite`](workflow-format.md#cited-figures-c
   same. Pair `cite` with `attribution` for entity names.
 - Figures inside tables a model does not write (a template fills them from a fact) need no
   check, they are the fact.
-- With structured output the markers stay in the string fields.
+- A report that cites a fact for each figure in a structured (JSON) answer has its markers removed from
+  every text field, like a text answer. The answer as the model wrote it stays in `draft`, and the
+  trace keeps what was cited (`cited`, `sources`).
 
 ## Proposal for Desktop (not built)
 

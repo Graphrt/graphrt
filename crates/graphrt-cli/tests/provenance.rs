@@ -128,3 +128,63 @@ fn a_report_can_stop_the_run_on_a_figure_without_a_source() {
     assert!(text(&december.stderr).contains("not the value of the fact(s) cited"), "{}", text(&december.stderr));
     assert!(november.status.success(), "{}", text(&november.stderr));
 }
+
+fn stores(extra: &[&str], name: &str) -> (Output, PathBuf) {
+    let file = temp(name);
+    let mut args = vec![
+        "run",
+        "examples/provenance/store-report.yaml",
+        "--providers",
+        "examples/provenance/providers.replay.yaml",
+        "--inputs-json",
+        "examples/provenance/sales.json",
+        "--provenance-out",
+        file.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    (graphrt(&args), file)
+}
+
+#[test]
+fn a_table_becomes_facts_and_a_structured_report_carries_no_markers() {
+    let (out, file) = stores(&[], "stores.json");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("\"sourced\": true"), "{stdout}");
+    assert!(stdout.contains("Rp182 million from 1,520 orders."), "{stdout}");
+    assert!(!stdout.contains("[["), "no marker in the JSON: {stdout}");
+
+    // The trace keeps every cell, the row and column it came from, and who cited it.
+    let trace = trace(&file);
+    assert_eq!(trace["summary"]["facts"], 6);
+    let facts = trace["facts"].as_array().unwrap();
+    let braga = facts.iter().find(|fact| fact["id"] == "sales.Braga.orders").unwrap();
+    assert_eq!(braga["value"], 810);
+    assert_eq!(braga["source"]["row"], 2);
+    assert_eq!(braga["source"]["column"], "orders");
+    assert_eq!(braga["source"]["file"], "sales.json");
+    assert!(braga["cited_by"].as_array().unwrap().iter().any(|node| node == "write"), "{braga}");
+    let shown = text(&graphrt(&["trace", file.to_str().unwrap(), "sales.Dago.revenue"]).stdout);
+    assert!(shown.contains("row 1, column revenue"), "{shown}");
+}
+
+#[test]
+fn a_table_over_its_limit_stops_the_run_with_a_message_that_says_what_to_do() {
+    let workflow = std::fs::read_to_string(root().join("examples/provenance/store-report.yaml")).unwrap();
+    let small = workflow.replace("max: 50", "max: 4");
+    assert_ne!(small, workflow);
+    let path = temp("small.yaml");
+    std::fs::write(&path, small).unwrap();
+    let out = graphrt(&[
+        "run",
+        path.to_str().unwrap(),
+        "--providers",
+        "examples/provenance/providers.replay.yaml",
+        "--inputs-json",
+        "examples/provenance/sales.json",
+    ]);
+    std::fs::remove_file(&path).unwrap();
+    assert!(!out.status.success());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("fact_limit") && stderr.contains("more than 4 facts"), "{stderr}");
+}

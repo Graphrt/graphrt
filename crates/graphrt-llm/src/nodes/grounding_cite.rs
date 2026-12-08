@@ -131,6 +131,19 @@ pub(super) fn strip(text: &str) -> String {
 }
 
 #[cfg(feature = "provenance")]
+/// A structured answer without the markers of its text fields (keys and other values stay).
+pub(super) fn strip_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(strip(text)),
+        serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(strip_json).collect()),
+        serde_json::Value::Object(map) => {
+            serde_json::Value::Object(map.iter().map(|(key, item)| (key.clone(), strip_json(item))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+#[cfg(feature = "provenance")]
 /// `text` with a marker that follows the full stop of its sentence moved before it, so that
 /// "Revenue was 1,234. [[revenue_total]]" cites like "Revenue was 1,234 [[revenue_total]]."
 fn attach(text: &str) -> String {
@@ -317,6 +330,19 @@ mod tests {
     fn markers_are_stripped_from_the_text() {
         assert_eq!(strip("Revenue was 5 [[a]], and 6 [[b.c]]. Done [[ d ]]."), "Revenue was 5, and 6. Done.");
         assert_eq!(strip("An array [[1, 2]] stays"), "An array [[1, 2]] stays");
+    }
+
+    #[test]
+    fn markers_are_stripped_from_every_text_field_of_a_structured_answer() {
+        let answer = json!({
+            "title": "Revenue [[revenue_total]]",
+            "items": [{ "note": "Up 13% [[growth]]." }, 5, null],
+            "[[key]]": "kept as a key"
+        });
+        assert_eq!(
+            strip_json(&answer),
+            json!({ "title": "Revenue", "items": [{ "note": "Up 13%." }, 5, null], "[[key]]": "kept as a key" })
+        );
     }
 
     #[test]

@@ -65,6 +65,9 @@ prompt-files = []
 # contact details that must not appear in a text, texts that must, and the number
 # of paragraphs of a field. Left out of the slim builds.
 text-check = ["dep:regex"]
+# `graphrt_core::pii`, the local detector of personal data behind `pii_guard` of the `llm`
+# node (email, phone, NIK, NPWP, card, bank account). Left out of the slim builds.
+pii-guard = ["text-check"]
 # The `fact-set` node: the facts of a report with an id, a value and where each came
 # from (`graphrt trace`, `grounding.cite` of the `llm` node). Left out of the slim builds.
 fact-set = []

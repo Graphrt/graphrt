@@ -58,6 +58,23 @@ pub(crate) fn llm() -> NodeDescriptor {
     // is told the key is unknown.
     #[cfg(feature = "revise")]
     let descriptor = with_revise(descriptor);
+    #[cfg(feature = "pii-guard")]
+    let descriptor = with_pii_guard(descriptor);
+    descriptor
+}
+
+/// `pii_guard` in the schema of the `llm` node (builds without the feature call the key unknown).
+#[cfg(feature = "pii-guard")]
+fn with_pii_guard(mut descriptor: NodeDescriptor) -> NodeDescriptor {
+    if let Some(properties) = descriptor.config_schema.get_mut("properties").and_then(Json::as_object_mut) {
+        properties.insert(
+            "pii_guard".into(),
+            json!({
+                "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call: `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+                "enum": ["off", "warn", "block"]
+            }),
+        );
+    }
     descriptor
 }
 

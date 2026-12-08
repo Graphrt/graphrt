@@ -76,6 +76,14 @@
         }
       },
       "additionalProperties": false
+    },
+    "pii_guard": {
+      "description": "Default `pii_guard` of every `llm` node that does not set its own: check what a model is sent for personal data (`off`, `warn` or `block`)",
+      "enum": [
+        "off",
+        "warn",
+        "block"
+      ]
     }
   },
   "patternProperties": {
@@ -1787,6 +1795,14 @@
                   "column": {
                     "type": "string",
                     "description": "The column in the result or file"
+                  },
+                  "params": {
+                    "type": "array",
+                    "description": "The parameters of the query, templates (a secret shows as `[secret]`)"
+                  },
+                  "connection": {
+                    "type": "string",
+                    "description": "The database the query ran on, without credentials"
                   }
                 },
                 "additionalProperties": false
@@ -1796,8 +1812,114 @@
               "id",
               "value"
             ]
+          }
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Start of every id: `<id>.<key>.<column>`"
+              },
+              "from": {
+                "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 2
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+                  }
+                ]
+              },
+              "key": {
+                "type": "string",
+                "description": "The column whose value names a row in the id (default: the row number)"
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "description": "The cells that are facts"
+              },
+              "unit": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Unit by column"
+              },
+              "source": {
+                "type": "object",
+                "properties": {
+                  "node": {
+                    "type": "string",
+                    "description": "The node the value came from (default: the node of `value`)"
+                  },
+                  "query": {
+                    "type": "string",
+                    "description": "The query that produced it, a template"
+                  },
+                  "file": {
+                    "type": "string",
+                    "description": "The file it was read from, a template"
+                  },
+                  "row": {
+                    "type": [
+                      "integer",
+                      "string"
+                    ],
+                    "description": "The row in the result or file"
+                  },
+                  "column": {
+                    "type": "string",
+                    "description": "The column in the result or file"
+                  },
+                  "params": {
+                    "type": "array",
+                    "description": "The parameters of the query, templates (a secret shows as `[secret]`)"
+                  },
+                  "connection": {
+                    "type": "string",
+                    "description": "The database the query ran on, without credentials"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "max": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5000,
+                "default": 200,
+                "description": "Most facts of the table"
+              },
+              "on_over": {
+                "type": "string",
+                "enum": [
+                  "error",
+                  "truncate"
+                ],
+                "default": "error"
+              }
+            },
+            "required": [
+              "id",
+              "from",
+              "columns"
+            ]
           },
-          "minItems": 1
+          "description": "Tables (a query result, a file) whose cells are facts"
         },
         "on_missing": {
           "type": "string",
@@ -1806,12 +1928,16 @@
             "skip"
           ],
           "default": "error"
+        },
+        "capture_sql": {
+          "type": "boolean",
+          "default": true,
+          "description": "Record the query, parameters and connection of a SQL node as the source of a fact read from it"
         }
       },
       "required": [
         "id",
-        "type",
-        "facts"
+        "type"
       ],
       "patternProperties": {
         "^x-": {
@@ -4684,6 +4810,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "pii_guard": {
+          "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call: `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+          "enum": [
+            "off",
+            "warn",
+            "block"
+          ]
         }
       },
       "required": [

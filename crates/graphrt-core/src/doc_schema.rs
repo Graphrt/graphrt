@@ -44,7 +44,8 @@ pub fn workflow_schema(descriptors: &[NodeDescriptor]) -> Value {
         }),
     );
     let decls = json!({ "type": "array", "items": { "$ref": "#/$defs/variable" } });
-    json!({
+    #[allow(unused_mut)]
+    let mut schema = json!({
         "$schema": DRAFT,
         "$id": SCHEMA_ID,
         "title": "graphrt workflow document (format version 1)",
@@ -82,7 +83,18 @@ pub fn workflow_schema(descriptors: &[NodeDescriptor]) -> Value {
         "patternProperties": extension_keys(),
         "additionalProperties": false,
         "$defs": defs
-    })
+    });
+    #[cfg(feature = "pii-guard")]
+    if let Some(properties) = schema.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
+        properties.insert(
+            "pii_guard".into(),
+            json!({
+                "description": "Default `pii_guard` of every `llm` node that does not set its own: check what a model is sent for personal data (`off`, `warn` or `block`)",
+                "enum": ["off", "warn", "block"]
+            }),
+        );
+    }
+    schema
 }
 
 fn extension_keys() -> Value {

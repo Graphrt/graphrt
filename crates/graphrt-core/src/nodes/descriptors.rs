@@ -139,10 +139,25 @@ pub(crate) fn fact_set() -> NodeDescriptor {
             "query": { "type": "string", "description": "The query that produced it, a template" },
             "file": { "type": "string", "description": "The file it was read from, a template" },
             "row": { "type": ["integer", "string"], "description": "The row in the result or file" },
-            "column": { "type": "string", "description": "The column in the result or file" }
+            "column": { "type": "string", "description": "The column in the result or file" },
+            "params": { "type": "array", "description": "The parameters of the query, templates (a secret shows as `[secret]`)" },
+            "connection": { "type": "string", "description": "The database the query ran on, without credentials" }
         },
         "additionalProperties": false
     });
+    let table = nested(
+        json!({
+            "id": { "type": "string", "minLength": 1, "description": "Start of every id: `<id>.<key>.<column>`" },
+            "from": selector(),
+            "key": { "type": "string", "description": "The column whose value names a row in the id (default: the row number)" },
+            "columns": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The cells that are facts" },
+            "unit": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Unit by column" },
+            "source": source.clone(),
+            "max": { "type": "integer", "minimum": 1, "maximum": 5000, "default": 200, "description": "Most facts of the table" },
+            "on_over": { "type": "string", "enum": ["error", "truncate"], "default": "error" }
+        }),
+        &["id", "from", "columns"],
+    );
     let fact = nested(
         json!({
             "id": { "type": "string", "minLength": 1, "description": "What a narrative cites: letters, digits, `_`, `-`, `.`" },
@@ -160,14 +175,20 @@ pub(crate) fn fact_set() -> NodeDescriptor {
         )
         .schema(object(
             json!({
-                "facts": { "type": "array", "items": fact, "minItems": 1 },
-                "on_missing": { "type": "string", "enum": ["error", "skip"], "default": "error" }
+                "facts": { "type": "array", "items": fact },
+                "tables": { "type": "array", "items": table, "description": "Tables (a query result, a file) whose cells are facts" },
+                "on_missing": { "type": "string", "enum": ["error", "skip"], "default": "error" },
+                "capture_sql": {
+                    "type": "boolean", "default": true,
+                    "description": "Record the query, parameters and connection of a SQL node as the source of a fact read from it"
+                }
             }),
-            &["facts"],
+            &[],
         ))
         .output(OutputDescriptor::new("facts", ValueType::ArrayObject).describe("[{id, label?, value, unit?, source}]"))
         .output(OutputDescriptor::new("count", ValueType::Integer))
         .output(OutputDescriptor::new("skipped", ValueType::ArrayString).describe("Ids left out (`on_missing: skip`)"))
+        .output(OutputDescriptor::new("truncated", ValueType::ArrayString).describe("Ids a table left out (`on_over: truncate`)"))
         .output(OutputDescriptor::new("listing", ValueType::String).describe("One fact per line, for a prompt"))
 }
 
