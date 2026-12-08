@@ -108,9 +108,21 @@ request.
   that only handles approvals. On a channel that also chats with customers, tap the button of
   the question, which always works.
 
-Why a code and not "reply to the message": the reply link of a chat is not the same in every
-app, and it is easy to reply to the wrong message by accident. A code is the same everywhere,
-can be copied, and is checked by the server.
+### Replying to the question
+
+On **WhatsApp** (the *Reply* of a message) and **Slack** (a reply in the thread of the
+question), a reply to the question message of a request is for **that** request. No code is
+needed, even when several requests wait for you: reply `2` to the message of the request you
+mean.
+
+- A reply to the message of a request that was answered, or has expired, says *already
+  answered* and changes nothing. It never falls on another request that waits.
+- It works after a restart of the server (with `--store`), also on a channel that talks with
+  customers. The server remembers which message asked which request for a week.
+- Somebody who is not in `approvers` is ignored, as always. A reply to any other message (a
+  confirmation, a message of a customer) is an ordinary message.
+- The code stays as the fallback: it works everywhere, also on a channel that has no reply
+  (Telegram, Teams), and when you forgot to reply to the right message.
 
 ## Forms with several fields
 
@@ -153,16 +165,33 @@ Each message of the form is read as an answer of the one person filling it in, a
 answered once: if somebody answered in the inbox meanwhile, or the time ran out, the bot
 says *already answered* and nothing is applied twice.
 
-The answers given so far are kept in the server's memory. If the server restarts in the
-middle of a form, the run is still waiting (with `--store`), the form filled halfway is gone,
-and the approver starts again from the first field. Nothing is sent before the form is complete.
+### A form survives a restart
+
+The answers given so far are kept in the run store (the same `--store`, in a small object of
+their own), after every field. If the server restarts or is redeployed in the middle of a
+form, the approver just writes the next answer: the bot goes on with the field it was asking,
+and the answers already given are still there. Nothing is sent to the run before the form is
+complete, and then only once.
+
+- The form lasts as long as the request. When the time limit of the request (`expire_after_ms`)
+  has passed, the next message is told *the time for this form has passed*, nothing is sent,
+  and what was kept is deleted. A request without a time limit forgets a form nobody touched
+  for a week.
+- A form of a request that was answered meanwhile (in the inbox, by another approver) is not
+  brought back: the next message is told nothing waits.
+- `cancel`, a finished form and a finished request delete what was kept. Without `--store` the
+  server keeps everything in memory only, and a restart ends the run as well.
+- What the approver typed is written to the store only, never to the log of the server. Treat
+  the store as you treat the run snapshots: it holds the same kind of data. Only the
+  approver who started the form can continue it.
 
 The approvals inbox keeps working for every form. See
 [`examples/approval-chat/expense-claim.yaml`](../examples/approval-chat/expense-claim.yaml).
 
 ## What this does not do
 
-- Replying to a specific message is not read as "answer this request". Use the code or the buttons.
+- Replying to a message is read as "answer this request" on WhatsApp and Slack only. On the other
+  channels use the code or the buttons.
 - A question is shown in the chat only to the people in `approvers` that are also in `notify`
   (or to approvers of a customer channel). Everybody can still answer in the inbox with the API key.
 - Several approvers get the same question. The first valid answer wins, and the others see

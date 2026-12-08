@@ -31,6 +31,9 @@ pub const STORE_ENV: &str = "GRAPHRT_STORE";
 #[derive(Clone, Debug)]
 pub struct Stores {
     pub runs: Arc<dyn RunStore>,
+    /// Small shared objects of the same backend (a chat's half-filled forms).
+    #[cfg(feature = "channels")]
+    pub coordination: Arc<dyn graphrt_core::coordination::CoordinationStore>,
     #[cfg(feature = "scores")]
     pub scores: Arc<dyn crate::scores::ScoreStore>,
 }
@@ -69,14 +72,25 @@ pub fn open_stores(dir: Option<&PathBuf>, max_runs: usize) -> Result<Stores, Cli
 impl Stores {
     /// Both stores backed by `store`.
     #[cfg(feature = "scores")]
-    pub fn of<S: RunStore + crate::scores::ScoreStore + 'static>(store: Arc<S>) -> Self {
-        Self { runs: store.clone(), scores: store }
+    pub fn of<S: RunStore + crate::scores::ScoreStore + graphrt_core::coordination::CoordinationStore + 'static>(
+        store: Arc<S>,
+    ) -> Self {
+        Self {
+            runs: store.clone(),
+            #[cfg(feature = "channels")]
+            coordination: store.clone(),
+            scores: store,
+        }
     }
 
     /// The run store `store`.
     #[cfg(not(feature = "scores"))]
-    pub fn of<S: RunStore + 'static>(store: Arc<S>) -> Self {
-        Self { runs: store }
+    pub fn of<S: RunStore + graphrt_core::coordination::CoordinationStore + 'static>(store: Arc<S>) -> Self {
+        Self {
+            #[cfg(feature = "channels")]
+            coordination: store.clone(),
+            runs: store,
+        }
     }
 }
 

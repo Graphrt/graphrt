@@ -146,8 +146,13 @@ async fn slack_method(
     }
     let params: Json =
         serde_json::from_slice(&body).unwrap_or_else(|_| json!({ "form": String::from_utf8_lossy(&body).to_string() }));
-    fake.calls.lock().unwrap().push((method.clone(), params));
     let ts = format!("1700009999.{:06}", fake.next.fetch_add(1, Ordering::Relaxed));
+    let mut params = params;
+    if method == "chat.postMessage" {
+        // The ts the answer returns, kept with the post so that a test can reply to it.
+        params["_ts"] = json!(ts);
+    }
+    fake.calls.lock().unwrap().push((method.clone(), params));
     let answer = match method.as_str() {
         "chat.postMessage" => json!({"ok": true, "ts": ts}),
         "auth.test" => json!({"ok": true, "user_id": "U0BOT", "team": "Acme"}),
@@ -576,11 +581,23 @@ fn lookup(name: &str) -> Option<String> {
 
 /// A server with the channels file `channels` (`{SLACK}` and `{TEAMS}` are the fakes).
 async fn start(tag: &str, channels: &str, slack: &str, teams: &str) -> Server {
-    start_with(tag, channels, slack, teams, None).await
+    start_with(tag, channels, slack, teams, None, None).await
+}
+
+/// [`start`], over the stores of `previous`: what a restart of the process is.
+async fn start_after(tag: &str, channels: &str, slack: &str, previous: &Server) -> Server {
+    start_with(tag, channels, slack, "", None, Some(previous)).await
 }
 
 /// [`start`], with a workspace and the public address `public_url`.
-async fn start_with(tag: &str, channels: &str, slack: &str, teams: &str, public_url: Option<&str>) -> Server {
+async fn start_with(
+    tag: &str,
+    channels: &str,
+    slack: &str,
+    teams: &str,
+    public_url: Option<&str>,
+    previous: Option<&Server>,
+) -> Server {
     let dir = TempDir::new(tag);
     let flows = write_workflows(&dir);
     let files = discover(&flows).expect("discover");
@@ -608,6 +625,12 @@ async fn start_with(tag: &str, channels: &str, slack: &str, teams: &str, public_
     std::fs::write(&channels_file, channels.replace("{SLACK}", slack).replace("{TEAMS}", teams)).unwrap();
     let configs = config::load(&[], Some(&channels_file), Defaults::default(), &lookup).expect("channels file");
     let state = build_state(&files, &options, EngineLimits::default(), Some(API_KEY.into())).await.expect("state");
+    let state = match previous {
+        Some(server) => state
+            .with_store(Arc::clone(server.state.store()))
+            .with_coordination(Arc::clone(server.state.coordination())),
+        None => state,
+    };
     let channels =
         Channels::new(configs, |name| state.channel_start_inputs(name), public_url.map(str::to_owned), false)
             .expect("channels")
@@ -964,6 +987,121 @@ async fn a_slack_typed_answer_names_its_request_when_two_wait() {
     assert_eq!(server.run_ends(&first).await, "succeeded");
 }
 
+/// `text` written by `user` in the thread `thread` of their direct chat with the bot: a reply to the message `thread`.
+fn dm_in_thread(user: &str, ts: &str, thread: &str, text: &str) -> Json {
+    let mut event = dm(user, ts, text);
+    event["event"]["thread_ts"] = json!(thread);
+    event
+}
+
+impl Server {
+    async fn start_refund(&self) -> String {
+        self.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn slack_thread_reply(&self, channel: &str, user: &str, ts: &str, thread: &str, text: &str) {
+        let body = serde_json::to_vec(&dm_in_thread(user, ts, thread, text)).unwrap();
+        assert_eq!(self.slack(channel, body, "application/json").await.0, StatusCode::OK);
+    }
+}
+
+/// The `ts` Slack gave the question messages posted to `U7`, in order.
+fn question_timestamps(slack: &FakeSlack) -> Vec<String> {
+    slack
+        .posted_to("U7", None)
+        .iter()
+        .filter(|post| post["text"].as_str().is_some_and(|text| text.contains("Refund 40 EUR")))
+        .filter_map(|post| post["_ts"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slack_reply_in_the_thread_of_a_question_answers_that_request_also_after_a_restart() {
+    let (slack, base) = fake_slack().await;
+    let server = start("slack-thread", OPS, &base, "").await;
+    let first = server.start_refund().await;
+    let second = server.start_refund().await;
+    until("the first question", || question_timestamps(&slack).len() == 1).await;
+    let asked = question_timestamps(&slack)[0].clone();
+
+    // Two requests wait: a plain "2" in the chat says nothing about which.
+    server.slack_dm("ops", "U7", "1700000400.000100", "2").await;
+    until("the question back", || slack.texts("DU7", None).iter().any(|text| text.contains("Several requests wait")))
+        .await;
+    assert_eq!((server.run_status(&first).await, server.run_status(&second).await), ("paused".into(), "paused".into()));
+
+    // Somebody else answering in the thread of the approver's question changes nothing.
+    server.slack_thread_reply("ops", "U9", "1700000400.000101", &asked, "2").await;
+    settle().await;
+    assert_eq!(server.run_status(&first).await, "paused");
+
+    // A reply in the thread of the question is for that request, whatever else waits.
+    server.slack_thread_reply("ops", "U7", "1700000400.000102", &asked, "2").await;
+    assert_eq!(server.run_ends(&first).await, "succeeded");
+    assert_eq!(server.api("GET", &format!("/v1/runs/{first}"), Json::Null).await.1["answer"], "rejected");
+    assert_eq!(server.run_status(&second).await, "paused");
+
+    // The same message is spent: a reply to it tells so, and the other request is left alone.
+    server.slack_thread_reply("ops", "U7", "1700000400.000103", &asked, "1").await;
+    until("the refusal in the thread", || {
+        slack.texts("DU7", Some(&asked)).iter().any(|text| text.contains("already answered"))
+    })
+    .await;
+    settle().await;
+    assert_eq!(server.run_status(&second).await, "paused");
+
+    // After a restart nothing is in memory. The second question's thread still names its request.
+    until("the second question", || question_timestamps(&slack).len() == 2).await;
+    let later = question_timestamps(&slack)[1].clone();
+    let after = start_after("slack-thread-2", OPS, &base, &server).await;
+    assert_eq!(after.run_status(&second).await, "paused");
+    after.slack_thread_reply("ops", "U7", "1700000400.000104", &later, "approve").await;
+    assert_eq!(after.run_ends(&second).await, "succeeded");
+    assert_eq!(after.api("GET", &format!("/v1/runs/{second}"), Json::Null).await.1["answer"], "refunded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slack_form_in_the_middle_when_the_server_restarts_goes_on_and_sends_nothing_before_it_is_complete() {
+    let (slack, base) = fake_slack().await;
+    let server = start("slack-form-restart", OPS, &base, "").await;
+    let run_id = server.api("POST", "/v1/workflows/expense/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until("the form question", || !slack.posted_to("U7", None).is_empty()).await;
+    let blocks = slack.posted_to("U7", None)[0]["blocks"].as_array().unwrap().clone();
+    let actions = blocks.iter().find(|block| block["type"] == "actions").expect("the fill in button");
+    let start_button = actions["elements"][0]["value"].as_str().unwrap().to_owned();
+    let said = |what: &str| slack.texts("DU7", None).iter().any(|text| text.contains(what));
+
+    assert_eq!(
+        server.slack_tap("ops", &tap("U7", "DU7", "1700009999.000301", &start_button, "Fill in the form")).await,
+        StatusCode::OK
+    );
+    until("the first field", || said("(1/3) Amount")).await;
+    server.slack_dm("ops", "U7", "1700000500.000100", "99").await;
+    until("the second field", || said("(2/3) Due date")).await;
+
+    let after = start_after("slack-form-restart-2", OPS, &base, &server).await;
+    // A message of somebody else is not an answer of this form.
+    after.slack_dm("ops", "U9", "1700000500.000101", "2026-12-24").await;
+    settle().await;
+    assert!(!said("(3/3) Size"));
+    after.slack_dm("ops", "U7", "1700000500.000102", "2026-12-24").await;
+    until("the third field", || said("(3/3) Size")).await;
+    assert_eq!(after.run_status(&run_id).await, "paused");
+    after.slack_dm("ops", "U7", "1700000500.000103", "1").await;
+    until("the action", || said("What do you want to do?")).await;
+    assert_eq!(after.run_status(&run_id).await, "paused", "nothing is sent before the last answer");
+    after.slack_dm("ops", "U7", "1700000500.000104", "1").await;
+    assert_eq!(after.run_ends(&run_id).await, "succeeded");
+    let answer = after.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await.1["answer"].clone();
+    assert_eq!(answer, "claim 99 due 2026-12-24 size s");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slack_form_is_filled_in_checked_and_can_be_left() {
     let (slack, base) = fake_slack().await;
@@ -1115,7 +1253,7 @@ async fn a_teams_approval_is_an_adaptive_card_and_its_tap_resumes_the_run() {
 async fn a_teams_file_goes_through_a_consent_card_in_a_chat_and_as_a_link_in_a_channel() {
     let (teams, base) = fake_teams().await;
     let public = "https://agent.example.com";
-    let server = start_with("teams-files", &teams_channel("note", ""), "", &base, Some(public)).await;
+    let server = start_with("teams-files", &teams_channel("note", ""), "", &base, Some(public), None).await;
     let service = format!("{base}/");
     let token = connector_token(&service, TEAMS_APP_ID);
 

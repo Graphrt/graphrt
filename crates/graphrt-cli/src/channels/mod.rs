@@ -29,6 +29,7 @@
 pub mod config;
 #[cfg(feature = "files")]
 mod form;
+mod keep;
 mod links;
 #[cfg(feature = "notify")]
 pub mod notify;
@@ -167,17 +168,22 @@ impl Bot {
     /// Send a rich message where the channel draws cards, else its text.
     /// Returns whether it was sent.
     async fn say_rich(&self, chat_id: &str, message: &graphrt_channel::RichMessage) -> bool {
+        self.say_rich_ids(chat_id, message).await.is_some()
+    }
+
+    /// [`Self::say_rich`], returning the channel's ids of the messages sent, or `None` when it failed.
+    async fn say_rich_ids(&self, chat_id: &str, message: &graphrt_channel::RichMessage) -> Option<Vec<String>> {
         if !self.channel.draws_cards() {
-            return self.say(chat_id, &message.markdown(), &message.all_buttons()).await;
+            return self.say_ids(chat_id, &message.markdown(), &message.all_buttons()).await;
         }
         if message.is_empty() {
-            return true;
+            return Some(Vec::new());
         }
         match self.channel.send_rich(chat_id, message).await {
-            Ok(_) => true,
+            Ok(ids) => Some(ids),
             Err(error) => {
                 eprintln!("warning: channel `{}`: a message was not sent: {error}", self.name());
-                false
+                None
             }
         }
     }
@@ -189,14 +195,19 @@ impl Bot {
 
     /// Send `markdown`, logging a failure. Returns whether it was sent.
     async fn say(&self, chat_id: &str, markdown: &str, buttons: &[Button]) -> bool {
+        self.say_ids(chat_id, markdown, buttons).await.is_some()
+    }
+
+    /// [`Self::say`], returning the channel's ids of the messages sent, or `None` when it failed.
+    async fn say_ids(&self, chat_id: &str, markdown: &str, buttons: &[Button]) -> Option<Vec<String>> {
         if markdown.trim().is_empty() {
-            return true;
+            return Some(Vec::new());
         }
         match self.channel.send_text(chat_id, markdown, buttons).await {
-            Ok(_) => true,
+            Ok(ids) => Some(ids),
             Err(error) => {
                 eprintln!("warning: channel `{}`: a message was not sent: {error}", self.name());
-                false
+                None
             }
         }
     }
@@ -224,6 +235,36 @@ fn reply_fits(pending: &Pending, text: &str, choice: Option<&str>) -> bool {
 }
 
 const ALREADY_ANSWERED: &str = "This request was already answered, or it is closed.";
+/// How long a question message is remembered as one (a reply to it in that time is answered with
+/// "already answered" instead of being taken for an ordinary message), and how long a form
+/// of a request without a time limit waits for its next field.
+const NOTE_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// How long a form past its time is kept, so that its approver's next message is told the time has
+/// passed instead of nothing.
+const FORM_GRACE_MS: u64 = 24 * 60 * 60 * 1000;
+const TIMED_OUT: &str = "The time for this form has passed, so nothing was sent. If the request is still open, tap its \
+                         button again, or answer it in the approvals inbox.";
+
+/// Whether the time limit of the request of `pending` has passed.
+fn timed_out(pending: &Pending) -> bool {
+    pending.request.expires_ms.is_some_and(|until| now_ms() >= until)
+}
+
+/// What is kept of a form while it waits for the next message.
+fn stored_form(session: &FormSession) -> keep::StoredForm {
+    let (values, index) = session.run.progress();
+    keep::StoredForm {
+        token: session.pending.token.clone(),
+        run_id: session.pending.run_id.clone(),
+        values: values.clone(),
+        index,
+        // As long as its request lasts. A request without a limit may be over without anyone telling
+        // the chat (a run of the API), so a form nobody touches for a week is forgotten.
+        until_ms: Some(
+            session.pending.request.expires_ms.unwrap_or_else(|| now_ms().saturating_add(NOTE_RETENTION_MS)),
+        ),
+    }
+}
 /// Paused runs looked at per page, and pages, when a tap's request is not in memory.
 const LOOKUP_PAGE: usize = 100;
 const MAX_LOOKUP_PAGES: usize = 20;
@@ -297,6 +338,10 @@ pub struct Channels {
     approvals: Mutex<HashMap<(String, String), VecDeque<Pending>>>,
     /// By channel and approver: the form they are filling in, if any.
     forms: Mutex<HashMap<(String, String), FormSession>>,
+    /// The approvers whose half-filled form was looked for in the store since this server started.
+    restored: Mutex<HashSet<(String, String)>>,
+    /// Held while a form changes (a step of it, its restoring), so that its messages are taken one at a time.
+    form_gate: tokio::sync::Mutex<()>,
     /// By channel and approver: when they last wrote, the start of WhatsApp's
     /// 24 hour window in which a question can reach them as plain buttons.
     #[cfg(feature = "channel-whatsapp")]
@@ -408,6 +453,8 @@ impl Channels {
             seen: Mutex::new(Seen::default()),
             approvals: Mutex::new(HashMap::new()),
             forms: Mutex::new(HashMap::new()),
+            restored: Mutex::new(HashSet::new()),
+            form_gate: tokio::sync::Mutex::new(()),
             #[cfg(feature = "channel-whatsapp")]
             approver_windows: Mutex::new(HashMap::new()),
             #[cfg(feature = "files")]
@@ -448,6 +495,23 @@ impl Channels {
         self.state.get().and_then(Weak::upgrade)
     }
 
+    /// Delete the notes of question messages that ran out, once, when the server starts.
+    fn sweep_notes(&self) {
+        let Some(keep) = self.keep() else { return };
+        let channels: Vec<String> = self.bots.iter().map(|bot| bot.name().to_owned()).collect();
+        graphrt_core::task::spawn(async move {
+            for channel in &channels {
+                let swept = keep
+                    .sweep_questions(channel, now_ms())
+                    .await
+                    .and(keep.sweep_forms(channel, now_ms().saturating_sub(FORM_GRACE_MS)).await);
+                if let Err(error) = swept {
+                    eprintln!("warning: channel `{channel}`: old notes of questions could not be deleted: {error}");
+                }
+            }
+        });
+    }
+
     fn bot(&self, name: &str) -> Option<&Arc<Bot>> {
         self.bots.iter().find(|bot| bot.name() == name)
     }
@@ -459,6 +523,7 @@ impl Channels {
         if self.state.set(Arc::downgrade(state)).is_err() {
             return;
         }
+        self.sweep_notes();
         for bot in &self.bots {
             #[cfg(feature = "channel-telegram")]
             if let Some(telegram) = bot.telegram.clone() {
@@ -648,19 +713,41 @@ impl Channels {
             });
             return;
         }
-        if approver && !matches!(self.route_typed(bot, &message), Typed::Ignore) {
+        if approver {
             let (channels, bot) = (Arc::clone(self), Arc::clone(bot));
             let busy = crate::serve::hold::Busy::hold();
             graphrt_core::task::spawn(async move {
                 let _busy = busy;
-                if message.choice.is_some() && bot.config.kind != ChannelKind::Telegram {
-                    // Slack and Teams mark the tapped buttons as answered. Best effort.
-                    let _marked = bot.channel.typing(&message).await;
-                }
-                channels.carry_typed(&bot, &message).await;
+                channels.approver_message(&bot, message).await;
             });
             return;
         }
+        self.customer_message(bot, message);
+    }
+
+    /// A message of an approver: an answer to one of their requests, or an ordinary message.
+    async fn approver_message(self: &Arc<Self>, bot: &Arc<Bot>, message: InboundMessage) {
+        if self.restore_form(bot, &message.customer.id).await {
+            bot.say(&message.chat_id, TIMED_OUT, &[]).await;
+            return;
+        }
+        if self.carry_reply(bot, &message).await {
+            return;
+        }
+        if matches!(self.route_typed(bot, &message), Typed::Ignore) {
+            self.customer_message(bot, message);
+            return;
+        }
+        if message.choice.is_some() && bot.config.kind != ChannelKind::Telegram {
+            // Slack and Teams mark the tapped buttons as answered. Best effort.
+            let _marked = bot.channel.typing(&message).await;
+        }
+        self.carry_typed(bot, &message).await;
+    }
+
+    /// A message that is not an answer to an approval: the customer's, handed to the channel's workflow.
+    fn customer_message(self: &Arc<Self>, bot: &Arc<Bot>, message: InboundMessage) {
+        let config = &bot.config;
         if config.workflow.is_empty() {
             // A channel that only sends notifications answers approvers, nobody else.
             return;
@@ -1325,10 +1412,12 @@ impl Channels {
                 })
                 .collect();
             let text = template_text(&format!("{}\n\n{}", pending.heading, pending.question.text));
-            if let Err(error) =
-                cloud.send_template_with_buttons(&chat, &template.name, &template.language, &[text], &payloads).await
+            match cloud.send_template_with_buttons(&chat, &template.name, &template.language, &[text], &payloads).await
             {
-                eprintln!("warning: channel `{}`: the approval template was not sent: {error}", bot.name());
+                Ok(id) => self.note_question(bot, approver, &[id], pending).await,
+                Err(error) => {
+                    eprintln!("warning: channel `{}`: the approval template was not sent: {error}", bot.name());
+                }
             }
             return;
         }
@@ -1339,11 +1428,135 @@ impl Channels {
                 &pending.question,
                 Some(&pending.token),
             );
-            bot.say_rich(&chat, &message).await;
+            if let Some(ids) = bot.say_rich_ids(&chat, &message).await {
+                self.note_question(bot, approver, &ids, pending).await;
+            }
             return;
         }
         let text = format!("{}\n\n{}", pending.heading, pending.question.text);
-        bot.say(&chat, &text, &reply::bound_buttons(&pending.question.choices, &pending.token)).await;
+        if let Some(ids) =
+            bot.say_ids(&chat, &text, &reply::bound_buttons(&pending.question.choices, &pending.token)).await
+        {
+            self.note_question(bot, approver, &ids, pending).await;
+        }
+    }
+
+    /// The shared objects of the server's store, where a chat keeps what must outlive a restart.
+    fn keep(&self) -> Option<keep::Keep> {
+        self.state().map(|state| keep::Keep::new(Arc::clone(state.coordination())))
+    }
+
+    /// Note that the messages `ids` sent to `approver` ask `pending`, so that a reply to one of them answers it.
+    async fn note_question(&self, bot: &Bot, approver: &str, ids: &[String], pending: &Pending) {
+        let Some(keep) = self.keep() else { return };
+        if ids.is_empty() {
+            return;
+        }
+        let kept =
+            keep.note_question(bot.name(), approver, ids, &pending.token, now_ms().saturating_add(NOTE_RETENTION_MS));
+        if let Err(error) = kept.await {
+            eprintln!("warning: channel `{}`: a question could not be noted for replies: {error}", bot.name());
+        }
+    }
+
+    /// A reply (WhatsApp "reply", a Slack thread) to the question message of a request answers that request,
+    /// with no code. Returns whether the message was taken as one.
+    ///
+    /// A reply to a message that is no question of an approval, or to the question of the form the
+    /// approver is filling in, is none: the message goes on as any other.
+    async fn carry_reply(&self, bot: &Arc<Bot>, message: &InboundMessage) -> bool {
+        let Some(replied_to) = message.reply_to.as_deref() else { return false };
+        let approver = message.customer.id.as_str();
+        let Some(keep) = self.keep() else { return false };
+        let token = match keep.question_token(bot.name(), approver, replied_to, now_ms()).await {
+            Ok(Some(token)) => token,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!("warning: channel `{}`: a reply could not be matched to a question: {error}", bot.name());
+                return false;
+            }
+        };
+        let chat = message.chat_id.as_str();
+        let filling = locked(&self.forms)
+            .get(&(bot.name().to_owned(), approver.to_owned()))
+            .is_some_and(|session| session.pending.token == token);
+        if filling {
+            return false;
+        }
+        let remembered = self.open_requests(bot, approver).into_iter().find(|pending| pending.token == token);
+        let pending = match remembered {
+            Some(pending) => Some(pending),
+            None => self.locate_pending(bot, &token).await,
+        };
+        let Some(pending) = pending else {
+            bot.say(chat, ALREADY_ANSWERED, &[]).await;
+            return true;
+        };
+        // `a3f2 1` in a reply to the question of a3f2 is the same as `1`.
+        let text = message.text.trim();
+        let rest = match reply::parse_coded(text) {
+            Some((code, rest)) if code == pending.code => rest,
+            _ => text,
+        };
+        if message.choice.is_some() && bot.config.kind != ChannelKind::Telegram {
+            let _marked = bot.channel.typing(message).await;
+        }
+        self.answer_named(bot, message, pending, rest).await;
+        true
+    }
+
+    /// Take back the form `approver` left halfway before a restart, once per approver and start of the server.
+    ///
+    /// The form comes back only while its request is still open, its time has not passed, and it
+    /// still fits what the request asks. What is not so is deleted.
+    ///
+    /// @returns Whether the form was dropped because its request's time had passed.
+    async fn restore_form(&self, bot: &Bot, approver: &str) -> bool {
+        let key = (bot.name().to_owned(), approver.to_owned());
+        let _gate = self.form_gate.lock().await;
+        if !locked(&self.restored).insert(key.clone()) || locked(&self.forms).contains_key(&key) {
+            return false;
+        }
+        let Some(keep) = self.keep() else { return false };
+        let stored = match keep.load_form(bot.name(), approver).await {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!("warning: channel `{}`: a form left halfway could not be read: {error}", bot.name());
+                return false;
+            }
+        };
+        if stored.timed_out(now_ms()) {
+            self.forget_form(bot, approver).await;
+            return true;
+        }
+        let found = self.locate_pending(bot, &stored.token).await;
+        let run = found
+            .as_ref()
+            .and_then(|pending| pending.question.form.clone())
+            .and_then(|form| form::FormRun::resume(form, stored.values.clone(), stored.index));
+        match (found, run) {
+            (Some(pending), Some(run)) => {
+                locked(&self.forms).insert(key, FormSession { pending, run });
+            }
+            _ => self.forget_form(bot, approver).await,
+        }
+        false
+    }
+
+    /// Keep the form `approver` is filling in, so that a restart does not lose it.
+    async fn keep_form(&self, bot: &Bot, approver: &str, stored: keep::StoredForm) {
+        let Some(keep) = self.keep() else { return };
+        if let Err(error) = keep.save_form(bot.name(), approver, &stored).await {
+            eprintln!("warning: channel `{}`: a form could not be kept for a restart: {error}", bot.name());
+        }
+    }
+
+    async fn forget_form(&self, bot: &Bot, approver: &str) {
+        let Some(keep) = self.keep() else { return };
+        if let Err(error) = keep.drop_form(bot.name(), approver).await {
+            eprintln!("warning: channel `{}`: a kept form could not be deleted: {error}", bot.name());
+        }
     }
 
     /// Note that `approver` wrote: WhatsApp lets the business answer in plain text for 24 hours.
@@ -1589,29 +1802,53 @@ impl Channels {
     /// The approver starts filling in the form of `pending`, in place of any form they had open.
     async fn start_form(&self, bot: &Arc<Bot>, message: &InboundMessage, pending: Pending) {
         let Some(form) = pending.question.form.clone() else { return };
+        if timed_out(&pending) {
+            bot.say(&message.chat_id, TIMED_OUT, &[]).await;
+            return;
+        }
         let run = form::FormRun::new(form);
         let first = run.first_question();
-        locked(&self.forms).insert((bot.name().to_owned(), message.customer.id.clone()), FormSession { pending, run });
+        let approver = message.customer.id.as_str();
+        {
+            let _gate = self.form_gate.lock().await;
+            let session = FormSession { pending, run };
+            self.keep_form(bot, approver, stored_form(&session)).await;
+            locked(&self.forms).insert((bot.name().to_owned(), approver.to_owned()), session);
+        }
         bot.say(&message.chat_id, &first, &[]).await;
     }
 
     /// A reply in the form the approver is filling in.
     async fn continue_form(&self, bot: &Arc<Bot>, message: &InboundMessage) {
-        let key = (bot.name().to_owned(), message.customer.id.clone());
+        let approver = message.customer.id.as_str();
+        let key = (bot.name().to_owned(), approver.to_owned());
         let chat = message.chat_id.as_str();
-        let step = {
+        let _gate = self.form_gate.lock().await;
+        let (step, kept) = {
             let mut forms = locked(&self.forms);
             let Some(session) = forms.get_mut(&key) else { return };
-            let step = session.run.reply(&message.text);
+            // The form lasts as long as its request: nothing typed after the time limit is taken.
+            let step =
+                if timed_out(&session.pending) { form::Step::TimedOut } else { session.run.reply(&message.text) };
             let pending = session.pending.clone();
-            if matches!(step, form::Step::Done(_) | form::Step::Cancelled) {
+            let kept = matches!(step, form::Step::Ask(_)).then(|| stored_form(session));
+            if matches!(step, form::Step::Done(_) | form::Step::Cancelled | form::Step::TimedOut) {
                 forms.remove(&key);
             }
-            (step, pending)
+            ((step, pending), kept)
         };
+        match &kept {
+            Some(stored) => self.keep_form(bot, approver, stored.clone()).await,
+            None if !matches!(step.0, form::Step::Done(_)) => self.forget_form(bot, approver).await,
+            // Done: the answer below takes the form with it.
+            None => {}
+        }
         match step {
             (form::Step::Ask(text), _) => {
                 bot.say(chat, &text, &[]).await;
+            }
+            (form::Step::TimedOut, _) => {
+                bot.say(chat, TIMED_OUT, &[]).await;
             }
             (form::Step::Cancelled, pending) => {
                 let text = format!(
@@ -1635,6 +1872,24 @@ impl Channels {
         approvals.retain(|_, queue| !queue.is_empty());
         drop(approvals);
         locked(&self.forms).retain(|_, session| session.pending.run_id != run_id);
+        self.forget_kept(run_id, None);
+    }
+
+    /// Delete the forms the approvers left halfway for `run_id` (or only for the request `token` of it).
+    /// The notes of which message asked it stay, see [`NOTE_RETENTION_MS`].
+    fn forget_kept(&self, run_id: &str, token: Option<&str>) {
+        let Some(keep) = self.keep() else { return };
+        let channels: Vec<String> = self.bots.iter().map(|bot| bot.name().to_owned()).collect();
+        let (run_id, token) = (run_id.to_owned(), token.map(str::to_owned));
+        let busy = crate::serve::hold::Busy::hold();
+        graphrt_core::task::spawn(async move {
+            let _busy = busy;
+            for channel in &channels {
+                if let Err(error) = keep.drop_forms_of(channel, &run_id, token.as_deref()).await {
+                    eprintln!("warning: channel `{channel}`: kept approval data could not be deleted: {error}");
+                }
+            }
+        });
     }
 
     async fn resolve_approval(&self, bot: &Arc<Bot>, approver_chat: &str, pending: Pending, input: serde_json::Value) {
@@ -1659,6 +1914,7 @@ impl Channels {
             next
         };
         locked(&self.forms).retain(|_, session| session.pending.run_id != pending.run_id);
+        self.forget_kept(&pending.run_id, Some(&pending.token));
         let said = if answer.status().is_success() { "Done. The run continues." } else { ALREADY_ANSWERED };
         bot.say(approver_chat, said, &[]).await;
         for (approver, following) in next {
