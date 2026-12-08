@@ -29,11 +29,15 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_micros: u64,
     /// Prompt tokens a provider served from its prompt cache (counted in `prompt_tokens`), when it says so.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cache_read_tokens: u32,
     /// Prompt tokens a provider wrote to its prompt cache on this call (counted in `prompt_tokens`).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub cache_write_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cache_write_tokens: u32,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 fn is_zero(value: &u64) -> bool {

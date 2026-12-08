@@ -363,10 +363,10 @@ impl AnthropicDecoder {
         let read = usage.get("cache_read_input_tokens").and_then(Json::as_u64);
         let written = usage.get("cache_creation_input_tokens").and_then(Json::as_u64);
         if let Some(n) = read {
-            self.usage.cache_read_tokens = n;
+            self.usage.cache_read_tokens = u32::try_from(n).unwrap_or(u32::MAX);
         }
         if let Some(n) = written {
-            self.usage.cache_write_tokens = n;
+            self.usage.cache_write_tokens = u32::try_from(n).unwrap_or(u32::MAX);
         }
         if let Some(n) = usage.get("input_tokens").and_then(Json::as_u64) {
             self.usage.prompt_tokens = n;
@@ -375,8 +375,8 @@ impl AnthropicDecoder {
         if read.is_some() || written.is_some() || usage.get("input_tokens").is_some() {
             self.usage.prompt_tokens = self
                 .uncached_input
-                .saturating_add(self.usage.cache_read_tokens)
-                .saturating_add(self.usage.cache_write_tokens);
+                .saturating_add(u64::from(self.usage.cache_read_tokens))
+                .saturating_add(u64::from(self.usage.cache_write_tokens));
         }
         if let Some(n) = usage.get("output_tokens").and_then(Json::as_u64) {
             self.usage.completion_tokens = n;
