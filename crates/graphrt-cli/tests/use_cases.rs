@@ -194,6 +194,41 @@ fn approval_pauses_for_a_reviewer_and_resumes_down_the_chosen_branch() {
     assert_eq!(rejected["answer"], "Rejected: over budget");
 }
 
+/// `examples/approval-chat/payment-approval.yaml`: the run stops at the question with
+/// the invoice in it, the time limit and its way out (`reject`) are in the pause data
+/// for the server to carry out, and the answer picks the branch.
+#[test]
+fn a_payment_approval_waits_for_a_chat_answer_and_says_what_to_do_when_nobody_answers() {
+    let scratch = Scratch::new("payment-approval");
+    let snapshot = scratch.path("payment.snapshot.json");
+    let snapshot = snapshot.to_str().unwrap();
+    let workflow = "examples/approval-chat/payment-approval.yaml";
+    let start = [
+        "--input",
+        "invoice=INV-077",
+        "--input",
+        "vendor=PT Sumber Makmur",
+        "--input",
+        "amount:=2000000",
+        "--snapshot-out",
+        snapshot,
+    ];
+    let (code, paused) = run(&scratch, workflow, &start, &[]);
+    assert_eq!(code, Some(3), "{paused:#}");
+    let data = &paused["reasons"][0]["data"];
+    assert_eq!(data["prompt"], "Bayar invoice INV-077 dari PT Sumber Makmur sebesar Rp2000000?", "{paused:#}");
+    assert_eq!(data["timeout_ms"], 14_400_000, "{paused:#}");
+    assert_eq!(data["on_expire"], serde_json::json!({"kind": "answer", "action": "reject"}), "{paused:#}");
+    let titles: Vec<&str> = data["actions"].as_array().unwrap().iter().map(|a| a["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Setuju", "Tolak"]);
+    let resume = |action: &str| {
+        let input = format!(r#"ask={{"action":"{action}","values":{{}}}}"#);
+        succeeded(&scratch, workflow, &["--resume", snapshot, "--resume-input", &input], &[])
+    };
+    assert_eq!(resume("approve")["answer"], "Disetujui: invoice INV-077 siap dibayar.");
+    assert_eq!(resume("reject")["answer"], "Ditolak atau tidak dijawab: invoice INV-077 tidak dibayar.");
+}
+
 // ---------------------------------------------------------------- branching
 
 /// `examples/branching.yaml`: each priority band reaches its own branch, and

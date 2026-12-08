@@ -10,6 +10,7 @@ pub mod grounding;
 mod grounding_attribution;
 #[cfg(not(feature = "grounding-attribution"))]
 mod grounding_attribution_off;
+mod grounding_cite;
 pub mod llm;
 #[cfg(feature = "revise")]
 pub(crate) mod revise;

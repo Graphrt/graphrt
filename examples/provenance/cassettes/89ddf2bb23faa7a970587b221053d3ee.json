@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "key": "89ddf2bb23faa7a970587b221053d3ee",
+  "request": {
+    "note": "hand-written fixture: the request is identified by its key",
+    "model": "gpt-4o-mini",
+    "month": "November 2026"
+  },
+  "response": [
+    {
+      "text": "In "
+    },
+    {
+      "text": "November "
+    },
+    {
+      "text": "2026 "
+    },
+    {
+      "text": "the "
+    },
+    {
+      "text": "team "
+    },
+    {
+      "text": "won "
+    },
+    {
+      "text": "3 "
+    },
+    {
+      "text": "deals "
+    },
+    {
+      "text": "[[won_count]] "
+    },
+    {
+      "text": "worth "
+    },
+    {
+      "text": "Rp245.5 "
+    },
+    {
+      "text": "million "
+    },
+    {
+      "text": "[[won_value]]. "
+    },
+    {
+      "text": "That "
+    },
+    {
+      "text": "is "
+    },
+    {
+      "text": "a "
+    },
+    {
+      "text": "win "
+    },
+    {
+      "text": "rate "
+    },
+    {
+      "text": "of "
+    },
+    {
+      "text": "42.9% "
+    },
+    {
+      "text": "[[win_rate]] "
+    },
+    {
+      "text": "across "
+    },
+    {
+      "text": "7 "
+    },
+    {
+      "text": "deals "
+    },
+    {
+      "text": "[[deals_total]]."
+    },
+    {
+      "finish": "stop"
+    },
+    {
+      "usage": {
+        "prompt_tokens": 210,
+        "completion_tokens": 25,
+        "total_tokens": 235
+      }
+    }
+  ]
+}

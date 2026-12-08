@@ -227,6 +227,14 @@ Reply with a number:
 Whoever answers first, in the chat or in the inbox, releases the run, and its
 answer goes to the customer.
 
+Every button of an approval carries a token of its request, so a tap answers the request
+it was sent for, only once, and still does after a restart with `--store`. Typed numbers
+answer the oldest request still open for that approver.
+
+To ask approvers for a decision on a run nobody chatted in (started by a webhook, a
+schedule or the API), a channel with `notify` and `approvers` asks them. A WhatsApp channel
+does it through an approved template: see [approval-chat.md](approval-chat.md).
+
 A form with several fields to fill in has no chat form. It waits in the inbox.
 
 With `--expire-approvals`, a question nobody answered in time is closed as its

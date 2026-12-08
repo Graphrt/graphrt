@@ -114,6 +114,8 @@ pub mod skills_api;
 pub mod sse_ids;
 #[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod terminal_text;
+#[cfg(feature = "provenance")]
+pub mod trace_cmd;
 // Only the gateway starts standby agents, and only of its own binary.
 #[cfg(feature = "gateway")]
 pub mod standby;
@@ -265,6 +267,8 @@ pub fn execute(cli: Cli) -> Result<u8, CliError> {
             inspect::validate(&arg.workflow, arg.format, &arg.plugins.options())
         }
         Command::Schema(args) => catalog::schema(&args),
+        #[cfg(feature = "provenance")]
+        Command::Trace(args) => trace_cmd::trace(&args),
         Command::Inspect(arg) => {
             #[cfg(feature = "project")]
             let project = project::find(&arg.workflow, &arg.project.lookup())?;

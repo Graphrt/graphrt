@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Graphrt/graphrt/main/schema/workflow-v1.schema.json
+# A monthly CRM summary whose every figure can be traced to where it came from. Offline: the model
+# is served from recorded responses (providers.replay.yaml).
+#   graphrt run examples/provenance/crm-report.yaml \
+#     --providers examples/provenance/providers.replay.yaml \
+#     --inputs-json examples/provenance/deals.json \
+#     --provenance-out report.provenance.json
+#   graphrt trace report.provenance.json                 # every fact and what could not be sourced
+#   graphrt trace report.provenance.json won_value       # one fact: its value and where it came from
+#   graphrt trace report.provenance.json --number 245.5  # which fact holds a figure of the report
+# With "month": "December 2026" the recorded model invents figures: the report flags them
+# (set `on_fail: error` in `write` to stop the run instead).
+version: "1"
+name: crm-report
+description: A monthly CRM summary with a source for every figure.
+graph:
+  nodes:
+    - id: start
+      type: start
+      variables:
+        - { variable: deals, type: "array[object]", required: true }
+        - { variable: month, type: text-input, required: true, max_length: 40 }
+
+    # The data node: the figures of the month, computed from the deals.
+    - id: totals
+      type: code
+      code_language: javascript
+      code: |
+        function main({ deals }) {
+          const won = deals.filter((deal) => deal.stage === "won");
+          const wonValue = won.reduce((sum, deal) => sum + deal.value, 0);
+          return { won_count: won.length, won_value: wonValue, deals_total: deals.length, win_rate: won.length / deals.length };
+        }
+      variables: [{ variable: deals, value_selector: [start, deals] }]
+      outputs:
+        won_count: { type: number }
+        won_value: { type: number }
+        deals_total: { type: number }
+        win_rate: { type: number }
+
+    # The facts: an id, the value and where it came from.
+    - id: facts
+      type: fact-set
+      facts:
+        - id: won_count
+          label: Deals won
+          value: [totals, won_count]
+          source: { file: deals.json, column: stage, query: "deals where stage = won" }
+        - id: won_value
+          label: Value of the deals won
+          value: [totals, won_value]
+          unit: IDR
+          source: { file: deals.json, column: value, query: "sum(value) where stage = won" }
+        - id: deals_total
+          label: Deals in the pipeline this month
+          value: [totals, deals_total]
+          source: { file: deals.json, query: "count(deals)" }
+        - id: win_rate
+          label: Win rate
+          value: [totals, win_rate]
+          source: { file: deals.json, query: "won / total" }
+
+    # The narrative: the model cites the facts by id and every figure is checked against them.
+    - id: write
+      type: llm
+      model: { provider: openai, name: gpt-4o-mini, completion_params: { temperature: 0 } }
+      prompt_template:
+        - role: system
+          text: |
+            You write a two sentence CRM summary for the sales manager. State a figure only from
+            the facts below, and cite the fact right after it as [[id]], for example
+            "3 deals [[won_count]]".
+
+            {{#facts.listing#}}
+        - role: user
+          text: "Month: {{#start.month#}}"
+      grounding:
+        check: numbers
+        numbers: { ratios_as_percent: true }
+        cite: { facts: [facts, facts], allow: ["2026"] }   # the year of the month is no fact
+        on_fail: output                                    # or `error`: stop the run on a figure without a source
+
+    - id: report
+      type: template-transform
+      template: |
+        {{ text }}
+
+        Sources:
+        {{ sources }}
+        {% if problems %}
+        Figures without a source ({{ problems | length }}):
+        {% for p in problems %}- {{ p.message }}
+        {% endfor %}{% endif %}
+      variables:
+        - { variable: text, value_selector: [write, text] }
+        - { variable: sources, value_selector: [write, sources] }
+        - { variable: problems, value_selector: [write, unsupported] }
+
+    - id: end
+      type: end
+      outputs:
+        - { variable: report, value_selector: [report, output] }
+        - { variable: sourced, value_selector: [write, grounded] }
+
+  edges:
+    - { source: start, target: totals }
+    - { source: totals, target: facts }
+    - { source: facts, target: write }
+    - { source: write, target: report }
+    - { source: report, target: end }
