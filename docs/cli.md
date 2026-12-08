@@ -500,6 +500,14 @@ the Graphrt/graphrt-plugins repository (any runtime), `built-tree` also reads `n
 | `1` | Rejected: a `block` finding (or a `review` one with `--strict`). The report is still printed. |
 | `2` | The folder, archive or baseline cannot be read. |
 
+`graphrt plugin publish <dir>` runs this check on the archive it is about to upload, before the sign in. A `block`
+finding stops the publish with the findings, and nothing is sent. A `review` finding only says that a person will review
+the version and why, and the upload goes on. The check is a convenience: the marketplace scans every upload again, with
+ClamAV and OSV, and decides. `graphrt plugin publish --status` shows, under each submission, what the marketplace scan
+found: `scanning` while it reads the archive, the findings (`block` first, with the file and line), the reasons a person
+reads it, the capabilities it adds to the last published version, and the note of a rejection. Both come with the same
+`plugin-check` feature (the `plugin-publish` build without it prints the table only).
+
 The `plugin-check` feature builds it (about 0.9 MiB of the binary, mostly the JavaScript parser and the scan rules). The slim agent builds leave it out.
 
 ### The plugin catalog

@@ -8,7 +8,9 @@
 //!    to the presigned address (exact size and sha256) and completes it.
 //!
 //! Graphrt reviews every submitted version in a pull request of Graphrt/graphrt-plugins, then builds it again from
-//! the reviewed source and signs it; the publisher signs nothing. `--status` lists the account's submissions.
+//! the reviewed source and signs it; the publisher signs nothing. `--status` lists the account's submissions. With the
+//! `plugin-check` feature the packed archive is checked before the sign in (`plugin_publish_scan`) and `--status` shows
+//! what the marketplace scan found.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -81,10 +83,16 @@ async fn publish_async(request: &PublishRequest, out: &mut impl Write) -> Result
         writeln!(out, "signed out of the plugin marketplace").map_err(write_error)?;
         return Ok(crate::error::EXIT_OK);
     }
-    // Pack first: a plugin that cannot be packed needs no sign in.
+    // Pack first: a plugin that cannot be packed needs no sign in. And the rules of the marketplace run on the very bytes
+    // that would be uploaded: what it would reject is not sent (it scans the upload again, whatever this says).
     let packed = match (&request.dir, request.status) {
         (_, true) => None,
-        (Some(dir), false) => Some(pack(dir)?),
+        (Some(dir), false) => {
+            let packed = pack(dir)?;
+            #[cfg(feature = "plugin-check")]
+            crate::plugin_publish_scan::preflight(&packed.bytes, out)?;
+            Some(packed)
+        }
         (None, false) => {
             return Err(CliError::usage(
                 "give the plugin folder, e.g. `graphrt plugin publish ./acme-crm --publisher acme`",
@@ -238,6 +246,9 @@ async fn print_status(
             text("status")
         )
         .map_err(write_error)?;
+        // What the scan of the marketplace found, and why it waits.
+        #[cfg(feature = "plugin-check")]
+        write!(out, "{}", crate::plugin_publish_scan::render_submission(&submission)).map_err(write_error)?;
     }
     Ok(crate::error::EXIT_OK)
 }
@@ -407,6 +418,29 @@ mod tests {
         );
         // Deterministic: the same folder packs to the same bytes.
         assert_eq!(pack(&dir).unwrap().bytes, packed.bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "plugin-check")]
+    #[test]
+    fn a_plugin_the_marketplace_would_reject_is_not_sent_and_needs_no_sign_in() {
+        let dir = plugin_dir("rejected");
+        let token = ["ghp", "_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"].concat();
+        std::fs::write(dir.join("lib/token.mjs"), format!("export const t = '{token}';\n")).unwrap();
+        // Nothing listens at these addresses: the run has to stop before it asks for a sign in or an upload.
+        let request = PublishRequest {
+            dir: Some(dir.clone()),
+            publisher: Some("acme".to_owned()),
+            marketplace: Some("http://127.0.0.1:9".to_owned()),
+            collab: Some("http://127.0.0.1:9".to_owned()),
+            ..PublishRequest::default()
+        };
+        let mut out = Vec::new();
+        let error = publish(&request, &mut out).unwrap_err();
+        let text = String::from_utf8(out).unwrap();
+        assert!(error.to_string().contains("not submitted"), "{error}");
+        assert!(text.contains("secret.github") && text.contains("lib/token.mjs"), "{text}");
+        assert!(!text.contains("sign in"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

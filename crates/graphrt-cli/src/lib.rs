@@ -90,6 +90,8 @@ pub mod plugin_files;
 mod plugin_pack;
 #[cfg(feature = "plugin-publish")]
 pub mod plugin_publish;
+#[cfg(all(feature = "plugin-publish", feature = "plugin-check"))]
+mod plugin_publish_scan;
 #[cfg(feature = "plugin-run")]
 pub mod plugin_run;
 #[cfg(feature = "project")]
