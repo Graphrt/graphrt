@@ -575,7 +575,7 @@ const REGISTRY_SUFFIXES: &[&str] = &["co.uk", "org.uk", "com.au", "co.jp", "co.i
 
 /// Checks `permissions.domains`, `fs`, `exec` and `secret_names`.
 #[cfg(feature = "sandbox")]
-fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
+fn validate_permissions(plugin: &str, permissions: &Permissions, runtime: &Runtime) -> Result<(), String> {
     for name in &permissions.secret_names {
         let valid = !name.is_empty()
             && name.len() <= 128
@@ -632,6 +632,23 @@ fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<
             if path.trim().is_empty() || path.contains('\0') || path.split(['/', '\\']).any(|segment| segment == "..") {
                 return Err(format!("`permissions.fs` path `{}` must not be blank or use `..`", path.escape_debug()));
             }
+            if let Some(variable) = fs_path_variable(path)? {
+                // The variable is this plugin's: `GRAPHRT_PLUGIN_ACME_FILES__UPLOAD_DIR` for `acme-files`.
+                let Some(mapped) = fs_variable_prefix(plugin) else {
+                    return Err(format!(
+                        "`permissions.fs` path `{}` names a folder variable, which a plugin whose name has a `_` or two `-` in a \
+                         row cannot have: its name would not map to one prefix",
+                        path.escape_debug()
+                    ));
+                };
+                if fs_variable_owner(variable).as_deref() != Some(plugin) || !variable.starts_with(&mapped) {
+                    return Err(format!(
+                        "`permissions.fs` path `{}` names `${{{variable}}}`, which must start with `{mapped}`: a folder \
+                         variable belongs to the plugin that is named in it",
+                        path.escape_debug()
+                    ));
+                }
+            }
             if let Some(variable) = fs_path_variable(path)?
                 && !permissions.env.iter().any(|name| name == variable)
             {
@@ -651,6 +668,41 @@ fn validate_permissions(permissions: &Permissions, runtime: &Runtime) -> Result<
     Ok(())
 }
 
+/// The start of every variable that a `permissions.fs` path may name.
+#[cfg(feature = "sandbox")]
+pub const FS_VARIABLE_PREFIX: &str = "GRAPHRT_PLUGIN_";
+
+/// The start of the folder variables of the plugin `plugin`: `GRAPHRT_PLUGIN_<NAME>__`, `NAME` being the plugin name in
+/// capitals with each `-` as `_`. The `__` ends the name, and a name can hold no `__` (it has no `_` and no two `-` in a
+/// row, or it gets no prefix), so the prefix names one plugin and `openai` never takes the folder of `openai-audio`.
+/// `None` for a name that cannot be mapped that way.
+#[cfg(feature = "sandbox")]
+pub fn fs_variable_prefix(plugin: &str) -> Option<String> {
+    let mappable = !plugin.is_empty()
+        && !plugin.contains('_')
+        && !plugin.contains("--")
+        && !plugin.starts_with('-')
+        && !plugin.ends_with('-')
+        && plugin.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    mappable.then(|| format!("{FS_VARIABLE_PREFIX}{}__", plugin.to_ascii_uppercase().replace('-', "_")))
+}
+
+/// The plugin a folder variable belongs to, read back from its name (`GRAPHRT_PLUGIN_OPENAI_AUDIO__UPLOAD_DIR` is
+/// `openai-audio`), or `None` when the name is not of the form `GRAPHRT_PLUGIN_<NAME>__<WHAT>_DIR`. The inverse of
+/// [`fs_variable_prefix`]: a plugin owns a variable when this gives its name, and no two plugins own the same one.
+#[cfg(feature = "sandbox")]
+pub fn fs_variable_owner(variable: &str) -> Option<String> {
+    let rest = variable.strip_prefix(FS_VARIABLE_PREFIX)?;
+    let (name, what) = rest.split_once("__")?;
+    let well_formed = !name.is_empty()
+        && !name.starts_with('_')
+        && !name.ends_with('_')
+        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && what.len() > "_DIR".len()
+        && what.ends_with("_DIR");
+    well_formed.then(|| name.to_ascii_lowercase().replace('_', "-"))
+}
+
 /// The variable a `permissions.fs` path starts with, `${NAME}` or `${NAME}/rest`: the folder is the value that
 /// variable has in the environment of the host, for plugins whose folders are chosen by the person who runs them
 /// (an upload folder). `None` for a plain path.
@@ -665,14 +717,15 @@ pub fn fs_path_variable(path: &str) -> Result<Option<&str>, String> {
     let valid_name = !name.is_empty()
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.starts_with(|c: char| c.is_ascii_digit());
-    // Only a variable that names a folder for the plugin (`ACME_UPLOAD_DIR`): not `HOME`, `PWD`, `TMPDIR`, `PATH`,
-    // `SSH_AUTH_SOCK` or the `XDG_*` ones, which would let a manifest grant the person's home or a socket.
-    let names_a_folder =
-        name.ends_with("_DIR") && !["XDG_", "LD_", "HOME", "PWD", "OLDPWD"].iter().any(|p| name.starts_with(p));
-    if valid_name && !names_a_folder {
+    // Only a variable in the namespace graphrt controls: `GRAPHRT_PLUGIN_<PLUGIN>_..._DIR`. Any other name is a variable
+    // that someone else defined and the manifest author chose (`HOME`, `NVM_DIR`, `AZURE_CONFIG_DIR`, `GH_CONFIG_DIR`),
+    // and the person who runs the plugin never decided that it names a folder for this plugin. The variables graphrt
+    // itself reads (`GRAPHRT_PLUGIN_PATH`, `GRAPHRT_PLUGIN_INDEX`, ...) do not end in `_DIR`.
+    if valid_name && fs_variable_owner(name).is_none() {
         return Err(format!(
-            "`permissions.fs` path `{}` names `${{{name}}}`, which is not a folder variable of the plugin: it must \
-             end in `_DIR` (like `ACME_UPLOAD_DIR`) and not be a system one (`XDG_*`, `LD_*`)",
+            "`permissions.fs` path `{}` names `${{{name}}}`, which is not a folder variable of graphrt: it must be \
+             `{FS_VARIABLE_PREFIX}<PLUGIN>__<WHAT>_DIR` with a double `_` after the plugin name (for example \
+             `{FS_VARIABLE_PREFIX}ACME__UPLOAD_DIR`), a name the person who runs the plugin sets on purpose",
             path.escape_debug()
         ));
     }
@@ -911,7 +964,7 @@ impl PluginManifest {
         let _templates_checked: () = crate::mcp_preset::validate_templates(&self.templates).or_else(bad)?;
         self.validate_services().or_else(bad)?;
         #[cfg(feature = "sandbox")]
-        validate_permissions(&self.permissions, &self.runtime).or_else(bad)?;
+        validate_permissions(&self.name, &self.permissions, &self.runtime).or_else(bad)?;
         for path in self.checksums.keys() {
             if !is_inside(path) {
                 return bad(format!("checksum path `{path}` must be relative and inside the plugin directory"));
@@ -1565,6 +1618,47 @@ mod tests {
 
     #[cfg(feature = "sandbox")]
     #[test]
+    fn a_folder_variable_belongs_to_exactly_one_plugin() {
+        // Names that begin with another plugin's name: the pairs of the official plugins.
+        let pairs = [
+            ("openai", "openai-audio"),
+            ("openai", "openai-images"),
+            ("openai-audio", "openai-images"),
+            ("dropbox", "dropbox-sign"),
+            ("replicate", "replicate-video"),
+            ("acme", "acme-files"),
+            ("a", "a-b"),
+        ];
+        for (short, long) in pairs {
+            let (short_prefix, long_prefix) = (fs_variable_prefix(short).unwrap(), fs_variable_prefix(long).unwrap());
+            // Neither prefix starts the other, so a variable of one is never accepted for the other.
+            assert!(
+                !long_prefix.starts_with(&short_prefix) && !short_prefix.starts_with(&long_prefix),
+                "{short} {long}"
+            );
+            let short_variable = format!("{short_prefix}UPLOAD_DIR");
+            let long_variable = format!("{long_prefix}UPLOAD_DIR");
+            assert_eq!(fs_variable_owner(&short_variable).as_deref(), Some(short), "{short_variable}");
+            assert_eq!(fs_variable_owner(&long_variable).as_deref(), Some(long), "{long_variable}");
+            assert_ne!(short_variable, long_variable);
+            // The control for the old shape, with one `_`: `openai` read the folder of `openai-audio`.
+            let old_long = format!("GRAPHRT_PLUGIN_{}_UPLOAD_DIR", long.to_ascii_uppercase().replace('-', "_"));
+            let old_short_prefix = format!("GRAPHRT_PLUGIN_{}_", short.to_ascii_uppercase().replace('-', "_"));
+            if long.starts_with(&format!("{short}-")) {
+                assert!(old_long.starts_with(&old_short_prefix), "the old shape did not collide for {short} {long}");
+            }
+            assert_eq!(fs_variable_owner(&old_long), None, "{old_long} is not a folder variable any more");
+        }
+        // Names that would not map to one prefix get none.
+        for unmappable in ["my_plugin", "a--b", "-a", "a-", "UPPER", ""] {
+            assert_eq!(fs_variable_prefix(unmappable), None, "{unmappable}");
+        }
+        assert_eq!(fs_variable_owner("GRAPHRT_PLUGIN_OPENAI_AUDIO__UPLOAD_DIR").as_deref(), Some("openai-audio"));
+        assert_eq!(fs_variable_owner("GRAPHRT_PLUGIN_OPENAI__AUDIO_UPLOAD_DIR").as_deref(), Some("openai"));
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
     fn refuses_bad_sandbox_declarations() {
         let bad = |permissions: serde_json::Value| with_permissions(permissions).unwrap_err().to_string();
         assert!(bad(serde_json::json!({"domains": ["https://a.com"]})).contains("domains"));
@@ -1579,19 +1673,52 @@ mod tests {
         assert!(bad(serde_json::json!({"domains": ["a.com/path"]})).contains("domains"));
         assert!(bad(serde_json::json!({"fs": {"read": ["../x"]}})).contains("fs"));
         // A folder named by a variable must be a variable the plugin is told about.
-        assert!(bad(serde_json::json!({"fs": {"read": ["${UPLOADS_DIR}"]}})).contains("permissions.env"));
-        assert!(
-            bad(serde_json::json!({"env": ["UPLOADS_DIR"], "fs": {"read": ["${UPLOADS_DIR"]}})).contains("closing")
-        );
-        assert!(
-            bad(serde_json::json!({"env": ["UPLOADS_DIR"], "fs": {"read": ["${UPLOADS_DIR}x"]}})).contains("${NAME}")
-        );
-        for wide in
-            ["${HOME}", "${PWD}", "${TMPDIR}", "${PATH}", "${SSH_AUTH_SOCK}", "${XDG_CONFIG_DIR}", "${USERPROFILE}"]
-        {
-            assert!(fs_path_variable(wide).is_err(), "{wide}");
+        const OWN: &str = "GRAPHRT_PLUGIN_ACME__UPLOADS_DIR";
+        assert!(bad(serde_json::json!({"fs": {"read": [format!("${{{OWN}}}")]}})).contains("permissions.env"));
+        assert!(bad(serde_json::json!({"env": [OWN], "fs": {"read": [format!("${{{OWN}")]}})).contains("closing"));
+        assert!(bad(serde_json::json!({"env": [OWN], "fs": {"read": [format!("${{{OWN}}}x")]}})).contains("${NAME}"));
+        // Only graphrt's own namespace: whatever another program defines is refused even when the manifest lists it in
+        // `env`, including the names that look made for the job (`AZURE_CONFIG_DIR`, `GH_CONFIG_DIR`, `TF_DATA_DIR`),
+        // and the names of the old shape with one `_` after the plugin.
+        for foreign in [
+            "HOME",
+            "PWD",
+            "TMPDIR",
+            "PATH",
+            "SSH_AUTH_SOCK",
+            "XDG_CONFIG_DIR",
+            "USERPROFILE",
+            "NVM_DIR",
+            "CLAUDE_CONFIG_DIR",
+            "GIT_DIR",
+            "AWS_CONFIG_DIR",
+            "AZURE_CONFIG_DIR",
+            "GH_CONFIG_DIR",
+            "TF_DATA_DIR",
+            "ACME_UPLOADS_DIR",
+            "GRAPHRT_PLUGIN_PATH",
+            "GRAPHRT_PLUGIN_INDEX",
+            "GRAPHRT_PLUGIN_ACME_UPLOADS_DIR",
+            "GRAPHRT_PLUGIN___UPLOADS_DIR",
+            "GRAPHRT_PLUGIN_ACME__DIR",
+        ] {
+            assert!(fs_path_variable(&format!("${{{foreign}}}")).is_err(), "{foreign}");
+            let error = bad(serde_json::json!({"env": [foreign], "fs": {"read": [format!("${{{foreign}}}")]}}));
+            assert!(error.contains("not a folder variable of graphrt"), "{foreign}: {error}");
         }
-        assert_eq!(fs_path_variable("${UPLOADS_DIR}/in"), Ok(Some("UPLOADS_DIR")));
+        // Another plugin's name in the variable is refused, also when it begins with this plugin's name: `acme-files`
+        // is not `acme`, and `acme` has no right to the folder of `acme-files`.
+        for other in [
+            "GRAPHRT_PLUGIN_OTHER__UPLOADS_DIR",
+            "GRAPHRT_PLUGIN_ACMEX__UPLOADS_DIR",
+            "GRAPHRT_PLUGIN_ACME_FILES__UPLOADS_DIR",
+        ] {
+            let error = bad(serde_json::json!({"env": [other], "fs": {"read": [format!("${{{other}}}")]}}));
+            assert!(error.contains("must start with `GRAPHRT_PLUGIN_ACME__`"), "{other}: {error}");
+        }
+        // The control: the same shape with graphrt's namespace and the plugin's name loads.
+        assert!(with_permissions(serde_json::json!({"env": [OWN], "fs": {"read": [format!("${{{OWN}}}")]}})).is_ok());
+        assert_eq!(fs_path_variable(&format!("${{{OWN}}}/in")), Ok(Some(OWN)));
         assert_eq!(fs_path_variable("/srv/in"), Ok(None));
         assert!(bad(serde_json::json!({"fs": {"write": [" "]}})).contains("fs"));
         assert!(bad(serde_json::json!({"fs": {"scratch": []}})).contains("scratch"));

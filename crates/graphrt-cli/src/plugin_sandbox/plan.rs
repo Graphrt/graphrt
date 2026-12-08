@@ -479,21 +479,26 @@ mod tests {
         let tmp = tempfile_dir("plan-var");
         let program = script(&tmp, "run.sh", "#!/bin/sh\n");
         let permissions = Permissions {
-            env: vec!["UPLOAD_DIR".into()],
-            fs: Some(FsPermissions { read: vec!["${UPLOAD_DIR}".into()], write: vec!["${UPLOAD_DIR}/out".into()] }),
+            env: vec!["GRAPHRT_PLUGIN_P__UPLOAD_DIR".into()],
+            fs: Some(FsPermissions {
+                read: vec!["${GRAPHRT_PLUGIN_P__UPLOAD_DIR}".into()],
+                write: vec!["${GRAPHRT_PLUGIN_P__UPLOAD_DIR}/out".into()],
+            }),
             ..Permissions::default()
         };
-        let env = |name: &str| (name == "UPLOAD_DIR").then(|| "/srv/uploads".to_owned());
+        let env = |name: &str| (name == "GRAPHRT_PLUGIN_P__UPLOAD_DIR").then(|| "/srv/uploads".to_owned());
         let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap();
         assert!(plan.read.contains(&PathBuf::from("/srv/uploads")));
         assert!(plan.write.contains(&PathBuf::from("/srv/uploads/out")));
         // Not set: nothing is granted, and the literal text is never taken for a path.
         let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
-        assert!(!plan.read.iter().chain(&plan.write).any(|p| p.to_string_lossy().contains("UPLOAD_DIR")));
+        assert!(
+            !plan.read.iter().chain(&plan.write).any(|p| p.to_string_lossy().contains("GRAPHRT_PLUGIN_P__UPLOAD_DIR"))
+        );
         // Neither is the root, the home, or a folder above it.
         for wide in ["/", "/home", "/home/someone"] {
             let env = |name: &str| match name {
-                "UPLOAD_DIR" => Some(wide.to_owned()),
+                "GRAPHRT_PLUGIN_P__UPLOAD_DIR" => Some(wide.to_owned()),
                 "HOME" => Some("/home/someone".to_owned()),
                 _ => None,
             };
@@ -503,7 +508,7 @@ mod tests {
         }
         // A subfolder of the home is the normal case, and works.
         let sub = |name: &str| match name {
-            "UPLOAD_DIR" => Some("/home/someone/uploads".to_owned()),
+            "GRAPHRT_PLUGIN_P__UPLOAD_DIR" => Some("/home/someone/uploads".to_owned()),
             "HOME" => Some("/home/someone".to_owned()),
             _ => None,
         };

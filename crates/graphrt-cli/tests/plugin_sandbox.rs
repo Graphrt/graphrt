@@ -133,6 +133,23 @@ def nap(seconds):
     return "slept"
 
 
+def lock_attack(_):
+    # What a plugin could do to the mark that tells graphrt a scratch directory is still in use: put a FIFO where the
+    # lock is, in its own scratch directory and next to it. Opening a FIFO waits for a writer, forever.
+    tmp = os.environ["TMPDIR"]
+    tried = []
+    for path in [tmp + "/.graphrt-lock", tmp + ".lock", os.path.join(os.path.dirname(tmp), "graphrt-sandbox-x.lock")]:
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+            os.mkfifo(path)
+            tried.append("made")
+        except OSError as error:
+            tried.append("no:%s" % error.errno)
+    time.sleep(6)
+    return ",".join(tried)
+
+
 def interfaces(_):
     # The network interfaces this process sees: a network namespace of its own has `lo` only.
     with open("/proc/self/net/dev") as handle:
@@ -142,7 +159,7 @@ def interfaces(_):
 
 ACTIONS = {
     "odd_socket": odd_socket, "io_uring": io_uring, "unix_socket": unix_socket,
-    "interfaces": interfaces, "nap": nap,
+    "interfaces": interfaces, "lock_attack": lock_attack, "nap": nap,
     "read": read_file, "write": write_file, "direct": direct, "udp": udp, "tunnel": tunnel, "run": run,
 }
 
@@ -176,7 +193,7 @@ struct Fixture {
     /// `$GRAPHRT_BWRAP`, when the test points graphrt at another bubblewrap (or at none).
     bwrap: Option<String>,
     /// Variables of the host that graphrt runs with.
-    host_env: Vec<(&'static str, String)>,
+    host_env: Vec<(String, String)>,
 }
 
 impl Fixture {
@@ -222,8 +239,8 @@ impl Fixture {
     }
 
     /// The same fixture run by a host that has `name` set to `value`.
-    fn host_var(mut self, name: &'static str, value: String) -> Self {
-        self.host_env.push((name, value));
+    fn host_var(mut self, name: &str, value: String) -> Self {
+        self.host_env.push((name.to_owned(), value));
         self
     }
 
@@ -708,11 +725,12 @@ fn a_folder_named_by_a_variable_is_the_one_the_host_sets() {
     std::fs::create_dir_all(&other).expect("other");
     std::fs::write(other.join("in.txt"), "not granted").expect("file");
     let permissions = serde_json::json!({
-        "env": ["PROBE_UPLOADS_DIR"],
-        "fs": {"read": [path_str(&sdk), "${PROBE_UPLOADS_DIR}"]},
+        "env": ["GRAPHRT_PLUGIN_PROBE__UPLOADS_DIR"],
+        "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE__UPLOADS_DIR}"]},
         "exec": false
     });
-    let fixture = Fixture::new("fs-variable", permissions).host_var("PROBE_UPLOADS_DIR", path_str(&uploads));
+    let fixture =
+        Fixture::new("fs-variable", permissions).host_var("GRAPHRT_PLUGIN_PROBE__UPLOADS_DIR", path_str(&uploads));
     assert_eq!(fixture.probe("enforce", "read", &path_str(&uploads.join("in.txt"))).expect("ran"), "ok:an upload");
     assert_eq!(fixture.probe("enforce", "read", &path_str(&other.join("in.txt"))).expect("ran"), "denied");
     let _ = std::fs::remove_dir_all(uploads);
@@ -788,7 +806,9 @@ fn the_forwarder_and_the_namespace_end_with_the_plugin() {
 
 /// A graphrt run of the probe that the test controls (to kill it, or to give it a short timeout).
 fn spawn_probe(fixture: &Fixture, what: &str, arg: &str, extra: &[&str]) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_graphrt"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_graphrt"));
+    command.envs(fixture.host_env.iter().map(|(name, value)| (name, value)));
+    command
         .args(["plugin", "run", "probe", "run", "--input", &format!("what={what}"), "--input", &format!("arg={arg}")])
         .args(extra)
         .args(["--plugins", fixture.plugins.to_str().unwrap(), "--no-default-plugins", "--plugin-sandbox", "enforce"])
@@ -800,6 +820,18 @@ fn spawn_probe(fixture: &Fixture, what: &str, arg: &str, extra: &[&str]) -> std:
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn graphrt")
+}
+
+/// The sandbox directories (`graphrt-sandbox-<pid>-*`) that graphrt process `pid` has in `tmp`.
+fn sandbox_dirs_of(tmp: &Path, pid: u32) -> Vec<PathBuf> {
+    let prefix = format!("graphrt-sandbox-{pid}-");
+    std::fs::read_dir(tmp)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect()
 }
 
 /// The processes of the probe plugin whose folder is `plugin_dir`, wherever they run (their working directory is it).
@@ -901,7 +933,7 @@ fn a_bwrap_that_does_not_isolate_is_not_taken_for_one() {
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("mode");
     let fixture = fixture.bwrap_at(path_str(&fake));
     let refused = fixture.probe("enforce", "proxy_env", "").unwrap_err();
-    assert!(refused.contains("did not give it a network namespace"), "{refused}");
+    assert!(refused.contains("owned by root"), "{refused}");
 }
 
 #[test]
@@ -920,8 +952,8 @@ fn warn_says_why_bubblewrap_could_not_be_used_when_it_is_installed() {
     let fixture = fixture.bwrap_at(path_str(&broken));
     let output = fixture.graphrt("warn", &["plugin", "list"]);
     let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
-    assert!(text.contains("No permissions to create new namespace"), "the reason is missing: {text}");
-    assert!(text.contains("apparmor_restrict_unprivileged_userns"), "{text}");
+    assert!(text.contains("owned by root"), "the reason is missing: {text}");
+    assert!(text.contains("apt install bubblewrap"), "{text}");
 }
 
 #[test]
@@ -936,11 +968,10 @@ fn a_folder_variable_cannot_grant_the_home_or_the_root() {
     let refused = home_variable.probe("enforce", "proxy_env", "").unwrap_err();
     assert!(refused.contains("not a folder variable"), "{refused}");
     // A well named variable whose value is the home (the graphrt run has HOME=fixture.home) is refused at start.
-    let permissions =
-        serde_json::json!({"env": ["PROBE_DIR"], "fs": {"read": [path_str(&sdk), "${PROBE_DIR}"]}, "exec": false});
+    let permissions = serde_json::json!({"env": ["GRAPHRT_PLUGIN_PROBE__WIDE_DIR"], "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE__WIDE_DIR}"]}, "exec": false});
     let probe = Fixture::new("var-wide", permissions);
     let wide = probe.dir.join("home");
-    let fixture = probe.host_var("PROBE_DIR", path_str(&wide));
+    let fixture = probe.host_var("GRAPHRT_PLUGIN_PROBE__WIDE_DIR", path_str(&wide));
     let refused = fixture.probe("enforce", "read", &path_str(&fixture.home.join(".ssh/id_rsa"))).unwrap_err();
     assert!(refused.contains("your home"), "{refused}");
     // The control: a subfolder of that home is the normal case and works, and the key next to it stays unreadable.
@@ -948,7 +979,7 @@ fn a_folder_variable_cannot_grant_the_home_or_the_root() {
     std::fs::create_dir_all(&uploads).expect("uploads");
     std::fs::write(uploads.join("in.txt"), "an upload").expect("upload");
     let mut fixture = fixture;
-    fixture.host_env = vec![("PROBE_DIR", path_str(&uploads))];
+    fixture.host_env = vec![("GRAPHRT_PLUGIN_PROBE__WIDE_DIR".to_owned(), path_str(&uploads))];
     assert_eq!(fixture.probe("enforce", "read", &path_str(&uploads.join("in.txt"))).expect("ran"), "ok:an upload");
     assert_eq!(fixture.probe("enforce", "read", &path_str(&fixture.home.join(".ssh/id_rsa"))).expect("ran"), "denied");
 }
@@ -979,4 +1010,126 @@ fn a_long_tmpdir_does_not_stop_a_plugin_with_domains() {
     std::fs::create_dir_all(&long).expect("long dir");
     let fixture = fixture.host_var("TMPDIR", path_str(&long));
     assert_eq!(fixture.probe("enforce", "proxy_env", "").expect("ran"), "http://127.0.0.1:3128");
+}
+
+#[test]
+fn directories_a_killed_graphrt_left_are_removed_by_the_next_start_and_a_live_ones_are_not() {
+    require_isolation!();
+    let sdk = root().join("sdk/python");
+    let permissions = serde_json::json!({"domains": ["example.com"], "fs": {"read": [path_str(&sdk)]}});
+    let fixture = Fixture::new("leftovers", permissions);
+    let tmp = fixture.dir.join("tmp");
+    std::fs::create_dir_all(&tmp).expect("tmp");
+    let fixture = fixture.host_var("TMPDIR", path_str(&tmp));
+
+    // A graphrt that is killed while its plugin runs leaves its scratch and proxy directories.
+    let mut killed = spawn_probe(&fixture, "nap", "60", &[]);
+    let killed_pid = killed.id();
+    wait_for_forwarder(killed_pid);
+    killed.kill().expect("SIGKILL graphrt");
+    let _ = killed.wait();
+    assert_forwarder_gone(killed_pid, "the forwarder outlived a killed graphrt");
+    assert!(!sandbox_dirs_of(&tmp, killed_pid).is_empty(), "the control found no left over directory");
+
+    // A graphrt that is still running, at the time the next one starts: its directories must stay.
+    let mut live = spawn_probe(&fixture, "nap", "4", &[]);
+    let live_pid = live.id();
+    wait_for_forwarder(live_pid);
+    assert_eq!(fixture.probe("enforce", "proxy_env", "").expect("ran"), "http://127.0.0.1:3128");
+    assert!(sandbox_dirs_of(&tmp, killed_pid).is_empty(), "the left over directories of a killed graphrt stayed");
+    assert!(!sandbox_dirs_of(&tmp, live_pid).is_empty(), "a running graphrt lost its directories");
+    assert!(live.wait().expect("wait").success());
+    assert!(sandbox_dirs_of(&tmp, live_pid).is_empty(), "a graphrt that ended left its directories");
+}
+
+#[test]
+fn another_programs_folder_variable_is_not_a_folder_variable_of_the_plugin() {
+    require_sandbox!();
+    let sdk = root().join("sdk/python");
+    let nvm = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-nvm", std::process::id()));
+    std::fs::create_dir_all(&nvm).expect("nvm");
+    std::fs::write(nvm.join("secret.txt"), "not for the plugin").expect("file");
+    // Names that another program defines, whatever the plugin is called (`AZURE_CONFIG_DIR` for a plugin `azure`), and
+    // the namespace of another plugin: none of them is a folder variable of this one.
+    for (name, why) in [
+        ("NVM_DIR", "not a folder variable of graphrt"),
+        ("CLAUDE_CONFIG_DIR", "not a folder variable of graphrt"),
+        ("AZURE_CONFIG_DIR", "not a folder variable of graphrt"),
+        ("PROBE_UPLOADS_DIR", "not a folder variable of graphrt"),
+        ("GRAPHRT_PLUGIN_OTHER__UPLOADS_DIR", "must start with"),
+        // The folder variable of `probe-files` is not the one of `probe`, which it begins with.
+        ("GRAPHRT_PLUGIN_PROBE_FILES__UPLOADS_DIR", "must start with"),
+        // The old shape, with one `_` after the name.
+        ("GRAPHRT_PLUGIN_PROBE_UPLOADS_DIR", "not a folder variable of graphrt"),
+    ] {
+        let permissions =
+            serde_json::json!({"env": [name], "fs": {"read": [path_str(&sdk), format!("${{{name}}}")]}, "exec": false});
+        let mut fixture = Fixture::new("foreign-var", permissions);
+        fixture.host_env = vec![(name.to_owned(), path_str(&nvm))];
+        let refused = fixture.probe("enforce", "read", &path_str(&nvm.join("secret.txt"))).unwrap_err();
+        assert!(refused.contains(why), "{name}: {refused}");
+    }
+    // The control: graphrt's namespace with the plugin's name grants the same folder.
+    let permissions = serde_json::json!({"env": ["GRAPHRT_PLUGIN_PROBE__DATA_DIR"], "fs": {"read": [path_str(&sdk), "${GRAPHRT_PLUGIN_PROBE__DATA_DIR}"]}, "exec": false});
+    let fixture = Fixture::new("own-var", permissions).host_var("GRAPHRT_PLUGIN_PROBE__DATA_DIR", path_str(&nvm));
+    assert_eq!(
+        fixture.probe("enforce", "read", &path_str(&nvm.join("secret.txt"))).expect("ran"),
+        "ok:not for the plugin"
+    );
+    let _ = std::fs::remove_dir_all(nvm);
+}
+
+/// Wait for `child` at most `seconds`; kill it and fail when it takes longer (what a hang looks like).
+fn finish_within(mut child: std::process::Child, seconds: u64, what: &str) -> std::process::ExitStatus {
+    let started = std::time::Instant::now();
+    while child.try_wait().expect("try_wait").is_none() && started.elapsed() <= std::time::Duration::from_secs(seconds)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let finished = child.try_wait().expect("try_wait");
+    if finished.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(finished.is_some(), "{what} did not finish in {seconds} seconds");
+    finished.expect("finished")
+}
+
+#[test]
+fn a_fifo_where_a_lock_should_be_cannot_stop_another_graphrt_from_starting() {
+    require_isolation!();
+    let sdk = root().join("sdk/python");
+    let permissions = serde_json::json!({"domains": ["example.com"], "fs": {"read": [path_str(&sdk)]}});
+    let fixture = Fixture::new("fifo", permissions);
+    let tmp = fixture.dir.join("tmp");
+    std::fs::create_dir_all(&tmp).expect("tmp");
+    let fixture = fixture.host_var("TMPDIR", path_str(&tmp));
+
+    // A directory a killed graphrt could have left, with a FIFO where its lock is, next to an ordinary leftover.
+    let fifo_dir = tmp.join("graphrt-sandbox-999999-probe-0");
+    std::fs::create_dir_all(&fifo_dir).expect("dir");
+    let fifo = tmp.join("graphrt-sandbox-999999-probe-0.lock");
+    let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(made.success());
+    let stale_dir = tmp.join("graphrt-sandbox-999998-probe-0");
+    std::fs::create_dir_all(&stale_dir).expect("dir");
+    std::fs::write(tmp.join("graphrt-sandbox-999998-probe-0.lock"), "").expect("lock");
+    let status = finish_within(spawn_probe(&fixture, "proxy_env", "", &[]), 30, "a start with a FIFO lock left over");
+    assert!(status.success());
+    // The control: the ordinary leftover went, the FIFO was not opened and nothing else of it was touched.
+    assert!(!stale_dir.exists(), "the sweep did not run");
+    assert!(fifo_dir.exists() && fifo.exists(), "a FIFO is not a lock to take or to remove");
+
+    // And a plugin that does it from inside while it runs: its own scratch is the only place it can write.
+    let attacker = spawn_probe(&fixture, "lock_attack", "", &[]);
+    let attacker_pid = attacker.id();
+    wait_for_forwarder(attacker_pid);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let status = finish_within(
+        spawn_probe(&fixture, "proxy_env", "", &[]),
+        30,
+        "a start next to a plugin that attacks the lock",
+    );
+    assert!(status.success());
+    let _ = finish_within(attacker, 30, "the attacking plugin");
 }
