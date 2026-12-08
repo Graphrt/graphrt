@@ -128,6 +128,11 @@ pub struct Field {
     /// Default value; strings may contain `{{#..#}}` placeholders.
     #[serde(default)]
     pub default: Option<serde_json::Value>,
+    /// The values a person picks from (`type: select`). Strings, or
+    /// `{ value, label }`. A chat asks them as numbered choices.
+    #[cfg(feature = "human-input-options")]
+    #[serde(default)]
+    pub options: Vec<serde_json::Value>,
 }
 
 fn text_kind() -> String {
@@ -193,13 +198,20 @@ impl HumanInputNode {
                 Some(other) => Value::from_json(other.clone()),
                 None => Value::Null,
             };
-            Value::object([
+            #[cfg_attr(not(feature = "human-input-options"), allow(unused_mut))]
+            let mut field = Value::object([
                 ("name", Value::from(f.name.as_str())),
                 ("label", Value::from(f.label.clone().unwrap_or_else(|| f.name.clone()))),
                 ("type", Value::from(f.kind.as_str())),
                 ("required", Value::Bool(f.required)),
                 ("default", default),
-            ])
+            ]);
+            #[cfg(feature = "human-input-options")]
+            if let (false, Value::Object(map)) = (f.options.is_empty(), &mut field) {
+                std::sync::Arc::make_mut(map)
+                    .insert("options".to_owned(), Value::from_json(serde_json::Value::Array(f.options.clone())));
+            }
+            field
         });
         let actions = self.actions.iter().map(|a| {
             Value::object([
@@ -330,6 +342,20 @@ mod tests {
         assert_eq!(p.data.get_path(&["prompt"]), Some(Value::from("Review: draft")));
         assert_eq!(p.data.get_path(&["fields", "0", "default"]), Some(Value::from("draft")));
         assert_eq!(p.data.get_path(&["actions", "length"]), Some(Value::Int(2)));
+        assert_eq!(p.data.get_path(&["fields", "0", "options"]), None, "no options unless the field has some");
+    }
+
+    #[cfg(feature = "human-input-options")]
+    #[tokio::test]
+    async fn a_select_field_reports_its_options_in_the_pause_data() {
+        let node = node(
+            json!({"inputs": [{"name": "size", "type": "select", "options": [{"value": "s", "label": "Small"}, "large"]}]}),
+        );
+        let r = node.run(ctx(None)).await.unwrap();
+        let NodeOutcome::Paused(p) = r else { panic!("{r:?}") };
+        assert_eq!(p.data.get_path(&["fields", "0", "options", "length"]), Some(Value::Int(2)));
+        assert_eq!(p.data.get_path(&["fields", "0", "options", "0", "label"]), Some(Value::from("Small")));
+        assert_eq!(p.data.get_path(&["fields", "0", "options", "1"]), Some(Value::from("large")));
     }
 
     async fn paused_on_expire(cfg: serde_json::Value) -> Value {

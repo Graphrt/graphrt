@@ -211,7 +211,7 @@ web-monitor = ["approvals", "run-follow"]
 # customer writes on the channel, the workflow runs, the answer goes back, with
 # one conversation per customer. `channels` is the shared part; a channel is
 # built in by its own feature, and a build without it has none of its code.
-channels = ["conversations", "approvals", "dep:graphrt-channel", "graphrt-channel/client", "dep:graphrt-ui", "dep:reqwest", "dep:rustls", "dep:ring"]
+channels = ["conversations", "approvals", "graphrt-core/human-input-options", "dep:graphrt-channel", "graphrt-channel/client", "dep:graphrt-ui", "dep:reqwest", "dep:rustls", "dep:ring"]
 # Telegram, through the official Bot API: long polling or a webhook.
 channel-telegram = ["channels", "graphrt-channel/telegram"]
 # WhatsApp, through the official Cloud API: a signed webhook.

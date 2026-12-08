@@ -28,6 +28,7 @@
 
 pub mod config;
 #[cfg(feature = "files")]
+mod form;
 mod links;
 #[cfg(feature = "notify")]
 pub mod notify;
@@ -216,6 +217,12 @@ struct Chat {
 }
 
 /// Said to an approver who taps a button of a request that was answered, expired or stopped.
+/// Whether a typed `text` (or the id of a tapped button) says something `pending` can take: a choice
+/// of it, a value for its one field, or the start of its form.
+fn reply_fits(pending: &Pending, text: &str, choice: Option<&str>) -> bool {
+    pending.question.answer(text, choice).is_some()
+}
+
 const ALREADY_ANSWERED: &str = "This request was already answered, or it is closed.";
 /// Paused runs looked at per page, and pages, when a tap's request is not in memory.
 const LOOKUP_PAGE: usize = 100;
@@ -236,11 +243,38 @@ struct Pending {
     key: String,
     /// What the buttons of this request carry ([`reply::approval_token`]).
     token: String,
+    /// The start of the token, written in the message: what a typed answer names the request by.
+    code: String,
     question: reply::Question,
     /// Which run and customer, shown above the question.
     heading: String,
     /// The request itself, for a channel that draws its card.
     request: Request,
+}
+
+/// An approver filling in a form in the chat: the request, and the answers so far.
+#[derive(Debug)]
+struct FormSession {
+    pending: Pending,
+    run: form::FormRun,
+}
+
+/// What a typed message of an approver is, decided from what is in memory.
+enum Typed {
+    /// Not for approvals: an ordinary message.
+    Ignore,
+    /// A reply in the form the approver is filling in.
+    Session,
+    /// A message that names a request by its code. `rest` is what follows the code.
+    Coded { pending: Pending, rest: String },
+    /// Names a code that is not in memory: the store may know it.
+    Lookup { code: String, rest: String },
+    /// Answers the one request that waits.
+    Bare { pending: Pending },
+    /// Could answer any of several requests: ask which.
+    Ambiguous,
+    /// Nothing waits that it fits: tell how to answer.
+    Hint,
 }
 
 #[derive(Default)]
@@ -261,6 +295,8 @@ pub struct Channels {
     seen: Mutex<Seen>,
     /// By channel and approver: the requests they may answer, oldest first.
     approvals: Mutex<HashMap<(String, String), VecDeque<Pending>>>,
+    /// By channel and approver: the form they are filling in, if any.
+    forms: Mutex<HashMap<(String, String), FormSession>>,
     /// By channel and approver: when they last wrote, the start of WhatsApp's
     /// 24 hour window in which a question can reach them as plain buttons.
     #[cfg(feature = "channel-whatsapp")]
@@ -371,6 +407,7 @@ impl Channels {
             chats: Mutex::new(HashMap::new()),
             seen: Mutex::new(Seen::default()),
             approvals: Mutex::new(HashMap::new()),
+            forms: Mutex::new(HashMap::new()),
             #[cfg(feature = "channel-whatsapp")]
             approver_windows: Mutex::new(HashMap::new()),
             #[cfg(feature = "files")]
@@ -611,9 +648,7 @@ impl Channels {
             });
             return;
         }
-        if message.chat_kind == ChatKind::Private
-            && let Some((pending, input)) = self.approver_answer(bot, &message)
-        {
+        if approver && !matches!(self.route_typed(bot, &message), Typed::Ignore) {
             let (channels, bot) = (Arc::clone(self), Arc::clone(bot));
             let busy = crate::serve::hold::Busy::hold();
             graphrt_core::task::spawn(async move {
@@ -622,7 +657,7 @@ impl Channels {
                     // Slack and Teams mark the tapped buttons as answered. Best effort.
                     let _marked = bot.channel.typing(&message).await;
                 }
-                channels.resolve_approval(&bot, &message.chat_id, pending, input).await;
+                channels.carry_typed(&bot, &message).await;
             });
             return;
         }
@@ -1010,6 +1045,10 @@ impl Channels {
     /// An execution ended: send its answer or its question to the customer.
     /// Called by the driver of every run of a channel conversation.
     pub(crate) fn run_ended(self: &Arc<Self>, record: &RunRecord, files: Vec<graphrt_core::value::File>) {
+        // A run of any origin that is over has no request left for an approver to answer.
+        if record.status != RunStatus::Paused {
+            self.forget_approvals(&record.run_id);
+        }
         let Some(conversation) = record.session_id.clone().filter(|id| is_channel_conversation(id)) else { return };
         let (channels, record) = (Arc::clone(self), record.clone());
         let busy = crate::serve::hold::Busy::hold();
@@ -1234,12 +1273,15 @@ impl Channels {
                 continue;
             }
             answerable = true;
+            let token = reply::approval_token(bot.name(), &record.run_id, &request.key, record.epoch);
+            let code = reply::short_code(&token);
             let pending = Pending {
                 run_id: record.run_id.clone(),
                 key: request.key.clone(),
-                token: reply::approval_token(bot.name(), &record.run_id, &request.key, record.epoch),
+                heading: format!("{heading} (code {code})"),
+                code,
+                token,
                 question,
-                heading: heading.to_owned(),
                 request: request.clone(),
             };
             for approver in approvers {
@@ -1344,6 +1386,15 @@ impl Channels {
             bot.say(&message.chat_id, ALREADY_ANSWERED, &[]).await;
             return;
         };
+        if pending.question.form.is_some() {
+            // The only choice of a form starts it. Anything else is not on the buttons.
+            if number == 1 {
+                self.start_form(bot, message, pending).await;
+            } else {
+                bot.say(&message.chat_id, &bot.config.messages.choose, &[]).await;
+            }
+            return;
+        }
         match pending.question.answer(&number.to_string(), None) {
             Some(input) => self.resolve_approval(bot, &message.chat_id, pending, input).await,
             None => {
@@ -1354,7 +1405,14 @@ impl Channels {
 
     /// The request of a paused run that `token` stands for, found in the store.
     async fn locate_pending(&self, bot: &Bot, token: &str) -> Option<Pending> {
-        let state = self.state()?;
+        self.locate_in_store(bot, |candidate| candidate == token, 1).await.into_iter().next()
+    }
+
+    /// The requests of paused runs whose token satisfies `wanted`, found in the
+    /// store, at most `most` of them.
+    async fn locate_in_store(&self, bot: &Bot, wanted: impl Fn(&str) -> bool, most: usize) -> Vec<Pending> {
+        let mut found = Vec::new();
+        let Some(state) = self.state() else { return found };
         let mut cursor = None;
         for _ in 0..MAX_LOOKUP_PAGES {
             let filter = RunFilter {
@@ -1363,24 +1421,30 @@ impl Channels {
                 cursor: cursor.take(),
                 ..RunFilter::default()
             };
-            let page = state.store().list(filter).await.ok()?;
+            let Ok(page) = state.store().list(filter).await else { return found };
             for record in &page.runs {
                 for request in requests_of(record) {
-                    if reply::approval_token(bot.name(), &record.run_id, &request.key, record.epoch) != token {
+                    let token = reply::approval_token(bot.name(), &record.run_id, &request.key, record.epoch);
+                    if !wanted(&token) {
                         continue;
                     }
                     let question = reply::question_of(&request, &bot.config.messages);
                     if !question.answerable {
-                        return None;
+                        continue;
                     }
-                    return Some(Pending {
+                    let code = reply::short_code(&token);
+                    found.push(Pending {
                         run_id: record.run_id.clone(),
                         key: request.key.clone(),
-                        token: token.to_owned(),
+                        heading: format!("**Approval needed** ({}) (code {code})", record.workflow),
+                        code,
+                        token,
                         question,
-                        heading: format!("**Approval needed** ({})", record.workflow),
                         request,
                     });
+                    if found.len() >= most {
+                        return found;
+                    }
                 }
             }
             cursor = page.next_cursor;
@@ -1388,19 +1452,178 @@ impl Channels {
                 break;
             }
         }
-        None
+        found
     }
 
-    /// What an approver's message answers, when they have a request waiting
-    /// and the message picks one of its choices.
-    fn approver_answer(&self, bot: &Bot, message: &InboundMessage) -> Option<(Pending, serde_json::Value)> {
-        if !bot.config.approvers.contains(&message.customer.id) {
-            return None;
-        }
+    /// The requests `approver` may answer that are in memory, oldest first.
+    fn open_requests(&self, bot: &Bot, approver: &str) -> Vec<Pending> {
         let approvals = locked(&self.approvals);
-        let pending = approvals.get(&(bot.name().to_owned(), message.customer.id.clone()))?.front()?;
-        let input = pending.question.answer(&message.text, message.choice.as_deref())?;
-        Some((pending.clone(), input))
+        approvals
+            .get(&(bot.name().to_owned(), approver.to_owned()))
+            .map(|queue| queue.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// What a typed message of an approver is.
+    ///
+    /// A message answers one request only when it is clear which: the form the
+    /// approver is filling in, the request whose code it starts with, or the one
+    /// request that waits. When several wait, a message that could answer any of
+    /// them answers none, and the approver is asked which one they mean.
+    fn route_typed(&self, bot: &Bot, message: &InboundMessage) -> Typed {
+        let text = message.text.trim();
+        let approver = message.customer.id.as_str();
+        let approval_only = bot.config.workflow.is_empty();
+        if text.is_empty() {
+            return Typed::Ignore;
+        }
+        if locked(&self.forms).contains_key(&(bot.name().to_owned(), approver.to_owned())) {
+            return Typed::Session;
+        }
+        let open = self.open_requests(bot, approver);
+        let nothing = if approval_only { Typed::Hint } else { Typed::Ignore };
+        if let Some((code, rest)) = reply::parse_coded(text) {
+            let mut named = open.iter().filter(|pending| pending.code == code);
+            match (named.next(), named.next()) {
+                (Some(_), Some(_)) => return Typed::Ambiguous,
+                (Some(pending), None) => return Typed::Coded { pending: pending.clone(), rest: rest.to_owned() },
+                // After a restart nothing is in memory: the store knows the request. Only a channel
+                // that does nothing else can take the message to the store and back.
+                (None, _) if approval_only => return Typed::Lookup { code, rest: rest.to_owned() },
+                (None, _) => {}
+            }
+        }
+        match open.as_slice() {
+            [] => nothing,
+            [pending] => {
+                if reply_fits(pending, text, message.choice.as_deref()) {
+                    Typed::Bare { pending: pending.clone() }
+                } else {
+                    nothing
+                }
+            }
+            several => {
+                if several.iter().any(|pending| reply_fits(pending, text, message.choice.as_deref())) {
+                    Typed::Ambiguous
+                } else {
+                    nothing
+                }
+            }
+        }
+    }
+
+    /// Carry out what [`Self::route_typed`] decided for a message of an approver.
+    async fn carry_typed(&self, bot: &Arc<Bot>, message: &InboundMessage) {
+        let chat = message.chat_id.as_str();
+        match self.route_typed(bot, message) {
+            Typed::Ignore => {}
+            Typed::Session => self.continue_form(bot, message).await,
+            Typed::Coded { pending, rest } => self.answer_named(bot, message, pending, &rest).await,
+            Typed::Lookup { code, rest } => {
+                let mut found = self.locate_in_store(bot, |token| reply::short_code(token) == code, 2).await;
+                match (found.pop(), found.pop()) {
+                    (Some(pending), None) => self.answer_named(bot, message, pending, &rest).await,
+                    (Some(_), Some(_)) => {
+                        bot.say(chat, "Two requests have that code. Tap the buttons of the question instead.", &[])
+                            .await;
+                    }
+                    _ => {
+                        bot.say(chat, ALREADY_ANSWERED, &[]).await;
+                    }
+                }
+            }
+            Typed::Bare { pending } => self.answer_named(bot, message, pending, message.text.trim()).await,
+            Typed::Ambiguous => {
+                let open = self.open_requests(bot, &message.customer.id);
+                let lines: Vec<String> = open
+                    .iter()
+                    .map(|pending| {
+                        let first =
+                            pending.question.text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+                        let first: String = first.chars().take(80).collect();
+                        format!("- `{}` {first}", pending.code)
+                    })
+                    .collect();
+                let text = format!(
+                    "Several requests wait for you, so I did not answer any. Start your answer with the code of \
+                     the one you mean, for example `{} 1`:\n{}",
+                    open.first().map(|pending| pending.code.as_str()).unwrap_or("a3f2"),
+                    lines.join("\n")
+                );
+                bot.say(chat, &text, &[]).await;
+            }
+            Typed::Hint => {
+                let text = "Nothing waiting for you fits that. Tap a button of the question, or start your answer \
+                            with the code of the request, for example `a3f2 1`.";
+                bot.say(chat, text, &[]).await;
+            }
+        }
+    }
+
+    /// `reply` is meant for `pending`, the one the approver named or the only one that waits.
+    async fn answer_named(&self, bot: &Arc<Bot>, message: &InboundMessage, pending: Pending, reply: &str) {
+        let chat = message.chat_id.as_str();
+        if pending.question.form.is_some() {
+            let starts = reply.is_empty() || pending.question.answer(reply, message.choice.as_deref()).is_some();
+            if starts {
+                self.start_form(bot, message, pending).await;
+            } else {
+                bot.say(chat, &pending.question.text, &reply::bound_buttons(&pending.question.choices, &pending.token))
+                    .await;
+            }
+            return;
+        }
+        if reply.is_empty() {
+            // Only the code: show the question again.
+            self.show_pending(bot, &message.customer.id, &pending).await;
+            return;
+        }
+        match pending.question.answer(reply, message.choice.as_deref()) {
+            Some(input) => self.resolve_approval(bot, chat, pending, input).await,
+            None => {
+                bot.say(chat, &bot.config.messages.choose, &[]).await;
+            }
+        }
+    }
+
+    /// The approver starts filling in the form of `pending`, in place of any form they had open.
+    async fn start_form(&self, bot: &Arc<Bot>, message: &InboundMessage, pending: Pending) {
+        let Some(form) = pending.question.form.clone() else { return };
+        let run = form::FormRun::new(form);
+        let first = run.first_question();
+        locked(&self.forms).insert((bot.name().to_owned(), message.customer.id.clone()), FormSession { pending, run });
+        bot.say(&message.chat_id, &first, &[]).await;
+    }
+
+    /// A reply in the form the approver is filling in.
+    async fn continue_form(&self, bot: &Arc<Bot>, message: &InboundMessage) {
+        let key = (bot.name().to_owned(), message.customer.id.clone());
+        let chat = message.chat_id.as_str();
+        let step = {
+            let mut forms = locked(&self.forms);
+            let Some(session) = forms.get_mut(&key) else { return };
+            let step = session.run.reply(&message.text);
+            let pending = session.pending.clone();
+            if matches!(step, form::Step::Done(_) | form::Step::Cancelled) {
+                forms.remove(&key);
+            }
+            (step, pending)
+        };
+        match step {
+            (form::Step::Ask(text), _) => {
+                bot.say(chat, &text, &[]).await;
+            }
+            (form::Step::Cancelled, pending) => {
+                let text = format!(
+                    "Form stopped, nothing was sent. The request is still open (code {}): tap `{}` again, or answer \
+                     it in the approvals inbox.",
+                    pending.code,
+                    reply::FILL_IN
+                );
+                bot.say(chat, &text, &[]).await;
+            }
+            (form::Step::Done(input), pending) => self.resolve_approval(bot, chat, pending, input).await,
+        }
     }
 
     /// Drop the requests of `run_id` from every approver's list.
@@ -1410,6 +1633,8 @@ impl Channels {
             queue.retain(|pending| pending.run_id != run_id);
         }
         approvals.retain(|_, queue| !queue.is_empty());
+        drop(approvals);
+        locked(&self.forms).retain(|_, session| session.pending.run_id != run_id);
     }
 
     async fn resolve_approval(&self, bot: &Arc<Bot>, approver_chat: &str, pending: Pending, input: serde_json::Value) {
@@ -1433,6 +1658,7 @@ impl Channels {
             approvals.retain(|_, queue| !queue.is_empty());
             next
         };
+        locked(&self.forms).retain(|_, session| session.pending.run_id != pending.run_id);
         let said = if answer.status().is_success() { "Done. The run continues." } else { ALREADY_ANSWERED };
         bot.say(approver_chat, said, &[]).await;
         for (approver, following) in next {

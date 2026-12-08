@@ -91,12 +91,80 @@ Socket Mode, no public address needed) and write the approvers' Slack user ids
 (`U07FINANCE`) in `approvers` and `notify`. Interactivity must be on, because the buttons
 need it.
 
+## Typing an answer instead of tapping
+
+Every question ends with a short **code**, for example `(code a3f2)`. It names that one
+request.
+
+- **One request waits for you:** type `1`, `2`, the words of the answer (`approve`), or the
+  value asked for. It answers that request, as before.
+- **Several requests wait for you:** a plain `1` could mean any of them, so the bot answers
+  none and sends you the list with the codes. Write the code first: `a3f2 1`, or `#a3f2 approve`.
+  Only the request with that code is answered, and nothing else.
+- Only the codes of requests that are still open work. A code of a request that was answered
+  or has expired says *already answered*, and changes nothing. A message from somebody who is
+  not in `approvers` is ignored.
+- After a restart of the server (with `--store`), a code still finds its request on a channel
+  that only handles approvals. On a channel that also chats with customers, tap the button of
+  the question, which always works.
+
+Why a code and not "reply to the message": the reply link of a chat is not the same in every
+app, and it is easy to reply to the wrong message by accident. A code is the same everywhere,
+can be copied, and is checked by the server.
+
+## Forms with several fields
+
+A `human-input` step can ask for several values:
+
+```yaml
+- id: ask
+  type: human-input
+  prompt: "Klaim biaya baru. Isi datanya ya."
+  inputs:
+    - { name: amount, label: Jumlah, type: number, required: true }
+    - { name: date, label: Tanggal nota, type: date, required: true }
+    - name: category
+      label: Kategori
+      type: select
+      options: [{ value: travel, label: Perjalanan }, { value: meals, label: Makan }]
+      required: true
+    - { name: note, label: Catatan }
+  actions:
+    - { id: submit, title: Kirim }
+    - { id: discard, title: Buang }
+```
+
+In the chat the approver gets the question with one button, **Fill in the form** (or the code
+and `1`). Then:
+
+1. The bot asks one field at a time: `(1/4) Jumlah (a number)`.
+2. A value that does not fit is not accepted, and the bot says why and asks again:
+   numbers (`12`, `12.5`, `12,5`), dates (`2026-03-31` or `31/03/2026`, a real day of the
+   calendar), a choice (the number or the words), yes or no (`ya`, `tidak`, `yes`, `no`), or
+   free text.
+3. `skip` leaves an optional field empty (or takes its default). A required field cannot be skipped.
+4. When the step has more than one action, the bot asks last which one to take.
+5. `cancel` (or `batal`) stops the form. Nothing was sent, the request stays open, and the
+   same button starts it again.
+6. After the last answer the run continues down the branch of the action, with the values.
+
+Each message of the form is read as an answer of the one person filling it in, and only
+`approvers` can start it. The answers are sent in one piece at the end, so the run is
+answered once: if somebody answered in the inbox meanwhile, or the time ran out, the bot
+says *already answered* and nothing is applied twice.
+
+The answers given so far are kept in the server's memory. If the server restarts in the
+middle of a form, the run is still waiting (with `--store`), the form filled halfway is gone,
+and the approver starts again from the first field. Nothing is sent before the form is complete.
+
+The approvals inbox keeps working for every form. See
+[`examples/approval-chat/expense-claim.yaml`](../examples/approval-chat/expense-claim.yaml).
+
 ## What this does not do
 
-- A step with a form of several fields has no chat form. It waits in the approvals inbox
-  (`GET /v1/approvals`, or the monitoring page).
-- Typed answers ("1", "2") answer the oldest question still open for that person. When several
-  questions wait for one person, they get them one at a time, and the buttons are the safe way
-  to answer a specific one.
+- Replying to a specific message is not read as "answer this request". Use the code or the buttons.
 - A question is shown in the chat only to the people in `approvers` that are also in `notify`
   (or to approvers of a customer channel). Everybody can still answer in the inbox with the API key.
+- Several approvers get the same question. The first valid answer wins, and the others see
+  *already answered*.
+- A form is for a person who answers for the run, not for the customer of a chat.
