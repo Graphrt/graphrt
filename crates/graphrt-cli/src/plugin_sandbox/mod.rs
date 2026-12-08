@@ -91,6 +91,7 @@ impl PluginSandbox for ProcessSandbox {
                  connections to the proxy's port, not to its address"
                     .to_owned(),
             );
+            #[cfg(target_os = "linux")]
             if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
                 limits.push(
                     "`domains` names this machine or an IP address, so private addresses are reachable".to_owned(),
