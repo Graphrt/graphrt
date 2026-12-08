@@ -9,6 +9,22 @@ use indexmap::IndexMap;
 
 use crate::error::CliError;
 
+/// The session a run is recorded or replayed in, when it is.
+#[cfg(feature = "record")]
+pub type Recording<'a> = Option<&'a Arc<graphrt_record::Session>>;
+/// Builds without `record` have no session, only the type.
+#[cfg(not(feature = "record"))]
+pub type Recording<'a> = Option<&'a std::convert::Infallible>;
+
+#[cfg(all(feature = "record", any(feature = "rag", feature = "memory")))]
+fn recording_of(options: &ServiceOptions) -> Recording<'_> {
+    options.recording.as_ref()
+}
+#[cfg(all(not(feature = "record"), any(feature = "rag", feature = "memory")))]
+fn recording_of(_options: &ServiceOptions) -> Recording<'_> {
+    None
+}
+
 /// Options that affect which host services are configured.
 #[derive(Clone, Debug, Default)]
 pub struct ServiceOptions {
@@ -48,6 +64,10 @@ pub struct ServiceOptions {
     /// Use no price of a bundle's providers file (`--no-bundle-prices`,
     /// `$GRAPHRT_BUNDLE_PRICES=off`). Used by builds with `bundle`.
     pub refuse_bundle_prices: bool,
+    /// The recording the run is made or replayed from (`--record`, `--replay`). The services
+    /// that call out (models, tools, embeddings) are wrapped by it. Builds with `record`.
+    #[cfg(feature = "record")]
+    pub recording: Option<Arc<graphrt_record::Session>>,
     /// Ask nodes to report content (rendered messages, tool results...) because
     /// OpenTelemetry content capture is on.
     pub capture_content: bool,
@@ -359,7 +379,9 @@ pub async fn services(
             options.memory_dir.clone().unwrap_or_else(graphrt_memory::MemoryStore::default_root),
         );
         let store = match &options.memory_embedder {
-            Some(spec) => store.with_embedder(memory_embedder(spec, &options.all_vars())?),
+            Some(spec) => {
+                store.with_embedder(recorded_memory_embedder(spec, &options.all_vars(), recording_of(options))?)
+            }
             None => store,
         };
         services.insert(store.clone().into_service());
@@ -378,7 +400,8 @@ pub async fn services(
         let image_prices = image_prices(workspace, &services);
         #[cfg(not(feature = "image"))]
         let image_prices = ();
-        let (served, resolver) = install_workspace(workspace, &options.all_vars(), image_prices, &mut plugin_tools)?;
+        let (served, resolver) =
+            install_workspace(workspace, &options.all_vars(), image_prices, replays(options), &mut plugin_tools)?;
         files = files.then(resolver);
         // Files plugin nodes return (`permissions.files: [write]`) are kept here too.
         #[cfg(feature = "plugins")]
@@ -417,7 +440,7 @@ pub async fn services(
         #[cfg(feature = "rag")]
         {
             #[allow(unused_mut)]
-            let mut kb = load_knowledge(path, &options.all_vars())?;
+            let mut kb = load_knowledge_with(path, &options.all_vars(), recording_of(options))?;
             #[cfg(feature = "llm")]
             if let Some(models) = services.get::<graphrt_llm::ModelRegistry>() {
                 kb.set_embedding_prices(embedding_prices(models.clone()));
@@ -458,6 +481,11 @@ pub async fn services(
     if options.capture_content {
         services.insert(graphrt_core::node::CaptureContent);
     }
+    // Recording or replaying: the models and the tools are wrapped last, so they are the final ones.
+    #[cfg(feature = "record")]
+    if let Some(session) = &options.recording {
+        crate::recording::instrument_services(&mut services, session);
+    }
     Ok(services)
 }
 
@@ -469,6 +497,7 @@ fn install_workspace(
     vars: &[(String, String)],
     #[cfg(feature = "image")] image_prices: Option<graphrt_image::ImagePrices>,
     #[cfg(not(feature = "image"))] _image_prices: (),
+    #[cfg_attr(not(feature = "image"), allow(unused_variables))] replay: bool,
     tools: &mut graphrt_core::tool::ToolRegistry,
 ) -> Result<(ServedWorkspace, Arc<dyn graphrt_core::file::FileResolver>), CliError> {
     use graphrt_files::{FileTools, PROVIDER, Workspace, WorkspaceLimits, WorkspaceResolver};
@@ -484,7 +513,7 @@ fn install_workspace(
         )));
     }
     #[cfg(feature = "image")]
-    install_image_tools(options, vars, &workspace, image_prices, tools)?;
+    install_image_tools(options, vars, &workspace, image_prices, replay, tools)?;
     #[cfg(not(feature = "image"))]
     let _ = vars;
     let served = ServedWorkspace { workspace: workspace.clone(), per_user: options.per_user };
@@ -583,6 +612,7 @@ fn install_image_tools(
     vars: &[(String, String)],
     workspace: &graphrt_files::Workspace,
     prices: Option<graphrt_image::ImagePrices>,
+    replay: bool,
     tools: &mut graphrt_core::tool::ToolRegistry,
 ) -> Result<(), CliError> {
     use graphrt_image::{ImageTools, PROVIDER};
@@ -596,7 +626,13 @@ fn install_image_tools(
     }
     let mut image_tools = ImageTools::new(workspace.clone());
     if let Some(model) = &options.image_model {
-        image_tools = image_tools.with_generator(image_generator(model, vars)?);
+        // A replay serves `image/generate` from the recording and needs no key: without one,
+        // the generator is only there to say so when a call is not in the recording.
+        let generator = match image_generator(model, vars) {
+            Err(_) if replay => Arc::new(NoImageGenerator) as Arc<dyn graphrt_image::ImageGenerator>,
+            other => other?,
+        };
+        image_tools = image_tools.with_generator(generator);
     }
     if let Some(prices) = prices {
         image_tools = image_tools.with_prices(prices);
@@ -606,6 +642,40 @@ fn install_image_tools(
     }
     tools.add(PROVIDER, Arc::new(image_tools));
     Ok(())
+}
+
+/// The generator of a replay that has no key for `--image-model`.
+#[cfg(feature = "image")]
+#[derive(Debug)]
+struct NoImageGenerator;
+
+#[cfg(feature = "image")]
+impl graphrt_image::ImageGenerator for NoImageGenerator {
+    fn generate<'a>(
+        &'a self,
+        _request: &'a graphrt_image::GenerateRequest,
+    ) -> futures::future::BoxFuture<'a, Result<graphrt_image::GeneratedImage, graphrt_image::ImageError>> {
+        Box::pin(async {
+            Err(graphrt_image::ImageError::Invalid(
+                "replay: this run has no key for `--image-model`, so an image the recording does not have cannot be generated"
+                    .to_owned(),
+            ))
+        })
+    }
+}
+
+/// Whether the run is served from a recording (a call it makes is not made for real).
+#[cfg(feature = "files")]
+fn replays(options: &ServiceOptions) -> bool {
+    #[cfg(feature = "record")]
+    {
+        options.recording.as_ref().is_some_and(|session| session.mode() != graphrt_record::Mode::Record)
+    }
+    #[cfg(not(feature = "record"))]
+    {
+        let _ = options;
+        false
+    }
 }
 
 /// The generator behind `image/generate` for `--image-model [PROVIDER/]NAME`:
@@ -863,15 +933,33 @@ pub fn runtime_datasets_path(config: &Path) -> std::path::PathBuf {
 /// embedder was removed) is skipped with a warning instead of failing startup.
 #[cfg(feature = "rag")]
 pub fn load_knowledge(path: &Path, vars: &[(String, String)]) -> Result<graphrt_rag::KnowledgeBase, CliError> {
+    load_knowledge_with(path, vars, None)
+}
+
+/// [`load_knowledge`] for a run that is recorded or replayed: its embedders are wrapped
+/// by the recording, and one this machine cannot build (no API key, no model files)
+/// is stood in for by the recording.
+#[cfg(feature = "rag")]
+pub fn load_knowledge_with(
+    path: &Path,
+    vars: &[(String, String)],
+    recording: Recording<'_>,
+) -> Result<graphrt_rag::KnowledgeBase, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CliError::usage(format!("cannot read knowledge config `{}`: {e}", path.display())))?;
     let value = parse_structured(&text, &format!("knowledge config `{}`", path.display()))?;
     let config = graphrt_rag::KnowledgeConfig::from_json(&value.to_string())
         .map_err(|e| CliError::usage(format!("knowledge config `{}`: {e}", path.display())))?;
     let lookup = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-    let kb = config
-        .build_with_env(&lookup)
-        .map_err(|e| CliError::usage(format!("knowledge config `{}`: {e}", path.display())))?;
+    let built = match recording {
+        #[cfg(feature = "record")]
+        Some(session) => config.build_with_hook(&lookup, &|name, raw, embedder| {
+            let model = raw.get("model").and_then(serde_json::Value::as_str).unwrap_or(name);
+            graphrt_record::instrument_embedder(name, model, embedder, session)
+        }),
+        _ => config.build_with_env(&lookup),
+    };
+    let kb = built.map_err(|e| CliError::usage(format!("knowledge config `{}`: {e}", path.display())))?;
     let saved = runtime_datasets_path(path);
     if saved.is_file() {
         let text = std::fs::read_to_string(&saved)
@@ -911,6 +999,26 @@ pub fn with_memory_defaults(services: &mut graphrt_core::Services, options: &Ser
         tenant: options.memory_tenant.clone(),
         agent: Some(workflow.to_owned()),
     });
+}
+
+/// [`memory_embedder`], recorded or replayed when the run is. A replay needs no key: an
+/// embedder this machine cannot build is stood in for by the recording.
+#[cfg(feature = "memory")]
+fn recorded_memory_embedder(
+    spec: &str,
+    vars: &[(String, String)],
+    recording: Recording<'_>,
+) -> Result<Arc<dyn graphrt_memory::Embedder>, CliError> {
+    let built = memory_embedder(spec, vars);
+    #[cfg(feature = "record")]
+    if let Some(session) = recording {
+        let model = spec.strip_prefix("openai/").unwrap_or(spec);
+        let built = built.map_err(|e| graphrt_record::RagError::Config(e.message));
+        return graphrt_record::instrument_embedder(spec, model, built, session)
+            .map_err(|e| CliError::usage(format!("--memory-embedder {spec}: {e}")));
+    }
+    let _ = recording;
+    built
 }
 
 /// The embedder of `--memory-embedder`.

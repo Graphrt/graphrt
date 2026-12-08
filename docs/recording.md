@@ -23,11 +23,22 @@ a test fixture.
 | `model` | A call to a model provider from an `llm`, `agent`, `question-classifier`, `parameter-extractor` or judge node, with every streamed chunk and the token usage. | The provider and the whole request (model, messages, tools, parameters). |
 | `tool` | A tool call from an `agent` or `tool` node, to a plugin, an MCP server or a native tool. | The tool and its arguments. |
 | `tools` | The list of tools a provider offers, which agents send to the model. | The provider. |
-| `node` | A node that calls out on its own: `http-request` and every node a plugin adds. | The node type, its configuration and the values it reads from the run. |
+| `node` | A node that calls out on its own: `http-request`, `knowledge-retrieval`, `code`, `document-extractor` and every node a plugin adds, including the WebAssembly plugins of a `.grt` bundle. | The node type, its configuration and the values it reads from the run. |
+| `embedding` | A call to an embedding model from `knowledge-index`, or from long term memory (`--memory-embedder`). | The embedder, its model and the texts. |
 
-Not recorded yet: embeddings and image generation, the `knowledge-retrieval`,
-`code` and `document-extractor` nodes, and the plugin nodes of a `.grt` bundle.
-They run for real in every mode.
+Image generation is a `tool` call (`image/generate`), so it is recorded with the
+tools. A replay needs no key for `--image-model`.
+
+A node recorded whole answers from the recording, and what it calls inside is
+part of its answer. A replay of `knowledge-retrieval` needs no vector store, no
+embedder and no reranker, and a replay of `code` needs no sandbox. The embedding
+calls of `knowledge-index` are recorded on their own, because that node also
+writes to the store, which a replay does for real with the recorded vectors.
+
+A file is told apart by its reference (`workspace:uploads/a.pdf`, a data URL),
+not by its bytes. `document-extractor` replays the text it extracted from the
+file with that reference, so record again after a file changed under the same
+name.
 
 A replay serves the answer of a call and does not do it again. A tool that
 wrote a file or sent a message in the recorded run does nothing in the replay.
@@ -58,6 +69,64 @@ not have are stood in for by the recording.
 The run prints what it did on stderr, for example `recording: replayed 5
 call(s) from recordings/order-123.jsonl`, and lists recorded calls the run
 never asked for. These usually mean the workflow changed.
+
+## Serving and evals
+
+`graphrt serve` and `graphrt eval` take the same flags as `graphrt run`:
+`--record`, `--replay`, `--record-missing`, `--redact` and `--ignore`. All the
+runs of the server or of the eval share one file.
+
+```sh
+graphrt eval support.eval.yaml --record recordings/support.jsonl
+graphrt eval support.eval.yaml --replay recordings/support.jsonl     # in CI, no keys, no cost
+graphrt serve workflows/ --replay recordings/demo.jsonl              # a demo that works offline
+```
+
+Equal calls are interchangeable, so tests that run at the same time (`-j`) or
+runs that arrive together take the recorded answers in the order they ask. A
+call that two runs make with the same input gets the same answer. `graphrt
+serve` reads the `recording:` block of `graphrt.yaml` too, and `{workflow}` is
+the name of the served file or folder. `graphrt eval` does not read the project
+config. A test whose calls are not in the recording fails with the message of
+the miss, and the eval exits with 1 even when the gate passed. `graphrt serve`
+prints the summary of the recording when it stops.
+
+## Reading a recording
+
+```sh
+graphrt recording show recordings/order-123.jsonl
+graphrt recording diff recordings/gpt.jsonl recordings/claude.jsonl
+```
+
+`show` sums up each node: its calls, the models, the tokens and the time. The
+time is how long the calls took when they were made for real. `--json` prints
+the same as JSON.
+
+```text
+recordings/order-123.jsonl: 5 call(s), written by graphrt 0.13.0
+total: 210/45 tokens (in/out), 1.9 s
+
+lookup
+  calls:  node x1
+  called: node http-request
+  time:   120 ms
+
+agent
+  calls:  model x2, tool x1, tools x1
+  models: openai/gpt-4o-mini
+  called: tool orders/search_orders, tools orders
+  tokens: 210/45 (in/out)
+  time:   1.8 s
+```
+
+`diff A B` compares two recordings of the same workflow node by node, for
+example two models or two versions of the workflow. For each node it says
+whether it is the same, then what differs: the calls, the models, the tokens,
+the time, and for each call that differs the fields of its input and the answer.
+Timestamps, UUIDs and ids that do not matter are not differences, tokens and
+time are shown but do not count. The calls of a node are matched by their
+position. `--json` prints the comparison as JSON. The exit code is 0, or 1 when
+the recordings differ with `--exit-code`, like `diff`.
 
 ## When a call is not in the recording
 
@@ -151,12 +220,13 @@ call:
 | Field | Meaning |
 | --- | --- |
 | `seq` | Position in the file, from 1. Optional in a file written by hand. |
-| `kind` | `model`, `tool`, `tools` or `node`. |
+| `kind` | `model`, `tool`, `tools`, `node` or `embedding`. |
 | `node` | The workflow node that made the call. Absent when it is not known (a call from a task a node started itself). |
 | `target` | What was called. `model`: the provider name. `tool`: `provider/tool`. `tools`: the provider. `node`: the node type. |
 | `input` | The call, credentials removed. |
 | `output` | What came back. |
 | `error` | A node call that failed, instead of `output`: `{"kind", "message", "retryable", "retry_after_ms"}`. |
+| `ms` | How long the call took when it was made for real, in milliseconds. A replay does not compare it. Optional. |
 
 Inputs and outputs by kind:
 
@@ -166,6 +236,7 @@ Inputs and outputs by kind:
 | `tool` | `{"arguments": {...}}` | `{"text", "data", "is_error", "images", "cost_micros", "error_type"}`. Fields that are empty are left out. |
 | `tools` | `{}` | `{"tools": [{"name", "description", "parameters", "effects"}]}` |
 | `node` | `{"type", "config", "inputs"}`. `inputs` holds the values the node reads from the run, by namespace and name (`{"start": {"question": "..."}}`). | `{"outputs": {...}, "branch", "writes": [{"selector": [...], "value"}], "usage", "metadata"}` |
+| `embedding` | `{"model", "texts": [...]}` for documents, `{"model", "text"}` for a search query. `target` is the name of the embedder in the knowledge config (`openai/MODEL` or `local` for `--memory-embedder`). | `{"vectors": [[...]], "tokens"}`. Each number is the shortest text that reads back as the same `f32`. `tokens` is what the provider counted, or null. |
 
 New fields may be added to version 1. A program that reads recordings ignores
 fields it does not know. A change that removes or renames a field raises

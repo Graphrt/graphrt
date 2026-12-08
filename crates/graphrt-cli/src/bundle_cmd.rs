@@ -116,6 +116,11 @@ pub fn bundle_parts(
     if !kinds.is_empty() {
         eprintln!("bundle: registered plugin node kinds {}", kinds.join(", "));
     }
+    // The plugin nodes of the bundle are recorded and replayed like those of any plugin.
+    #[cfg(feature = "record")]
+    if let Some(session) = &options.recording {
+        crate::recording::instrument_registry(registry, session);
+    }
     let report = bundle.check(registry);
     for plugin in &report.non_portable_plugins {
         eprintln!("warning: bundle plugin `{plugin}` is not WebAssembly and is not loaded from the bundle");

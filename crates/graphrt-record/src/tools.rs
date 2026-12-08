@@ -2,13 +2,14 @@
 //! tools), recorded and replayed.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::future::BoxFuture;
 use graphrt_core::Value;
 use graphrt_core::tool::{ToolCallContext, ToolError, ToolImage, ToolOutput, ToolRegistry, ToolRuntime, ToolSpec};
 use serde_json::{Value as Json, json};
 
-use crate::format::Kind;
+use crate::format::{Kind, millis};
 use crate::scope;
 use crate::session::{Lookup, Mode, Session};
 
@@ -116,9 +117,10 @@ impl ToolRuntime for RecordingTools {
                 }
             }
             let inner = self.inner.as_ref().ok_or_else(|| self.unavailable("call"))?;
+            let started = Instant::now();
             let output = inner.call(name, arguments, context).await?;
             self.session
-                .record(Kind::Tool, &target, node, &input, Ok(&encode_output(&output)))
+                .record_timed(Kind::Tool, &target, node, &input, Ok(&encode_output(&output)), millis(started))
                 .map_err(|e| ToolError { tool: target.clone(), message: e.to_string() })?;
             Ok(output)
         })

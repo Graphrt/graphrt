@@ -11,13 +11,15 @@
 //! * [`instrument_registry`] on the node registry (HTTP and plugin nodes, and
 //!   which node a call belongs to),
 //! * [`instrument_tools`] on the tool providers (agents, `tool` nodes),
-//! * `instrument_models` on the model providers (feature `llm`).
+//! * `instrument_models` on the model providers (feature `llm`),
+//! * `instrument_embedder` on the embedders of a knowledge base or of memory (feature `rag`).
 //!
 //! `graphrt run --record FILE` and `--replay FILE` do this for you. See
 //! `docs/recording.md` for the format and for programs that read recordings.
 
 pub mod error;
 pub mod format;
+pub mod inspect;
 pub mod node;
 pub mod rules;
 pub mod scope;
@@ -26,6 +28,9 @@ pub mod tools;
 
 #[cfg(feature = "llm")]
 pub mod model;
+
+#[cfg(feature = "rag")]
+pub mod embed;
 
 pub use error::RecordError;
 pub use format::{Entry, FORMAT_VERSION, Header, Kind, Recording};
@@ -36,3 +41,8 @@ pub use tools::instrument_tools;
 
 #[cfg(feature = "llm")]
 pub use model::instrument_models;
+
+#[cfg(feature = "rag")]
+pub use embed::instrument_embedder;
+#[cfg(feature = "rag")]
+pub use graphrt_rag::RagError;

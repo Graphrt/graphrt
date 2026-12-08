@@ -16,12 +16,15 @@ repository.workspace = true
 default = []
 # Model calls (`RecordingModel`, `instrument_models`) on the `replay` types of graphrt-llm.
 llm = ["dep:graphrt-llm", "graphrt-llm/replay"]
+# Embedding calls (`instrument_embedder`) on the embedders of graphrt-rag.
+rag = ["dep:graphrt-rag"]
 # Keep the machine readable type of a tool error (`limit_exceeded`) in recordings.
 tool-error-types = ["graphrt-core/tool-error-types"]
 
 [dependencies]
 graphrt-core = { workspace = true, features = ["node-wrap", "tokio"] }
 graphrt-llm = { workspace = true, optional = true }
+graphrt-rag = { workspace = true, optional = true }
 futures.workspace = true
 thiserror.workspace = true
 serde.workspace = true

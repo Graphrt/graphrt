@@ -13,9 +13,10 @@ use crate::args::RecordingArgs;
 use crate::error::{CliError, EXIT_FAILED, EXIT_OK};
 use crate::setup::ServiceOptions;
 
-/// The node kinds recorded whole: HTTP requests and the nodes of plugins.
-/// Every other node only tells its calls which node it is.
-const HTTP_KIND: &str = "http-request";
+/// The built-in node kinds recorded whole, besides the nodes plugins add (child process, HTTP,
+/// WebAssembly and the plugins of a `.grt` bundle): they reach the network, a vector store,
+/// a sandbox or the files of the host. Every other node only tells its calls which node it is.
+const WHOLE_KINDS: [&str; 4] = ["http-request", "knowledge-retrieval", "code", "document-extractor"];
 
 /// What the flags and the project config ask for, `None` when the run is not recorded.
 ///
@@ -25,7 +26,7 @@ const HTTP_KIND: &str = "http-request";
 pub fn plan(
     args: &RecordingArgs,
     project: Option<&RecordingConfig>,
-    workflow: &Path,
+    name: &str,
 ) -> Result<Option<RecordingConfig>, CliError> {
     let from_flags = match (&args.record, &args.replay) {
         (Some(file), _) => Some((file.clone(), Mode::Record)),
@@ -44,9 +45,30 @@ pub fn plan(
     };
     config.redact.extend(args.redact.iter().cloned());
     config.ignore.extend(args.ignore.iter().cloned());
-    let stem = workflow.file_stem().and_then(|s| s.to_str()).unwrap_or("workflow");
-    config.file = PathBuf::from(config.file.to_string_lossy().replace("{workflow}", stem));
+    config.file = PathBuf::from(config.file.to_string_lossy().replace("{workflow}", name));
     Ok(Some(config))
+}
+
+/// The name `{workflow}` stands for: the file's name without its extension.
+pub fn name_of(path: &Path) -> &str {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or("workflow")
+}
+
+/// Open what the flags and the project config ask for, if anything, and hand the session to
+/// the services of `options`. The caller wraps the node registry of its run with
+/// [`instrument_registry`].
+///
+/// @throws CliError - a usage error when the settings or the file cannot be used.
+pub fn begin(
+    args: &RecordingArgs,
+    project: Option<&RecordingConfig>,
+    name: &str,
+    options: &mut ServiceOptions,
+) -> Result<Option<Arc<Session>>, CliError> {
+    let Some(config) = plan(args, project, name)? else { return Ok(None) };
+    let session = open(&config, options)?;
+    options.recording = Some(Arc::clone(&session));
+    Ok(Some(session))
 }
 
 /// Open the session: the recording file and the rules, with every secret the
@@ -72,12 +94,14 @@ fn looks_secret(name: &str) -> bool {
     ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"].iter().any(|word| name.contains(word))
 }
 
-/// Wrap the nodes: plugin nodes and HTTP requests are recorded, all are scoped.
+/// Wrap the nodes: plugin nodes and the kinds of [`WHOLE_KINDS`] are recorded, all are scoped.
+/// Safe to call again after more plugins were registered (a bundle's): a node that
+/// is wrapped twice records once.
 pub fn instrument_registry(registry: &mut Registry, session: &Arc<Session>) {
     let builtin: BTreeSet<String> = crate::setup::builtin_registry().kinds().map(str::to_owned).collect();
     let mut recorded: BTreeSet<String> =
         registry.kinds().filter(|kind| !builtin.contains(*kind)).map(str::to_owned).collect();
-    recorded.insert(HTTP_KIND.to_owned());
+    recorded.extend(WHOLE_KINDS.iter().map(|kind| (*kind).to_owned()));
     graphrt_record::instrument_registry(registry, session, &recorded);
 }
 
@@ -105,8 +129,8 @@ pub fn instrument_services(services: &mut Services, session: &Arc<Session>) {
     }
 }
 
-/// Report what the session did, and turn a replay that missed calls into a failed run.
-pub fn finish(session: &Session, code: u8) -> u8 {
+/// Print what the session did on stderr, and return it.
+pub fn report(session: &Session) -> graphrt_record::Summary {
     let summary = session.finish();
     let file = session.path().display();
     match session.mode() {
@@ -124,6 +148,12 @@ pub fn finish(session: &Session, code: u8) -> u8 {
             summary.unused.join("; ")
         );
     }
+    summary
+}
+
+/// Report what the session did, and turn a replay that missed calls into a failed run.
+pub fn finish(session: &Session, code: u8) -> u8 {
+    let summary = report(session);
     if summary.misses.is_empty() {
         return code;
     }

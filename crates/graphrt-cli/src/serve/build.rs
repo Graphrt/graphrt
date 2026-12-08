@@ -53,6 +53,10 @@ pub async fn build_state(
     let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
     #[cfg(not(feature = "plugin-env"))]
     let mut extensions = Extensions::load(&options.plugins)?;
+    #[cfg(feature = "record")]
+    if let Some(session) = &options.recording {
+        crate::recording::instrument_registry(&mut extensions.registry, session);
+    }
     // Python plugins of bundles join before services are built, so their tools reach agents.
     #[cfg(all(feature = "bundle", feature = "plugin-env"))]
     for (_, path) in files {

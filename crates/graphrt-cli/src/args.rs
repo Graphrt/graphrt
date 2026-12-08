@@ -27,6 +27,11 @@ pub enum Command {
     /// provenance file of a run (`graphrt run --provenance-out`).
     #[cfg(feature = "provenance")]
     Trace(TraceArgs),
+    /// Read recordings of runs (`graphrt run --record`): what each node called, and how
+    /// two recordings differ.
+    #[cfg(feature = "record")]
+    #[command(subcommand)]
+    Recording(RecordingCommand),
     /// List the node kinds available in this build (the node catalog).
     Nodes(NodesArgs),
     /// Evaluate a workflow against the test cases of an eval file and gate CI on the
@@ -263,6 +268,34 @@ pub enum KbCommand {
         /// Only this source (repeatable). Every source when left out.
         #[arg(long = "source")]
         source: Vec<String>,
+    },
+}
+
+/// `graphrt recording ...`.
+#[cfg(feature = "record")]
+#[derive(Debug, Subcommand)]
+pub enum RecordingCommand {
+    /// Summarize a recording node by node: the calls, the models, the tokens and the time.
+    Show {
+        /// The recording (`graphrt run --record`).
+        file: PathBuf,
+        /// Print the summary as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show how two recordings of a workflow differ, node by node: another model,
+    /// another prompt, another answer. Compare models or versions of a workflow.
+    Diff {
+        /// The recording to compare from.
+        a: PathBuf,
+        /// The recording to compare with.
+        b: PathBuf,
+        /// Print the comparison as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Exit with 1 when the recordings differ (like `diff`), instead of 0.
+        #[arg(long)]
+        exit_code: bool,
     },
 }
 
@@ -1372,6 +1405,9 @@ pub struct EvalArgs {
     /// and `--plugins` add to (or override) the eval file's settings.
     #[command(flatten)]
     pub services: ServiceArgs,
+    #[cfg(feature = "record")]
+    #[command(flatten)]
+    pub recording: RecordingArgs,
 }
 
 /// Who may use the workspace routes of `graphrt serve` (`--workspace-api`).
@@ -1550,6 +1586,9 @@ pub struct ServeArgs {
     pub services: ServiceArgs,
     #[command(flatten)]
     pub project: ProjectArgs,
+    #[cfg(feature = "record")]
+    #[command(flatten)]
+    pub recording: RecordingArgs,
 }
 
 /// Conversations kept by `graphrt serve` (see docs/web.md).
