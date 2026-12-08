@@ -103,6 +103,25 @@ pub fn plan(answer: &Value) -> String {
     out
 }
 
+/// What judging the doubtful answers would cost, shown before any model is called.
+pub fn judge_plan(plan: &Value, will_run: bool) -> String {
+    let model = plan.get("model").and_then(Value::as_str).unwrap_or("?");
+    let pairs = plan.get("pairs").and_then(Value::as_array).map_or(0, Vec::len);
+    let skipped = amount(plan, "skipped");
+    let cost = plan.get("cost").map(span).unwrap_or_default();
+    let limit = rupiah(amount(plan, "max_cost_idr"));
+    let mut out = format!(
+        "{pairs} answer(s) the local check could not decide; judging them with {model} costs {cost}, limit {limit}\n"
+    );
+    if skipped > 0 {
+        out.push_str(&format!("{skipped} more would pass the limit and stay undecided\n"));
+    }
+    if !will_run {
+        out.push_str("not judged: add --judge to settle them with that model\n");
+    }
+    out
+}
+
 /// The text of the router's advice.
 pub fn advice(answer: &Value) -> String {
     let mut out = String::new();
@@ -117,7 +136,8 @@ pub fn advice(answer: &Value) -> String {
             let reasons: Vec<&str> =
                 r.get("reasons").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
             let why = if reasons.is_empty() { String::new() } else { format!(": {}", reasons.join("; ")) };
-            let _ = writeln!(out, "         {model}: {verdict}{why}");
+            let judged = if r.get("judged").and_then(Value::as_bool).unwrap_or(false) { " (judged)" } else { "" };
+            let _ = writeln!(out, "         {model}: {verdict}{judged}{why}");
         }
         if let Some(rule) = node.pointer("/apply/routing_rule") {
             let hint = rule.get("hint").and_then(Value::as_str).unwrap_or("?");

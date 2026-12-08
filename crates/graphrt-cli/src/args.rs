@@ -1418,6 +1418,17 @@ pub struct SavingsArgs {
     /// model call in the recording]. Point it at the router to try models of other vendors.
     #[arg(long, value_name = "PROVIDER")]
     pub provider: Option<String>,
+    /// Settle the doubtful answers (the local check cannot say if they are the same) with a cheap
+    /// model, through the router: at most `--max-judge-cost-idr` at the high end, with the cost
+    /// shown before the calls. Needs `--yes`, and a token that can spend credit.
+    #[arg(long)]
+    pub judge: bool,
+    /// The most judging may cost, in whole rupiah, at the high end [default: 500].
+    #[arg(long, value_name = "RP")]
+    pub max_judge_cost_idr: Option<u64>,
+    /// The model that judges, one of the router's [default: its lite tier's model].
+    #[arg(long, value_name = "MODEL")]
+    pub judge_model: Option<String>,
     /// Run the test. Without it only the plan is shown: the candidates and what the test would
     /// cost. The test makes real model calls on the candidates, and a tool call the candidate
     /// asks differently from the recording is made for real too.

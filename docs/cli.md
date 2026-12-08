@@ -197,7 +197,7 @@ records them from an `upstream` provider. See
 
 `graphrt estimate WORKFLOW [--recording FILE] [--model PROVIDER/NAME] [--json]` shows the cost of a run
 before it runs. `graphrt savings WORKFLOW --recording FILE [--yes] [--max-test-cost-idr RP]
-[--max-candidates N] [--candidate MODEL] [--provider NAME] [--json]` shows which cheaper models are
+[--max-candidates N] [--candidate MODEL] [--provider NAME] [--judge] [--json]` shows which cheaper models are
 worth trying and what the test costs, and with `--yes` tries them and says which nodes to move. Both
 take `--router-url URL` (or `$GRAPHRT_ROUTER_URL`, with the token in `$GRAPHRT_ROUTER_TOKEN`). See
 [cost](cost.md).

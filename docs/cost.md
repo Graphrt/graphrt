@@ -73,7 +73,8 @@ keep   keep node write on gpt-5.4: the answers could not be proven the same with
 all switches together save Rp 50 per run, on this recording
 ```
 
-`uncertain` (an answer that only a person or a judge could rate) is never turned into a switch.
+`uncertain` (an answer that only a person or a judge could rate) is never turned into a switch,
+unless a judge settles it (below).
 `--json` prints the plan and the advice, including the routing-config patch that sends a task hint to
 a tier, to publish like any routing change.
 
@@ -83,7 +84,28 @@ argument). Use it on workflows whose tools are safe to repeat, or whose recordin
 the candidates will make. A switch is a statement about the recorded run: try it on more than one
 recording before moving a node that matters.
 
+## Settling doubtful answers with a judge
+
+When the local check cannot tell if an answer is the same (it kept the numbers and most names but is
+worded differently), `savings` shows what judging those pairs would cost, before any call:
+
+```text
+2 answer(s) the local check could not decide; judging them with gpt-4o-mini costs Rp 1 - Rp 4 (expected Rp 2; ...), limit Rp 500
+not judged: add --judge to settle them with that model
+```
+
+`--judge` sends them to a cheap model, through the router, so your own credit pays. Only those pairs
+are judged, at most ten and at most `--max-judge-cost-idr` (Rp 500 by default) at the high end of the
+cost; the rest stay undecided. `--judge-model MODEL` picks another model than the router's lite one.
+Each call has a small output limit and a temperature of 0. The judge's `same` makes the pair
+equivalent (the node then says `(judged)`), anything else makes it different. The token in
+`$GRAPHRT_ROUTER_TOKEN` has to be able to spend credit (an API key of the wallet that pays).
+
+A judge is a model reading another model's text, so a judged switch is weaker than a locally checked
+one. Applying it as routing is in the router's docs: the advice carries a `jev.hint_bias` patch that
+leans Jev's weights for the task hint toward the cheaper tier, and Jev still decides.
+
 ## Not covered yet
 
-A judge model for `uncertain` nodes, a price source other than a router (the `prices` of a
-providers file), and applying a switch to the workflow file by itself.
+A price source other than a router (the `prices` of a providers file), and applying a switch to the
+workflow file by itself.

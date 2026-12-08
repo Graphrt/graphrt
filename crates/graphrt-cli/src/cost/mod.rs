@@ -206,13 +206,88 @@ pub async fn savings(args: SavingsArgs) -> Result<u8, CliError> {
     if tried.is_empty() {
         return Err(CliError::failed("no candidate could run the workflow, so there is nothing to compare"));
     }
-    let advice = router.post("savings/recommend", &json!({"original": original, "candidates": tried})).await?;
+    let mut request = json!({"original": original, "candidates": tried, "judge": judge_request(&args)});
+    let mut advice = router.post("savings/recommend", &request).await?;
+    let mut judged = 0;
+    let undecided = advice
+        .get("judge")
+        .filter(|p| p.get("pairs").and_then(Value::as_array).is_some_and(|pairs| !pairs.is_empty()))
+        .cloned();
+    if let Some(judge_plan) = undecided {
+        if !args.json {
+            print(&render::judge_plan(&judge_plan, args.judge))?;
+        }
+        if args.judge {
+            let verdicts = judge_pairs(&router, &judge_plan).await?;
+            judged = verdicts.len();
+            if let Some(map) = request.as_object_mut() {
+                map.insert("judgements".into(), json!(verdicts));
+            }
+            advice = router.post("savings/recommend", &request).await?;
+        }
+    }
     if args.json {
-        print_json(&json!({"plan": plan, "ran": true, "advice": advice}))?;
+        print_json(&json!({"plan": plan, "ran": true, "judge_calls": judged, "advice": advice}))?;
     } else {
         print(&render::advice(&advice))?;
     }
     Ok(EXIT_OK)
+}
+
+/// The `judge` of the recommend call: always asked for, because the plan is free and shows what
+/// settling the doubtful answers would cost. Nothing is judged without `--judge`.
+fn judge_request(args: &SavingsArgs) -> Value {
+    let mut judge = json!({});
+    if let Some(map) = judge.as_object_mut() {
+        if let Some(model) = &args.judge_model {
+            map.insert("model".into(), json!(model));
+        }
+        if let Some(max) = args.max_judge_cost_idr {
+            map.insert("max_cost_idr".into(), json!(max));
+        }
+    }
+    judge
+}
+
+/// Send each prompt of the judge plan to the judge model, through the router (so it is the
+/// caller's own credit that pays, within the plan's cost), and read the verdicts. A pair whose
+/// answer cannot be read is left out: it stays doubtful.
+async fn judge_pairs(router: &Router, plan: &Value) -> Result<Vec<Value>, CliError> {
+    let model = plan.get("model").and_then(Value::as_str).unwrap_or_default();
+    let max_tokens = plan.get("max_output_tokens").and_then(Value::as_u64).unwrap_or(120);
+    let mut verdicts = Vec::new();
+    for pair in plan.get("pairs").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(id), Some(prompt)) =
+            (pair.get("id").and_then(Value::as_str), pair.get("prompt").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let body = json!({
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "stream": false,
+        });
+        let answer = router.post("chat/completions", &body).await?;
+        let text = answer.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default();
+        match read_verdict(text) {
+            Some((same, reason)) => verdicts.push(json!({"id": id, "same": same, "reason": reason})),
+            None => eprintln!("warning: the judge's answer for {id} could not be read: the pair stays doubtful"),
+        }
+    }
+    Ok(verdicts)
+}
+
+/// `{"same": true, "reason": "..."}` from the judge's answer, with or without a code fence.
+fn read_verdict(text: &str) -> Option<(bool, String)> {
+    let t = text.trim();
+    let t =
+        t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).map_or(t, |r| r.trim_end().trim_end_matches("```"));
+    let value: Value = serde_json::from_str(t.trim()).ok()?;
+    let same = value.get("same").and_then(Value::as_bool)?;
+    let reason = value.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned();
+    Some((same, reason))
 }
 
 /// Run the workflow on `provider/model`, serving everything else from the recording `file`
@@ -251,6 +326,14 @@ fn replay_on(args: &SavingsArgs, provider: &str, model: &str, file: &Path) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_judge_verdict_is_read_with_or_without_a_fence_and_only_when_it_says_same() {
+        assert_eq!(read_verdict(r#"{"same": true, "reason": "same facts"}"#), Some((true, "same facts".into())));
+        assert_eq!(read_verdict("```json\n{\"same\": false}\n```"), Some((false, String::new())));
+        assert_eq!(read_verdict("I think they are the same"), None);
+        assert_eq!(read_verdict(r#"{"reason": "no verdict"}"#), None);
+    }
 
     #[test]
     fn the_provider_is_the_one_of_the_first_model_call() {

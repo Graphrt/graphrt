@@ -44,15 +44,19 @@ impl StubRouter {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         std::thread::spawn(move || {
+            let mut asked: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
             for socket in listener.incoming() {
                 let Ok(mut socket) = socket else { continue };
                 let (path, auth, body) = read_request(&mut socket);
                 log.lock().unwrap().push(Seen { path: path.clone(), auth, body });
-                let (status, reply) =
-                    answers.iter().find(|(p, _, _)| *p == path).map_or(
-                        (404, json!({"error": {"message": "no such call", "code": "not_found"}})),
-                        |(_, s, v)| (*s, v.clone()),
-                    );
+                // The nth call to a path gets the nth answer given for it, then the last one again.
+                let nth = *asked.entry(path.clone()).and_modify(|n| *n += 1).or_insert(0);
+                let for_path: Vec<_> = answers.iter().filter(|(p, _, _)| *p == path).collect();
+                let (status, reply) = for_path
+                    .get(nth.min(for_path.len().saturating_sub(1)))
+                    .map_or((404, json!({"error": {"message": "no such call", "code": "not_found"}})), |(_, s, v)| {
+                        (*s, v.clone())
+                    });
                 let text = reply.to_string();
                 let head = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -399,4 +403,85 @@ fn savings_runs_nothing_when_no_candidate_fits() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("nothing to test"), "{}", stdout(&out));
     assert!(cheap.requests().is_empty());
+}
+
+#[test]
+fn doubtful_answers_show_the_judge_cost_first_and_are_judged_only_with_the_flag() {
+    let dir = scratch("judge");
+    let wf = workflow(&dir);
+    let recording = record(&dir, &wf);
+    let doubtful = json!({
+        "nodes": [{"node": "extract", "original_model": "big-model", "action": "keep",
+                   "summary": "keep node extract on big-model: the answers could not be proven the same without a judge",
+                   "saving_per_run": money(0, 0),
+                   "results": [{"model": "cheap-model", "verdict": "uncertain", "reasons": ["some names or terms are missing"]}]}],
+        "judge": {"model": "judge-model", "max_cost_idr": 500, "max_output_tokens": 120, "cost": span(1, 2, 4),
+                  "pairs": [{"id": "extract|cheap-model|0", "node": "extract", "candidate_model": "cheap-model", "prompt": "compare A and B"}],
+                  "skipped": 0},
+        "saving_per_run": money(0, 0),
+        "notes": []
+    });
+    let settled = json!({
+        "nodes": [{"node": "extract", "original_model": "big-model", "action": "switch",
+                   "summary": "move node extract from big-model to cheap-model: saves Rp 50 per run, same quality on the recorded run",
+                   "saving_per_run": money(50, 3000),
+                   "results": [{"model": "cheap-model", "verdict": "equivalent", "judged": true, "reasons": ["judge: same facts"]}]}],
+        "saving_per_run": money(50, 3000),
+        "notes": []
+    });
+    let chat = json!({"choices": [{"message": {"role": "assistant", "content": "{\"same\": true, \"reason\": \"same facts\"}"}}]});
+    let router = StubRouter::start(vec![
+        ("savings/plan", 200, plan_answer(&["cheap-model"])),
+        // The first run asks once. The second asks, judges, and asks again.
+        ("savings/recommend", 200, doubtful.clone()),
+        ("savings/recommend", 200, doubtful.clone()),
+        ("savings/recommend", 200, settled),
+        ("chat/completions", 200, chat),
+    ]);
+    let cheap = FakeModel::with_usage(&[r#"{"total":100}"#], 30);
+    let mut env = router_env(&router);
+    env.extend(cheap.env());
+    let wf_arg = wf.to_str().unwrap();
+    let rec_arg = recording.to_str().unwrap();
+
+    // Without --judge: the cost is shown, nothing is judged, the answer stays a keep.
+    let plain =
+        graphrt(&["savings", wf_arg, "--recording", rec_arg, "--yes", "--input", "text=Invoice total 100"], &env);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    let text = stdout(&plain);
+    assert!(text.contains("judging them with judge-model costs Rp 1 - Rp 4"), "{text}");
+    assert!(text.contains("add --judge"), "{text}");
+    assert!(text.contains("keep"), "{text}");
+    assert!(router.seen().iter().all(|s| s.path != "chat/completions"), "nothing was judged");
+
+    // With --judge: the prompt goes to the judge model through the router, capped, and the verdict
+    // comes back to the router, which turns the pair into a switch.
+    let judged = graphrt(
+        &[
+            "savings",
+            wf_arg,
+            "--recording",
+            rec_arg,
+            "--yes",
+            "--judge",
+            "--max-judge-cost-idr",
+            "300",
+            "--input",
+            "text=Invoice total 100",
+        ],
+        &env,
+    );
+    assert_eq!(judged.status.code(), Some(0), "{}", stderr(&judged));
+    let text = stdout(&judged);
+    assert!(text.contains("switch") && text.contains("(judged)"), "{text}");
+    let seen = router.seen();
+    let chat_call = seen.iter().find(|s| s.path == "chat/completions").expect("the judge was called");
+    assert_eq!(chat_call.body["model"], "judge-model");
+    assert_eq!(chat_call.body["max_tokens"], 120);
+    assert_eq!(chat_call.body["temperature"], 0);
+    assert_eq!(chat_call.body["messages"][0]["content"], "compare A and B");
+    let last = seen.iter().rev().find(|s| s.path == "savings/recommend").unwrap();
+    assert_eq!(last.body["judgements"][0]["id"], "extract|cheap-model|0");
+    assert_eq!(last.body["judgements"][0]["same"], true);
+    assert_eq!(last.body["judge"]["max_cost_idr"], 300);
 }
