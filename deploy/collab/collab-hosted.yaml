@@ -41,7 +41,11 @@ auth:
       redirect_uris:
         - https://studio.graphrt.com/auth/callback
         - https://studio.graphrt.com/signup/callback
-      return_urls: [https://studio.graphrt.com/]
+        # The host the cell's shared redirect and signup page are served on (the bare
+        # studio.graphrt.com is the web site, auth.studio.graphrt.com the GitHub broker's).
+        - https://login.studio.graphrt.com/auth/callback
+        - https://login.studio.graphrt.com/signup/callback
+      return_urls: [https://studio.graphrt.com/, https://login.studio.graphrt.com/]
       secret_sha256: 79153814ba9246a5d6a96dc5ed0d5409d1fef776f5723c21662c0c4b6612f039
 limits:                                      # the free plan
   workspaces_per_account: 2
