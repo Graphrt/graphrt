@@ -20,6 +20,7 @@ use graphrt_core::Value;
 use graphrt_ui::fallback::{Markup, TextOptions, to_text};
 use indexmap::IndexMap;
 use serde_json::{Value as Json, json};
+use sha2::Digest as _;
 
 use super::config::Messages;
 use crate::approvals::Request;
@@ -56,6 +57,47 @@ pub fn buttons_of(choices: &[Choice]) -> Vec<Button> {
         return Vec::new();
     }
     choices.iter().map(|choice| Button { id: choice.number.to_string(), title: choice.title.clone() }).collect()
+}
+
+/// What the id of a button of an approval starts with.
+const BOUND_PREFIX: &str = "ap";
+
+/// The token of one request an approver may answer: the same for the same
+/// channel, run, node and pause, and for nothing else. A button carries it, so
+/// a tap answers the request it was sent for and not whichever one is waiting
+/// by then, and a button of an earlier pause of the same node (a loop) is stale.
+pub fn approval_token(channel: &str, run_id: &str, key: &str, epoch: u64) -> String {
+    let mut input = Vec::new();
+    for part in [channel, run_id, key] {
+        // Length prefixed, so that ("a", "bc") and ("ab", "c") differ.
+        input.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        input.extend_from_slice(part.as_bytes());
+    }
+    input.extend_from_slice(&epoch.to_be_bytes());
+    let digest = sha2::Sha256::digest(&input);
+    graphrt_channel::sign::to_hex(digest.get(..10).unwrap_or_default())
+}
+
+/// Buttons for the `choices` of the request `token` stands for: a tap sends
+/// `ap.<token>.<number>`.
+pub fn bound_buttons(choices: &[Choice], token: &str) -> Vec<Button> {
+    buttons_of(choices)
+        .into_iter()
+        .map(|button| Button { id: bound_id(token, &button.id), title: button.title })
+        .collect()
+}
+
+/// The id a tap on choice `number` of the request `token` sends.
+pub fn bound_id(token: &str, number: &str) -> String {
+    format!("{BOUND_PREFIX}.{token}.{number}")
+}
+
+/// The token and choice number of the id of a bound button.
+pub fn parse_bound(id: &str) -> Option<(&str, usize)> {
+    let rest = id.strip_prefix(BOUND_PREFIX)?.strip_prefix('.')?;
+    let (token, number) = rest.split_once('.')?;
+    let well_formed = !token.is_empty() && token.bytes().all(|b| b.is_ascii_hexdigit());
+    well_formed.then(|| number.parse().ok()).flatten().map(|number| (token, number))
 }
 
 /// The choice a reply picks: its number (`2`, `2.`, `#2`) or its title.
@@ -342,6 +384,43 @@ mod tests {
         assert_eq!(pick(&answer.choices, "basic").unwrap().number, 1);
         assert!(pick(&answer.choices, "3").is_none());
         assert_eq!(buttons_of(&answer.choices)[1], Button { id: "2".into(), title: "Pro".into() });
+    }
+
+    #[test]
+    fn an_approval_token_is_for_one_request_of_one_pause() {
+        let token = approval_token("wa", "run-1", "ask", 3);
+        assert_eq!(token.len(), 20);
+        assert_eq!(
+            token,
+            approval_token("wa", "run-1", "ask", 3),
+            "the same request has the same token after a restart"
+        );
+        for other in [
+            approval_token("slack", "run-1", "ask", 3),
+            approval_token("wa", "run-2", "ask", 3),
+            approval_token("wa", "run-1", "ask2", 3),
+            approval_token("wa", "run-1", "ask", 4),
+        ] {
+            assert_ne!(token, other);
+        }
+        assert_ne!(approval_token("a", "bc", "k", 0), approval_token("ab", "c", "k", 0), "parts do not run together");
+    }
+
+    #[test]
+    fn a_bound_button_carries_its_token_and_choice_and_nothing_else_parses() {
+        let question = question_of(
+            &request(
+                "human_input",
+                json!({"actions": [{"id": "approve", "title": "Approve"}, {"id": "reject", "title": "Reject"}]}),
+            ),
+            &messages(),
+        );
+        let buttons = bound_buttons(&question.choices, "0a1b2c");
+        assert_eq!(buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ap.0a1b2c.1", "ap.0a1b2c.2"]);
+        assert_eq!(parse_bound("ap.0a1b2c.2"), Some(("0a1b2c", 2)));
+        for not in ["1", "ap", "ap.", "ap..1", "ap.0a1b2c", "ap.0a1b2c.x", "ap.zz.1", "xp.0a1b2c.1", "ap.0a1b2c.1.2"] {
+            assert_eq!(parse_bound(not), None, "{not}");
+        }
     }
 
     #[test]

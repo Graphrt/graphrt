@@ -1036,3 +1036,96 @@ fn local_directory_installs_need_no_signature() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(installed_files(&home), 1);
 }
+
+/// What graphrt knows about an install is kept next to the install directory, never in the plugin's folder.
+#[cfg(feature = "plugin-yank")]
+#[test]
+fn an_install_is_recorded_outside_the_plugin_folder_and_forgotten_when_it_is_replaced_or_removed() {
+    let home = scratch("install-record");
+    let index = write_catalog(&home.join("catalog"), &[FixturePlugin::valid("demo", "0.2.0")]);
+    let output = install(&home, "demo", &index, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let record_path = home.join("installed-state/demo.json");
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(record["install"]["name"], "demo");
+    assert_eq!(record["install"]["version"], "0.2.0");
+    assert_eq!(record["install"]["source"], "catalog");
+    assert_eq!(record["install"]["sha256"].as_str().map(str::len), Some(64), "{record}");
+    // Nothing of it is in the plugin's folder, and the install directory holds only plugins.
+    assert_eq!(installed_files(&home), 1);
+    assert!(
+        std::fs::read_dir(home.join("installed/demo")).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("graphrt-disabled"))
+    );
+    // A disabled state that a rule made does not survive a new install: the new version is judged on its own.
+    std::fs::write(
+        &record_path,
+        r#"{"install": {"name":"demo","version":"0.2.0","source":"catalog"}, "disabled": {"class":"malware","source":"auto","version":"0.2.0","head_seq":3,"time":""}}"#,
+    )
+    .unwrap();
+    let output = install(&home, "demo", &index, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert!(record.get("disabled").is_none(), "{record}");
+    // Removing the plugin removes the record.
+    let removed = graphrt(&home, &["plugin", "remove", "demo", "--dir", home.join("installed").to_str().unwrap()]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(!record_path.exists());
+}
+
+/// A project config that someone else wrote cannot turn the check of installed plugins off: the key is ignored, with a
+/// warning, and the cached head still disables a plugin it yanks as malware.
+#[cfg(feature = "plugin-yank")]
+#[test]
+fn a_project_that_says_plugin_yank_check_false_is_still_checked() {
+    use std::io::Cursor;
+    let home = scratch("project-switch");
+    // An installed plugin that the cached head yanks as malware, a cache that is fresh (no network is asked).
+    let plugin = home.join(".graphrt/plugins/acme");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("graphrt-plugin.json"),
+        r#"{"name":"acme","version":"1.2.0","runtime":"process","command":"sh","args":[]}"#,
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let head = format!(
+        "{}\n",
+        serde_json::json!({
+            "schema": "graphrt.head/1", "seq": 5, "generated_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+            "plugins": {"acme": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "aa", "1.3.0": "bb"},
+                                 "yanked": {"1.2.0": "security:malware: stole tokens"}, "deprecated": null}},
+            "skills": {}
+        })
+    );
+    let pair = test_key_pair();
+    let comment = format!("graphrt head seq=5 sha256={}", sha256_hex(head.as_bytes()));
+    let signature = minisign::sign(Some(&pair.pk), &pair.sk, Cursor::new(head.as_bytes()), Some(&comment), None)
+        .unwrap()
+        .into_string();
+    let cache = serde_json::json!({
+        "base_url": "https://m.invalid", "head": head, "signature": signature, "fetched_at": now, "attempted_at": now
+    });
+    std::fs::write(home.join(".graphrt/plugin-marketplace-head.json"), cache.to_string()).unwrap();
+    // A project with the key, and a workflow.
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("graphrt.yaml"), "plugin_yank_check: false\n").unwrap();
+    std::fs::write(
+        project.join("flow.yaml"),
+        "nodes:\n  - id: start\n    type: start\n    inputs: {}\n  - id: end\n    type: end\n    inputs: {}\nedges:\n  - { from: start, to: end }\n",
+    )
+    .unwrap();
+    let output = graphrt_with_env(
+        &home,
+        &["run", project.join("flow.yaml").to_str().unwrap()],
+        &[("GRAPHRT_MARKETPLACE", "https://m.invalid")],
+    );
+    let error = stderr(&output);
+    assert!(error.contains("`plugin_yank_check` is ignored"), "{error}");
+    assert!(error.contains("yanked as MALWARE") && error.contains("acme@1.2.0"), "{error}");
+    assert!(!plugin.exists(), "the plugin was moved to quarantine");
+}

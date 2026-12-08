@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "text-check", "rule-check", "compare-numbers"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "rule-check", "compare-numbers", "fact-set", "provenance", "replay"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
@@ -39,6 +39,11 @@ text-check = ["graphrt-core/text-check", "graphrt-llm?/revise"]
 # The `rule-check` node (declarative checks of values: expression, severity and
 # message per rule, such as the quality checks of a report).
 rule-check = ["graphrt-core/rule-check"]
+# The `fact-set` node: the figures of a report with an id, a value and where each came from.
+fact-set = ["graphrt-core/fact-set"]
+# Provenance of figures: `grounding.cite` of the `llm` node, `graphrt run --provenance-out`
+# and `graphrt trace`. Left out of the slim builds.
+provenance = ["fact-set", "graphrt-llm?/provenance"]
 # The `compare_numbers` template filter (the numbers of a text against those of a
 # reference text, for evaluation reports) and the `number` and `percent` filters.
 compare-numbers = ["graphrt-core/compare-numbers", "graphrt-core/number-format"]
@@ -111,6 +116,10 @@ plugins = [
 # lets the declared domains through. Other systems load such plugins with a warning, or refuse them with
 # `--plugin-sandbox enforce`. Not in the slim builds.
 plugin-sandbox = ["plugins", "http", "graphrt-plugin/sandbox", "dep:landlock", "dep:seccompiler", "dep:libc"]
+# An installed plugin that the marketplace yanked as malware is disabled (a `.graphrt-disabled` marker, written when
+# `plugin install` or `plugin search` has read a verified head, lifted when the yank is lifted). Not in the slim
+# builds: they still refuse to install a malware yank and skip a folder that has the marker.
+plugin-yank = ["plugins", "graphrt-plugin/yank-disable"]
 # `graphrt plugin publish`: submit a plugin version to the plugin marketplace for review, signed in with a
 # graphrt collab account (the collab client: sign in in the browser, as Graphrt Desktop).
 plugin-publish = ["plugins", "dep:graphrt-collab", "graphrt-collab/client"]
@@ -215,7 +224,7 @@ channels = ["conversations", "approvals", "dep:graphrt-channel", "graphrt-channe
 # Telegram, through the official Bot API: long polling or a webhook.
 channel-telegram = ["channels", "graphrt-channel/telegram"]
 # WhatsApp, through the official Cloud API: a signed webhook.
-channel-whatsapp = ["channels", "graphrt-channel/whatsapp"]
+channel-whatsapp = ["channels", "notify", "graphrt-channel/whatsapp"]
 # Slack: Socket Mode (no public address) or the Events API, threads as
 # conversations, Block Kit answers and buttons, and `notify` targets.
 channel-slack = ["channels", "notify", "graphrt-channel/slack", "graphrt-channel/socket-mode"]

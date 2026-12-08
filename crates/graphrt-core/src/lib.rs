@@ -38,6 +38,8 @@ pub mod plugin_sandbox;
 pub mod pool;
 pub mod private_fs;
 pub mod prompt_files;
+#[cfg(feature = "fact-set")]
+pub mod provenance;
 pub mod redact;
 pub mod response;
 pub mod skill;

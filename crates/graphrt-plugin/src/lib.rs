@@ -28,6 +28,8 @@
 #[cfg(feature = "catalog-signature")]
 pub mod catalog_signature;
 mod conn;
+#[cfg(feature = "yank-disable")]
+mod disabled;
 mod discover;
 #[cfg(feature = "environments")]
 pub mod environment;
@@ -51,14 +53,20 @@ mod protocol;
 mod render;
 #[cfg(feature = "sandbox")]
 mod sandbox;
+#[cfg(feature = "yank-disable")]
+mod state;
 mod trace;
 mod transport;
 
 pub use conn::{Connection, NotifySink};
+#[cfg(feature = "yank-disable")]
+pub use disabled::{Reconciled, format_utc_seconds, reconcile_installed};
 pub use discover::{
-    PLUGIN_PATH_ENV, default_install_dir, default_plugin_paths, discover, install_from_dir, sha256_file,
-    verify_checksums,
+    DISABLED_MARKER, DisabledPlugin, Discovery, PLUGIN_PATH_ENV, default_install_dir, default_plugin_paths, discover,
+    discover_all, install_from_dir, sha256_file, verify_checksums,
 };
+#[cfg(feature = "yank-disable")]
+pub use discover::{DisabledMarker, MarkerSource};
 #[cfg(feature = "git")]
 pub use discover::{install_from_git, install_from_git_subdir};
 #[cfg(feature = "environments")]
@@ -92,4 +100,9 @@ pub use protocol::Notification;
 pub use render::{SecretExposure, collect_selectors, render_config};
 #[cfg(feature = "sandbox")]
 pub use sandbox::{PluginSandbox, SANDBOX_PLUGIN_ENV, SandboxLaunch, SandboxRequest, SandboxSetup};
+#[cfg(feature = "yank-disable")]
+pub use state::{
+    InstallRecord, InstallSource, PluginRecord, PluginState, QUARANTINE_DIR_SUFFIX, STATE_DIR_SUFFIX, Stored,
+    write_file_atomically,
+};
 pub use transport::{HOST_FEATURES, IoTransport, Transport};

@@ -13,7 +13,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature", "timeout-diagnosis", "sandbox"]
+default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature", "yank-disable", "timeout-diagnosis", "sandbox"]
 # Plugins running as child processes speaking JSON-RPC over stdio.
 process = ["tokio/process"]
 # A request to a process plugin that gets no answer in time says why it may
@@ -34,6 +34,10 @@ mcp-presets = []
 # host provisions through an `EnvironmentProvider` (the CLI's runs `uv`). Without
 # it, `environment` is an unknown manifest field.
 environments = ["process"]
+# Disabling an installed plugin that the marketplace yanked as malware: the `.graphrt-disabled` marker that says who
+# and why, `reconcile_installed` (writes it, lifts it when the yank is lifted). Without it, `discover` still skips a
+# folder that has the file, and says only that it has it.
+yank-disable = ["catalog-signature"]
 # `catalog_signature`: check the minisign signature of a plugin catalog index
 # against trusted public keys (verification only, one crate without dependencies).
 catalog-signature = ["dep:minisign-verify"]

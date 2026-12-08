@@ -47,6 +47,8 @@ pub async fn build_state(
     limits: Limits,
     api_key: Option<String>,
 ) -> Result<AppState, CliError> {
+    #[cfg(feature = "plugin-yank")]
+    crate::plugin_guard::check_at_start(&options.plugins);
     #[cfg(feature = "plugin-env")]
     let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
     #[cfg(not(feature = "plugin-env"))]

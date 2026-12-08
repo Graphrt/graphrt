@@ -86,6 +86,8 @@ pub mod plugin_check;
 pub mod plugin_env;
 #[cfg(all(feature = "files", feature = "plugins"))]
 pub mod plugin_files;
+#[cfg(feature = "plugin-yank")]
+pub mod plugin_guard;
 #[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
 mod plugin_pack;
 #[cfg(feature = "plugin-publish")]
@@ -112,8 +114,10 @@ pub mod skill_cmd;
 pub mod skills_api;
 #[cfg(feature = "serve")]
 pub mod sse_ids;
-#[cfg(any(feature = "plugin-publish", feature = "plugin-check"))]
+#[cfg(any(feature = "plugins", feature = "wasm"))]
 pub mod terminal_text;
+#[cfg(feature = "provenance")]
+pub mod trace_cmd;
 // Only the gateway starts standby agents, and only of its own binary.
 #[cfg(feature = "gateway")]
 pub mod standby;
@@ -265,6 +269,8 @@ pub fn execute(cli: Cli) -> Result<u8, CliError> {
             inspect::validate(&arg.workflow, arg.format, &arg.plugins.options())
         }
         Command::Schema(args) => catalog::schema(&args),
+        #[cfg(feature = "provenance")]
+        Command::Trace(args) => trace_cmd::trace(&args),
         Command::Inspect(arg) => {
             #[cfg(feature = "project")]
             let project = project::find(&arg.workflow, &arg.project.lookup())?;

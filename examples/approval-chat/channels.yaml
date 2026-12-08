@@ -1,0 +1,17 @@
+# Who is asked, and where. Secrets are never written here: an entry names the
+# environment variable that holds each one. See docs/approval-chat.md.
+channels:
+  # WhatsApp (official Cloud API). Needs WHATSAPP_ACCESS_TOKEN,
+  # WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN, and
+  # the app's webhook set to https://agent.example.com/v1/channels/whatsapp/webhook
+  - kind: whatsapp
+    approvers: ["6281234567890"]       # only these numbers can answer
+    notify: ["6281234567890"]          # ...and they are asked as soon as a run waits
+    # The template WhatsApp requires for a first message: one {{1}} in the body
+    # for the question and two quick reply buttons (Setuju, Tolak).
+    approval_template: { name: persetujuan_pembayaran, language: id, buttons: 2 }
+
+  # Slack, Socket Mode. Needs SLACK_BOT_TOKEN (xoxb-...) and SLACK_APP_TOKEN (xapp-...).
+  - kind: slack
+    approvers: ["U07FINANCE"]          # a Slack user id; they get buttons in a DM
+    notify: ["U07FINANCE"]

@@ -112,6 +112,13 @@ fn llm_base() -> NodeDescriptor {
                             &[]
                         ),
                         "attribution": attribution(),
+                        "cite": nested(
+                            json!({
+                                "facts": selector(),
+                                "allow": { "type": "array", "items": { "type": "string" }, "description": "Figures, as written, that need no source (a year)" }
+                            }),
+                            &["facts"]
+                        ),
                         "on_fail": { "type": "string", "enum": ["fallback", "output", "error"], "default": "fallback", "description": "`fallback`: send the fallback instead. `output`: keep the answer and report the unsupported numbers (`check: numbers`). `error`: fail the node with them (`check: numbers`)" }
                     }),
                     &[]
@@ -127,6 +134,8 @@ fn llm_base() -> NodeDescriptor {
         .output(OutputDescriptor::new("grounded", ValueType::Boolean).describe("With `grounding`: false when nothing the facts hold was left and `text` is the fallback"))
         .output(OutputDescriptor::new("unknown", ValueType::Boolean).describe("With `grounding`: the answer says it does not know something the customer asked"))
         .output(OutputDescriptor::new("draft", ValueType::String).describe("With `grounding`: the answer as the model wrote it"))
+        .output(OutputDescriptor::new("cited", ValueType::ArrayString).describe("With `grounding.cite`: the ids of the facts the answer cites"))
+        .output(OutputDescriptor::new("sources", ValueType::String).describe("With `grounding.cite`: one line per cited fact, its value and where it came from"))
         .output(OutputDescriptor::new("unsupported", ValueType::ArrayObject).describe("With `grounding`: the sentences left out, `[{sentence, reason}]`, or with `check: numbers` the numbers, `[{field, number, sentence, reason}]` (`named` and `owners` for `reason: attribution`)"))
         .output(OutputDescriptor::new("confirmed", ValueType::ArrayString).describe("With `grounding` and `confirm: model`: the sentences the model confirmed"))
         .output(OutputDescriptor::new("check_usage", ValueType::Object).describe("With `grounding` and `confirm: model`: the tokens of the confirming call"))

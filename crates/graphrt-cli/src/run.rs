@@ -110,6 +110,8 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
         }
     }
     let mut options = service_options(&args.services)?;
+    #[cfg(feature = "plugin-yank")]
+    crate::plugin_guard::check_at_start(&options.plugins);
     #[cfg(feature = "plugin-env")]
     let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
     #[cfg(not(feature = "plugin-env"))]
@@ -314,10 +316,16 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
 
     let snapshot_path = args.snapshot_out.clone().unwrap_or_else(|| default_snapshot_path(&args.workflow));
     let mut printer = Printer::new(args.output);
+    #[cfg(feature = "provenance")]
+    let mut provenance = args.provenance_out.as_ref().map(|_| graphrt_core::provenance::Recorder::new());
     let mut code = EXIT_FAILED;
     let mut chunks = Vec::new();
     while let Some(event) = stream.next().await {
         tracer.on_event(&event);
+        #[cfg(feature = "provenance")]
+        if let Some(recorder) = provenance.as_mut() {
+            recorder.observe(&event);
+        }
         if args.output == OutputMode::Text {
             assembler.push_into(&event, &mut chunks);
             for chunk in chunks.drain(..) {
@@ -330,6 +338,12 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     }
     interrupt.abort();
     tracer.finish();
+    #[cfg(feature = "provenance")]
+    if let (Some(recorder), Some(path)) = (&provenance, &args.provenance_out) {
+        let text = pretty(&recorder.finish())?;
+        std::fs::write(path, format!("{text}\n"))
+            .map_err(|e| CliError::failed(format!("cannot write {}: {e}", path.display())))?;
+    }
     if let Some(telemetry) = &telemetry {
         telemetry.shutdown().await;
     }

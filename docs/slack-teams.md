@@ -201,6 +201,9 @@ the run. Every other target gets a short notice with the run id and, with
 `--public-url`, a link to the monitoring page. With `--user-resume`, a pause
 of a run a verified user started is that user's question and is not announced.
 
+The same for WhatsApp, which takes `notify` for approvers only, through an approved template: see
+[approval-chat.md](approval-chat.md).
+
 ## The channels file
 
 ```yaml
