@@ -402,6 +402,7 @@ impl LlmNode {
             output = output.meta("warnings", Value::from(warnings));
         }
         if let Some(schema) = &self.schema {
+            #[cfg_attr(not(feature = "provenance"), allow(unused_mut))]
             let mut parsed =
                 extract_json_where(&text, |v| schema::matches_top_level_type(v, schema)).ok_or_else(|| {
                     NodeError::new("structured_output", "model output contains no JSON value of the requested type")
