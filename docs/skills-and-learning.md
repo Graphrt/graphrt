@@ -196,7 +196,7 @@ nothing more.**
 | Building block | Where | Reuse |
 | --- | --- | --- |
 | Tool contract: `ToolRuntime`, `ToolRegistry`, tools named `provider/name` | `graphrt-core/src/tool.rs` | Skill activation and file reads are tools of a `skills` provider. No new protocol. |
-| `agent` node with `tools`, `require_approval` and a pause of kind `tool_approval` | `graphrt-llm/src/nodes/agent.rs` | Tools that arrive through a skill ask first through the same pause the desktop app already renders. |
+| `agent` node with `tools`, `require_approval` and a pause of kind `tool_approval` | `graphrt-llm/src/nodes/agent/` | Tools that arrive through a skill ask first through the same pause the desktop app already renders. |
 | Typed host services (`Services`) | `graphrt-core/src/node.rs` | Skills and lessons reach the agent node as two optional services. A host that registers neither pays nothing. |
 | Plugins with declared `permissions`, operator trust, checksums verified before every start | `graphrt-plugin`, [plugins.md](plugins.md) | Same model: a package requests, the operator grants. Skill tools are plugin or MCP tools, so their sandbox and limits already apply. |
 | MCP client and MCP presets with `approval.read_only` and `ask_first` | `graphrt-mcp`, [plugin-manifest.md](plugin-manifest.md) | A skill can request MCP tools by name. |
