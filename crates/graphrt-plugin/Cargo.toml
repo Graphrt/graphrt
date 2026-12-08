@@ -15,7 +15,7 @@ repository.workspace = true
 [features]
 default = ["process", "http", "yaml", "git", "mcp-presets", "catalog-signature", "yank-disable", "timeout-diagnosis"]
 # Plugins running as child processes speaking JSON-RPC over stdio.
-process = ["tokio/process"]
+process = ["tokio/process", "dep:rustix"]
 # A request to a process plugin that gets no answer in time says why it may
 # have hung: whether the process still runs (or how it exited), whether the
 # request was written and flushed, the last bytes read from its stdout and its
@@ -60,6 +60,10 @@ sha2 = { version = "0.11", default-features = false }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json", "stream"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 minisign-verify = { version = "0.3", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# SIGKILL of a plugin's process group without `unsafe` and without a `kill` executable (a distroless image has none).
+rustix = { version = "1", optional = true, default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 # Signs test catalogs with throwaway keys (`catalog_signature` tests).

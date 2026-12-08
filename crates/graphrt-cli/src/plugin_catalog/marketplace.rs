@@ -554,7 +554,10 @@ pub fn print_reconciled(done: &graphrt_plugin::Reconciled) {
         );
     }
     for label in &done.recovered {
-        eprintln!("note: the marketplace no longer yanks plugin {} as malware: it is enabled again.", printable(label));
+        eprintln!(
+            "note: the marketplace no longer yanks plugin {} as malware: it is enabled again (a `graphrt serve` that stopped it loads it again when it restarts).",
+            printable(label)
+        );
     }
     for label in &done.mismatched {
         eprintln!(

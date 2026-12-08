@@ -265,9 +265,8 @@ impl Transport for ProcessPool {
         Box::pin(async move {
             self.inner.stopped.store(true, Ordering::SeqCst);
             self.inner.signals.stop.notify_one();
-            for member in &self.inner.members {
-                member.transport.stop(reason).await;
-            }
+            // Together: a member that is busy starting must not make the others wait.
+            futures::future::join_all(self.inner.members.iter().map(|member| member.transport.stop(reason))).await;
         })
     }
 

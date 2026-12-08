@@ -88,14 +88,21 @@ impl Transport for RevocableTransport {
     fn initialize<'a>(&'a self, clock: &'a Arc<dyn Clock>) -> BoxFuture<'a, Result<serde_json::Value, CallError>> {
         Box::pin(async move {
             self.check()?;
-            self.explained(self.inner.initialize(clock).await)
+            // A start that is under way (a handshake that takes its time) does not hold a revocation up.
+            tokio::select! {
+                result = self.inner.initialize(clock) => self.explained(result),
+                reason = self.until_revoked() => Err(CallError::Revoked(reason)),
+            }
         })
     }
 
     fn ready_for<'a>(&'a self, id: &'a str, clock: &'a Arc<dyn Clock>) -> BoxFuture<'a, Result<(), CallError>> {
         Box::pin(async move {
             self.check()?;
-            self.explained(self.inner.ready_for(id, clock).await)
+            tokio::select! {
+                result = self.inner.ready_for(id, clock) => self.explained(result),
+                reason = self.until_revoked() => Err(CallError::Revoked(reason)),
+            }
         })
     }
 
@@ -163,9 +170,10 @@ impl Revoker {
         self.plugins.lock().unwrap_or_else(PoisonError::into_inner).contains_key(name)
     }
 
-    /// Disables the plugin `name`: its requests in flight fail with `reason`, its process is stopped, and nothing starts
-    /// it again. `true` when it was running and is stopped now, `false` when there is no such plugin or it was stopped
-    /// before.
+    /// Disables the plugin `name`: its requests in flight fail with `reason` (at once), its process is stopped, and
+    /// nothing starts it again. `true` when it is revoked now, `false` when there is no such plugin or it was revoked
+    /// before. It does not wait for the process: one that is in the middle of its handshake is stopped when that
+    /// ends (15 seconds at most), by a task of its own, so revoking several plugins never queues behind one.
     pub async fn revoke(&self, name: &str, reason: &str) -> bool {
         let transport = {
             let plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
@@ -176,7 +184,8 @@ impl Revoker {
             plugin.sender.send_replace(Some(reason.to_owned()));
             plugin.transport.clone()
         };
-        transport.stop(reason).await;
+        let reason = reason.to_owned();
+        graphrt_core::task::spawn(async move { transport.stop(&reason).await });
         true
     }
 }

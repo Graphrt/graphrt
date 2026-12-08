@@ -71,7 +71,8 @@ fn setup(options: &PluginOptions, skills_dir: Option<&std::path::Path>) -> Optio
 /// Asks the marketplace for a head when that is due (see [`begin_refresh`]) and applies it. Waits for the network, 2
 /// seconds at most.
 fn refresh_if_due(setup: &Setup) {
-    if !begin_refresh(&setup.base_url, &setup.keys) {
+    static LAST_REQUEST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if !network_allowed(&LAST_REQUEST, std::time::Instant::now()) || !begin_refresh(&setup.base_url, &setup.keys) {
         return;
     }
     match Marketplace::open_with(&setup.base_url, setup.keys.clone(), START_LIMITS) {
@@ -106,17 +107,30 @@ pub fn check_at_start(options: &PluginOptions, skills_dir: Option<&std::path::Pa
     }
 }
 
-/// How often `serve` checks again: at most every 6 hours, which is also what `GRAPHRT_PLUGIN_YANK_CHECK_EVERY` (seconds,
-/// at least 1) lowers for the offline check of the cached head (a request to the marketplace is still spaced by
-/// [`begin_refresh`]).
+/// How often `serve` checks again: every 6 hours. `GRAPHRT_PLUGIN_YANK_CHECK_EVERY` (seconds, at least 1) makes the
+/// offline check of the cached head more frequent, never less (6 hours at most). A request to the marketplace is
+/// spaced apart on top of that (see [`NETWORK_FLOOR`] and `begin_refresh`).
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 /// See [`CHECK_EVERY`].
 pub const CHECK_EVERY_ENV: &str = "GRAPHRT_PLUGIN_YANK_CHECK_EVERY";
+/// This process asks the marketplace for a head no more often than this, whatever the interval and the cache say.
+const NETWORK_FLOOR: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 fn check_every(variable: Option<&str>) -> std::time::Duration {
     variable
         .and_then(|text| text.trim().parse::<u64>().ok())
-        .map_or(CHECK_EVERY, |seconds| std::time::Duration::from_secs(seconds.max(1)))
+        .map_or(CHECK_EVERY, |seconds| std::time::Duration::from_secs(seconds.max(1)).min(CHECK_EVERY))
+}
+
+/// Whether this process may ask the marketplace now (the last time was at least [`NETWORK_FLOOR`] ago), and notes that it
+/// does. In memory: a file is something a plugin that has run can write.
+fn network_allowed(last: &std::sync::Mutex<Option<std::time::Instant>>, now: std::time::Instant) -> bool {
+    let mut last = last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.is_some_and(|before| now.saturating_duration_since(before) < NETWORK_FLOOR) {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 /// For `graphrt serve`: checks the installed plugins now and every 6 hours while the process lives, and disables a
@@ -130,9 +144,10 @@ pub fn watch(
     let Some(setup) = setup(options, skills_dir) else { return };
     let watched: Vec<_> =
         plugins.into_iter().filter(|plugin| plugin.dir.parent() == Some(setup.install_dir.as_path())).collect();
-    // A skill is checked each time it is used, so there is nothing to stop; the check still turns it off, with the reason.
     let every = check_every(std::env::var(CHECK_EVERY_ENV).ok().as_deref());
     graphrt_core::task::spawn(async move {
+        // What was said already about a plugin that cannot be stopped while serving.
+        let mut said: std::collections::HashSet<String> = std::collections::HashSet::new();
         loop {
             let for_check = setup.clone();
             let _checked = graphrt_core::task::spawn_blocking(move || {
@@ -140,13 +155,29 @@ pub fn watch(
                 refresh_if_due(&for_check);
             })
             .await;
-            for plugin in &watched {
-                let Some(reason) = disabled_reason(&setup.install_dir, &plugin.dir) else { continue };
-                if plugin.revoker.revoke(&plugin.name, &reason).await {
+            let disabled: Vec<_> = watched
+                .iter()
+                .filter_map(|plugin| disabled_reason(&setup.install_dir, &plugin.dir).map(|reason| (plugin, reason)))
+                .collect();
+            // Together: a plugin that is slow to stop must not hold the others up.
+            let outcomes = futures::future::join_all(
+                disabled
+                    .iter()
+                    .map(|(plugin, reason)| async move { plugin.revoker.revoke(&plugin.name, reason).await }),
+            )
+            .await;
+            for ((plugin, reason), revoked) in disabled.iter().zip(outcomes) {
+                if revoked {
                     eprintln!(
                         "WARNING: plugin `{}` was disabled while serving ({}). Its process was stopped, and requests to it fail with that reason.",
                         printable(&plugin.name),
-                        printable(&reason)
+                        printable(reason)
+                    );
+                } else if !plugin.revoker.knows(&plugin.name) && said.insert(plugin.name.clone()) {
+                    eprintln!(
+                        "WARNING: plugin `{}` is disabled ({}) but runs inside this server (a WebAssembly module or an MCP preset): it cannot be stopped now and is not loaded again at the next start.",
+                        printable(&plugin.name),
+                        printable(reason)
                     );
                 }
             }
@@ -192,9 +223,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_network_is_asked_at_most_every_five_minutes_by_one_process() {
+        let last = std::sync::Mutex::new(None);
+        let start = std::time::Instant::now();
+        assert!(network_allowed(&last, start));
+        assert!(!network_allowed(&last, start + std::time::Duration::from_secs(1)));
+        assert!(!network_allowed(&last, start + NETWORK_FLOOR - std::time::Duration::from_secs(1)));
+        assert!(network_allowed(&last, start + NETWORK_FLOOR));
+    }
+
+    #[test]
     fn the_interval_is_six_hours_unless_the_variable_lowers_it_to_seconds() {
         assert_eq!(check_every(None), CHECK_EVERY);
         assert_eq!(check_every(Some("garbage")), CHECK_EVERY);
+        // Never longer than 6 hours: a larger value cannot switch the check off.
+        assert_eq!(check_every(Some("86400000")), CHECK_EVERY);
+        assert_eq!(check_every(Some("18446744073709551615")), CHECK_EVERY);
         assert_eq!(check_every(Some(" 30 ")), std::time::Duration::from_secs(30));
         assert_eq!(check_every(Some("0")), std::time::Duration::from_secs(1));
     }
