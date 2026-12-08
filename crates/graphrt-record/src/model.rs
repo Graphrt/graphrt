@@ -2,6 +2,7 @@
 //! per request cassettes of `graphrt_llm::replay` use.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -11,7 +12,7 @@ use graphrt_llm::replay::{CassetteDelta, normalize_request};
 use graphrt_llm::types::{ChatDelta, ChatModel, ChatRequest, ChatStream};
 use serde_json::{Value as Json, json};
 
-use crate::format::Kind;
+use crate::format::{Kind, millis};
 use crate::scope;
 use crate::session::{Lookup, Mode, Session};
 
@@ -63,6 +64,7 @@ impl ChatModel for RecordingModel {
                     self.provider
                 )));
             };
+            let started = Instant::now();
             let stream = inner.chat(request).await?;
             Ok(record_stream(
                 stream,
@@ -71,6 +73,7 @@ impl ChatModel for RecordingModel {
                     provider: self.provider.clone(),
                     node: node.map(str::to_owned),
                     input,
+                    started,
                 },
             ))
         })
@@ -93,6 +96,7 @@ struct Pending {
     provider: String,
     node: Option<String>,
     input: Json,
+    started: Instant,
 }
 
 struct State {
@@ -119,12 +123,13 @@ fn record_stream(inner: ChatStream, pending: Pending) -> ChatStream {
             None => {
                 let pending = state.pending.take()?;
                 let output = json!({"deltas": serde_json::to_value(&state.deltas).unwrap_or(Json::Null)});
-                match pending.session.record(
+                match pending.session.record_timed(
                     Kind::Model,
                     &pending.provider,
                     pending.node.as_deref(),
                     &pending.input,
                     Ok(&output),
+                    millis(pending.started),
                 ) {
                     Ok(()) => None,
                     Err(error) => Some((Err(LlmError::Config(error.to_string())), state)),

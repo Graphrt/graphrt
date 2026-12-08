@@ -102,6 +102,8 @@ pub mod plugin_sandbox;
 pub mod project;
 #[cfg(feature = "record")]
 pub mod recording;
+#[cfg(feature = "record")]
+pub mod recording_cmd;
 pub mod run;
 #[cfg(feature = "scores")]
 pub mod scores;
@@ -273,6 +275,8 @@ pub fn execute(cli: Cli) -> Result<u8, CliError> {
         Command::Schema(args) => catalog::schema(&args),
         #[cfg(feature = "provenance")]
         Command::Trace(args) => trace_cmd::trace(&args),
+        #[cfg(feature = "record")]
+        Command::Recording(command) => recording_cmd::run(&command),
         Command::Inspect(arg) => {
             #[cfg(feature = "project")]
             let project = project::find(&arg.workflow, &arg.project.lookup())?;

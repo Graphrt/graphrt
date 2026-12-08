@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::future::BoxFuture;
 use graphrt_core::dsl::NodeDoc;
@@ -16,7 +17,7 @@ use graphrt_core::node::{Node, NodeContext, NodeError, NodeOutcome, NodeOutput, 
 use graphrt_core::{Selector, Value};
 use serde_json::{Map, Value as Json, json};
 
-use crate::format::Kind;
+use crate::format::{Kind, millis};
 use crate::scope;
 use crate::session::{Lookup, Mode, Session};
 
@@ -57,7 +58,9 @@ impl Node for RecordedNode {
 
     fn run(&self, ctx: NodeContext) -> BoxFuture<'_, NodeResult> {
         let id = Arc::clone(&ctx.node_id);
-        Box::pin(scope::within(id, self.run_scoped(ctx)))
+        // A node wrapped twice (a registry that was instrumented again) records once.
+        let record = self.record && !scope::inside_recorded_node();
+        Box::pin(scope::within(id, self.record, self.run_scoped(ctx, record)))
     }
 
     fn inputs(&self) -> Vec<Selector> {
@@ -74,8 +77,8 @@ impl Node for RecordedNode {
 }
 
 impl RecordedNode {
-    async fn run_scoped(&self, ctx: NodeContext) -> NodeResult {
-        if !self.record {
+    async fn run_scoped(&self, ctx: NodeContext, record: bool) -> NodeResult {
+        if !record {
             return self.inner.run(ctx).await;
         }
         let node = ctx.node_id.to_string();
@@ -89,12 +92,16 @@ impl RecordedNode {
                 Lookup::Miss(_) => {}
             }
         }
+        let started = Instant::now();
         let outcome = self.inner.run(ctx).await;
+        let ms = millis(started);
         let written = match &outcome {
             Ok(NodeOutcome::Completed(output)) => {
-                self.session.record(Kind::Node, &self.kind, Some(&node), &input, Ok(&encode_output(output)))
+                self.session.record_timed(Kind::Node, &self.kind, Some(&node), &input, Ok(&encode_output(output)), ms)
             }
-            Err(error) => self.session.record(Kind::Node, &self.kind, Some(&node), &input, Err(&encode_error(error))),
+            Err(error) => {
+                self.session.record_timed(Kind::Node, &self.kind, Some(&node), &input, Err(&encode_error(error)), ms)
+            }
             // A node that waits for a person is not a call that can be replayed.
             Ok(NodeOutcome::Paused(_)) => Ok(()),
         };

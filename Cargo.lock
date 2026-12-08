@@ -2287,6 +2287,7 @@ dependencies = [
  "futures",
  "graphrt-core",
  "graphrt-llm",
+ "graphrt-rag",
  "indexmap",
  "serde",
  "serde_json",

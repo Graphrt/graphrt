@@ -37,7 +37,7 @@ pub async fn eval(args: EvalArgs) -> Result<u8, CliError> {
     let vars = crate::run::service_options(&args.services)?.all_vars();
     let telemetry = crate::otel::Telemetry::from_args(&args.services, &vars)?;
     // `_extensions` keeps plugin hosts (child processes) alive while tests run.
-    let (target, judges, _extensions) = build_target(&suite, &args, telemetry.as_ref()).await?;
+    let (target, judges, _extensions, recording) = build_target(&suite, &args, telemetry.as_ref()).await?;
     #[cfg(feature = "otel")]
     let traced = traced_target(&target, &suite, telemetry.as_ref());
     #[cfg(feature = "otel")]
@@ -83,7 +83,16 @@ pub async fn eval(args: EvalArgs) -> Result<u8, CliError> {
     }
     eprint!("{}", format_summary(&report));
     write_outputs(&report, &args)?;
-    Ok(if report.gate_passed() { EXIT_OK } else { args.fail_exit_code })
+    let code = if report.gate_passed() { EXIT_OK } else { args.fail_exit_code };
+    // A test that needed a call the recording does not have failed with its message; the run fails too.
+    #[cfg(feature = "record")]
+    let code = match &recording {
+        Some(session) => crate::recording::finish(session, code),
+        None => code,
+    };
+    #[cfg(not(feature = "record"))]
+    let _ = recording;
+    Ok(code)
 }
 
 /// Load the workflow once and build the engine every test runs on, plus the
@@ -93,7 +102,7 @@ async fn build_target(
     suite: &EvalSuite,
     args: &EvalArgs,
     telemetry: Option<&Arc<crate::otel::Telemetry>>,
-) -> Result<(EngineTarget, WorkflowJudges, Extensions), CliError> {
+) -> Result<(EngineTarget, WorkflowJudges, Extensions, EvalRecording), CliError> {
     let mut options = crate::run::service_options(&args.services)?;
     options.capture_content = crate::otel::captures_content(telemetry);
     if args.services.providers.is_none() && suite.providers.is_some() {
@@ -110,10 +119,24 @@ async fn build_target(
     if suite.calibration.is_some() && args.judge_model.is_some() {
         options.model_override.clone_from(&args.judge_model);
     }
+    #[allow(unused_mut)]
     #[cfg(feature = "plugin-env")]
-    let extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
+    let mut extensions = Extensions::load(&options.plugins.clone().preparing_environments())?;
+    #[allow(unused_mut)]
     #[cfg(not(feature = "plugin-env"))]
-    let extensions = Extensions::load(&options.plugins)?;
+    let mut extensions = Extensions::load(&options.plugins)?;
+    // Recording or replaying every test run, in one file: the calls of the tests share it.
+    #[cfg(feature = "record")]
+    let recording = {
+        let name = crate::recording::name_of(&suite.workflow);
+        let session = crate::recording::begin(&args.recording, None, name, &mut options)?;
+        if let Some(session) = &session {
+            crate::recording::instrument_registry(&mut extensions.registry, session);
+        }
+        session
+    };
+    #[cfg(not(feature = "record"))]
+    let recording = None;
     let graph = setup::load_graph_with(&suite.workflow, options.model_override.as_deref(), &extensions.registry)?;
     for warning in graph.warnings() {
         eprintln!("warning: {warning}");
@@ -133,8 +156,14 @@ async fn build_target(
         limits,
         options,
     };
-    Ok((target, judges, extensions))
+    Ok((target, judges, extensions, recording))
 }
+
+/// The recording of an eval, in builds that have one.
+#[cfg(feature = "record")]
+type EvalRecording = Option<Arc<graphrt_record::Session>>;
+#[cfg(not(feature = "record"))]
+type EvalRecording = Option<std::convert::Infallible>;
 
 /// With telemetry, a target that traces each test run as a Langfuse experiment
 /// item ([`crate::eval_trace`]).

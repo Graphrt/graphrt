@@ -61,6 +61,7 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--record FILE` | Make every call for real and write it to a recording: models, tools, plugins and HTTP requests, with their inputs and outputs, credentials removed. See [recording and replaying runs](recording.md). |
 | `--replay FILE` | Serve the calls from a recording: same answers, no network, no cost. A call the recording does not have fails the run and names the node and what differs. |
 | `--record-missing` | With `--replay`: make the calls the recording lacks for real and add them to it. |
+| `--record`, `--replay`, `--record-missing`, `--redact`, `--ignore` | The same flags on `graphrt serve` and `graphrt eval`. See [recording and replaying runs](recording.md#serving-and-evals). `graphrt recording show FILE` and `graphrt recording diff A B` read recordings. |
 | `--redact FIELD`, `--ignore FIELD` | With `--record` or `--replay`: a field to keep out of the recording, and a field a replay does not compare (a name or a dotted path). Repeatable. |
 | `--config FILE` | Project config to read instead of the one found next to the workflow (see [project config](#project-config-graphrtyaml)). Also on `validate`, `inspect` and `serve`. |
 | `--no-config` | Read no project config. |

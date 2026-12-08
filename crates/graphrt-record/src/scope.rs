@@ -7,16 +7,29 @@
 use std::future::Future;
 use std::sync::Arc;
 
-tokio::task_local! {
-    static NODE: Arc<str>;
+#[derive(Clone)]
+struct Scope {
+    node: Arc<str>,
+    /// The node is recorded whole: what it calls inside is part of its answer.
+    whole: bool,
 }
 
-/// Run `future` as the work of node `id`.
-pub async fn within<F: Future>(id: Arc<str>, future: F) -> F::Output {
-    NODE.scope(id, future).await
+tokio::task_local! {
+    static NODE: Scope;
+}
+
+/// Run `future` as the work of node `id`. `whole` says the node's answer is
+/// recorded as a whole, so the calls it makes inside are not recorded again.
+pub async fn within<F: Future>(id: Arc<str>, whole: bool, future: F) -> F::Output {
+    NODE.scope(Scope { node: id, whole }, future).await
 }
 
 /// The node whose work is running, if any.
 pub fn current() -> Option<Arc<str>> {
-    NODE.try_with(Arc::clone).ok()
+    NODE.try_with(|scope| Arc::clone(&scope.node)).ok()
+}
+
+/// Whether the running node is recorded whole.
+pub fn inside_recorded_node() -> bool {
+    NODE.try_with(|scope| scope.whole).unwrap_or(false)
 }

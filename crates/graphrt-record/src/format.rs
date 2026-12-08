@@ -57,6 +57,10 @@ pub enum Kind {
     /// `output` is `{"outputs", "branch", "writes", "usage", "metadata"}`, or
     /// `error` is `{"kind", "message", "retryable", "retry_after_ms"}`.
     Node,
+    /// An embedding call. `target` is the embedder (its name in the knowledge
+    /// config, or the `--memory-embedder` spec), `input` is `{"model", "texts"}`
+    /// or `{"model", "text"}` for a search query, `output` is `{"vectors", "tokens"}`.
+    Embedding,
 }
 
 impl Kind {
@@ -67,6 +71,7 @@ impl Kind {
             Self::Tool => "tool",
             Self::Tools => "tools",
             Self::Node => "node",
+            Self::Embedding => "embedding",
         }
     }
 }
@@ -91,6 +96,10 @@ pub struct Entry {
     /// How a node call failed, instead of `output`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Value>,
+    /// How long the call took when it was made for real, in milliseconds. A
+    /// replay does not compare it. Absent in recordings written by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
 }
 
 /// A recording read from a file.
@@ -142,6 +151,11 @@ impl Recording {
     }
 }
 
+/// Milliseconds since `started`, for the `ms` of an entry.
+pub(crate) fn millis(started: std::time::Instant) -> Option<u64> {
+    u64::try_from(started.elapsed().as_millis()).ok()
+}
+
 /// The text of one entry as it is written: a single line with a newline.
 pub(crate) fn line_of<T: Serialize>(value: &T) -> Result<String, RecordError> {
     let mut line =
@@ -168,6 +182,7 @@ mod tests {
             input: json!({"arguments": {"q": "x"}}),
             output: Some(json!({"text": "r"})),
             error: None,
+            ms: None,
         };
         let text = format!("{}{}", line_of(&Header::new(None)).unwrap(), line_of(&entry).unwrap());
         let recording = Recording::parse(&text).unwrap();

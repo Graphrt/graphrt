@@ -75,8 +75,8 @@ pub use http::{
 pub use index_node::{INDEX_KIND, KnowledgeIndexNode, index_descriptor};
 pub use ingest::{CHAR_END_KEY, CHAR_START_KEY, Document, IngestReport, Ingestor};
 pub use kb::{
-    DatasetConfig, DatasetDetails, DatasetInfo, DatasetScope, DatasetSpec, EnvLookup, KnowledgeBase, KnowledgeConfig,
-    ResourceNames,
+    DatasetConfig, DatasetDetails, DatasetInfo, DatasetScope, DatasetSpec, EmbedderHook, EnvLookup, KnowledgeBase,
+    KnowledgeConfig, ResourceNames,
 };
 pub use list_node::{KnowledgeListNode, LIST_KIND, list_descriptor};
 #[cfg(feature = "local-embed")]

@@ -51,14 +51,26 @@ enum Stopped {
 /// out, as for `graphrt run`: found in the served folder (or the served file's
 /// folder) or above it, else in the current directory or above it.
 #[cfg(feature = "project")]
-fn with_project_config(mut args: ServeArgs) -> Result<ServeArgs, CliError> {
+fn with_project_config(mut args: ServeArgs) -> Result<(ServeArgs, ProjectRecording), CliError> {
     let anchor = if args.path.is_dir() { args.path.join(crate::project::FILE_NAMES[0]) } else { args.path.clone() };
+    #[allow(unused_mut)]
+    let mut recording = None;
     if let Some(project) = crate::project::find(&anchor, &args.project.lookup())? {
         project.apply(&mut args.services);
+        #[cfg(feature = "record")]
+        {
+            recording.clone_from(&project.recording);
+        }
         eprintln!("project config: {}", project.path.display());
     }
-    Ok(args)
+    Ok((args, recording))
 }
+
+/// The `recording` block of the project config, in builds that have one.
+#[cfg(feature = "record")]
+type ProjectRecording = Option<graphrt_record::RecordingConfig>;
+#[cfg(not(feature = "record"))]
+type ProjectRecording = Option<std::convert::Infallible>;
 
 pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     // An agent behind a gateway is started because a run is on its way: the
@@ -70,8 +82,18 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
         graphrt_llm::prewarm_http_client();
     }
     #[cfg(feature = "project")]
-    let args = with_project_config(args)?;
+    let (args, project_recording) = with_project_config(args)?;
+    #[cfg(not(feature = "project"))]
+    let project_recording: ProjectRecording = None;
     let mut options = service_options(&args.services)?;
+    // Recording or replaying every run the server makes, in one file.
+    #[cfg(feature = "record")]
+    let recording = {
+        let name = crate::recording::name_of(&args.path);
+        crate::recording::begin(&args.recording, project_recording.as_ref(), name, &mut options)?
+    };
+    #[cfg(not(feature = "record"))]
+    let _ = project_recording;
     let mut args = args;
     super::env_flags::apply(&mut args, |name| lookup_env(&options, name))?;
     let args = args;
@@ -201,7 +223,14 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     let report =
         StartupReport { args: &args, has_api_key: api_key.is_some(), loopback, closed, user_auth: user_auth_line };
     print_startup(&state, &report);
-    if let Stopped::ServerEnded = serve_until_drained(listener, app, &state, &args, signals).await? {
+    let stopped = serve_until_drained(listener, app, &state, &args, signals).await?;
+    #[cfg(feature = "record")]
+    if let Some(session) = &recording {
+        // The server's exit says how it stopped, not whether a run missed a call: the runs
+        // that did failed with the message.
+        crate::recording::report(session);
+    }
+    if let Stopped::ServerEnded = stopped {
         return Ok(EXIT_OK);
     }
     if let Some(telemetry) = &telemetry {
@@ -871,12 +900,12 @@ mod project_config_tests {
             .unwrap();
         let dir = flows.to_str().unwrap();
 
-        let args = with_project_config(parsed(&["graphrt", "serve", dir, "--max-steps", "3"])).unwrap();
+        let args = with_project_config(parsed(&["graphrt", "serve", dir, "--max-steps", "3"])).unwrap().0;
         assert_eq!(args.services.plugins.dirs, vec![root.join("plugins")], "found above the served folder");
         assert_eq!(args.services.timeout_ms, Some(900_000));
         assert_eq!(args.services.max_steps, Some(3), "a flag wins over the file");
 
-        let off = with_project_config(parsed(&["graphrt", "serve", dir, "--no-config"])).unwrap();
+        let off = with_project_config(parsed(&["graphrt", "serve", dir, "--no-config"])).unwrap().0;
         assert!(off.services.plugins.dirs.is_empty() && off.services.timeout_ms.is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -79,6 +79,8 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
         #[cfg(not(feature = "bundle"))]
         refuse_bundle_prices: false,
         capture_content: false,
+        #[cfg(feature = "record")]
+        recording: None,
         skills_dir: None,
         learning_dir: None,
         #[cfg(feature = "memory")]
@@ -127,14 +129,12 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     let recording = {
         #[cfg(not(feature = "project"))]
         let project_recording = None;
-        match crate::recording::plan(&args.recording, project_recording.as_ref(), &args.workflow)? {
-            Some(config) => {
-                let session = crate::recording::open(&config, &options)?;
-                crate::recording::instrument_registry(&mut extensions.registry, &session);
-                Some(session)
-            }
-            None => None,
+        let name = crate::recording::name_of(&args.workflow);
+        let session = crate::recording::begin(&args.recording, project_recording.as_ref(), name, &mut options)?;
+        if let Some(session) = &session {
+            crate::recording::instrument_registry(&mut extensions.registry, session);
         }
+        session
     };
     // A bundle brings the workflows of its subagents and the budgets of its runs.
     #[cfg(feature = "bundle")]
@@ -217,10 +217,6 @@ pub async fn run(#[allow(unused_mut)] mut args: RunArgs) -> Result<u8, CliError>
     options.capture_content = crate::otel::captures_content(telemetry.as_ref());
     #[allow(unused_mut)]
     let mut services = setup::services(&options, extensions.tools.clone()).await?;
-    #[cfg(feature = "record")]
-    if let Some(session) = &recording {
-        crate::recording::instrument_services(&mut services, session);
-    }
     #[cfg(feature = "memory")]
     {
         let stem = args.workflow.file_stem().and_then(|s| s.to_str()).unwrap_or("workflow").to_owned();

@@ -314,6 +314,21 @@ impl Session {
         input: &Value,
         output: Result<&Value, &Value>,
     ) -> Result<(), RecordError> {
+        self.record_timed(kind, target, node, input, output, None)
+    }
+
+    /// [`Session::record`] with how long the call took, in milliseconds.
+    ///
+    /// @throws RecordError - the file cannot be written.
+    pub fn record_timed(
+        &self,
+        kind: Kind,
+        target: &str,
+        node: Option<&str>,
+        input: &Value,
+        output: Result<&Value, &Value>,
+        ms: Option<u64>,
+    ) -> Result<(), RecordError> {
         let input = self.rules.redacted(input);
         let (output, error) = match output {
             Ok(value) => (Some(self.rules.redacted(value)), None),
@@ -328,6 +343,7 @@ impl Session {
             input,
             output,
             error,
+            ms,
         };
         let line = line_of(&entry)?;
         let Some(writer) = state.writer.as_mut() else {

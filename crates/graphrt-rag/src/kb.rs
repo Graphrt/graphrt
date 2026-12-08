@@ -915,6 +915,12 @@ pub struct DatasetConfig {
 /// Resolves environment variable names to values (`std::env::var` in production).
 pub type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// Sees each embedder of a config as it is built and returns the one to use:
+/// its name in the config, its entry (without the `provider`) and what building it gave
+/// (an error too, for a host that can stand in for it). Recording a run wraps the embedders this way.
+pub type EmbedderHook<'a> =
+    &'a dyn Fn(&str, &serde_json::Value, Result<Arc<dyn Embedder>, RagError>) -> Result<Arc<dyn Embedder>, RagError>;
+
 impl KnowledgeConfig {
     pub fn from_json(text: &str) -> Result<Self, RagError> {
         serde_json::from_str(text).map_err(|e| RagError::Config(format!("invalid knowledge config: {e}")))
@@ -932,6 +938,11 @@ impl KnowledgeConfig {
 
     /// Build the knowledge base with a custom environment lookup.
     pub fn build_with_env(&self, env: EnvLookup<'_>) -> Result<KnowledgeBase, RagError> {
+        self.build_with_hook(env, &|_, _, built| built)
+    }
+
+    /// [`KnowledgeConfig::build_with_env`], with every embedder passed through `hook`.
+    pub fn build_with_hook(&self, env: EnvLookup<'_>, hook: EmbedderHook<'_>) -> Result<KnowledgeBase, RagError> {
         let mut embedders: IndexMap<&str, Arc<dyn Embedder>> = IndexMap::new();
         let mut embedder_providers = IndexMap::new();
         for (name, raw) in &self.embedders {
@@ -939,7 +950,7 @@ impl KnowledgeConfig {
             if let Some(provider) = provider {
                 embedder_providers.insert(name.clone(), provider);
             }
-            embedders.insert(name, build_embedder(name, &raw, env)?);
+            embedders.insert(name, hook(name, &raw, build_embedder(name, &raw, env))?);
         }
         let mut rerankers: IndexMap<&str, Arc<dyn Reranker>> = IndexMap::new();
         for (name, raw) in &self.rerankers {
