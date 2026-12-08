@@ -29,6 +29,11 @@ auth:
     - id: core-studio
       redirect_uris: [https://core.studio.graphrt.com/auth/callback]
       secret_sha256: fa8e7c27efc791450b60bc07375f1097ae1ed84df44c381ff3d9e656e2f825ed
+    # Graphrt Router console (Graphrt/graphrt-router-web, Lambda apps/auth); the
+    # secret is in AWS SSM /graphrt/router-web/console-auth (key clientSecret).
+    - id: router-console
+      redirect_uris: [https://console.graphrt.com/auth/callback]
+      secret_sha256: d46e79c7e30c9dfe90075603596038f1f3291305fe40ef4ebbabb229b74b7a22
 limits:                                      # the free plan
   workspaces_per_account: 2
   projects_per_workspace: 10
