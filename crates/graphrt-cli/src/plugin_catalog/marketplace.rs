@@ -568,22 +568,45 @@ fn check_cached_at(
 /// Whether the runtime may ask the marketplace for a head now (the last request was 6 hours ago or more), and if so
 /// notes that it does, so that another start does not ask again at once, whatever the answer is.
 #[cfg(feature = "plugin-yank")]
-pub fn begin_refresh(base_url: &str) -> bool {
-    default_cache_path().is_some_and(|path| begin_refresh_at(&path, base_url, now_unix_seconds()))
+pub fn begin_refresh(base_url: &str, keys: &CatalogKeys) -> bool {
+    default_cache_path().is_some_and(|path| begin_refresh_at(&path, base_url, keys, now_unix_seconds()))
 }
 
 #[cfg(feature = "plugin-yank")]
-fn begin_refresh_at(path: &Path, base_url: &str, now: i64) -> bool {
+fn begin_refresh_at(path: &Path, base_url: &str, keys: &CatalogKeys, now: i64) -> bool {
     let mut cache = read_cache(path)
         .filter(|cache| cache.base_url == base_url)
         .unwrap_or_else(|| HeadCache { base_url: base_url.to_owned(), ..HeadCache::default() });
-    // A clock that went back (an attempt in the future) does not hold the next one off.
-    if cache.attempted_at <= now && now - cache.attempted_at < CHECK_EVERY_SECONDS {
+    // `attempted_at` is a file that a plugin that has run can write, so it only spaces the requests out while the
+    // cache holds a head that verifies and was generated (the signed `generated_at`) in the last 24 hours: what a
+    // plugin can hold off is bounded by that. An attempt in the future (a clock that went back, or a forged one) counts
+    // for nothing.
+    let spaced = cache.attempted_at <= now
+        && now - cache.attempted_at < CHECK_EVERY_SECONDS
+        && head_generated_within(&cache, keys, now, MAX_HELD_OFF_SECONDS);
+    if spaced {
         return false;
     }
     cache.attempted_at = now;
     store_cache(path, &cache);
     true
+}
+
+/// A forged `attempted_at` holds the check off for the age of the cached head, and for no more than this.
+#[cfg(feature = "plugin-yank")]
+const MAX_HELD_OFF_SECONDS: i64 = 24 * 60 * 60;
+
+/// The cache holds a head whose signature verifies and whose `generated_at` is at most `seconds` ago (and not in the future).
+#[cfg(feature = "plugin-yank")]
+fn head_generated_within(cache: &HeadCache, keys: &CatalogKeys, now: i64, seconds: i64) -> bool {
+    if cache.head.is_empty() || keys.verify(cache.head.as_bytes(), &cache.signature).is_err() {
+        return false;
+    }
+    let generated = serde_json::from_str::<serde_json::Value>(&cache.head)
+        .ok()
+        .and_then(|head| head.get("generated_at").and_then(|text| text.as_str().map(str::to_owned)))
+        .and_then(|text| graphrt_plugin::marketplace::parse_utc_seconds(&text));
+    generated.is_some_and(|generated| generated <= now + 3600 && now - generated < seconds)
 }
 
 /// Highest accepted head `seq` per marketplace URL, then per base64 public key.
@@ -629,9 +652,22 @@ fn write_state(path: &Path, state: &State) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let staged = path.with_extension("json.tmp");
-        std::fs::write(&staged, bytes).map_err(|error| error.to_string())?;
-        std::fs::rename(&staged, path).map_err(|error| error.to_string())
+        // A new file under a name nobody else uses (`create_new` never follows a symlink that was left there), renamed
+        // over the old one.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let staged = path.with_extension(format!("json.{}.{nanos}.tmp", std::process::id()));
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes));
+        written.and_then(|()| std::fs::rename(&staged, path)).map_err(|error| {
+            let _ = std::fs::remove_file(&staged);
+            error.to_string()
+        })
     });
     if let Err(error) = result {
         eprintln!("warning: cannot write {}: {error}", path.display());
@@ -669,6 +705,26 @@ mod tests {
         state.record("https://other", "k", 9);
         assert_eq!(state.highest_seq("https://m", "k"), Some(5));
         assert_eq!(state.highest_seq("https://m", "k2"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_is_not_written_through_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("graphrt-marketplace-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "precious").unwrap();
+        let path = dir.join(STATE_FILE);
+        // The state file itself, and the old fixed temporary name, are symlinks to a file of the user.
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        std::os::unix::fs::symlink(&victim, path.with_extension("json.tmp")).unwrap();
+        let mut state = State::default();
+        state.record("https://m", "k", 7);
+        write_state(&path, &state);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        assert_eq!(read_state(&path).highest_seq("https://m", "k"), Some(7));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -839,7 +895,7 @@ mod tests {
             let head = format!(
                 "{}\n",
                 serde_json::json!({
-                    "schema": "graphrt.head/1", "seq": seq, "generated_at": "2026-12-01T00:00:00Z", "expires_at": expires_at,
+                    "schema": "graphrt.head/1", "seq": seq, "generated_at": "2026-12-01T20:00:00Z", "expires_at": expires_at,
                     "plugins": {"acme": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "aa", "1.3.0": "bb"},
                                          "yanked": {"1.2.0": reason}, "deprecated": null}},
                     "skills": {}
@@ -942,16 +998,47 @@ mod tests {
         }
 
         #[test]
-        fn a_new_head_is_asked_for_at_most_every_six_hours_whatever_the_answer_was() {
+        fn a_new_head_is_asked_for_at_most_every_six_hours_while_the_cached_head_is_recent() {
+            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
             let home = Home::new("schedule");
             let path = home.cache();
-            assert!(begin_refresh_at(&path, "https://m", NOW));
-            assert!(!begin_refresh_at(&path, "https://m", NOW + 1));
-            assert!(!begin_refresh_at(&path, "https://m", NOW + CHECK_EVERY_SECONDS - 1));
-            assert!(begin_refresh_at(&path, "https://m", NOW + CHECK_EVERY_SECONDS));
-            // Another marketplace has its own schedule, and a clock that went back does not stop the check.
-            assert!(begin_refresh_at(&path, "https://other", NOW + CHECK_EVERY_SECONDS));
-            assert!(begin_refresh_at(&path, "https://other", NOW));
+            let keys = keys(&pair);
+            // Without a head in the cache there is nothing to space out: every start asks.
+            assert!(begin_refresh_at(&path, "https://m", &keys, NOW));
+            assert!(begin_refresh_at(&path, "https://m", &keys, NOW + 1));
+            // With a head that verifies and was generated 4 hours ago, at most every 6 hours.
+            write_cache_at(&path, "https://m", &signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
+            assert!(!begin_refresh_at(&path, "https://m", &keys, NOW + 1));
+            assert!(!begin_refresh_at(&path, "https://m", &keys, NOW + CHECK_EVERY_SECONDS - 1));
+            assert!(begin_refresh_at(&path, "https://m", &keys, NOW + CHECK_EVERY_SECONDS));
+            // Another marketplace has its own schedule.
+            assert!(begin_refresh_at(&path, "https://other", &keys, NOW + 1));
+        }
+
+        #[test]
+        fn a_plugin_cannot_hold_the_check_off_by_writing_the_attempt_time() {
+            let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let other = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let home = Home::new("forged-attempt");
+            let path = home.cache();
+            let keys = keys(&pair);
+            let head = signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE);
+            // The head is more than 24 hours old (generated 4 hours before NOW, asked 3 days later): asks every time,
+            // whatever `attempted_at` says.
+            let later = NOW + 3 * 24 * 3600;
+            write_cache_at(&path, "https://m", &head, later);
+            assert!(begin_refresh_at(&path, "https://m", &keys, later));
+            assert!(begin_refresh_at(&path, "https://m", &keys, later + 1));
+            // An attempt in the future counts for nothing.
+            let mut cache = read_cache(&path).unwrap();
+            cache.attempted_at = NOW + 100 * 24 * 3600;
+            store_cache(&path, &cache);
+            assert!(begin_refresh_at(&path, "https://m", &keys, NOW));
+            // A head that does not verify (another key) spaces nothing out, nor does text that is not a head.
+            write_cache_at(&path, "https://m", &signed(&other, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
+            assert!(begin_refresh_at(&path, "https://m", &keys, NOW + 1));
+            std::fs::write(&path, "not json").unwrap();
+            assert!(begin_refresh_at(&path, "https://m", &keys, NOW + 1));
         }
 
         #[test]
@@ -959,7 +1046,7 @@ mod tests {
             let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
             let home = Home::new("keeps");
             write_cache_at(&home.cache(), "https://m", &signed(&pair, 9, "2099-01-01T00:00:00Z", MALWARE), NOW);
-            assert!(begin_refresh_at(&home.cache(), "https://m", NOW + CHECK_EVERY_SECONDS));
+            assert!(begin_refresh_at(&home.cache(), "https://m", &keys(&pair), NOW + CHECK_EVERY_SECONDS));
             assert!(check_cached_at(&home.cache(), None, "https://m", &keys(&pair), &home.plugins, NOW).is_some());
         }
     }

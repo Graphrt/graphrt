@@ -84,7 +84,6 @@ it sets.
 # graphrt.yaml at the root of the project
 plugins: [plugins]                   # like --plugins, searched before the default paths
 default_plugins: false               # like --no-default-plugins
-# plugin_yank_check: false           # no check of installed plugins against the marketplace at start (offline machines)
 trust_plugins: [sales]               # like --trust-plugin
 env_file: ~/.config/shop/report.env  # like --env-file: a missing or shared file is an error
 # env_file: { path: ~/.config/shop/report.env, optional: true }   # missing: use the process environment
@@ -538,10 +537,25 @@ class is read only from a head that verified (signature, not expired, `seq` not 
   (`~/.graphrt/plugin-marketplace-head.json`) and check the installed plugins against it before loading plugins, offline
   (it must verify again: signature, not expired, `seq` not lower than the highest seen). When the last request for a head
   was 6 hours ago or more, one more is made in a background thread that waits 2 seconds at most; loading does not wait for it,
-  and a failure means going on with the cache and the state as they are. It only runs when something is installed. Turn it
-  off with `plugin_yank_check: false` in `graphrt.yaml`, `GRAPHRT_PLUGIN_YANK_CHECK=off`, `GRAPHRT_MARKETPLACE=off`,
-  `GRAPHRT_PLUGIN_INDEX` or `--no-default-plugins`. The slim builds (no `plugin-yank` feature) do not have the check, the state
-  or the quarantine: they still refuse to install a malware yank and skip a folder with a `.graphrt-disabled` file.
+  and a failure means going on with the cache and the state as they are. It only runs when something is installed. A plugin
+  that rewrote the time of the last request does not hold it off: the spacing only counts while the cached head verifies and
+  was generated in the last 24 hours. Turn it off in your own environment: `GRAPHRT_PLUGIN_YANK_CHECK=off` (for a machine
+  without a network), `GRAPHRT_MARKETPLACE=off`, `GRAPHRT_PLUGIN_INDEX` or `--no-default-plugins`. **A project's `graphrt.yaml`
+  cannot turn it off**: `plugin_yank_check` there is ignored with a warning, because a project that someone else wrote must
+  not switch off what protects you. The slim builds (no `plugin-yank` feature) do not have the check, the state or the
+  quarantine: they still refuse to install a malware yank and skip a folder with a `.graphrt-disabled` file.
+- A yank hits an install when what graphrt recorded **or** the manifest in the folder is the yanked name and version, so a
+  plugin has to change both to look like another version. A plugin that you installed from a folder with the same name and
+  version as a yanked one is disabled too (a false positive; a state file with `disabled.source: user` is the way to keep
+  control of such a plugin). Only `~/.graphrt/plugins` is checked; a folder you name with `--plugins` or a project's `plugins:`
+  is not (a state file next to it is honoured, but nothing writes one).
+
+**What this protects, and what it does not.** Plugins run as you, without a sandbox. A malicious plugin that has run once can
+write anything you can: the state and cache files in `~/.graphrt`, your shell profile (`GRAPHRT_PLUGIN_YANK_CHECK=off`), a
+cron job. The check does not defend against that. It does two things: a plugin that was yanked as malware is **not loaded
+at the next start** (it does not run again from the folder graphrt manages), and a yanked version **cannot be installed anew**
+without `--allow-malware`. Treat a plugin that ran after it was yanked as compromised. `graphrt serve` checks when it starts:
+it does not repeat the check while it runs and does not stop a plugin process that is already running (a follow up).
 - Old graphrt versions show the yank as an ordinary one: they refuse a new install and warn, and do not disable.
 
 ### The plugin catalog

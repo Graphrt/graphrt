@@ -90,17 +90,35 @@ fn reconcile_one(
         changed = true;
     }
     let Some(install) = record.install.clone() else { return };
-    if !install.can_be_yanked() {
-        return;
+    let manifest = manifest_in(&dir).and_then(|path| PluginManifest::from_file(&path).ok());
+    // Two identities, and a match on either is a hit: what graphrt recorded, and what the manifest says now. A plugin that
+    // has run can rewrite its own state file (to say `local`, or another version) as easily as its manifest, so it
+    // has to change both to get away, and a plugin that is not what the record says is reported.
+    let mut identities: Vec<(String, String)> = Vec::new();
+    if install.can_be_yanked() {
+        identities.push((install.name.clone(), install.version.clone()));
     }
-    let (name, version) = (install.name.clone(), install.version.clone());
+    if let Some(manifest) = &manifest {
+        let seen = (manifest.name.clone(), manifest.version.clone());
+        if !identities.contains(&seen) {
+            if (manifest.name != install.name || manifest.version != install.version) && install.can_be_yanked() {
+                done.mismatched
+                    .push(format!("{}@{} (its manifest says {}@{})", install.name, install.version, seen.0, seen.1));
+            }
+            identities.push(seen);
+        }
+    }
+    let hit = identities.iter().find(|(name, version)| {
+        head.yank(ReleaseKind::Plugin, name, version).is_some_and(|yank| yank.class == YankClass::Malware)
+    });
+    let malware = hit.is_some();
+    // The identity to speak of: the one that was yanked, else the recorded one.
+    let (name, version) = hit.cloned().unwrap_or_else(|| (install.name.clone(), install.version.clone()));
     let label = format!("{name}@{version}");
-    if let Some(manifest) = manifest_in(&dir).and_then(|path| PluginManifest::from_file(&path).ok())
-        && (manifest.name != name || manifest.version != version)
-    {
-        done.mismatched.push(format!("{label} (its manifest says {}@{})", manifest.name, manifest.version));
-    }
-    let malware = head.yank(ReleaseKind::Plugin, &name, &version).is_some_and(|yank| yank.class == YankClass::Malware);
+    let says_something = identities
+        .iter()
+        .chain([&(install.name.clone(), install.version.clone())])
+        .any(|(name, _)| head.head.entry(ReleaseKind::Plugin, name).is_some());
     if malware {
         match &record.disabled {
             Some(marker) if marker.source == MarkerSource::User => {
@@ -158,7 +176,6 @@ fn reconcile_one(
         }
         return;
     };
-    let says_something = head.head.entry(ReleaseKind::Plugin, &name).is_some();
     if marker.source != MarkerSource::Auto || !says_something || head.head.seq < marker.head_seq {
         return;
     }

@@ -20,7 +20,6 @@
 //! knowledge: kb.yaml              # like --knowledge
 //! workflows: workflows            # like run --workflows
 //! model: openai/gpt-5.4-mini      # like --model
-//! plugin_yank_check: false        # no check of the installed plugins against the marketplace at start
 //! plugin_env:                     # settings of process plugins, by plugin name
 //!   pptx-template:
 //!     PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates   # ./ and ../ items: against this folder
@@ -73,7 +72,8 @@ struct ProjectFile {
     #[serde(default)]
     plugins: Vec<String>,
     default_plugins: Option<bool>,
-    plugin_yank_check: Option<bool>,
+    /// Read only to say it is ignored: a project that someone else wrote must not switch off a protection of the user.
+    plugin_yank_check: Option<serde_json::Value>,
     #[serde(default)]
     trust_plugins: Vec<String>,
     env_file: Option<EnvFileSetting>,
@@ -124,8 +124,6 @@ pub struct Project {
     pub path: PathBuf,
     pub plugins: Vec<PathBuf>,
     pub default_plugins: Option<bool>,
-    /// `plugin_yank_check`: `false` turns off the check of the installed plugins against the marketplace at start.
-    pub plugin_yank_check: Option<bool>,
     pub trust_plugins: Vec<String>,
     pub env_file: Option<PathBuf>,
     /// `env_file.optional`: a missing env file is skipped instead of refused.
@@ -162,6 +160,11 @@ pub fn find(workflow: &Path, lookup: &Lookup) -> Result<Option<Project>, CliErro
     };
     load(&path).map(Some)
 }
+
+/// What a project config may not do: switch off the check of the installed plugins against the marketplace's yanks.
+/// Only the user does that (`GRAPHRT_PLUGIN_YANK_CHECK`, `GRAPHRT_MARKETPLACE`, `--no-default-plugins`).
+const IGNORED_PLUGIN_YANK_CHECK: &str = "`plugin_yank_check` is ignored: a project config cannot turn off the check of \
+installed plugins against the marketplace's yanks (set GRAPHRT_PLUGIN_YANK_CHECK=off in your environment to do that)";
 
 /// The first project config in the folder of `workflow` or above it, else in
 /// `cwd` or above it.
@@ -203,6 +206,9 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
     };
     let file: ProjectFile =
         serde_json::from_value(value).map_err(|e| CliError::usage(format!("invalid {what}: {e}")))?;
+    if file.plugin_yank_check.is_some() {
+        eprintln!("warning: {what}: {IGNORED_PLUGIN_YANK_CHECK}");
+    }
     let resolve = |raw: &str| resolve_path(raw, base);
     let max_cost_per_run = match file.run.max_cost_per_run {
         Some(amount) => {
@@ -220,7 +226,6 @@ fn parse(text: &str, path: &Path, base: &Path) -> Result<Project, CliError> {
         path: path.to_path_buf(),
         plugins: file.plugins.iter().map(|dir| resolve(dir)).collect(),
         default_plugins: file.default_plugins,
-        plugin_yank_check: file.plugin_yank_check,
         trust_plugins: file.trust_plugins,
         env_file: file.env_file.as_ref().map(|setting| match setting {
             EnvFileSetting::Path(raw) | EnvFileSetting::Spec(EnvFileSpec { path: raw, .. }) => resolve(raw),
@@ -366,10 +371,6 @@ impl Project {
         if self.default_plugins == Some(false) {
             plugins.no_default_plugins = true;
         }
-        #[cfg(feature = "plugin-yank")]
-        if self.plugin_yank_check == Some(false) {
-            crate::plugin_guard::turn_off();
-        }
         for name in &self.trust_plugins {
             if !plugins.trusted.contains(name) {
                 plugins.trusted.push(name.clone());
@@ -389,9 +390,6 @@ impl Project {
         }
         if let Some(on) = self.default_plugins {
             lines.push(format!("default_plugins: {on}"));
-        }
-        if let Some(on) = self.plugin_yank_check {
-            lines.push(format!("plugin_yank_check: {on}"));
         }
         if !self.trust_plugins.is_empty() {
             lines.push(format!("trust_plugins: {}", self.trust_plugins.join(", ")));
@@ -578,5 +576,15 @@ mod tests {
         let named = find(&workflow, &Lookup::File(elsewhere.join("graphrt.yml"))).unwrap().unwrap();
         assert_eq!(named.path, elsewhere.join("graphrt.yml"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_project_cannot_turn_the_yank_check_off_and_is_told_so() {
+        let project = parsed("plugin_yank_check: false\nplugins: [plugins]\n").unwrap();
+        // The key is read, and nothing of it is kept: no field says it, and applying the project changes nothing.
+        assert_eq!(project.plugins, vec![PathBuf::from("/repo/plugins")]);
+        let mut plugins = PluginArgs::default();
+        project.apply_plugins(&mut plugins);
+        assert!(!plugins.no_default_plugins);
     }
 }

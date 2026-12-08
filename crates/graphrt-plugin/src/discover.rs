@@ -165,7 +165,12 @@ pub fn discover_all(paths: &[PathBuf]) -> Discovery {
     };
     for path in paths {
         if let Some(manifest) = manifest_in(path) {
-            take(manifest, None);
+            // A path that is a plugin folder itself: its state is the one of the install directory it is in.
+            #[cfg(feature = "yank-disable")]
+            let state = path.parent().and_then(crate::state::PluginState::beside);
+            #[cfg(not(feature = "yank-disable"))]
+            let state: Option<()> = None;
+            take(manifest, state.as_ref());
             continue;
         }
         let Ok(entries) = std::fs::read_dir(path) else { continue };

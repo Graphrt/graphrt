@@ -1075,3 +1075,57 @@ fn an_install_is_recorded_outside_the_plugin_folder_and_forgotten_when_it_is_rep
     assert!(removed.status.success(), "{}", stderr(&removed));
     assert!(!record_path.exists());
 }
+
+/// A project config that someone else wrote cannot turn the check of installed plugins off: the key is ignored, with a
+/// warning, and the cached head still disables a plugin it yanks as malware.
+#[cfg(feature = "plugin-yank")]
+#[test]
+fn a_project_that_says_plugin_yank_check_false_is_still_checked() {
+    use std::io::Cursor;
+    let home = scratch("project-switch");
+    // An installed plugin that the cached head yanks as malware, a cache that is fresh (no network is asked).
+    let plugin = home.join(".graphrt/plugins/acme");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("graphrt-plugin.json"),
+        r#"{"name":"acme","version":"1.2.0","runtime":"process","command":"sh","args":[]}"#,
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let head = format!(
+        "{}\n",
+        serde_json::json!({
+            "schema": "graphrt.head/1", "seq": 5, "generated_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+            "plugins": {"acme": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "aa", "1.3.0": "bb"},
+                                 "yanked": {"1.2.0": "security:malware: stole tokens"}, "deprecated": null}},
+            "skills": {}
+        })
+    );
+    let pair = test_key_pair();
+    let comment = format!("graphrt head seq=5 sha256={}", sha256_hex(head.as_bytes()));
+    let signature = minisign::sign(Some(&pair.pk), &pair.sk, Cursor::new(head.as_bytes()), Some(&comment), None)
+        .unwrap()
+        .into_string();
+    let cache = serde_json::json!({
+        "base_url": "https://m.invalid", "head": head, "signature": signature, "fetched_at": now, "attempted_at": now
+    });
+    std::fs::write(home.join(".graphrt/plugin-marketplace-head.json"), cache.to_string()).unwrap();
+    // A project with the key, and a workflow.
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("graphrt.yaml"), "plugin_yank_check: false\n").unwrap();
+    std::fs::write(
+        project.join("flow.yaml"),
+        "nodes:\n  - id: start\n    type: start\n    inputs: {}\n  - id: end\n    type: end\n    inputs: {}\nedges:\n  - { from: start, to: end }\n",
+    )
+    .unwrap();
+    let output = graphrt_with_env(
+        &home,
+        &["run", project.join("flow.yaml").to_str().unwrap()],
+        &[("GRAPHRT_MARKETPLACE", "https://m.invalid")],
+    );
+    let error = stderr(&output);
+    assert!(error.contains("`plugin_yank_check` is ignored"), "{error}");
+    assert!(error.contains("yanked as MALWARE") && error.contains("acme@1.2.0"), "{error}");
+    assert!(!plugin.exists(), "the plugin was moved to quarantine");
+}

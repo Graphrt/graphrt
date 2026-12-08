@@ -12,8 +12,7 @@
 //!    and counts from the next time plugins are loaded.
 //!
 //! It only runs when something is installed in `~/.graphrt/plugins`, so a machine without plugins makes no request.
-//! Off with `GRAPHRT_PLUGIN_YANK_CHECK=off`, `plugin_yank_check: false` in the project config, or any setting that
-//! turns the marketplace off (`GRAPHRT_MARKETPLACE=off`, `GRAPHRT_PLUGIN_INDEX`), and with `--no-default-plugins`.
+//! Off with `GRAPHRT_PLUGIN_YANK_CHECK=off`, or any setting that turns the marketplace off (`GRAPHRT_MARKETPLACE=off`, `GRAPHRT_PLUGIN_INDEX`), and with `--no-default-plugins`.
 //! Builds without the `plugin-yank` feature (the slim ones) do not have it.
 
 use crate::extensions::PluginOptions;
@@ -26,26 +25,15 @@ use crate::plugin_catalog::{TrustOptions, trust_keys};
 /// Environment variable that turns the check at start off (`off`, `none`, `0` or `false`).
 pub const YANK_CHECK_ENV: &str = "GRAPHRT_PLUGIN_YANK_CHECK";
 
-static TURNED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Turns the check off for this process (`plugin_yank_check: false` of the project config).
-pub fn turn_off() {
-    TURNED_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// Whether the check is on for these options.
 pub fn enabled(options: &PluginOptions) -> bool {
-    enabled_with(
-        options,
-        TURNED_OFF.load(std::sync::atomic::Ordering::Relaxed),
-        std::env::var(YANK_CHECK_ENV).ok().as_deref(),
-    )
+    enabled_with(options, std::env::var(YANK_CHECK_ENV).ok().as_deref())
 }
 
-fn enabled_with(options: &PluginOptions, turned_off: bool, variable: Option<&str>) -> bool {
+fn enabled_with(options: &PluginOptions, variable: Option<&str>) -> bool {
     let off = variable
         .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "none" | "0" | "false"));
-    !options.no_default && !turned_off && !off
+    !options.no_default && !off
 }
 
 /// Applies the cached head now, and asks for a new one in the background when it is due. Says what it did on stderr.
@@ -68,7 +56,7 @@ pub fn check_at_start(options: &PluginOptions) {
     if let Some(done) = check_cached(&base_url, &keys, &install_dir) {
         print_reconciled(&done);
     }
-    if !begin_refresh(&base_url) {
+    if !begin_refresh(&base_url, &keys) {
         return;
     }
     let spawned = std::thread::Builder::new().name("graphrt-plugin-yank-check".to_owned()).spawn(move || {
@@ -105,14 +93,14 @@ mod tests {
     fn the_check_is_off_with_no_default_plugins_the_project_setting_or_the_variable() {
         let on = PluginOptions::default();
         let no_default = PluginOptions { no_default: true, ..PluginOptions::default() };
-        assert!(!enabled_with(&on, true, None) && !enabled_with(&no_default, false, None));
-        assert!(enabled_with(&on, false, None));
+        assert!(!enabled_with(&on, Some("off")) && !enabled_with(&no_default, None));
+        assert!(enabled_with(&on, None));
         // These values of the variable, and no others, turn it off.
         for value in ["off", "OFF", " none ", "0", "false"] {
-            assert!(!enabled_with(&on, false, Some(value)), "{value}");
+            assert!(!enabled_with(&on, Some(value)), "{value}");
         }
         for value in ["on", "1", "", "yes"] {
-            assert!(enabled_with(&on, false, Some(value)), "{value}");
+            assert!(enabled_with(&on, Some(value)), "{value}");
         }
     }
 }

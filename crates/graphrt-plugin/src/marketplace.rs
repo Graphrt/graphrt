@@ -1047,22 +1047,51 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A yank hits an install if what graphrt recorded OR what the manifest says is the yanked version: a plugin that has
+    /// run can rewrite its own state file as easily as its manifest, so it has to change both to get away.
     #[cfg(feature = "yank-disable")]
     #[test]
-    fn a_plugin_is_identified_by_what_graphrt_installed_and_not_by_a_folder_or_a_git_checkout_that_has_the_same_name() {
+    fn a_plugin_is_yanked_when_the_record_or_the_manifest_says_it_is_the_yanked_version() {
         let pair = key_pair();
         let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
-        // A local install of acme 1.2.0 is not the marketplace's acme 1.2.0.
-        let (root, plugins) = home("local");
-        installed(&plugins, "acme", "1.2.0");
-        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Local);
-        assert_eq!(crate::reconcile_installed(&plugins, &head, NOW), crate::Reconciled::default());
-        assert!(plugins.join("acme").is_dir());
-        // A marketplace install of 1.1.0 whose manifest was rewritten to say 1.2.0 is still 1.1.0: not yanked.
-        installed(&plugins, "acme", "1.2.0");
-        record_install(&plugins, "acme", "1.1.0", crate::InstallSource::Marketplace);
+        // The record says 1.2.0, the manifest was rewritten: hit by the record.
+        let (root, plugins) = home("either-record");
+        installed(&plugins, "acme", "9.9.9");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
         let done = crate::reconcile_installed(&plugins, &head, NOW);
-        assert!(done.disabled.is_empty() && done.mismatched.len() == 1, "{done:?}");
+        assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
+        assert_eq!(done.mismatched.len(), 1, "{done:?}");
+        // The record was rewritten (another version, `local`, another name), the manifest says 1.2.0: hit by the manifest.
+        for (label, record_name, record_version, source) in [
+            ("version", "acme", "1.1.0", crate::InstallSource::Marketplace),
+            ("local", "acme", "1.2.0", crate::InstallSource::Local),
+            ("name", "other", "1.2.0", crate::InstallSource::Marketplace),
+        ] {
+            let (root, plugins) = home(&format!("either-manifest-{label}"));
+            installed(&plugins, "acme", "1.2.0");
+            record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+            let state = crate::PluginState::beside(&plugins).unwrap();
+            let mut record = state.read_or_default("acme");
+            record.install = Some(crate::InstallRecord {
+                name: record_name.to_owned(),
+                version: record_version.to_owned(),
+                sha256: None,
+                source,
+                origin: None,
+                time: String::new(),
+            });
+            state.write("acme", &record).unwrap();
+            let done = crate::reconcile_installed(&plugins, &head, NOW);
+            assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{label}: {done:?}");
+            assert!(crate::discover(std::slice::from_ref(&plugins)).is_empty(), "{label}");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        // Neither says it: not touched. A local plugin that is another version than the yanked one is not hit.
+        let (local_root, local) = home("local");
+        installed(&local, "acme", "1.0.0");
+        record_install(&local, "acme", "1.0.0", crate::InstallSource::Local);
+        assert_eq!(crate::reconcile_installed(&local, &head, NOW), crate::Reconciled::default());
+        assert!(local.join("acme").is_dir());
         // A plugin installed before there were records: matched by its manifest the first time, and recorded then.
         let (legacy_root, legacy) = home("legacy");
         installed(&legacy, "acme", "1.2.0");
@@ -1070,22 +1099,40 @@ mod tests {
         assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
         let install = state_of(&legacy, "acme").install.unwrap();
         assert_eq!((install.source, install.version.as_str()), (crate::InstallSource::Unrecorded, "1.2.0"));
-        // A legacy plugin that is fine now is pinned at what it was: a later rewrite of its manifest changes nothing.
+        // A legacy plugin that is fine now is pinned at what it was.
         let (pinned_root, pinned) = home("pinned");
         installed(&pinned, "acme", "1.1.0");
-        let done = crate::reconcile_installed(&pinned, &head, NOW);
-        assert_eq!(done, crate::Reconciled::default());
+        assert_eq!(crate::reconcile_installed(&pinned, &head, NOW), crate::Reconciled::default());
         assert_eq!(state_of(&pinned, "acme").install.unwrap().version, "1.1.0");
-        installed(&pinned, "acme", "1.2.0");
-        let done = crate::reconcile_installed(&pinned, &head, NOW);
-        assert!(done.disabled.is_empty(), "{done:?}");
         // Installing over it forgets the record, and the rule's disabled state with it.
         let state = crate::PluginState::beside(&legacy).unwrap();
         state.forget_install("acme").unwrap();
         assert!(matches!(state.read("acme"), crate::Stored::Missing));
-        for dir in [root, legacy_root, pinned_root] {
+        for dir in [root, local_root, legacy_root, pinned_root] {
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[cfg(feature = "yank-disable")]
+    #[test]
+    fn a_path_that_is_a_plugin_folder_is_disabled_by_the_state_next_to_its_install_directory() {
+        let (root, plugins) = home("direct");
+        let dir = installed(&plugins, "acme", "1.2.0");
+        record_install(&plugins, "acme", "1.2.0", crate::InstallSource::Marketplace);
+        let state = crate::PluginState::beside(&plugins).unwrap();
+        let mut record = state.read_or_default("acme");
+        record.disabled = Some(crate::DisabledMarker {
+            class: "malware".into(),
+            source: crate::MarkerSource::Auto,
+            version: "1.2.0".into(),
+            head_seq: 7,
+            time: String::new(),
+            quarantined_to: None,
+        });
+        state.write("acme", &record).unwrap();
+        let found = crate::discover_all(std::slice::from_ref(&dir));
+        assert!(found.found.is_empty() && found.disabled.len() == 1, "{found:?}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(feature = "yank-disable")]
