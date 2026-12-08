@@ -1,0 +1,12 @@
+# The accounting system posts an invoice and the approval starts.
+#   curl -X POST $URL/v1/hooks/invoice -H "X-Signature-256: sha256=<hmac of the body>" \
+#     -d '{"invoice":"INV-077","vendor":"PT Sumber Makmur","amount":2000000}'
+hooks:
+  invoice:
+    workflow: payment-approval
+    inputs:
+      invoice: /invoice
+      vendor: /vendor
+      amount: /amount
+    signature: { scheme: hmac-sha256, secret_env: INVOICE_WEBHOOK_SECRET }
+    idempotency_header: Idempotency-Key

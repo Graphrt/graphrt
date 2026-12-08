@@ -388,6 +388,30 @@ graph:
     - { source: ask, target: kept, handle: reject }
 "#,
     );
+    // A question nobody may answer in time: the node answers `reject` itself.
+    write(
+        "refund_timeout",
+        r#"version: "1"
+name: refund_timeout
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: ask
+      type: human-input
+      prompt: "Pay invoice 77 of 2 000 000 IDR?"
+      expire_after_ms: 1000
+      on_expire: { action: reject }
+      actions:
+        - { id: approve, title: Setuju }
+        - { id: reject, title: Tolak }
+    - { id: paid, type: answer, answer: "paid" }
+    - { id: kept, type: answer, answer: "not paid" }
+  edges:
+    - { source: start, target: ask }
+    - { source: ask, target: paid, handle: approve }
+    - { source: ask, target: kept, handle: reject }
+"#,
+    );
     // Slow enough for further messages to arrive while it runs.
     write(
         "slow",
@@ -525,11 +549,13 @@ async fn start(tag: &str, setup: Setup, telegram: &str, whatsapp: &str) -> Serve
             .map(Arc::new);
     let conversations = Arc::new(MemoryConversations::default());
     let store: Arc<dyn ConversationStore> = conversations.clone();
+    let notifiers = channels.as_ref().map(Channels::notifiers).unwrap_or_default();
     let state = Arc::new(
         state
             .with_conversations(Some(Conversations::with_store(store, Limits::default())))
             .with_approvals(Some(Approvals { expire: false }))
-            .with_channels(channels),
+            .with_channels(channels)
+            .add_notifiers(notifiers, false),
     );
     state.channels().expect("channels").start(&state);
     Server { app: router(Arc::clone(&state), 1 << 20), state, conversations, _dir: dir }
@@ -1106,4 +1132,218 @@ async fn a_person_of_the_team_can_take_a_conversation_over() {
     let listed = listed.to_string();
     assert!(!listed.contains(WA_TOKEN) && !listed.contains(WA_APP_SECRET), "{listed}");
     let _ = &server.state;
+}
+
+// ---------------------------------------------------------------- approvals on WhatsApp
+
+const APPROVER: &str = "6289500000001";
+const STRANGER: &str = "6289500000099";
+const APPROVAL_CHANNEL: &str = "channels:\n  - kind: whatsapp\n    api_base: \"{WHATSAPP}\"\n    approvers: [\"6289500000001\"]\n    notify: [\"6289500000001\"]\n    approval_template: { name: persetujuan, language: id }\n";
+
+/// A message of `from` (a customer, or an approver) to the business number.
+fn wa_from(from: &str, id: &str, kind: &str, content: Json) -> Vec<u8> {
+    let mut message = json!({"from": from, "id": id, "timestamp": "1700000000", "type": kind});
+    message[kind] = content;
+    wa_delivery("messages", json!([message]))
+}
+
+/// The tap of `from` on a quick reply button of the approval template, carrying `payload`.
+fn wa_template_tap(from: &str, id: &str, payload: &str) -> Vec<u8> {
+    wa_from(from, id, "button", json!({"text": "Setuju", "payload": payload}))
+}
+
+/// The tap of `from` on a reply button of a message sent inside the window.
+fn wa_reply_tap(from: &str, id: &str, button_id: &str) -> Vec<u8> {
+    wa_from(
+        from,
+        id,
+        "interactive",
+        json!({"type": "button_reply", "button_reply": {"id": button_id, "title": "Approve"}}),
+    )
+}
+
+impl FakeWhatsApp {
+    /// The templates sent to `to`.
+    fn templates_to(&self, to: &str) -> Vec<Json> {
+        self.of_type("template").into_iter().filter(|message| message["to"] == to).collect()
+    }
+}
+
+/// The payloads of the buttons of a template message.
+fn template_payloads(message: &Json) -> Vec<String> {
+    message["template"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|component| component["type"] == "button")
+        .map(|component| component["parameters"][0]["payload"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+impl Server {
+    async fn start_run(&self, workflow: &str) -> String {
+        let (status, run) = self.api("POST", &format!("/v1/workflows/{workflow}/runs"), json!({"inputs": {}})).await;
+        assert!(status.is_success(), "{run}");
+        run["run_id"].as_str().expect("a run id").to_owned()
+    }
+
+    async fn run_status(&self, run_id: &str) -> String {
+        let (_, run) = self.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
+        run["status"].as_str().unwrap_or_default().to_owned()
+    }
+
+    async fn run_ends(&self, run_id: &str) -> String {
+        let mut status = String::new();
+        for _ in 0..250 {
+            status = self.run_status(run_id).await;
+            if status != "running" && status != "paused" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        status
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approver_is_asked_in_a_template_and_only_their_tap_answers_once() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-approval", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    let run_id = server.start_run("refund").await;
+
+    // The approver never wrote: the question goes out as the approved template.
+    until("the template", || !whatsapp.templates_to(APPROVER).is_empty()).await;
+    let template = &whatsapp.templates_to(APPROVER)[0];
+    assert_eq!(template["template"]["name"], "persetujuan");
+    assert_eq!(template["template"]["language"]["code"], "id");
+    let body = template["template"]["components"][0]["parameters"][0]["text"].as_str().unwrap();
+    assert!(body.contains("Refund 40 EUR to Ana?") && body.contains("1. Approve 2. Reject"), "{body}");
+    assert!(!body.contains('\n') && !body.contains('*'), "a template parameter is one plain line: {body}");
+    let payloads = template_payloads(template);
+    assert_eq!(payloads.len(), 2, "one payload for each button of the template");
+    assert!(
+        payloads[0].ends_with(".1") && payloads[1].ends_with(".2") && payloads[0].starts_with("ap."),
+        "{payloads:?}"
+    );
+    assert_eq!(server.run_status(&run_id).await, "paused");
+
+    // Someone who is not an approver cannot answer, not even with the real payload.
+    assert_eq!(server.whatsapp(wa_template_tap(STRANGER, "wamid.S1", &payloads[0])).await, StatusCode::OK);
+    settle().await;
+    assert_eq!(server.run_status(&run_id).await, "paused");
+    assert!(whatsapp.texts_to(STRANGER).is_empty() && whatsapp.templates_to(STRANGER).is_empty());
+
+    // A payload that was made up is no answer either.
+    let forged = "ap.0123456789abcdef0123.1";
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.A0", forged)).await, StatusCode::OK);
+    until("the refusal", || whatsapp.texts_to(APPROVER).iter().any(|text| text.contains("already answered"))).await;
+    assert_eq!(server.run_status(&run_id).await, "paused");
+
+    // The approver's tap resumes the run on the branch they chose.
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.A1", &payloads[0])).await, StatusCode::OK);
+    assert_eq!(server.run_ends(&run_id).await, "succeeded");
+    until("the receipt", || whatsapp.texts_to(APPROVER).iter().any(|text| text.contains("The run continues"))).await;
+    let (_, run) = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
+    assert_eq!(run["answer"], "refunded");
+
+    // The same answer a second time, a copy of the message, or the other button: nothing happens again.
+    let texts_before = whatsapp.texts_to(APPROVER).len();
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.A2", &payloads[0])).await, StatusCode::OK);
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.A3", &payloads[1])).await, StatusCode::OK);
+    until("both refused", || whatsapp.texts_to(APPROVER).len() == texts_before + 2).await;
+    assert!(whatsapp.texts_to(APPROVER)[texts_before..].iter().all(|text| text.contains("already answered")));
+    let (_, run) = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
+    assert_eq!(run["answer"], "refunded", "the run was not answered again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejection_takes_the_other_branch_and_an_approver_inside_the_window_gets_plain_buttons() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-reject", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    // The approver writes first, so the window is open: no template is needed or billed.
+    assert_eq!(server.whatsapp(wa_from(APPROVER, "wamid.H1", "text", json!({"body": "hi"}))).await, StatusCode::OK);
+    settle().await;
+    let run_id = server.start_run("refund").await;
+    until("the buttons", || !whatsapp.of_type("interactive").is_empty()).await;
+    assert!(whatsapp.templates_to(APPROVER).is_empty(), "inside the window the question is free text");
+    let buttons = &whatsapp.of_type("interactive")[0]["interactive"]["action"]["buttons"];
+    let reject = buttons[1]["reply"]["id"].as_str().unwrap();
+    assert!(reject.starts_with("ap.") && reject.ends_with(".2"), "{reject}");
+    assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.H2", reject)).await, StatusCode::OK);
+    assert_eq!(server.run_ends(&run_id).await, "succeeded");
+    let (_, run) = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
+    assert_eq!(run["answer"], "rejected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_of_an_old_request_does_not_answer_the_one_waiting_now() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-binding", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    let first = server.start_run("refund").await;
+    until("the first template", || whatsapp.templates_to(APPROVER).len() == 1).await;
+    let second = server.start_run("refund").await;
+    // The second waits behind the first for this approver: one question at a time.
+    settle().await;
+    assert_eq!(whatsapp.templates_to(APPROVER).len(), 1);
+    let old = template_payloads(&whatsapp.templates_to(APPROVER)[0]);
+
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.B1", &old[1])).await, StatusCode::OK);
+    assert_eq!(server.run_ends(&first).await, "succeeded");
+    // The approver just wrote, so the next question reaches them as plain buttons.
+    until("the second question", || !whatsapp.of_type("interactive").is_empty()).await;
+    let buttons = whatsapp.of_type("interactive")[0]["interactive"]["action"]["buttons"].clone();
+    let fresh: Vec<String> =
+        buttons.as_array().unwrap().iter().map(|b| b["reply"]["id"].as_str().unwrap().to_owned()).collect();
+    assert_ne!(old, fresh, "each request has its own token");
+
+    // The first message is still on the approver's phone. Its button answers nothing now.
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.B2", &old[0])).await, StatusCode::OK);
+    until("the refusal", || whatsapp.texts_to(APPROVER).iter().any(|text| text.contains("already answered"))).await;
+    assert_eq!(server.run_status(&second).await, "paused", "the old button did not approve the new request");
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.B3", &fresh[0])).await, StatusCode::OK);
+    assert_eq!(server.run_ends(&second).await, "succeeded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_nobody_answers_in_time_takes_the_node_s_own_way_out() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-timeout", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    let run_id = server.start_run("refund_timeout").await;
+    until("the template", || !whatsapp.templates_to(APPROVER).is_empty()).await;
+    let payloads = template_payloads(&whatsapp.templates_to(APPROVER)[0]);
+    assert_eq!(server.run_status(&run_id).await, "paused");
+    // The time limit passes: the server answers `reject` for the node, as `--expire-approvals` does.
+    let later = graphrt_core::store::now_ms() + 60_000;
+    assert_eq!(graphrt_cli::approvals::expire_due(&server.state, later).await, 1);
+    assert_eq!(server.run_ends(&run_id).await, "succeeded");
+    let (_, run) = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
+    assert_eq!(run["answer"], "not paid");
+    // A late tap finds the request closed.
+    assert_eq!(server.whatsapp(wa_template_tap(APPROVER, "wamid.T1", &payloads[0])).await, StatusCode::OK);
+    until("the late tap", || whatsapp.texts_to(APPROVER).iter().any(|text| text.contains("already answered"))).await;
+    let (_, run) = server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
+    assert_eq!(run["answer"], "not paid");
+}
+
+/// `examples/approval-chat/channels.yaml` loads as it is written, with only the secrets supplied.
+#[cfg(feature = "channel-slack")]
+#[test]
+fn the_example_approval_channels_file_loads() {
+    use graphrt_cli::channels::Credentials;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/approval-chat/channels.yaml");
+    let lookup = |name: &str| match name {
+        "SLACK_BOT_TOKEN" => Some("xoxb-1-2-abc".to_owned()),
+        "SLACK_APP_TOKEN" => Some("xapp-1-A-2-abc".to_owned()),
+        other => lookup(other),
+    };
+    let channels = config::load(&[], Some(&path), Defaults::default(), &lookup).expect("the example loads");
+    assert_eq!(channels.len(), 2);
+    assert!(channels.iter().all(|channel| channel.workflow.is_empty() && !channel.approvers.is_empty()));
+    let Credentials::WhatsApp { approval_template: Some(template), .. } = &channels[0].credentials else {
+        panic!("the first channel is WhatsApp with an approval template")
+    };
+    assert_eq!(
+        (template.name.as_str(), template.language.as_str(), template.buttons),
+        ("persetujuan_pembayaran", "id", 2)
+    );
 }

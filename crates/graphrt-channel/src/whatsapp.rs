@@ -466,11 +466,38 @@ mod client {
             language: &str,
             body_parameters: &[String],
         ) -> Result<String, ChannelError> {
+            self.send_template_with_buttons(to, name, language, body_parameters, &[]).await
+        }
+
+        /// Like [`WhatsAppCloud::send_template`], for a template that has quick
+        /// reply buttons: `button_payloads[i]` is what a tap on the template's
+        /// `i`-th button sends back as its `choice`. A template with buttons needs
+        /// one payload for each of them.
+        pub async fn send_template_with_buttons(
+            &self,
+            to: &str,
+            name: &str,
+            language: &str,
+            body_parameters: &[String],
+            button_payloads: &[String],
+        ) -> Result<String, ChannelError> {
             let mut template = json!({ "name": name, "language": { "code": language } });
-            if let (false, Some(object)) = (body_parameters.is_empty(), template.as_object_mut()) {
+            let mut components: Vec<Json> = Vec::new();
+            if !body_parameters.is_empty() {
                 let parameters: Vec<Json> =
                     body_parameters.iter().map(|value| json!({ "type": "text", "text": value })).collect();
-                object.insert("components".to_owned(), json!([{ "type": "body", "parameters": parameters }]));
+                components.push(json!({ "type": "body", "parameters": parameters }));
+            }
+            for (index, payload) in button_payloads.iter().enumerate() {
+                components.push(json!({
+                    "type": "button",
+                    "sub_type": "quick_reply",
+                    "index": index.to_string(),
+                    "parameters": [{ "type": "payload", "payload": payload }],
+                }));
+            }
+            if let (false, Some(object)) = (components.is_empty(), template.as_object_mut()) {
+                object.insert("components".to_owned(), Json::Array(components));
             }
             Self::sent_id(&self.post_message(&Self::envelope(to, "template", template)).await?)
         }

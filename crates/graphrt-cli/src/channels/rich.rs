@@ -64,8 +64,19 @@ pub fn answer_message(
 }
 
 /// The question of `request` as a rich message under `heading`: its card when
-/// it has one, else its text with the choices as buttons.
-pub fn question_message(heading: Option<&str>, request: &Request, question: &Question) -> RichMessage {
+/// it has one, else its text with the choices as buttons. With a `token` (an
+/// approval, see [`super::reply::approval_token`]) the buttons answer that
+/// request and no other.
+pub fn question_message(
+    heading: Option<&str>,
+    request: &Request,
+    question: &Question,
+    token: Option<&str>,
+) -> RichMessage {
+    let buttons = |choices: &[Choice]| match token {
+        Some(token) => super::reply::bound_buttons(choices, token),
+        None => buttons(choices),
+    };
     let mut message = RichMessage::default();
     if let Some(heading) = heading.filter(|heading| !heading.trim().is_empty()) {
         message.parts.push(RichPart::Markdown(heading.to_owned()));

@@ -210,6 +210,28 @@ pub struct Template {
     pub language: String,
 }
 
+/// The approved WhatsApp template that carries an approval to an approver whose
+/// customer service window is closed. Its body has one `{{1}}` (the question)
+/// and `buttons` quick reply buttons.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalTemplate {
+    pub name: String,
+    /// E.g. `en_US`, `id`.
+    pub language: String,
+    /// How many quick reply buttons the template has, 0 to 3. Default 2
+    /// (approve and reject).
+    #[serde(default = "default_template_buttons")]
+    pub buttons: usize,
+}
+
+fn default_template_buttons() -> usize {
+    2
+}
+
+/// Quick reply buttons a WhatsApp template can have.
+const MAX_TEMPLATE_BUTTONS: usize = 3;
+
 /// One entry of the channels file.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,6 +273,7 @@ struct Entry {
     verify_token_env: Option<String>,
     api_version: Option<String>,
     reengage_template: Option<Template>,
+    approval_template: Option<ApprovalTemplate>,
     // Slack (`token_env` is the bot token).
     app_token_env: Option<String>,
     signing_secret_env: Option<String>,
@@ -289,6 +312,8 @@ pub enum Credentials {
         verify_token: Secret,
         api_version: Option<String>,
         reengage_template: Option<Template>,
+        /// Opens a chat with an approver, who may not have written for a day.
+        approval_template: Option<ApprovalTemplate>,
     },
     Slack {
         /// `xoxb-...`: everything the app sends.
@@ -474,6 +499,7 @@ fn resolve(
                 )?,
                 api_version: entry.api_version.clone(),
                 reengage_template: entry.reengage_template.clone(),
+                approval_template: entry.approval_template.clone(),
             };
             (credentials, Mode::Webhook)
         }
@@ -495,10 +521,10 @@ fn resolve(
             "channel `{name}`: set `workflow` (who answers), or `notify` for a channel that only sends notifications"
         )));
     }
-    if !entry.notify.is_empty() && kind == ChannelKind::WhatsApp {
-        return Err(usage(format!(
-            "channel `{name}`: WhatsApp takes no messages a customer did not ask for, so it cannot `notify`"
-        )));
+    if kind == ChannelKind::WhatsApp {
+        validate_whatsapp_approvals(&entry, &name)?;
+    } else if entry.approval_template.is_some() {
+        return Err(usage(format!("channel `{name}`: `approval_template` is for WhatsApp")));
     }
     let max_file_mb = entry.max_file_mb.unwrap_or(DEFAULT_MAX_FILE_MB);
     if !(1..=MAX_FILE_MB).contains(&max_file_mb) {
@@ -521,6 +547,40 @@ fn resolve(
         api_base: entry.api_base,
         credentials,
     })
+}
+
+/// WhatsApp takes no message a person did not ask for, with one exception: an
+/// approver who is asked for a decision, in an approved template. So `notify`
+/// is only for approvers, and needs the template that opens the chat.
+fn validate_whatsapp_approvals(entry: &Entry, name: &str) -> Result<(), CliError> {
+    if let Some(template) = &entry.approval_template {
+        if template.name.trim().is_empty() || template.language.trim().is_empty() {
+            return Err(usage(format!("channel `{name}`: `approval_template` needs a `name` and a `language`")));
+        }
+        if template.buttons > MAX_TEMPLATE_BUTTONS {
+            return Err(usage(format!(
+                "channel `{name}`: a WhatsApp template has at most {MAX_TEMPLATE_BUTTONS} quick reply buttons"
+            )));
+        }
+        if entry.approvers.is_empty() {
+            return Err(usage(format!("channel `{name}`: `approval_template` is for `approvers`, and there are none")));
+        }
+    }
+    if entry.notify.is_empty() {
+        return Ok(());
+    }
+    if entry.approval_template.is_none() {
+        return Err(usage(format!(
+            "channel `{name}`: WhatsApp takes no messages a person did not ask for. To ask approvers for a decision, \
+             set `approvers`, `notify` (the same numbers) and `approval_template`"
+        )));
+    }
+    if let Some(stranger) = entry.notify.iter().find(|target| !entry.approvers.contains(target)) {
+        return Err(usage(format!(
+            "channel `{name}`: `notify` on WhatsApp is for approvers only, and `{stranger}` is not one of `approvers`"
+        )));
+    }
+    Ok(())
 }
 
 /// The start input a customer's message goes to, checked against the workflow's start
@@ -795,6 +855,50 @@ mod tests {
         ];
         std::fs::write(&path, "channels:\n  - { kind: whatsapp, workflow: w, notify: [\"62811\"] }\n").unwrap();
         assert!(load(&[], Some(&path), Defaults::default(), &env(&wa)).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn whatsapp_notifies_approvers_only_and_only_with_a_template() {
+        let wa = [
+            (WHATSAPP_TOKEN_ENV, "t"),
+            (WHATSAPP_PHONE_NUMBER_ID_ENV, "1"),
+            (WHATSAPP_APP_SECRET_ENV, "s"),
+            (WHATSAPP_VERIFY_TOKEN_ENV, "v"),
+        ];
+        let dir = std::env::temp_dir().join(format!("graphrt-channels-wa-approval-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("channels.yaml");
+        let load_text = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            load(&[], Some(&path), Defaults::default(), &env(&wa))
+        };
+        let template = "approval_template: { name: persetujuan, language: id }";
+        let ok = load_text(&format!(
+            "channels:\n  - {{ kind: whatsapp, notify: [\"62811\"], approvers: [\"62811\"], {template} }}\n"
+        ))
+        .unwrap();
+        let Credentials::WhatsApp { approval_template: Some(found), .. } = &ok[0].credentials else {
+            panic!("expected an approval template")
+        };
+        assert_eq!((found.name.as_str(), found.language.as_str(), found.buttons), ("persetujuan", "id", 2));
+        let refused = |text: String| load_text(&text).unwrap_err().to_string();
+        let without =
+            refused("channels:\n  - { kind: whatsapp, notify: [\"62811\"], approvers: [\"62811\"] }\n".into());
+        assert!(without.contains("approval_template"), "{without}");
+        let stranger = refused(format!(
+            "channels:\n  - {{ kind: whatsapp, notify: [\"62899\"], approvers: [\"62811\"], {template} }}\n"
+        ));
+        assert!(stranger.contains("62899") && stranger.contains("approvers"), "{stranger}");
+        let no_approvers = refused(format!("channels:\n  - {{ kind: whatsapp, workflow: w, {template} }}\n"));
+        assert!(no_approvers.contains("approvers"), "{no_approvers}");
+        let many = refused(
+            "channels:\n  - { kind: whatsapp, workflow: w, approvers: [\"1\"], approval_template: { name: p, language: id, buttons: 4 } }\n"
+                .into(),
+        );
+        assert!(many.contains("at most 3"), "{many}");
+        let elsewhere = refused(format!("channels:\n  - {{ kind: slack, workflow: w, {template} }}\n"));
+        assert!(elsewhere.contains("WhatsApp") || elsewhere.contains("SLACK"), "{elsewhere}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

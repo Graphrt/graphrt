@@ -246,10 +246,13 @@ fn mention(channel: &str, user: &str, ts: &str, thread: Option<&str>, text: &str
 
 /// A tap on button `value` of a message the app posted in `channel`.
 fn tap(user: &str, channel: &str, message_ts: &str, value: &str, title: &str) -> Json {
+    // Slack stamps each tap itself, so two taps are never one delivery.
+    static TAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let tapped = TAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     json!({"type": "block_actions", "user": {"id": user, "name": "rina"}, "channel": {"id": channel},
         "container": {"channel_id": channel}, "message": {"ts": message_ts, "text": "question"},
         "actions": [{"action_id": "graphrt_choice_0", "value": value, "text": {"type": "plain_text", "text": title},
-                     "action_ts": format!("{}.1", now_secs())}]})
+                     "action_ts": format!("{}.{tapped}", now_secs())}]})
 }
 
 // ---------------------------------------------------------------- fake Teams
@@ -658,6 +661,19 @@ impl Server {
         let (_, run) = self.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await;
         run["status"].as_str().unwrap_or_default().to_owned()
     }
+
+    /// The status of `run_id` once it is no longer running or paused.
+    async fn run_ends(&self, run_id: &str) -> String {
+        let mut status = String::new();
+        for _ in 0..250 {
+            status = self.run_status(run_id).await;
+            if status != "running" && status != "paused" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        status
+    }
 }
 
 const SLACK_SOCKET: &str =
@@ -768,18 +784,107 @@ async fn a_slack_approval_is_a_button_that_resumes_the_run() {
     let titles: Vec<&str> =
         actions["elements"].as_array().unwrap().iter().map(|b| b["text"]["text"].as_str().unwrap()).collect();
     assert_eq!(titles, ["Approve", "Reject"]);
-    assert_eq!(actions["elements"][0]["value"], "1");
+    // The button names the request it answers: a token, then the choice.
+    let approve = actions["elements"][0]["value"].as_str().unwrap().to_owned();
+    assert!(approve.starts_with("ap.") && approve.ends_with(".1"), "{approve}");
 
     // Someone who is not an approver cannot answer by tapping a copy.
-    assert_eq!(server.slack_tap("slack", &tap("U9", "DU9", "1700009999.000001", "1", "Approve")).await, StatusCode::OK);
+    assert_eq!(
+        server.slack_tap("slack", &tap("U9", "DU9", "1700009999.000001", &approve, "Approve")).await,
+        StatusCode::OK
+    );
     settle().await;
     assert!(!slack.texts("C1", Some("1700000100.000100")).iter().any(|text| text == "refunded"));
 
-    assert_eq!(server.slack_tap("slack", &tap("U7", "DU7", "1700009999.000001", "1", "Approve")).await, StatusCode::OK);
+    assert_eq!(
+        server.slack_tap("slack", &tap("U7", "DU7", "1700009999.000001", &approve, "Approve")).await,
+        StatusCode::OK
+    );
     until("the released answer", || slack.texts("C1", Some("1700000100.000100")).iter().any(|text| text == "refunded"))
         .await;
     until("the approver's receipt", || slack.texts("DU7", None).iter().any(|text| text.contains("The run continues")))
         .await;
+    // Tapping the same button again changes nothing: the answer is used up.
+    let receipts = slack.texts("DU7", None).len();
+    assert_eq!(
+        server.slack_tap("slack", &tap("U7", "DU7", "1700009999.000005", &approve, "Approve")).await,
+        StatusCode::OK
+    );
+    until("the second tap is refused", || slack.texts("DU7", None).len() == receipts + 1).await;
+    assert!(slack.texts("DU7", None).last().unwrap().contains("already answered"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slack_button_answers_its_own_request_and_still_works_after_a_restart() {
+    let (slack, base) = fake_slack().await;
+    // `notify` only: the approvals of runs started over the API go to U7.
+    let channels = "channels:\n  - kind: slack\n    name: ops\n    mode: webhook\n    api_base: \"{SLACK}\"\n    notify: [\"U7\"]\n    approvers: [\"U7\"]\n  - kind: slack\n    name: quiet\n    mode: webhook\n    api_base: \"{SLACK}\"\n    workflow: refund\n    approvers: [\"U7\"]\n";
+    let server = start("slack-bound", channels, &base, "").await;
+    let buttons = |slack: &FakeSlack| -> Vec<String> {
+        slack
+            .posted_to("U7", None)
+            .iter()
+            .flat_map(|post| post["blocks"].as_array().cloned().unwrap_or_default())
+            .filter(|block| block["type"] == "actions")
+            .flat_map(|block| block["elements"].as_array().cloned().unwrap_or_default())
+            .map(|button| button["value"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let first = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until("the first question", || buttons(&slack).len() == 2).await;
+    let second = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let old = buttons(&slack);
+    // A tap on the first message answers the first request, not whichever one waits.
+    assert_eq!(
+        server.slack_tap("ops", &tap("U7", "DU7", "1700009999.000101", &old[1], "Reject")).await,
+        StatusCode::OK
+    );
+    assert_eq!(server.run_ends(&first).await, "succeeded");
+    until("the second question", || buttons(&slack).len() == 4).await;
+    let fresh = buttons(&slack)[2..].to_vec();
+    assert_ne!(old, fresh);
+    // The first message is still there with its buttons: they are spent and leave the second alone.
+    assert_eq!(
+        server.slack_tap("ops", &tap("U7", "DU7", "1700009999.000102", &old[0], "Approve")).await,
+        StatusCode::OK
+    );
+    until("the refusal", || slack.texts("DU7", None).iter().any(|text| text.contains("already answered"))).await;
+    assert_eq!(server.run_status(&second).await, "paused");
+    assert_eq!(
+        server.slack_tap("ops", &tap("U7", "DU7", "1700009999.000103", &fresh[0], "Approve")).await,
+        StatusCode::OK
+    );
+    assert_eq!(server.run_ends(&second).await, "succeeded");
+
+    // A run that paused before a restart: the channel knows nothing of it in memory (nobody was
+    // told here), and the store holds the run. The button of its request, made from what the
+    // store holds, still answers it, and one of another pause of the same node does not.
+    let waiting = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, record) = server.api("GET", &format!("/v1/runs/{waiting}"), Json::Null).await;
+    let epoch = record["epoch"].as_u64().unwrap_or_default();
+    let stale = format!("ap.{}.1", graphrt_cli::channels::approval_token("quiet", &waiting, "ask", epoch + 1));
+    assert_eq!(
+        server.slack_tap("quiet", &tap("U7", "DU7", "1700009999.000104", &stale, "Approve")).await,
+        StatusCode::OK
+    );
+    settle().await;
+    assert_eq!(server.run_status(&waiting).await, "paused", "a token of another pause answers nothing");
+    let bound = format!("ap.{}.1", graphrt_cli::channels::approval_token("quiet", &waiting, "ask", epoch));
+    assert_eq!(
+        server.slack_tap("quiet", &tap("U7", "DU7", "1700009999.000105", &bound, "Approve")).await,
+        StatusCode::OK
+    );
+    assert_eq!(server.run_ends(&waiting).await, "succeeded");
 }
 
 #[tokio::test(flavor = "multi_thread")]

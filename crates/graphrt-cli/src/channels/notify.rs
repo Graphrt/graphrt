@@ -1,6 +1,7 @@
 //! Notifications through a messaging channel (`notify` in the channels file):
 //! "run failed" and "needs approval" for any run of the server, in Slack,
-//! Teams or Telegram instead of (or next to) Web Push.
+//! Teams or Telegram instead of (or next to) Web Push. WhatsApp asks its
+//! approvers only, through an approved template (`approval_template`).
 //!
 //! A target that is also one of the channel's `approvers` gets the approval as
 //! a question with buttons, and their tap resumes the run. Everyone else gets

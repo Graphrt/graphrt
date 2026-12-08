@@ -210,7 +210,7 @@ channels = ["conversations", "approvals", "dep:graphrt-channel", "graphrt-channe
 # Telegram, through the official Bot API: long polling or a webhook.
 channel-telegram = ["channels", "graphrt-channel/telegram"]
 # WhatsApp, through the official Cloud API: a signed webhook.
-channel-whatsapp = ["channels", "graphrt-channel/whatsapp"]
+channel-whatsapp = ["channels", "notify", "graphrt-channel/whatsapp"]
 # Slack: Socket Mode (no public address) or the Events API, threads as
 # conversations, Block Kit answers and buttons, and `notify` targets.
 channel-slack = ["channels", "notify", "graphrt-channel/slack", "graphrt-channel/socket-mode"]

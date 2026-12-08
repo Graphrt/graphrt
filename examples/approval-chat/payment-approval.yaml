@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Graphrt/graphrt/main/schema/workflow-v1.schema.json
+# Approve a payment on WhatsApp or Slack. See docs/approval-chat.md.
+#
+# The workflow stops at `ask`, the approvers get the question in their chat, and
+# the run goes on down the branch of the button they tap. Nobody answers within
+# 4 hours: the node answers `reject` itself (with `graphrt serve --expire-approvals`).
+#
+#   graphrt serve examples/approval-chat/payment-approval.yaml \
+#     --channels examples/approval-chat/channels.yaml \
+#     --webhooks examples/approval-chat/webhooks.yaml \
+#     --expire-approvals --store ./runs --public-url https://agent.example.com
+#
+# Without a server, the same file runs to the question and stops with exit code 3:
+#   graphrt run examples/approval-chat/payment-approval.yaml \
+#     --input invoice=INV-077 --input vendor="PT Sumber Makmur" --input amount:=2000000
+version: "1"
+name: payment-approval
+graph:
+  nodes:
+    - id: start
+      type: start
+      variables:
+        - { variable: invoice, type: text-input, required: true }
+        - { variable: vendor, type: text-input, required: true }
+        - { variable: amount, type: number, required: true }
+
+    - id: ask
+      type: human-input
+      prompt: "Bayar invoice {{#start.invoice#}} dari {{#start.vendor#}} sebesar Rp{{#start.amount#}}?"
+      actions:
+        - { id: approve, title: Setuju }
+        - { id: reject, title: Tolak }
+      expire_after_ms: 14400000          # 4 hours
+      on_expire: { action: reject }      # nobody answered: the same as "Tolak"
+
+    - id: approved
+      type: answer
+      answer: "Disetujui: invoice {{#start.invoice#}} siap dibayar."
+
+    - id: rejected
+      type: answer
+      answer: "Ditolak atau tidak dijawab: invoice {{#start.invoice#}} tidak dibayar."
+
+  edges:
+    - { source: start, target: ask }
+    - { source: ask, target: approved, handle: approve }
+    - { source: ask, target: rejected, handle: reject }
