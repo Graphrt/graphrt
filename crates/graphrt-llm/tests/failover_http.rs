@@ -314,6 +314,59 @@ async fn a_rate_limit_waits_for_the_nodes_retries_then_fails_over() {
     assert!(events.iter().any(|e| matches!(e, Event::NodeRetry { .. })));
 }
 
+/// What the node did when its primary answered `status` with `body`: the run's error, how many
+/// times the primary was asked, and how many times the fallback was (with `max_retries` 1).
+async fn primary_refuses(status: u16, body: &str) -> (Vec<Event>, usize, usize) {
+    let (openai, openai_seen) = serve(vec![reply(status, body)]).await;
+    let (azure, azure_seen) = serve(vec![sse(openai_stream("from azure", None))]).await;
+    let models = registry(&openai, &azure, "http://127.0.0.1:9");
+    let node = llm(
+        model(json!([{"provider": "azure-openai", "name": "d"}])),
+        json!({"retry": {"max_retries": 1, "interval_ms": 0}}),
+    );
+    let events = run(graph(node), models, Limits::default()).await;
+    let primary = openai_seen.lock().unwrap().len();
+    let fallback = azure_seen.lock().unwrap().len();
+    (events, primary, fallback)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn out_of_graphrt_credit_stops_at_once_with_the_routers_message() {
+    // The graphrt-router body for an empty wallet, and for a request that wants a yes first.
+    for (code, message) in [
+        ("insufficient_credit", "insufficient_credit: not enough credit for this request"),
+        ("confirm_required", "confirm_required: this step costs a lot of your balance confirm_token=abc"),
+        ("member_cap_exceeded", "member_cap_exceeded: the monthly limit for this member is reached"),
+    ] {
+        let body = json!({"error": {"code": code, "message": message, "resumable": true}}).to_string();
+        let (events, primary, fallback) = primary_refuses(402, &body).await;
+        let error = failure(&events);
+        assert!(error.contains(message), "{error}");
+        assert!(error.contains(&format!("payment required: {message}")), "message stays verbatim: {error}");
+        assert_eq!(primary, 1, "{code}: no retry, paying later is not a retry");
+        assert_eq!(fallback, 0, "{code}: no other model is paid for");
+        assert!(failovers(&events).is_empty());
+        assert!(!events.iter().any(|e| matches!(e, Event::NodeRetry { .. })));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_providers_own_quota_is_not_retried_and_moves_to_the_configured_fallback() {
+    let body = r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#;
+    let (events, primary, fallback) = primary_refuses(429, body).await;
+    assert_eq!(outputs(&events)["text"], "from azure");
+    assert_eq!(primary, 1, "waiting does not add credit");
+    assert_eq!(fallback, 1);
+    assert_eq!(failovers(&events).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_429_still_retries_and_then_fails_over() {
+    let (events, primary, fallback) = primary_refuses(429, r#"{"error":{"message":"Rate limit reached"}}"#).await;
+    assert_eq!(outputs(&events)["text"], "from azure");
+    assert_eq!((primary, fallback), (2, 1));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_provider_fails_over_to_claude_with_structured_output_charged_at_claudes_price() {
     // Nothing listens on the primary's port: the connection is refused.

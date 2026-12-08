@@ -16,6 +16,15 @@ pub enum LlmError {
     /// problem, exhausted plan). Waiting does not fix it, unlike a rate limit.
     #[error("quota exhausted: {0}")]
     Quota(String),
+    /// HTTP 402: the service in front of the model (Graphrt credit, a billing
+    /// proxy) refuses the call until someone pays, confirms or raises a limit.
+    /// The text is the service's own message, kept verbatim so callers can
+    /// read its code word (`insufficient_credit`, `confirm_required`...). Unlike
+    /// [`LlmError::Quota`] it never retries and never fails over: another model
+    /// behind the same bill is refused too, and one behind another bill would
+    /// spend money the person did not choose to spend on this call.
+    #[error("payment required: {0}")]
+    PaymentRequired(String),
     /// The prompt does not fit into the model's context window.
     #[error("context length exceeded: {0}")]
     ContextLength(String),
@@ -50,7 +59,10 @@ impl LlmError {
         match self {
             LlmError::Auth(_) => "model_auth",
             LlmError::RateLimit { .. } => "model_rate_limit",
-            LlmError::Quota(_) => "model_quota",
+            // Same stable kind as `Quota`: both mean "out of credit" to a person
+            // (Desktop maps `model_quota` to its out-of-credit help). Tell them
+            // apart by the variant, not the kind.
+            LlmError::Quota(_) | LlmError::PaymentRequired(_) => "model_quota",
             LlmError::ContextLength(_) => "model_context_length",
             LlmError::BadRequest(_) => "model_bad_request",
             LlmError::Server { .. } => "model_server",
@@ -64,6 +76,9 @@ impl LlmError {
     pub fn from_status(status: u16, body: &str, retry_after_ms: Option<u64>) -> Self {
         let message = summarize_body(body);
         let lowered = body.to_ascii_lowercase();
+        if status == 402 {
+            return LlmError::PaymentRequired(message);
+        }
         if is_quota_failure(status, &lowered) {
             return LlmError::Quota(message);
         }
@@ -92,11 +107,9 @@ impl LlmError {
 ///
 /// Only unambiguous provider wording counts: OpenAI `insufficient_quota` /
 /// "exceeded your current quota", Anthropic "credit balance is too low" and
-/// `billing_error`, and HTTP 402. A plain 429 stays a rate limit.
+/// `billing_error`. A plain 429 stays a rate limit, and HTTP 402 is
+/// [`LlmError::PaymentRequired`], not a quota.
 pub(crate) fn is_quota_failure(status: u16, lowered: &str) -> bool {
-    if status == 402 {
-        return true;
-    }
     if !matches!(status, 0 | 400 | 403 | 429) {
         return false;
     }
@@ -185,9 +198,7 @@ mod tests {
     fn out_of_credit_responses_are_quota_errors() {
         let openai = r#"{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}}"#;
         let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#;
-        for (status, body) in
-            [(429, openai), (400, anthropic), (402, "{}"), (403, r#"{"error":{"code":"billing_not_active"}}"#)]
-        {
+        for (status, body) in [(429, openai), (400, anthropic), (403, r#"{"error":{"code":"billing_not_active"}}"#)] {
             let error = LlmError::from_status(status, body, Some(1000));
             assert!(matches!(error, LlmError::Quota(_)), "{status} {body}: {error:?}");
             let node: NodeError = error.into();
@@ -195,6 +206,24 @@ mod tests {
             assert!(!node.retryable, "waiting does not add credit");
             assert_eq!(node.retry_after_ms, None);
         }
+    }
+
+    #[test]
+    fn a_402_is_payment_required_with_the_service_message_intact() {
+        // The router's body: the message starts with its code word, which Desktop reads.
+        let router = r#"{"error":{"code":"insufficient_credit","message":"insufficient_credit: not enough credit for this request","resumable":true}}"#;
+        for body in [router, "{}", "payment required", r#"{"error":{"message":"insufficient_quota"}}"#] {
+            let error = LlmError::from_status(402, body, Some(1000));
+            assert!(matches!(error, LlmError::PaymentRequired(_)), "{body}: {error:?}");
+            assert!(!error.is_retryable(), "paying is not a retry");
+            let node: NodeError = error.into();
+            assert_eq!(node.kind, "model_quota", "the kind Desktop and flows already know");
+            assert!(!node.retryable);
+            assert_eq!(node.retry_after_ms, None);
+        }
+        let error = LlmError::from_status(402, router, None);
+        assert_eq!(error, LlmError::PaymentRequired("insufficient_credit: not enough credit for this request".into()));
+        assert_eq!(error.to_string(), "payment required: insufficient_credit: not enough credit for this request");
     }
 
     #[test]
