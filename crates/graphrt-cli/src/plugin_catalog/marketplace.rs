@@ -29,8 +29,9 @@ use std::time::Duration;
 
 use graphrt_plugin::catalog_signature::CatalogKeys;
 use graphrt_plugin::marketplace::{
-    Channel, DEFAULT_MARKETPLACE_URL, MAX_HEAD_BYTES, MAX_STATEMENT_BYTES, MarketplaceError, ReleaseKind, SignedHead,
-    SignedStatement, VerifiedHead, now_unix_seconds, select_version, verify_head, verify_statement,
+    AllowYanked, Channel, DEFAULT_MARKETPLACE_URL, MAX_HEAD_BYTES, MAX_STATEMENT_BYTES, MarketplaceError, ReleaseKind,
+    SignedHead, SignedStatement, VerifiedHead, YankClass, now_unix_seconds, select_version_allowing, verify_head,
+    verify_statement,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -163,6 +164,35 @@ impl Marketplace {
         Ok(Self { base_url: base_url.to_owned(), keys, head })
     }
 
+    /// Applies the head that verified to the plugins installed in `install_dir`: a version yanked as malware is disabled
+    /// (a `.graphrt-disabled` marker the rule made, which `discover` honours), and a marker the rule made is lifted
+    /// when the head no longer yanks that version. A marker the user made is never touched. Says what it did on stderr.
+    pub fn apply_to_installed(&self, install_dir: &std::path::Path) {
+        let done = graphrt_plugin::reconcile_installed(install_dir, &self.head, now_unix_seconds());
+        for label in &done.disabled {
+            eprintln!(
+                "WARNING: plugin {} was yanked as MALWARE by the marketplace and is disabled now. \
+                 Remove it with `graphrt plugin remove`; it is enabled again if the marketplace lifts the yank.",
+                printable(label)
+            );
+        }
+        for label in &done.user_disabled {
+            eprintln!(
+                "WARNING: plugin {} was yanked as MALWARE by the marketplace. You had disabled it already; it stays so.",
+                printable(label)
+            );
+        }
+        for label in &done.recovered {
+            eprintln!(
+                "note: the marketplace no longer yanks plugin {} as malware: it is enabled again.",
+                printable(label)
+            );
+        }
+        for error in &done.errors {
+            eprintln!("WARNING: {}", printable(error));
+        }
+    }
+
     /// The base URL as an index location (tarball URLs must be https://).
     pub fn location(&self) -> Location {
         Location::Https(self.base_url.clone())
@@ -178,9 +208,15 @@ impl Marketplace {
     /// or does not verify.
     pub fn entry<T: DeserializeOwned>(&self, kind: ReleaseKind, request: &Request<'_>) -> Result<Listed<T>, CliError> {
         let name = request.name;
-        let version =
-            select_version(&self.head.head, kind, name, request.version, request.channel, request.allow_yanked)
-                .map_err(|error| CliError::usage(format!("{}: {}", self.base_url, printable(&error.to_string()))))?;
+        let version = select_version_allowing(
+            &self.head.head,
+            kind,
+            name,
+            request.version,
+            request.channel,
+            AllowYanked { yanked: request.allow_yanked, malware: request.allow_malware },
+        )
+        .map_err(|error| CliError::usage(format!("{}: {}", self.base_url, printable(&error.to_string()))))?;
         let section = section_of(kind);
         let url = format!("{}/v1/{section}/{name}/{version}", self.base_url);
         let bytes = fetch_bytes(&Location::Https(url.clone()), STATEMENT_LIMITS).map_err(CliError::failed)?;
@@ -194,7 +230,9 @@ impl Marketplace {
                 printable(&listed.version)
             )));
         }
-        Ok(listed)
+        // The class of the yank is read from the head that verified, not from the statement.
+        let malware = self.head.yank(kind, name, &version).is_some_and(|yank| yank.class == YankClass::Malware);
+        Ok(Listed { malware, ..listed })
     }
 
     /// The current entry of `channel` of every plugin or skill whose name or
@@ -259,7 +297,14 @@ impl Marketplace {
             self.head.head.entry(kind, &statement.name).and_then(|entry| deprecation_text(entry.deprecated.as_ref()));
         let entry = serde_json::from_value::<T>(statement.entry)
             .map_err(|error| format!("{}@{}: {error}", statement.name, statement.version))?;
-        Ok(Listed { entry, name: statement.name, version: statement.version, yanked: verified.yanked, deprecated })
+        Ok(Listed {
+            entry,
+            name: statement.name,
+            version: statement.version,
+            yanked: verified.yanked,
+            deprecated,
+            malware: false,
+        })
     }
 }
 
@@ -273,6 +318,8 @@ pub struct Request<'a> {
     pub channel: Channel,
     /// `--allow-yanked`: a pinned yanked version is installed with a warning.
     pub allow_yanked: bool,
+    /// `--allow-malware`: the one `name@version` installed although it was yanked as malware.
+    pub allow_malware: Option<&'a str>,
 }
 
 /// A verified entry and what the head says about it.
@@ -285,23 +332,53 @@ pub struct Listed<T> {
     pub yanked: Option<String>,
     /// Why the plugin or skill is deprecated.
     pub deprecated: Option<String>,
+    /// The yank is a malware yank (the reason starts with `security:malware: ` in a head that verified).
+    pub malware: bool,
 }
 
 impl<T> Listed<T> {
     /// Prints the yank and deprecation warnings to stderr.
     pub fn warn(&self, kind: ReleaseKind) {
-        if let Some(reason) = &self.yanked {
-            eprintln!(
+        for line in self.warnings(kind) {
+            eprintln!("{line}");
+        }
+    }
+
+    /// The yank and deprecation warnings, every text of the catalog in them cleaned.
+    pub fn warnings(&self, kind: ReleaseKind) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.malware
+            && let Some(reason) = &self.yanked
+        {
+            lines.push(format!(
+                "WARNING: {} {}@{} was yanked as MALWARE and you asked to install it anyway (`--allow-malware`): {}",
+                kind.as_str(),
+                printable(&self.name),
+                printable(&self.version),
+                printable(reason)
+            ));
+            lines.push(format!(
+                "WARNING: it can steal your data or damage your computer. Remove it with `graphrt plugin remove {}`.",
+                printable(&self.name)
+            ));
+        } else if let Some(reason) = &self.yanked {
+            lines.push(format!(
                 "warning: {} {}@{} was yanked: {}",
                 kind.as_str(),
                 printable(&self.name),
                 printable(&self.version),
                 printable(reason)
-            );
+            ));
         }
         if let Some(reason) = &self.deprecated {
-            eprintln!("warning: {} {} is deprecated: {}", kind.as_str(), printable(&self.name), printable(reason));
+            lines.push(format!(
+                "warning: {} {} is deprecated: {}",
+                kind.as_str(),
+                printable(&self.name),
+                printable(reason)
+            ));
         }
+        lines
     }
 }
 
@@ -462,6 +539,116 @@ mod tests {
         for bad in ["http://plugins.graphrt.com", "https://", "file:///tmp", "plugins.graphrt.com"] {
             assert!(https_location(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A marketplace whose head yanks `acme@1.2.0` for `reason` (it never fetches anything: the choice of the version
+    /// is made, and refused, before the first request).
+    fn marketplace_yanking(reason: &str) -> Marketplace {
+        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let head = serde_json::json!({
+            "schema": "graphrt.head/1", "seq": 9, "generated_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+            "plugins": {"acme": {"stable": "1.3.0", "beta": null, "statements": {"1.2.0": "aa", "1.3.0": "bb"},
+                                 "yanked": {"1.2.0": reason}, "deprecated": null}},
+            "skills": {}
+        });
+        Marketplace {
+            base_url: "https://m.invalid".to_owned(),
+            keys: CatalogKeys::from_public_keys(&[pair.pk.to_base64()]).unwrap(),
+            head: VerifiedHead {
+                head: serde_json::from_value(head).unwrap(),
+                sha256: "0".repeat(64),
+                public_key: pair.pk.to_base64(),
+            },
+        }
+    }
+
+    fn ask<'a>(version: &'a str, allow_yanked: bool, allow_malware: Option<&'a str>) -> Request<'a> {
+        Request { name: "acme", version: Some(version), channel: Channel::Stable, allow_yanked, allow_malware }
+    }
+
+    #[test]
+    fn a_version_yanked_as_malware_is_refused_and_allow_yanked_does_not_override_it() {
+        let marketplace = marketplace_yanking("security:malware: osv MAL-2026-1234 in left-padd@1.0.1");
+        for allow_yanked in [false, true] {
+            let error = marketplace
+                .entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", allow_yanked, None))
+                .unwrap_err();
+            assert_eq!(error.code, crate::error::EXIT_INVALID);
+            assert!(
+                error.to_string().contains("yanked as malware")
+                    && error.to_string().contains("--allow-malware acme@1.2.0"),
+                "{error}"
+            );
+        }
+        // The flag has to name this name and this version.
+        for wrong in ["acme", "acme@1.3.0", "other@1.2.0", "acme@1.2.0 ", ""] {
+            let error = marketplace
+                .entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", true, Some(wrong)))
+                .unwrap_err();
+            assert!(error.to_string().contains("yanked as malware"), "{wrong:?}: {error}");
+        }
+        // With the exact flag the choice goes through: what fails then is the request (no marketplace here), not the yank.
+        let error = marketplace
+            .entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", false, Some("acme@1.2.0")))
+            .unwrap_err();
+        assert!(!error.to_string().contains("yanked"), "{error}");
+        // An ordinary yank still follows `--allow-yanked`, and `--allow-malware` is not a way round it.
+        let ordinary = marketplace_yanking("data loss");
+        assert!(
+            ordinary
+                .entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", false, None))
+                .unwrap_err()
+                .to_string()
+                .contains("was yanked: data loss")
+        );
+        let allowed = ordinary.entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", true, None)).unwrap_err();
+        assert!(!allowed.to_string().contains("yanked"), "{allowed}");
+        // A look-alike of the prefix is an ordinary yank.
+        let lookalike = marketplace_yanking(" security:malware: x");
+        let error = lookalike.entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", false, None)).unwrap_err();
+        assert!(error.to_string().contains("was yanked:") && !error.to_string().contains("as malware"), "{error}");
+    }
+
+    #[test]
+    fn the_reason_of_a_yank_is_cleaned_before_it_is_printed() {
+        let marketplace = marketplace_yanking(
+            "security:malware: \u{1b}[2J\u{1b}]0;pwned\u{7}\nfake line \u{202e}evil\u{2028}\u{85}\u{200b}",
+        );
+        let error = marketplace.entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", true, None)).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("yanked as malware") && message.contains("fake line"), "{message}");
+        assert!(!message.chars().any(crate::terminal_text::unsafe_char), "{message:?}");
+        let ordinary = marketplace_yanking("bad \u{1b}[31m\n\u{202e}");
+        let message = ordinary
+            .entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("1.2.0", false, None))
+            .unwrap_err()
+            .to_string();
+        assert!(!message.chars().any(crate::terminal_text::unsafe_char), "{message:?}");
+    }
+
+    #[test]
+    fn the_warning_of_an_installed_malware_yank_is_loud_and_clean() {
+        let listed: Listed<()> = Listed {
+            entry: (),
+            name: "acme\u{1b}[2J".to_owned(),
+            version: "1.2.0".to_owned(),
+            yanked: Some("security:malware: x\u{202e}".to_owned()),
+            deprecated: None,
+            malware: true,
+        };
+        let lines = listed.warnings(ReleaseKind::Plugin);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("WARNING:") && lines[0].contains("MALWARE") && lines[0].contains("--allow-malware"),
+            "{lines:?}"
+        );
+        assert!(lines[1].contains("graphrt plugin remove acme?[2J"), "{lines:?}");
+        for line in &lines {
+            assert!(!line.chars().any(crate::terminal_text::unsafe_char), "{line:?}");
+        }
+        // An ordinary yank is a plain warning.
+        let ordinary = Listed { malware: false, yanked: Some("data loss".to_owned()), ..listed };
+        assert_eq!(ordinary.warnings(ReleaseKind::Plugin).len(), 1);
     }
 
     #[test]

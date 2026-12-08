@@ -87,7 +87,13 @@ impl Services {
     pub fn load(config: &PluginsConfig) -> ServerResult<Self> {
         let mut host = PluginHost::new().with_trusted(config.trusted.iter().cloned());
         let mut offered = Vec::new();
-        for path in graphrt_plugin::discover(&config.dirs) {
+        let discovery = graphrt_plugin::discover_all(&config.dirs);
+        for disabled in &discovery.disabled {
+            // Not loaded: yanked as malware by the marketplace, or switched off by its owner.
+            let why: String = disabled.marker.explain().chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+            eprintln!("  plugin at {} is not loaded: {why}", disabled.dir.display());
+        }
+        for path in discovery.found {
             let plugin = LoadedManifest::from_path(&path)
                 .map_err(|error| ServerError::Config(format!("plugin {}: {error}", path.display())))?;
             if plugin.manifest.services.is_empty() {

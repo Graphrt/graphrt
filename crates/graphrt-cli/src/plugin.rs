@@ -20,6 +20,7 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             marketplace,
             channel,
             allow_yanked,
+            allow_malware,
             index_key,
             allow_unsigned_index,
             yes,
@@ -33,6 +34,7 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
                     marketplace: marketplace.as_deref(),
                     channel: channel.as_deref(),
                     allow_yanked,
+                    allow_malware: allow_malware.as_deref(),
                     index_key: index_key.as_deref(),
                     allow_unsigned_index,
                 },
@@ -46,6 +48,7 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
                 marketplace: marketplace.as_deref(),
                 channel: channel.as_deref(),
                 allow_yanked: false,
+                allow_malware: None,
                 index_key: index_key.as_deref(),
                 allow_unsigned_index,
             };
@@ -203,6 +206,8 @@ struct CatalogSource<'a> {
     channel: Option<&'a str>,
     /// `--allow-yanked`.
     allow_yanked: bool,
+    /// `--allow-malware`: the one `name@version` to install although it was yanked as malware.
+    allow_malware: Option<&'a str>,
     /// `--index-key`.
     index_key: Option<&'a str>,
     /// `--allow-unsigned-index`.
@@ -273,6 +278,9 @@ fn reject_catalog_flags(request: &InstallSource<'_>) -> Result<(), String> {
     if request.assume_yes {
         return Err("`--yes` only applies to catalog plugin names".to_owned());
     }
+    if request.catalog.allow_malware.is_some() {
+        return Err("`--allow-malware` only applies to catalog plugin names".to_owned());
+    }
     Ok(())
 }
 
@@ -318,6 +326,7 @@ fn install_catalog(
         marketplace: request.catalog.marketplace,
         channel: crate::plugin_catalog::marketplace::parse_channel(request.catalog.channel)?,
         allow_yanked: request.catalog.allow_yanked,
+        allow_malware: request.catalog.allow_malware,
         trust: request.catalog.trust(),
         assume_yes: request.assume_yes,
     };

@@ -202,18 +202,13 @@ impl CatalogEntry {
     }
 }
 
-/// `text` with every control character (C0, DEL, C1, so ESC and BEL too) and
-/// every bidirectional formatting character replaced by `?`, so catalog and
-/// tarball strings cannot drive the terminal or visually reorder what is
-/// printed around them (U+202E can make `hgih` read as `high`).
+/// `text` on one line with every control character (C0, DEL, C1, so ESC and BEL too), every bidirectional
+/// formatting character and every zero width character replaced by `?` (white space, line breaks included, is one
+/// space) and cut at 300 characters, so catalog and tarball strings cannot drive the terminal or visually reorder
+/// what is printed around them (U+202E can make `hgih` read as `high`). The cleaner is `crate::terminal_text`, the
+/// one every text of a marketplace or an archive goes through.
 pub fn printable(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() || is_bidi_formatting(c) { '?' } else { c }).collect()
-}
-
-/// The Unicode bidirectional formatting characters: marks, embeddings,
-/// overrides and isolates (the "Trojan Source" set).
-fn is_bidi_formatting(c: char) -> bool {
-    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    crate::terminal_text::clean(text)
 }
 
 /// A label trimmed and lowercased; `None` when missing or blank.
@@ -586,7 +581,7 @@ mod tests {
 
     #[test]
     fn replaces_control_characters() {
-        assert_eq!(printable("a\u{1b}]52;c;x\u{7}b\u{9b}c\u{7f}d\te\nf"), "a?]52;c;x?b?c?d?e?f");
+        assert_eq!(printable("a\u{1b}]52;c;x\u{7}b\u{9b}c\u{7f}d\te\nf"), "a?]52;c;x?b?c?d e f");
         assert_eq!(printable("plain text, ünïcödé"), "plain text, ünïcödé");
     }
 

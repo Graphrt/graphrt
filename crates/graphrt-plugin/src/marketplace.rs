@@ -181,6 +181,47 @@ pub struct VerifiedHead {
     pub public_key: String,
 }
 
+/// The start of the reason of a yank for malware, as the auto-yank plan writes it (`security:malware: osv MAL-...`).
+/// The class is the reason's exact start: the signed head carries `yanked: {version: reason}` and nothing else, so a
+/// new field could not be added without changing what old readers parse.
+pub const MALWARE_YANK_PREFIX: &str = "security:malware: ";
+
+/// What a yank is: malware (a plugin that must not run), or any other yank (a person's reason, a security issue that
+/// is not malware, a bad release).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YankClass {
+    /// Any other reason: new installs and updates are refused, an installed copy is warned about.
+    Ordinary,
+    /// The reason starts with exactly [`MALWARE_YANK_PREFIX`]: no install, and an installed copy is disabled.
+    Malware,
+}
+
+/// The class of a yank reason: [`YankClass::Malware`] only for the exact start `security:malware: ` (no leading space,
+/// no case folding, no Unicode normalisation: a look-alike is an ordinary yank).
+///
+/// Private on purpose. A class is only meaningful for a reason that comes from a head that verified, so it is read
+/// through [`VerifiedHead::yank`] and through [`select_version`], which a caller hands a head it verified.
+fn yank_class(reason: &str) -> YankClass {
+    if reason.starts_with(MALWARE_YANK_PREFIX) { YankClass::Malware } else { YankClass::Ordinary }
+}
+
+/// A version the head yanked, with why and what kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Yank {
+    pub reason: String,
+    pub class: YankClass,
+}
+
+impl VerifiedHead {
+    /// The yank of `kind` `name`@`version` in this head, with its class. Only a head that verified (signature, not
+    /// expired, `seq` not lower than the highest seen) has this: an unverified document has no class to read.
+    #[must_use]
+    pub fn yank(&self, kind: ReleaseKind, name: &str, version: &str) -> Option<Yank> {
+        let reason = self.head.entry(kind, name)?.yanked.get(version)?;
+        Some(Yank { class: yank_class(reason), reason: reason.clone() })
+    }
+}
+
 /// A statement that verified against a head.
 #[derive(Debug, Clone)]
 pub struct VerifiedStatement {
@@ -214,6 +255,11 @@ pub enum MarketplaceError {
     NotPinned { kind: &'static str, name: String, version: String },
     #[error("{kind} {name}@{version} was yanked: {reason}")]
     Yanked { kind: &'static str, name: String, version: String, reason: String },
+    #[error(
+        "{kind} {name}@{version} was yanked as malware ({reason}) and is not installed. `--allow-yanked` does not \
+         override that; installing it anyway takes `--allow-malware {name}@{version}`, on your own risk"
+    )]
+    Malware { kind: &'static str, name: String, version: String, reason: String },
     #[error("the marketplace has no {kind} named `{name}`")]
     UnknownName { kind: &'static str, name: String },
     #[error("{kind} `{name}` has no {channel} version in the marketplace")]
@@ -369,13 +415,24 @@ pub fn verify_statement(
     Ok(VerifiedStatement { statement, sha256, yanked })
 }
 
+/// What a reader is allowed to install past a yank.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AllowYanked<'a> {
+    /// A pinned version that was yanked for an ordinary reason (`--allow-yanked`).
+    pub yanked: bool,
+    /// The one `name@version` that was yanked as malware and is installed anyway (`--allow-malware`). `--allow-yanked`
+    /// never reaches it.
+    pub malware: Option<&'a str>,
+}
+
 /// The version to install: `requested` when given (it must be pinned, and not
 /// yanked unless `allow_yanked`), else the channel's pointer (never a yanked
-/// one).
+/// one). A version yanked as malware is refused whatever `allow_yanked` says
+/// (see [`select_version_allowing`]).
 ///
 /// # Errors
 /// [`MarketplaceError::UnknownName`], [`MarketplaceError::NotPinned`],
-/// [`MarketplaceError::NoVersion`] or [`MarketplaceError::Yanked`].
+/// [`MarketplaceError::NoVersion`], [`MarketplaceError::Yanked`] or [`MarketplaceError::Malware`].
 pub fn select_version(
     head: &Head,
     kind: ReleaseKind,
@@ -383,6 +440,23 @@ pub fn select_version(
     requested: Option<&str>,
     channel: Channel,
     allow_yanked: bool,
+) -> Result<String, MarketplaceError> {
+    select_version_allowing(head, kind, name, requested, channel, AllowYanked { yanked: allow_yanked, malware: None })
+}
+
+/// [`select_version`] with the two permissions apart: a yank for an ordinary reason is passed by `allow.yanked` for a
+/// pinned version, a yank for malware only by `allow.malware` naming exactly this `name@version`, and the channel's
+/// pointer is never followed to a yanked version.
+///
+/// # Errors
+/// As [`select_version`].
+pub fn select_version_allowing(
+    head: &Head,
+    kind: ReleaseKind,
+    name: &str,
+    requested: Option<&str>,
+    channel: Channel,
+    allow: AllowYanked<'_>,
 ) -> Result<String, MarketplaceError> {
     let entry = head
         .entry(kind, name)
@@ -404,15 +478,19 @@ pub fn select_version(
             channel: channel.as_str(),
         })?,
     };
-    if let Some(reason) = entry.yanked.get(version)
-        && (requested.is_none() || !allow_yanked)
-    {
-        return Err(MarketplaceError::Yanked {
-            kind: kind.as_str(),
-            name: name.to_owned(),
-            version: version.to_owned(),
-            reason: reason.clone(),
-        });
+    if let Some(reason) = entry.yanked.get(version) {
+        let pinned = requested.is_some();
+        let (kind, name, version, reason) = (kind.as_str(), name.to_owned(), version.to_owned(), reason.clone());
+        if yank_class(&reason) == YankClass::Malware {
+            let named = format!("{name}@{version}");
+            if pinned && allow.malware == Some(named.as_str()) {
+                return Ok(version);
+            }
+            return Err(MarketplaceError::Malware { kind, name, version, reason });
+        }
+        if !(pinned && allow.yanked) {
+            return Err(MarketplaceError::Yanked { kind, name, version, reason });
+        }
     }
     Ok(version.to_owned())
 }
@@ -640,5 +718,256 @@ mod tests {
         let keys = keys_of(&key_pair());
         let huge = SignedHead { head: " ".repeat(MAX_HEAD_BYTES + 1), signature: String::new() };
         assert!(matches!(verify_head(&keys, &huge, NOW, None), Err(MarketplaceError::TooLarge { .. })));
+    }
+
+    // ---- the class of a yank (G7) and disabling an installed plugin (G8) of the auto-yank plan ----
+
+    const MALWARE: &str = "security:malware: osv MAL-2026-1234 in left-padd@1.0.1";
+
+    /// A head of the key `pair` that pins `acme@1.2.0` and `acme@1.3.0` and yanks `1.2.0` with `reason`.
+    fn yanking(pair: &minisign::KeyPair, seq: u64, expires_at: &str, reason: &str) -> SignedHead {
+        let text = head_text(
+            seq,
+            expires_at,
+            &[("acme", "1.2.0", "aa"), ("acme", "1.3.0", "bb")],
+            json!({"acme": {"1.2.0": reason}}),
+        );
+        signed_head(pair, &text, seq)
+    }
+
+    fn verified(
+        pair: &minisign::KeyPair,
+        signed: &SignedHead,
+        seen: Option<u64>,
+    ) -> Result<VerifiedHead, MarketplaceError> {
+        verify_head(&keys_of(pair), signed, NOW, seen)
+    }
+
+    #[test]
+    fn only_the_exact_prefix_is_malware() {
+        let pair = key_pair();
+        let class_of = |reason: &str| {
+            let head = verified(&pair, &yanking(&pair, 5, "2026-12-16T00:00:00Z", reason), None).unwrap();
+            head.yank(ReleaseKind::Plugin, "acme", "1.2.0").unwrap().class
+        };
+        assert_eq!(class_of(MALWARE), YankClass::Malware);
+        assert_eq!(class_of("security:malware: x"), YankClass::Malware);
+        for lookalike in [
+            " security:malware: x",
+            "\tsecurity:malware: x",
+            "Security:malware: x",
+            "SECURITY:MALWARE: x",
+            "security:malware:x",
+            "security:malware:",
+            "security:malware : x",
+            "security :malware: x",
+            "security:other: x",
+            "security: malware: x",
+            "security\u{ff1a}malware: x",
+            "s\u{435}curity:malware: x",
+            "security:malware\u{ff1a} x",
+            "security:malware:\u{a0}x",
+            "\u{feff}security:malware: x",
+            "security\u{200b}:malware: x",
+            "some text security:malware: x",
+            "malware",
+            "",
+            "data loss",
+        ] {
+            assert_eq!(class_of(lookalike), YankClass::Ordinary, "{lookalike:?}");
+        }
+        // A version that is not yanked has no yank, and another version of the plugin is not the one yanked.
+        let head = verified(&pair, &yanking(&pair, 5, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        assert!(head.yank(ReleaseKind::Plugin, "acme", "1.3.0").is_none());
+        assert!(head.yank(ReleaseKind::Plugin, "other", "1.2.0").is_none());
+        assert!(head.yank(ReleaseKind::Skill, "acme", "1.2.0").is_none());
+    }
+
+    #[test]
+    fn a_forged_expired_or_rolled_back_head_has_no_yank_to_read() {
+        let pair = key_pair();
+        let other = key_pair();
+        // Signed by a key that is not trusted.
+        let forged = yanking(&other, 5, "2026-12-16T00:00:00Z", MALWARE);
+        assert!(matches!(verified(&pair, &forged, None), Err(MarketplaceError::Signature(_))));
+        // The reason changed after it was signed.
+        let signed = yanking(&pair, 5, "2026-12-16T00:00:00Z", "data loss");
+        let tampered =
+            SignedHead { head: signed.head.replace("data loss", MALWARE), signature: signed.signature.clone() };
+        assert!(verified(&pair, &tampered, None).is_err());
+        // A signature of another head moved onto this text.
+        let moved =
+            SignedHead { head: yanking(&pair, 6, "2026-12-16T00:00:00Z", MALWARE).head, signature: signed.signature };
+        assert!(verified(&pair, &moved, None).is_err());
+        // Expired.
+        let expired = yanking(&pair, 5, "2026-12-01T00:00:00Z", MALWARE);
+        assert!(matches!(verified(&pair, &expired, None), Err(MarketplaceError::Expired { .. })));
+        // A seq lower than the highest seen.
+        let old = yanking(&pair, 4, "2026-12-16T00:00:00Z", MALWARE);
+        assert_eq!(verified(&pair, &old, Some(5)).unwrap_err(), MarketplaceError::Rollback { seq: 4, highest_seen: 5 });
+        // The same seq is the same head and verifies.
+        assert!(verified(&pair, &yanking(&pair, 5, "2026-12-16T00:00:00Z", MALWARE), Some(5)).is_ok());
+    }
+
+    #[test]
+    fn a_malware_yank_is_refused_whatever_allow_yanked_says_and_only_the_exact_allowance_passes() {
+        let pair = key_pair();
+        let head = verified(&pair, &yanking(&pair, 5, "2026-12-16T00:00:00Z", MALWARE), None).unwrap().head;
+        let ask = |requested: Option<&str>, allow: AllowYanked<'_>| {
+            select_version_allowing(&head, ReleaseKind::Plugin, "acme", requested, Channel::Stable, allow)
+        };
+        assert!(matches!(ask(Some("1.2.0"), AllowYanked::default()), Err(MarketplaceError::Malware { .. })));
+        assert!(matches!(
+            ask(Some("1.2.0"), AllowYanked { yanked: true, malware: None }),
+            Err(MarketplaceError::Malware { .. })
+        ));
+        assert!(matches!(
+            select_version(&head, ReleaseKind::Plugin, "acme", Some("1.2.0"), Channel::Stable, true),
+            Err(MarketplaceError::Malware { .. })
+        ));
+        // The allowance names this name and version, not a prefix or a neighbour.
+        for wrong in ["acme", "acme@1.2", "acme@1.3.0", "acme@1.2.0 ", "other@1.2.0", "acme@1.2.0@1.2.0", ""] {
+            assert!(
+                matches!(
+                    ask(Some("1.2.0"), AllowYanked { yanked: true, malware: Some(wrong) }),
+                    Err(MarketplaceError::Malware { .. })
+                ),
+                "{wrong:?}"
+            );
+        }
+        assert_eq!(ask(Some("1.2.0"), AllowYanked { yanked: false, malware: Some("acme@1.2.0") }).unwrap(), "1.2.0");
+        // The message names the flag, and a channel pointer is never followed to a yanked version.
+        let message = ask(Some("1.2.0"), AllowYanked::default()).unwrap_err().to_string();
+        assert!(
+            message.contains("--allow-malware acme@1.2.0") && message.contains("`--allow-yanked` does not"),
+            "{message}"
+        );
+        assert_eq!(ask(None, AllowYanked::default()).unwrap(), "1.3.0");
+        // An ordinary yank still follows `--allow-yanked`, and the malware allowance does not open it for an ordinary one.
+        let ordinary = verified(&pair, &yanking(&pair, 6, "2026-12-16T00:00:00Z", "data loss"), None).unwrap().head;
+        let ask_ordinary = |allow: AllowYanked<'_>| {
+            select_version_allowing(&ordinary, ReleaseKind::Plugin, "acme", Some("1.2.0"), Channel::Stable, allow)
+        };
+        assert!(matches!(ask_ordinary(AllowYanked::default()), Err(MarketplaceError::Yanked { .. })));
+        assert_eq!(ask_ordinary(AllowYanked { yanked: true, malware: None }).unwrap(), "1.2.0");
+    }
+
+    fn installed(root: &std::path::Path, name: &str, version: &str) -> std::path::PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("run.sh"), "echo hi").unwrap();
+        let manifest =
+            json!({"name": name, "version": version, "runtime": "process", "command": "sh", "args": ["run.sh"]});
+        std::fs::write(dir.join("graphrt-plugin.json"), manifest.to_string()).unwrap();
+        dir
+    }
+
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("graphrt-plugin-yank-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn an_installed_plugin_yanked_as_malware_is_disabled_and_enabled_again_when_the_yank_is_lifted() {
+        use crate::discover::{DISABLED_MARKER, DisabledMarker, MarkerSource, discover, discover_all};
+        let pair = key_pair();
+        let root = scratch("auto");
+        let dir = installed(&root, "acme", "1.2.0");
+        let other = installed(&root, "other", "1.0.0");
+        assert_eq!(discover(std::slice::from_ref(&root)).len(), 2);
+        // A head that yanks acme@1.2.0 as malware.
+        let head = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        let done = crate::reconcile_installed(&root, &head, NOW);
+        assert_eq!(done.disabled, vec!["acme@1.2.0".to_owned()], "{done:?}");
+        let marker = DisabledMarker::read(&dir).unwrap();
+        assert_eq!(
+            (marker.source, marker.class.as_str(), marker.version.as_str(), marker.head_seq),
+            (MarkerSource::Auto, "malware", "1.2.0", 7)
+        );
+        assert_eq!(marker.time, "2026-12-02T00:00:00Z");
+        // The runtime does not find it, and says why.
+        let found = discover_all(std::slice::from_ref(&root));
+        assert_eq!(found.found.len(), 1, "{found:?}");
+        assert!(found.found[0].ends_with("other/graphrt-plugin.json"));
+        assert_eq!(found.disabled.len(), 1);
+        let said = found.disabled[0].marker.explain();
+        assert!(
+            said.contains("disabled automatically")
+                && said.contains("malware")
+                && said.contains("1.2.0")
+                && said.contains("head 7"),
+            "{said}"
+        );
+        assert!(DisabledMarker::read(&other).is_none());
+        // The same head again changes nothing.
+        assert_eq!(crate::reconcile_installed(&root, &head, NOW), crate::Reconciled::default());
+        // A later head that is verified and no longer yanks the version enables it again.
+        let lifted = verified(&pair, &yanking(&pair, 8, "2026-12-16T00:00:00Z", "data loss"), Some(7)).unwrap();
+        let done = crate::reconcile_installed(&root, &lifted, NOW);
+        assert_eq!(done.recovered, vec!["acme@1.2.0".to_owned()], "{done:?}");
+        assert!(!dir.join(DISABLED_MARKER).exists());
+        assert_eq!(discover(std::slice::from_ref(&root)).len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_marker_of_the_user_is_never_written_over_or_lifted() {
+        use crate::discover::{DISABLED_MARKER, discover};
+        let pair = key_pair();
+        let root = scratch("user");
+        let dir = installed(&root, "acme", "1.2.0");
+        let user_marker = r#"{"class": "malware", "source": "user", "version": "1.2.0", "head_seq": 1, "time": "2026-11-01T00:00:00Z"}"#;
+        std::fs::write(dir.join(DISABLED_MARKER), user_marker).unwrap();
+        // Yanked as malware: the marker of the user stays as it is.
+        let yanked = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        let done = crate::reconcile_installed(&root, &yanked, NOW);
+        assert_eq!(done.user_disabled, vec!["acme@1.2.0".to_owned()]);
+        assert_eq!(std::fs::read_to_string(dir.join(DISABLED_MARKER)).unwrap(), user_marker);
+        // Not yanked any more: still the user's.
+        let lifted = verified(&pair, &yanking(&pair, 8, "2026-12-16T00:00:00Z", "data loss"), Some(7)).unwrap();
+        assert_eq!(crate::reconcile_installed(&root, &lifted, NOW), crate::Reconciled::default());
+        assert_eq!(std::fs::read_to_string(dir.join(DISABLED_MARKER)).unwrap(), user_marker);
+        assert!(discover(std::slice::from_ref(&root)).is_empty());
+        // A marker that cannot be read disables the plugin, belongs to nobody a rule may override, and stays.
+        for garbage in ["not json", "{}", r#"{"source": "auto"}"#, &"x".repeat(10_000)] {
+            std::fs::write(dir.join(DISABLED_MARKER), garbage).unwrap();
+            assert!(discover(std::slice::from_ref(&root)).is_empty(), "{garbage:.20}");
+            crate::reconcile_installed(&root, &lifted, NOW);
+            crate::reconcile_installed(&root, &yanked, NOW);
+            assert_eq!(std::fs::read_to_string(dir.join(DISABLED_MARKER)).unwrap(), garbage);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_marker_of_a_rule_is_lifted_only_by_a_head_that_says_something_about_the_plugin_and_is_not_older() {
+        use crate::discover::DISABLED_MARKER;
+        let pair = key_pair();
+        let root = scratch("careful");
+        let dir = installed(&root, "acme", "1.2.0");
+        let yanked = verified(&pair, &yanking(&pair, 7, "2026-12-16T00:00:00Z", MALWARE), None).unwrap();
+        crate::reconcile_installed(&root, &yanked, NOW);
+        assert!(dir.join(DISABLED_MARKER).exists());
+        // A verified head with no entry for acme at all does not lift it.
+        let silent =
+            signed_head(&pair, &head_text(8, "2026-12-16T00:00:00Z", &[("zeta", "1.0.0", "cc")], json!({})), 8);
+        let silent = verified(&pair, &silent, None).unwrap();
+        assert!(crate::reconcile_installed(&root, &silent, NOW).recovered.is_empty());
+        assert!(dir.join(DISABLED_MARKER).exists());
+        // Neither does a head older than the one that disabled it (a reader that had not seen the newer one).
+        let older = verified(&pair, &yanking(&pair, 6, "2026-12-16T00:00:00Z", "data loss"), None).unwrap();
+        assert!(crate::reconcile_installed(&root, &older, NOW).recovered.is_empty());
+        assert!(dir.join(DISABLED_MARKER).exists());
+        // A look-alike reason does not disable.
+        let lookalike =
+            verified(&pair, &yanking(&pair, 9, "2026-12-16T00:00:00Z", " security:malware: x"), None).unwrap();
+        let other = scratch("careful-other");
+        installed(&other, "acme", "1.2.0");
+        assert_eq!(crate::reconcile_installed(&other, &lookalike, NOW), crate::Reconciled::default());
+        assert!(!other.join("acme").join(DISABLED_MARKER).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&other).unwrap();
     }
 }

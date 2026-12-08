@@ -510,6 +510,21 @@ reads it, the capabilities it adds to the last published version, and the note o
 
 The `plugin-check` feature builds it (about 0.9 MiB of the binary, mostly the JavaScript parser and the scan rules). The slim agent builds leave it out.
 
+### A plugin the marketplace yanked as malware
+
+The marketplace marks a published version that was found to be malware by the reason of its yank: it starts with exactly
+`security:malware: ` (no leading space, no other case, no look-alike character: anything else is an ordinary yank). The
+class is read only from a head that verified (signature, not expired, `seq` not lower than the highest one seen).
+
+- `graphrt plugin install` refuses such a version, and `--allow-yanked` does not change that: it takes
+  `--allow-malware name@version`. A plain `graphrt plugin install name` never follows the channel pointer to a yanked version.
+- A plugin that is installed in `~/.graphrt/plugins` at a version yanked as malware is disabled when `install` or
+  `search` has read a verified head: its folder gets a `.graphrt-disabled` file (JSON: `class`, `source` `auto`, `version`,
+  `head_seq`, `time`) and every command that loads plugins skips the folder and says why on stderr. When a later verified head no longer
+  yanks that version, the file that a rule made is removed and the plugin is loaded again. A `.graphrt-disabled` file that you made
+  (or any file that is not what a rule writes) is never written over or removed; delete it yourself to enable the plugin.
+- Old graphrt versions show the yank as an ordinary one: they refuse a new install and warn, and do not disable.
+
 ### The plugin catalog
 
 `graphrt plugin install <name>` and `graphrt plugin search` read the
@@ -527,6 +542,8 @@ signature is an error (exit code 1) and nothing is listed or installed.
 | `--index URL\|PATH` | Catalog index: an `https://` URL, a `file://` URL or a local path. Overrides `$GRAPHRT_PLUGIN_INDEX`; the default is the graphrt-plugins `catalog` release. Plain `http://` is refused. |
 | `--index-key KEY\|PATH` | The minisign public key the index must be signed with, instead of the built in graphrt-plugins key: the base64 key or the path of a `.pub` file. For a catalog of another publisher. Overrides `$GRAPHRT_PLUGIN_INDEX_KEY`. A note on stderr names the key in use. |
 | `--allow-unsigned-index` | Use a local index file that has no signature, with a warning on stderr. For testing a catalog before it is published. Refused for `https://` indexes and together with an index key. |
+| `--allow-yanked` | Install a pinned `name@version` that the marketplace yanked for an ordinary reason, with a warning. It never installs a version yanked as malware. |
+| `--allow-malware NAME@VERSION` | Install that one version although the marketplace yanked it as **malware** (its reason starts with `security:malware: `). Name it exactly (`--allow-malware acme@1.2.0`): anything else, and `--allow-yanked`, is refused. It prints a loud warning and installs on your own risk. There is no interactive prompt in graphrt, so the exact name and version in the flag is the confirmation. |
 | `--yes`, `-y` | Install a plugin that is not labelled status `stable`/`beta` with ToS risk `none`/`low`/`medium`: `experimental`, ToS risk `high`, an unrecognised label, or no label at all. Without it such installs stop with exit code 2 (graphrt has no interactive prompt). |
 
 `--index`, `--index-key`, `--allow-unsigned-index` and `--yes` only apply to

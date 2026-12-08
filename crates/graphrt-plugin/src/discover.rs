@@ -28,22 +28,125 @@ pub fn default_install_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".graphrt").join("plugins"))
 }
 
+/// The file that disables a plugin directory: [`discover`] skips a directory that has it.
+pub const DISABLED_MARKER: &str = ".graphrt-disabled";
+
+/// Who made a [`DisabledMarker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkerSource {
+    /// A rule (the marketplace yanked the installed version as malware). Lifted by the same rule when a later verified
+    /// head no longer yanks that version.
+    Auto,
+    /// A person. Never touched by a rule.
+    User,
+}
+
+/// The content of `.graphrt-disabled`: why a plugin is not loaded, and who decided it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DisabledMarker {
+    /// What it was disabled for: `malware`.
+    pub class: String,
+    /// A rule (`auto`) or a person (`user`).
+    pub source: MarkerSource,
+    /// The version that was yanked.
+    pub version: String,
+    /// `seq` of the verified head that said so.
+    pub head_seq: u64,
+    /// When, UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub time: String,
+}
+
+impl DisabledMarker {
+    /// The marker of `dir`, if it has one. A marker that cannot be read (not JSON, not this shape, too large) still
+    /// disables the plugin, and is a marker of a person: whatever it is, a rule did not write it, so a rule does not
+    /// lift it.
+    pub fn read(dir: &Path) -> Option<Self> {
+        let path = dir.join(DISABLED_MARKER);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        let unreadable = Self {
+            class: "unknown".to_owned(),
+            source: MarkerSource::User,
+            version: String::new(),
+            head_seq: 0,
+            time: String::new(),
+        };
+        if !metadata.is_file() || metadata.len() > 4096 {
+            return Some(unreadable);
+        }
+        Some(std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(unreadable))
+    }
+
+    /// The sentence that says why a plugin is not loaded.
+    pub fn explain(&self) -> String {
+        let who = match self.source {
+            MarkerSource::Auto => "automatically, because the marketplace yanked it".to_owned(),
+            MarkerSource::User => "by you (a `.graphrt-disabled` file in its folder)".to_owned(),
+        };
+        let what = match (self.source, self.class.as_str()) {
+            (MarkerSource::Auto, "malware") => {
+                format!(" as malware (version {}, marketplace head {}, {})", self.version, self.head_seq, self.time)
+            }
+            _ => String::new(),
+        };
+        let undo = match self.source {
+            MarkerSource::Auto => {
+                "It is enabled again when a later marketplace head no longer yanks that version; `graphrt plugin remove` removes it."
+            }
+            MarkerSource::User => "Delete that file to enable it again.",
+        };
+        format!("disabled {who}{what}. {undo}")
+    }
+}
+
+/// A plugin directory that has [`DISABLED_MARKER`], and so was not found by [`discover`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisabledPlugin {
+    /// The plugin directory.
+    pub dir: PathBuf,
+    /// The manifest in it.
+    pub manifest: PathBuf,
+    pub marker: DisabledMarker,
+}
+
+/// What [`discover_all`] found: the plugins to load and the ones that are disabled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Discovery {
+    pub found: Vec<PathBuf>,
+    pub disabled: Vec<DisabledPlugin>,
+}
+
 /// Find plugin manifests under `paths`. A path that is itself a plugin directory
 /// is returned directly; otherwise its direct subdirectories are scanned.
-/// Missing paths are skipped. Results are sorted for determinism.
+/// Missing paths are skipped. Results are sorted for determinism. A directory
+/// with a [`DISABLED_MARKER`] is not returned (see [`discover_all`] to know which).
 pub fn discover(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found = Vec::new();
+    discover_all(paths).found
+}
+
+/// [`discover`], and the plugins it skipped because they are disabled, so that a caller can say so.
+pub fn discover_all(paths: &[PathBuf]) -> Discovery {
+    let mut discovery = Discovery::default();
+    let mut take = |manifest: PathBuf| {
+        let dir = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
+        match DisabledMarker::read(&dir) {
+            Some(marker) => discovery.disabled.push(DisabledPlugin { dir, manifest, marker }),
+            None => discovery.found.push(manifest),
+        }
+    };
     for path in paths {
         if let Some(manifest) = manifest_in(path) {
-            found.push(manifest);
+            take(manifest);
             continue;
         }
         let Ok(entries) = std::fs::read_dir(path) else { continue };
         let mut dirs: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort_unstable();
-        found.extend(dirs.iter().filter_map(|d| manifest_in(d)));
+        for manifest in dirs.iter().filter_map(|d| manifest_in(d)) {
+            take(manifest);
+        }
     }
-    found
+    discovery
 }
 
 /// Lowercase hex SHA-256 of a file, read in chunks (no whole-file buffer).

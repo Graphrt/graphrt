@@ -106,6 +106,8 @@ mod installer {
         pub channel: Channel,
         /// `--allow-yanked`: install a pinned yanked version (with a warning).
         pub allow_yanked: bool,
+        /// `--allow-malware`: the one `name@version` to install although it was yanked as malware.
+        pub allow_malware: Option<&'a str>,
         /// `--index-key` and `--allow-unsigned-index`.
         pub trust: TrustOptions<'a>,
         /// `--yes`: install experimental and high-ToS-risk plugins without stopping.
@@ -124,11 +126,13 @@ mod installer {
         out: &mut impl Write,
     ) -> Result<graphrt_plugin::LoadedManifest, CliError> {
         if let Some(marketplace) = open_marketplace(request.marketplace, request.index, request.trust)? {
+            marketplace.apply_to_installed(install_root);
             let ask = Request {
                 name: &request.spec.name,
                 version: request.spec.version.as_deref(),
                 channel: request.channel,
                 allow_yanked: request.allow_yanked,
+                allow_malware: request.allow_malware,
             };
             let listed: Listed<CatalogEntry> = marketplace.entry(ReleaseKind::Plugin, &ask)?;
             listed.warn(ReleaseKind::Plugin);
@@ -218,7 +222,12 @@ mod installer {
     ) -> Result<(), CliError> {
         let from_marketplace: Option<Vec<Listed<CatalogEntry>>> =
             match open_marketplace(marketplace_flag, index_flag, trust)? {
-                Some(marketplace) => Some(marketplace.search(ReleaseKind::Plugin, query, channel)?),
+                Some(marketplace) => {
+                    if let Some(install_dir) = graphrt_plugin::default_install_dir() {
+                        marketplace.apply_to_installed(&install_dir);
+                    }
+                    Some(marketplace.search(ReleaseKind::Plugin, query, channel)?)
+                }
                 None => None,
             };
         let catalog;

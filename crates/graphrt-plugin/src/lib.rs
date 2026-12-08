@@ -28,6 +28,8 @@
 #[cfg(feature = "catalog-signature")]
 pub mod catalog_signature;
 mod conn;
+#[cfg(feature = "catalog-signature")]
+mod disabled;
 mod discover;
 #[cfg(feature = "environments")]
 pub mod environment;
@@ -53,9 +55,11 @@ mod trace;
 mod transport;
 
 pub use conn::{Connection, NotifySink};
+#[cfg(feature = "catalog-signature")]
+pub use disabled::{Reconciled, reconcile_installed};
 pub use discover::{
-    PLUGIN_PATH_ENV, default_install_dir, default_plugin_paths, discover, install_from_dir, sha256_file,
-    verify_checksums,
+    DISABLED_MARKER, DisabledMarker, DisabledPlugin, Discovery, MarkerSource, PLUGIN_PATH_ENV, default_install_dir,
+    default_plugin_paths, discover, discover_all, install_from_dir, sha256_file, verify_checksums,
 };
 #[cfg(feature = "git")]
 pub use discover::{install_from_git, install_from_git_subdir};
