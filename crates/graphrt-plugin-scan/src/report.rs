@@ -95,6 +95,13 @@ pub struct FileReport {
     /// that is not a JSON object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fields: Option<std::collections::BTreeMap<String, String>>,
+    /// For the manifest and a `package.json`: the `version` when it is a string (a version of any other kind is `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// For a plain document (a README, a CHANGELOG, a LICENSE): the registered domains and addresses its text names, in
+    /// URLs and as bare host names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
     /// The file is not code and nothing can name it as code: no string of the plugin names it, no import loads it, and
     /// no file of the plugin can load code that is not written in it. Only then can a change to a document be told
     /// apart from a change to something that runs.

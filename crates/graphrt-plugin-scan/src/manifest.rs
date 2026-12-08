@@ -160,9 +160,119 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn valid_version(version: &str) -> bool {
-    let core = version.split(['-', '+']).next().unwrap_or("");
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+    Semver::parse(version).is_some()
+}
+
+/// The longest `version` the scan accepts.
+const MAX_VERSION_BYTES: usize = 64;
+
+/// A semantic version, strictly: `major.minor.patch` of numbers without leading zeros, then `-prerelease` and `+build`
+/// of dot separated identifiers of `[0-9A-Za-z-]`. ASCII, not longer than 64 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Semver {
+    core: [u64; 3],
+    pre: Vec<String>,
+}
+
+impl Semver {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        if text.is_empty() || text.len() > MAX_VERSION_BYTES || !text.is_ascii() {
+            return None;
+        }
+        let (rest, build) = match text.split_once('+') {
+            Some((rest, build)) => (rest, Some(build)),
+            None => (text, None),
+        };
+        let (core, pre) = match rest.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (rest, None),
+        };
+        let identifier =
+            |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        let number = |part: &str| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part == "0" || !part.starts_with('0'))
+        };
+        let mut numbers = [0_u64; 3];
+        let mut parts = core.split('.');
+        for slot in &mut numbers {
+            let part = parts.next()?;
+            if !number(part) {
+                return None;
+            }
+            *slot = part.parse().ok()?;
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        let mut pre_ids = Vec::new();
+        if let Some(pre) = pre {
+            for part in pre.split('.') {
+                if !identifier(part) || (part.bytes().all(|byte| byte.is_ascii_digit()) && !number(part)) {
+                    return None;
+                }
+                pre_ids.push(part.to_owned());
+            }
+        }
+        if let Some(build) = build
+            && !build.split('.').all(identifier)
+        {
+            return None;
+        }
+        Some(Self { core: numbers, pre: pre_ids })
+    }
+
+    /// The precedence of semver: the build metadata does not count, a prerelease is lower than the release.
+    pub(crate) fn precedence(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        self.core.cmp(&other.core).then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => {
+                for (left, right) in self.pre.iter().zip(&other.pre) {
+                    let ordering = match (left.parse::<u64>(), right.parse::<u64>()) {
+                        (Ok(left), Ok(right)) => left.cmp(&right),
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        (Err(_), Err(_)) => left.cmp(right),
+                    };
+                    if ordering != Ordering::Equal {
+                        return ordering;
+                    }
+                }
+                self.pre.len().cmp(&other.pre.len())
+            }
+        })
+    }
+}
+
+/// The findings of a plain document (a README, a CHANGELOG, a LICENSE) under the rules of the text of the manifest: control,
+/// bidi and zero width characters (line breaks and tabs are text there) and phrases that talk to the model.
+pub(crate) fn document_findings(path: &str, text: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if text.chars().any(|ch| !matches!(ch, '\n' | '\r' | '\t') && unsafe_text_char_no_markup(ch)) {
+        findings.push(
+            Finding::new(
+                "manifest.hidden_text",
+                Class::Review,
+                format!("`{path}` holds control, bidi or zero width characters"),
+            )
+            .at(path, None),
+        );
+    }
+    if let Some(phrase) = injection_phrase(text) {
+        findings.push(
+            Finding::new(
+                "manifest.injection",
+                Class::Review,
+                format!("`{path}` reads like an instruction to the model (\"{phrase}\")"),
+            )
+            .at(path, None),
+        );
+    }
+    findings
 }
 
 fn read_permissions(manifest: &Map<String, Value>, info: &mut ManifestInfo) {

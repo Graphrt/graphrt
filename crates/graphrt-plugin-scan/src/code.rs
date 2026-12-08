@@ -413,7 +413,7 @@ const HIDDEN_MODULES: [&str; 9] =
 /// Modules that reach into the loader or the engine: using them at all is `review`.
 const ENGINE_MODULES: [&str; 6] = ["module", "v8", "inspector", "repl", "wasi", "vm"];
 const SPAWN_CALLS: [&str; 7] = ["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"];
-const FS_READS: [&str; 13] = [
+const FS_READS: [&str; 19] = [
     "readFile",
     "readFileSync",
     "createReadStream",
@@ -427,6 +427,12 @@ const FS_READS: [&str; 13] = [
     "lstatSync",
     "access",
     "accessSync",
+    "open",
+    "openSync",
+    "glob",
+    "globSync",
+    "readSync",
+    "readv",
 ];
 const FS_WRITES: [&str; 19] = [
     "writeFile",
@@ -642,6 +648,9 @@ pub(crate) struct FileScan {
     pub can_load_code: bool,
     /// Programs the file starts by name (`ffmpeg`, `git`), `*` when the name is not a literal.
     pub commands: BTreeSet<String>,
+    /// The file reads files or lists a directory at a path that is not a literal, or imports a package (whose code can
+    /// do the same): any file of the plugin may be read as input.
+    pub reads_files_dynamically: bool,
 }
 
 /// Scans one JavaScript file. `path` is the path inside the plugin directory.
@@ -1608,6 +1617,7 @@ impl Rules {
                 format!("imports `{module}`, a module of Node that is not on the list of safe ones, so what it can do is not judged"),
             );
         } else {
+            self.out.reads_files_dynamically = true;
             self.push(
                 "deps.unanalysed",
                 Class::Review,
@@ -1652,6 +1662,7 @@ impl Rules {
         self.out.uses_secrets |= nested.uses_secrets;
         self.out.uses_files |= nested.uses_files;
         self.out.incomplete |= nested.incomplete;
+        self.out.reads_files_dynamically |= nested.reads_files_dynamically;
         self.out.dynamic_import |= nested.dynamic_import;
         if nested_net {
             self.flags.net = true;
@@ -1909,6 +1920,9 @@ impl Rules {
                 );
             }
             if FS_READS.contains(&call.name.as_str()) {
+                if call.first_literal.is_none() {
+                    self.out.reads_files_dynamically = true;
+                }
                 self.out.observed.insert("fs.read");
             } else if FS_CHMOD.contains(&call.name.as_str()) {
                 self.flags.chmod = true;

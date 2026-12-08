@@ -171,9 +171,9 @@ fn nothing_may_be_added_to_what_the_plugin_can_do() {
 #[test]
 fn an_unchanged_file_inherits_only_the_findings_the_person_saw() {
     // The approved version has a file with a review finding that a person accepted.
-    let risky = "export const f = (x) => eval(x);\n";
+    let risky = "export const all = { ...process.env };\n";
     let approved = report(&[("plugin.mjs", ENTRY), ("lib/risky.mjs", risky)]);
-    assert_eq!(approved.verdict, Verdict::Review);
+    assert_eq!(approved.verdict, Verdict::Review, "{:?}", approved.findings);
     // The same file, a clean file changed beside it: eligible, the finding is inherited.
     let new = report(&[("plugin.mjs", "export const run = () => 3;\n"), ("lib/risky.mjs", risky)]);
     let answer = cmp(&approved, &new);

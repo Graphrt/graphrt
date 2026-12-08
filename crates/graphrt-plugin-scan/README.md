@@ -234,14 +234,29 @@ It is a list of what may change, the same posture as the code rules. Every file 
 in one of four classes, and anything else is not eligible:
 
 1. A source file that read clean (no finding above `info`). The capabilities, domains, commands and dependencies of
-   the new version are each a subset of the approved one (`added()` is empty).
+   the new version are each a subset of the approved one (`added()` is empty). And only in a plugin without a dynamic
+   sink: if the approved report or the new one has a finding above `info` that is not on the safe list
+   (`SAFE_FINDING_CODES`: environment listing, paths outside the plugin, permissions the manifest does not match,
+   generic secrets, manifest text), then code takes a command, a destination, a path or a module from a value that
+   is not a literal, and a constant in any source file, changed, can fill it. No source file of such a plugin may
+   change or be added. A code that is not on the safe list, a new one included, counts as a sink. The way to the
+   automatic path for a change of code is a plugin whose sinks are all literal.
 2. The manifest, compared field by field after parsing: only `version` may change. A new field, a removed field, the
    entrypoint (`args`), `nodes`, `tools`, `permissions`, the text the model reads, `runtime`: not eligible.
 3. A `package.json`, compared field by field: only `version` may change (`dependencies`, `imports`, `exports`, `main`,
    `type`, `scripts`, `bin`, `overrides` and every other field: not eligible).
+   The `version` of the manifest and of a `package.json` has to be a strict semantic version (`major.minor.patch` of
+   numbers without leading zeros, then `-prerelease` and `+build` of `[0-9A-Za-z.-]`, ASCII, at most 64 characters), and
+   it has to be higher than the approved one (the build metadata does not count). The manifest check of the scan
+   refuses any other `version` too.
 4. A plain document of a closed list (`README`, `CHANGELOG`, `LICENSE` at the root, as `md`, `txt` or without an
-   extension) that no string of the code or of a `package.json` names, that no import loads, in a plugin where no file
-   can load code that is not written in it.
+   extension) that no string of the code or of a `package.json` names, that no import loads, in a plugin where no
+   file can load code that is not written in it and no file reads files from a path that is not a literal (`readFile`,
+   `readdir`, `glob`, `open`, or a package, whose code can do the same), in the approved version as well as in the new
+   one. The text of a document is held to the rules of the manifest: control, bidi and zero width characters
+   (`manifest.hidden_text`) and phrases aimed at the model (`manifest.injection`) are findings, and every host or
+   address a changed or new document names (in a URL, a link or bare) has to be one the approved version named, in
+   its code or in a document (`FileReport.domains`).
 
 Not eligible, for a file that changed, is new or was removed: the lockfile in any form (the whole content is
 compared, not the names of the top level packages), JSON, YAML, text, data, `wasm`, binaries, a file that was removed,

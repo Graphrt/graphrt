@@ -54,7 +54,7 @@ pub fn is_invisible_text_char(ch: char) -> bool {
     manifest::unsafe_text_char_no_markup(ch)
 }
 
-pub use compare::{Comparison, MIN_APPROVED_RULESET, MIN_APPROVED_SCHEMA, compare};
+pub use compare::{Comparison, MIN_APPROVED_RULESET, MIN_APPROVED_SCHEMA, SAFE_FINDING_CODES, compare};
 pub use manifest::{
     MANIFEST_FILE, permission_problems, runtime_problems, text_findings, text_problems, warning_problem,
 };
@@ -139,6 +139,7 @@ fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>, inert: &B
         .files
         .iter()
         .map(|file| {
+            let fields = top_level_fields(&file.path, &file.data);
             let class = if read_as_source.contains(&file.path) {
                 FileClass::Source
             } else if files::binary_kind(&file.data).is_some() {
@@ -157,7 +158,9 @@ fn file_records_of(layout: &Layout, read_as_source: &BTreeSet<String>, inert: &B
                 bytes: file.data.len() as u64,
                 class,
                 findings: Vec::new(),
-                fields: top_level_fields(&file.path, &file.data),
+                fields: fields.as_ref().map(|(fields, _)| fields.clone()),
+                version: fields.and_then(|(_, version)| version),
+                domains: document_domains(&file.path, &file.data),
                 inert: inert.contains(&file.path),
             }
         })
@@ -171,7 +174,7 @@ const MAX_FIELDS_BYTES: usize = 4 * 1024 * 1024;
 
 /// For the manifest and a `package.json`: the sha256 of each top level field, so that a version bump can be told from
 /// any other change.
-fn top_level_fields(path: &str, data: &[u8]) -> Option<BTreeMap<String, String>> {
+fn top_level_fields(path: &str, data: &[u8]) -> Option<(BTreeMap<String, String>, Option<String>)> {
     let name = path.rsplit('/').next().unwrap_or(path);
     if path != MANIFEST_FILE && name != "package.json" {
         return None;
@@ -183,11 +186,53 @@ fn top_level_fields(path: &str, data: &[u8]) -> Option<BTreeMap<String, String>>
         return None;
     };
     // `serde_json` keeps the keys of an object in order, so the text of a value is the same for the same value.
-    Some(
+    let version = map.get("version").and_then(serde_json::Value::as_str).map(str::to_owned);
+    Some((
         map.iter()
             .map(|(key, value)| (key.clone(), manifest::hex(&Sha256::digest(value.to_string().as_bytes()))))
             .collect(),
-    )
+        version,
+    ))
+}
+
+/// The registered domains and addresses a plain document names, in URLs and as bare host names.
+fn document_domains(path: &str, data: &[u8]) -> Vec<String> {
+    if !compare::is_document(path) {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(data) else { return Vec::new() };
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for token in text.split(|ch: char| ch.is_whitespace() || "()<>[]{}\"'`,;|\\".contains(ch)) {
+        if found.len() >= 500 {
+            break;
+        }
+        let token = token.trim_matches(|ch: char| matches!(ch, '.' | ':' | '!' | '?' | '*' | '_' | '#'));
+        let host_part = match token.split_once("://") {
+            Some((scheme, rest))
+                if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ws" | "wss" | "ftp") =>
+            {
+                rest
+            }
+            Some(_) => continue,
+            None => token,
+        };
+        let host_part = host_part.split(['/', '?', '#']).next().unwrap_or("");
+        let host_part = host_part.rsplit('@').next().unwrap_or("");
+        match host::classify(host_part) {
+            Some(host::Host::Name(name)) if name.contains('.') => {
+                found.insert(host::registered_domain(&name));
+            }
+            Some(host::Host::Ip { text, .. }) if host_part.split('.').count() == 4 || host_part.contains(':') => {
+                // `1.0.1` in a changelog is a version, not an address: only the four number form counts.
+                found.insert(text);
+            }
+            Some(host::Host::NonAscii(name)) => {
+                found.insert(name);
+            }
+            _ => {}
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// Puts the index of each finding on the file it is about.
@@ -460,6 +505,12 @@ impl Context<'_> {
             if scans.contains_key(&file.path) || files::binary_kind(&file.data).is_some() {
                 continue;
             }
+            if compare::is_document(&file.path)
+                && let Ok(text) = std::str::from_utf8(&file.data)
+            {
+                // A README is read by people and shown in the catalog: its text is held to the rules of the manifest's.
+                self.findings.extend(manifest::document_findings(&file.path, text));
+            }
             let ext = files::extension(&file.path);
             let problem = match files::kind(&file.path) {
                 files::Kind::Data(inert) if files::inert_ok(inert, &ext, &file.data, limits.max_lockfile_bytes) => {
@@ -494,7 +545,7 @@ impl Context<'_> {
         let (mut uses_secrets, mut uses_files) = (false, false);
         let source_files = scans.len();
         let read_as_source: BTreeSet<String> = scans.keys().cloned().collect();
-        let loader_in_any_file = scans.values().any(|scan| scan.can_load_code);
+        let loader_in_any_file = scans.values().any(|scan| scan.can_load_code || scan.reads_files_dynamically);
         let inert: BTreeSet<String> = layout
             .files
             .iter()

@@ -9,11 +9,15 @@
 //! removed has to be in one of four classes, and anything else is not eligible, with the reason said per file:
 //!
 //! 1. A source file that read clean (no finding above `info`), and the capabilities, domains, commands and
-//!    dependencies of the new version are each a subset of the approved version's.
-//! 2. The manifest, compared field by field: only `version` may change.
-//! 3. A `package.json`, compared field by field: only `version` may change.
+//!    dependencies of the new version are each a subset of the approved version's. Only in a plugin without a dynamic
+//!    sink: where code takes a command, a destination, a path or a module from a value that is not a literal, a
+//!    constant in any file can fill it, and a change to any source file is not eligible (`SAFE_FINDING_CODES`).
+//! 2. The manifest, compared field by field: only `version` may change, to a strict semantic version that is higher.
+//! 3. A `package.json`, compared field by field: only `version` may change, the same way.
 //! 4. A plain document of a closed list (`README`, `CHANGELOG`, `LICENSE` at the root, as `md`, `txt` or without
-//!    extension) that no string of the code names and that nothing can load.
+//!    extension) that no string of the code names, nothing can load and no code can read from a path that is not a
+//!    literal, whose text holds no hidden character and no phrase aimed at the model, and that names no host that
+//!    the approved version did not name.
 //!
 //! Everything else is not eligible: a lockfile that changed in any way, JSON, YAML, text, data, `wasm`, binaries, a file
 //! that was removed, a file whose class is not the one it had. A file with the same sha256 and the same class
@@ -27,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capability::{Added, added};
 use crate::finding::{Class, Finding};
-use crate::manifest::MANIFEST_FILE;
+use crate::manifest::{MANIFEST_FILE, Semver};
 use crate::report::{FileClass, FileReport, REPORT_SCHEMA, RULESET, Report, Verdict};
 
 /// The oldest report layout an approved report may have.
@@ -54,6 +58,24 @@ pub struct Comparison {
     /// The capabilities the new version has and the approved one did not.
     pub added: Vec<Added>,
 }
+
+/// The codes of findings that are not a dynamic sink: what the plugin does with a command, a destination, a path, a
+/// module or a piece of code that is not written in it. A report with any other finding above `info`, in any file, is
+/// the report of a plugin with a dynamic sink, and no source file of it may change on the automatic path. The list is
+/// the safe one: a code that is not on it (a new code included) counts as a sink.
+pub const SAFE_FINDING_CODES: &[&str] = &[
+    "code.env_enum",
+    "code.fs_outside",
+    "perm.undeclared_env",
+    "perm.undeclared_network",
+    "perm.unused_secrets",
+    "perm.unused_files",
+    "perm.write_outside",
+    "secret.generic",
+    "manifest.hidden_text",
+    "manifest.injection",
+    "manifest.markup",
+];
 
 /// What may change in a file.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,6 +106,7 @@ pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Compar
         return out;
     }
 
+    let sink = dynamic_sink(approved).or_else(|| dynamic_sink(new));
     out.added = added(&approved.capabilities, &new.capabilities);
     if !out.added.is_empty() {
         let list: Vec<String> = out.added.iter().map(|item| format!("{} {}", item.group, item.item)).collect();
@@ -103,7 +126,11 @@ pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Compar
         let own = findings_of(new, file);
         let Some(old) = old_files.get(file.path.as_str()) else {
             out.new_files.push(file.path.clone());
-            judge_changed(file, None, &own, &[], "is new", &mut out.reasons);
+            judge_changed(
+                &Judged { file, old: None, own: &own, seen: &[], what: "is new", sink: sink.as_deref() },
+                approved,
+                &mut out.reasons,
+            );
             continue;
         };
         let seen = findings_of(approved, old);
@@ -126,7 +153,11 @@ pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Compar
             }
         } else {
             out.changed.push(file.path.clone());
-            judge_changed(file, Some(old), &own, &seen, "changed", &mut out.reasons);
+            judge_changed(
+                &Judged { file, old: Some(old), own: &own, seen: &seen, what: "changed", sink: sink.as_deref() },
+                approved,
+                &mut out.reasons,
+            );
         }
     }
 
@@ -154,15 +185,29 @@ pub fn compare(approved: &Report, approved_sha256: &str, new: &Report) -> Compar
     out
 }
 
+/// A file that changed or is new, with what is known of it.
+struct Judged<'a> {
+    file: &'a FileReport,
+    old: Option<&'a FileReport>,
+    own: &'a [&'a Finding],
+    seen: &'a [&'a Finding],
+    what: &'a str,
+    /// The code of a finding that makes the plugin one with a dynamic sink.
+    sink: Option<&'a str>,
+}
+
+/// The code of the first finding above `info` that is not on the safe list.
+fn dynamic_sink(report: &Report) -> Option<String> {
+    report
+        .findings
+        .iter()
+        .find(|finding| finding.class != Class::Info && !SAFE_FINDING_CODES.contains(&finding.code.as_str()))
+        .map(|finding| finding.code.clone())
+}
+
 /// A file that changed or is new has to be one of the classes that may change.
-fn judge_changed(
-    file: &FileReport,
-    old: Option<&FileReport>,
-    own: &[&Finding],
-    seen: &[&Finding],
-    what: &str,
-    reasons: &mut Vec<String>,
-) {
+fn judge_changed(judged: &Judged<'_>, approved: &Report, reasons: &mut Vec<String>) {
+    let Judged { file, old, own, seen, what, sink } = *judged;
     let path = &file.path;
     let Some(allowed) = allowed_class(file) else {
         reasons.push(format!(
@@ -176,10 +221,33 @@ fn judge_changed(
             if let Some(finding) = own.iter().find(|finding| finding.class != Class::Info) {
                 reasons.push(format!("`{path}` {what} and has a finding (`{}`)", finding.code));
             }
+            if let Some(code) = sink {
+                reasons.push(format!(
+                    "`{path}` {what} in a plugin with a dynamic sink (`{code}`): a change to any source file can fill it"
+                ));
+            }
         }
         Allowed::Document => {
             if let Some(finding) = own.iter().find(|finding| finding.class != Class::Info) {
                 reasons.push(format!("`{path}` {what} and has a finding (`{}`)", finding.code));
+            }
+            if !file.inert || old.is_some_and(|old| !old.inert) {
+                reasons.push(format!(
+                    "`{path}` {what} and code can read it: a file is read from a path that is not a literal"
+                ));
+            }
+            let known: BTreeSet<&str> = approved
+                .capabilities
+                .domains
+                .iter()
+                .map(String::as_str)
+                .chain(approved.files.iter().flat_map(|file| file.domains.iter().map(String::as_str)))
+                .collect();
+            for domain in &file.domains {
+                if !known.contains(domain.as_str()) {
+                    reasons
+                        .push(format!("`{path}` {what} and names `{domain}`, which the approved version did not name"));
+                }
             }
         }
         Allowed::Manifest | Allowed::PackageJson => {
@@ -210,10 +278,31 @@ fn fields_differ(file: &FileReport, old: Option<&FileReport>, reasons: &mut Vec<
     let keys: BTreeSet<&String> = new_fields.keys().chain(old_fields.keys()).collect();
     for key in keys {
         if key == "version" {
+            if new_fields.get(key) != old_fields.get(key) {
+                version_must_rise(file, old, reasons);
+            }
             continue;
         }
         if new_fields.get(key) != old_fields.get(key) {
             reasons.push(format!("`{path}` changed its field `{key}`: only `version` may change"));
+        }
+    }
+}
+
+/// The version of a manifest or `package.json` that changed is a strict semantic version, and higher.
+fn version_must_rise(file: &FileReport, old: Option<&FileReport>, reasons: &mut Vec<String>) {
+    let path = &file.path;
+    let new_version = file.version.as_deref().and_then(|text| Semver::parse(text).map(|parsed| (text, parsed)));
+    let old_version = old.and_then(|old| old.version.as_deref()).and_then(Semver::parse);
+    match (new_version, old_version) {
+        (None, _) => reasons.push(format!(
+            "`{path}` has a `version` that is not a strict semantic version (digits, at most 64 ASCII characters)"
+        )),
+        (Some(_), None) => reasons.push(format!("`{path}` had a `version` that was not a strict semantic version")),
+        (Some((text, new_version)), Some(old_version)) => {
+            if new_version.precedence(&old_version) != std::cmp::Ordering::Greater {
+                reasons.push(format!("`{path}` has a `version` (`{text}`) that does not rise"));
+            }
         }
     }
 }
@@ -236,7 +325,7 @@ fn allowed_class(file: &FileReport) -> Option<Allowed> {
 
 /// The closed list of plain documents: `README`, `CHANGELOG` and `LICENSE` at the root, as `md`, `txt` or without an
 /// extension.
-fn is_document(path: &str) -> bool {
+pub(crate) fn is_document(path: &str) -> bool {
     if path.contains('/') {
         return false;
     }
