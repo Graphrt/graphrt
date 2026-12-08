@@ -99,6 +99,7 @@ async fn try_app(dir: &TempDir, setup: Setup) -> Result<axum::Router, String> {
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),

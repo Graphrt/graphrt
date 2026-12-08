@@ -51,6 +51,8 @@ mod pool;
 mod process;
 mod protocol;
 mod render;
+#[cfg(feature = "sandbox")]
+mod sandbox;
 #[cfg(feature = "yank-disable")]
 mod state;
 mod trace;
@@ -72,6 +74,8 @@ pub use environment::{Environment, EnvironmentProvider, LockfileKind};
 pub use error::{CallError, PluginError};
 #[cfg(feature = "files")]
 pub use files::{FILE_OUT_KEY, MAX_FILES_PER_REQUEST, MAX_INLINE_FILE_BYTES, PluginFileStore};
+#[cfg(feature = "sandbox")]
+pub use graphrt_core::plugin_sandbox::SandboxMode;
 pub use host::{LoadedPlugin, PluginHost, PluginInfo, PluginLoader};
 #[cfg(feature = "http")]
 pub use http::HttpTransport;
@@ -79,6 +83,8 @@ pub use http::HttpTransport;
 pub use manifest::McpRuntime;
 #[cfg(feature = "files")]
 pub use manifest::{DEFAULT_MAX_FILE_BYTES, FileAccess, MAX_FILE_BYTES_CEILING};
+#[cfg(feature = "sandbox")]
+pub use manifest::{ExecPermission, FsPermissions, domain_matches};
 pub use manifest::{
     HttpRuntime, Limits, LoadedManifest, MANIFEST_FILES, PROTOCOL_VERSION, Permissions, PluginManifest, ProcessRuntime,
     Runtime, TriggerDescriptor, WasmRuntime, is_valid_name, manifest_in,
@@ -91,7 +97,9 @@ pub use pool::{MAX_POOL_SIZE, PoolConfig, ProcessPool};
 #[cfg(feature = "process")]
 pub use process::{DEFAULT_PASS_ENV, MAX_CONSECUTIVE_TIMEOUTS, ProcessTransport};
 pub use protocol::Notification;
-pub use render::{collect_selectors, render_config};
+pub use render::{SecretExposure, collect_selectors, render_config};
+#[cfg(feature = "sandbox")]
+pub use sandbox::{PluginSandbox, SANDBOX_PLUGIN_ENV, SandboxLaunch, SandboxRequest, SandboxSetup};
 #[cfg(feature = "yank-disable")]
 pub use state::{
     InstallRecord, InstallSource, PluginRecord, PluginState, QUARANTINE_DIR_SUFFIX, STATE_DIR_SUFFIX, Stored,

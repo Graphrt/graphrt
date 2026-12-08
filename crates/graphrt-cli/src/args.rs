@@ -344,6 +344,15 @@ pub struct PluginArgs {
     /// `$GRAPHRT_TRUSTED_PLUGINS` (comma-separated).
     #[arg(long = "trust-plugin", value_name = "NAME")]
     pub trusted: Vec<String>,
+    /// What to do with the permissions a process plugin declares (`permissions.domains`,
+    /// `fs`, `exec`): `off`, `warn` (confine plugins that declare them, warn about the ones
+    /// that declare nothing) or `enforce` (refuse plugins that cannot be confined). Default
+    /// `warn`, or `$GRAPHRT_PLUGIN_SANDBOX`. Sandboxes exist for Linux only so far. `fs` is
+    /// enforced by the kernel. `domains` and `exec` keep an honest plugin to what it declared and
+    /// are not a security boundary against a hostile plugin, also with `enforce`.
+    #[cfg(feature = "plugin-sandbox")]
+    #[arg(long = "plugin-sandbox", value_name = "MODE")]
+    pub sandbox: Option<graphrt_core::plugin_sandbox::SandboxMode>,
     /// Run the Python process plugins a bundle carries (plugins with an
     /// `environment`, which graphrt provisions). They run as native code with
     /// this process's privileges, so only for bundles you trust; without the
@@ -363,6 +372,10 @@ impl PluginArgs {
             dirs: self.dirs.clone(),
             no_default: self.no_default_plugins,
             trusted: self.trusted.clone(),
+            #[cfg(feature = "plugin-sandbox")]
+            sandbox: self.sandbox,
+            #[cfg(not(feature = "plugin-sandbox"))]
+            sandbox: None,
             pool: crate::extensions::PluginPool::default(),
             allow_private_network: false,
             env: self.env.clone(),

@@ -64,6 +64,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 ## Extending
 
 - [Plugins](plugins.md) and the [plugin manifest specification](plugin-manifest.md) ([JSON schema](schemas/plugin-manifest.schema.json))
+- [Plugin sandbox](plugin-sandbox.md): declare the domains, folders, programs and secrets a process plugin needs, and graphrt enforces them (Linux)
 - [WebAssembly plugins](wasm-plugins.md)
 - [Skills](skills.md): `SKILL.md` packages loaded on demand, tool grants, pinned content, `graphrt skill`
 - [Self learning](learning.md): lessons with provenance, approval, isolation per agent and user, `graphrt learn`

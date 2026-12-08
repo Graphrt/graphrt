@@ -1,0 +1,382 @@
+//! What a sandboxed plugin process may use: the plan the host works out from
+//! the manifest and the helper applies to itself before it runs the plugin.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use graphrt_plugin::{ExecPermission, SandboxRequest};
+use serde::{Deserialize, Serialize};
+
+/// Read access every sandboxed plugin gets: libraries, interpreters' standard
+/// libraries, certificates, name resolution, the process's own `/proc` entry.
+/// The home directory and other users' data are not here.
+const SYSTEM_READ: &[&str] = &[
+    "/usr",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/bin",
+    "/sbin",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/pki",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/host.conf",
+    "/etc/gai.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/localtime",
+    "/etc/timezone",
+    "/etc/os-release",
+    "/etc/mime.types",
+    "/etc/alternatives",
+    "/proc/self",
+    "/proc/thread-self",
+    "/proc/cpuinfo",
+    "/proc/meminfo",
+    "/proc/sys/kernel/random",
+    "/sys/devices/system/cpu",
+    "/dev/urandom",
+    "/dev/random",
+    "/dev/zero",
+];
+
+/// Devices a plugin may write.
+const SYSTEM_WRITE: &[&str] = &["/dev/null"];
+
+/// Where programs live, for `exec: true`.
+const SYSTEM_EXEC: &[&str] = &["/usr", "/bin", "/sbin"];
+
+/// How the plugin may use the network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Net {
+    /// Not restricted (`permissions.network: true` and no `domains`).
+    Open,
+    /// No TCP or UDP (nothing declared).
+    Closed,
+    /// TCP to one local proxy that only lets the declared domains through.
+    Proxy {
+        /// The port the proxy listens on at 127.0.0.1.
+        port: u16,
+    },
+}
+
+/// The confinement of one plugin process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// Files and folders the process may read.
+    pub read: Vec<PathBuf>,
+    /// Files and folders the process may read and change.
+    pub write: Vec<PathBuf>,
+    /// Files and folders of programs the process may start.
+    pub exec: Vec<PathBuf>,
+    /// The network.
+    pub net: Net,
+    /// Paths of the lists above that need not exist (the system's own: not every system has `/lib32`),
+    /// so that only a missing path the manifest asked for is reported.
+    #[serde(default)]
+    pub optional: Vec<PathBuf>,
+}
+
+/// How the network of this plugin is confined, before the proxy has a port.
+pub fn wanted_net(permissions: &graphrt_plugin::Permissions) -> Net {
+    if !permissions.domains.is_empty() {
+        Net::Proxy { port: 0 }
+    } else if permissions.network {
+        Net::Open
+    } else {
+        Net::Closed
+    }
+}
+
+/// Work out the plan for `request`. `scratch` is the plugin's private writable
+/// directory, `net` its network (with the proxy's port) and `path` the `PATH`
+/// programs are looked up in.
+///
+/// @throws String - A program the plugin needs cannot be found.
+pub fn build(request: &SandboxRequest<'_>, scratch: &Path, net: Net, path: Option<&OsStr>) -> Result<Plan, String> {
+    let permissions = request.permissions;
+    let mut read: Vec<PathBuf> = SYSTEM_READ.iter().map(PathBuf::from).collect();
+    let mut write: Vec<PathBuf> = SYSTEM_WRITE.iter().map(PathBuf::from).collect();
+    let mut exec = Vec::new();
+
+    read.push(request.dir.to_path_buf());
+    read.push(request.cwd.to_path_buf());
+    write.push(scratch.to_path_buf());
+    if let Some(files) = &request.files_dir {
+        if request.files_write {
+            write.push(files.clone());
+        } else {
+            read.push(files.clone());
+        }
+    }
+    if let Some(fs) = &permissions.fs {
+        read.extend(fs.read.iter().map(|p| resolve(p, request.dir)));
+        write.extend(fs.write.iter().map(|p| resolve(p, request.dir)));
+    }
+
+    // The plugin's own program, and what it needs to start: its shebang
+    // interpreter and the folder of the installation (`<prefix>/bin/python3`).
+    let program = locate(request.program, path)
+        .ok_or_else(|| format!("cannot find the program `{}` on PATH", request.program.display()))?;
+    add_program(&program, path, &mut read, &mut exec, 0)?;
+
+    match &permissions.exec {
+        Some(ExecPermission::Any(true)) => exec.extend(SYSTEM_EXEC.iter().map(PathBuf::from)),
+        Some(ExecPermission::Programs(names)) => {
+            for name in names {
+                let found = locate(Path::new(name), path)
+                    .ok_or_else(|| format!("`permissions.exec` lists `{name}`, which is not on PATH"))?;
+                add_program(&found, path, &mut read, &mut exec, 0)?;
+            }
+        }
+        Some(ExecPermission::Any(false)) | None => {}
+    }
+    let optional = SYSTEM_READ.iter().chain(SYSTEM_WRITE).chain(SYSTEM_EXEC).map(PathBuf::from).collect();
+    Ok(Plan { read: unique(read), write: unique(write), exec: unique(exec), net, optional })
+}
+
+/// A path of `permissions.fs`: absolute, or inside the plugin directory.
+fn resolve(path: &str, dir: &Path) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() { path.to_path_buf() } else { dir.join(path) }
+}
+
+/// The file `program` names: itself when it has a directory part, else the
+/// first match on `path`. Symlinks are followed: a rule must name the real file.
+fn locate(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+    if program.components().count() > 1 {
+        return std::fs::canonicalize(program).ok();
+    }
+    let path = path?;
+    std::env::split_paths(path).map(|dir| dir.join(program)).find_map(|candidate| {
+        let real = std::fs::canonicalize(&candidate).ok()?;
+        real.is_file().then_some(real)
+    })
+}
+
+/// Allow starting `program`, and read what it needs to run.
+fn add_program(
+    program: &Path,
+    path: Option<&OsStr>,
+    read: &mut Vec<PathBuf>,
+    exec: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), String> {
+    exec.push(program.to_path_buf());
+    // The kernel opens the dynamic loader of a binary to execute it, so it needs the right too.
+    exec.extend(elf_interpreter(program).and_then(|loader| std::fs::canonicalize(loader).ok()));
+    // `<prefix>/bin/<program>`: the prefix holds the standard library of an interpreter.
+    if let Some(bin) = program.parent()
+        && bin.file_name() == Some(OsStr::new("bin"))
+        && let Some(prefix) = bin.parent()
+        && prefix != Path::new("/")
+    {
+        read.push(prefix.to_path_buf());
+    }
+    if depth >= 3 {
+        return Ok(());
+    }
+    // A script starts its interpreter (`#!/usr/bin/env python3`).
+    let Some(words) = shebang(program) else { return Ok(()) };
+    let mut words = words.into_iter();
+    let Some(first) = words.next() else { return Ok(()) };
+    let via_env = Path::new(&first).file_name() == Some(OsStr::new("env"));
+    let interpreter =
+        if via_env { words.find(|word| !word.starts_with('-')).unwrap_or_default() } else { first.clone() };
+    if interpreter.is_empty() {
+        return Ok(());
+    }
+    let found = locate(Path::new(&interpreter), path)
+        .ok_or_else(|| format!("`{}` starts with `#!{interpreter}`, which cannot be found", program.display()))?;
+    if via_env && let Some(env) = locate(Path::new(&first), path) {
+        exec.push(env);
+    }
+    add_program(&found, path, read, exec, depth + 1)
+}
+
+/// The dynamic loader (`PT_INTERP`) of a 64 bit little endian ELF binary, if it has one.
+fn elf_interpreter(program: &Path) -> Option<PathBuf> {
+    use std::io::{Read, Seek, SeekFrom};
+    const PT_INTERP: u32 = 3;
+    let mut file = std::fs::File::open(program).ok()?;
+    let mut header = [0u8; 64];
+    file.read_exact(&mut header).ok()?;
+    // Magic, 64 bit, little endian.
+    if header.get(..6)? != [0x7f, b'E', b'L', b'F', 2, 1] {
+        return None;
+    }
+    let number = |at: usize, len: usize| -> Option<u64> {
+        let bytes = header.get(at..at + len)?;
+        Some(bytes.iter().rev().fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte)))
+    };
+    let table = number(0x20, 8)?;
+    let entry_size = number(0x36, 2)?;
+    let entries = number(0x38, 2)?;
+    for index in 0..entries {
+        file.seek(SeekFrom::Start(table.checked_add(index.checked_mul(entry_size)?)?)).ok()?;
+        let mut entry = [0u8; 56];
+        file.read_exact(&mut entry).ok()?;
+        let field = |at: usize, len: usize| -> Option<u64> {
+            let bytes = entry.get(at..at + len)?;
+            Some(bytes.iter().rev().fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte)))
+        };
+        if field(0, 4)? == u64::from(PT_INTERP) {
+            let (offset, size) = (field(8, 8)?, usize::try_from(field(32, 8)?).ok()?.min(4096));
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            let mut name = vec![0u8; size];
+            file.read_exact(&mut name).ok()?;
+            let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+            return Some(PathBuf::from(String::from_utf8_lossy(name.get(..end)?).into_owned()));
+        }
+    }
+    None
+}
+
+/// The words after `#!` on the first line of `program`, if it is a script.
+fn shebang(program: &Path) -> Option<Vec<String>> {
+    use std::io::Read;
+    let mut head = [0u8; 256];
+    let read = std::fs::File::open(program).ok()?.read(&mut head).ok()?;
+    let head = head.get(..read)?;
+    let line = head.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
+    Some(String::from_utf8_lossy(line).split_whitespace().map(str::to_owned).collect())
+}
+
+/// `paths` without repeats, in order.
+fn unique(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    paths.into_iter().filter(|path| seen.insert(path.clone())).collect()
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use graphrt_plugin::{FsPermissions, Permissions};
+
+    use super::*;
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::canonicalize(path).unwrap()
+    }
+
+    fn request<'a>(dir: &'a Path, program: &'a Path, permissions: &'a Permissions) -> SandboxRequest<'a> {
+        SandboxRequest {
+            plugin: "p",
+            dir,
+            cwd: dir,
+            program,
+            args: &[],
+            permissions,
+            files_dir: None,
+            files_write: false,
+        }
+    }
+
+    #[test]
+    fn nothing_declared_means_no_network_no_programs_and_a_private_scratch() {
+        let tmp = tempfile_dir("plan-default");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let permissions = Permissions { exec: Some(ExecPermission::Any(false)), ..Permissions::default() };
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("scratch"), wanted_net(&permissions), None)
+            .unwrap();
+        assert_eq!(plan.net, Net::Closed);
+        assert!(plan.read.contains(&tmp));
+        assert!(plan.write.contains(&tmp.join("scratch")));
+        // Only the plugin's own program and its interpreter may start.
+        assert!(plan.exec.contains(&program));
+        assert!(plan.exec.iter().any(|p| p.ends_with("sh") || p.ends_with("dash") || p.ends_with("bash")));
+        assert!(!plan.exec.iter().any(|p| p == Path::new("/usr")));
+        // Nothing of the user's home is readable.
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        assert!(plan.read.iter().chain(&plan.write).all(|p| Some(p) != home.as_ref()));
+    }
+
+    #[test]
+    fn declared_folders_resolve_against_the_plugin_directory() {
+        let tmp = tempfile_dir("plan-fs");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let permissions = Permissions {
+            fs: Some(FsPermissions { read: vec!["/srv/in".into(), "assets".into()], write: vec!["out".into()] }),
+            ..Permissions::default()
+        };
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None).unwrap();
+        assert!(plan.read.contains(&PathBuf::from("/srv/in")));
+        assert!(plan.read.contains(&tmp.join("assets")));
+        assert!(plan.write.contains(&tmp.join("out")));
+    }
+
+    #[test]
+    fn exec_lists_resolve_on_path_and_missing_programs_fail() {
+        let tmp = tempfile_dir("plan-exec");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let tool = script(&tmp, "tool", "#!/bin/sh\n");
+        let mut permissions =
+            Permissions { exec: Some(ExecPermission::Programs(vec!["tool".into()])), ..Permissions::default() };
+        let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", tmp.display()));
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path)).unwrap();
+        assert!(plan.exec.contains(&tool));
+        permissions.exec = Some(ExecPermission::Programs(vec!["no-such-program-anywhere".into()]));
+        let error =
+            build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path)).unwrap_err();
+        assert!(error.contains("no-such-program-anywhere"), "{error}");
+        permissions.exec = Some(ExecPermission::Any(true));
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, Some(&path)).unwrap();
+        assert!(plan.exec.contains(&PathBuf::from("/usr")));
+    }
+
+    #[test]
+    fn a_binary_names_its_dynamic_loader() {
+        // `/bin/sh` is a dynamically linked binary on every Linux this runs on, or a script.
+        let sh = std::fs::canonicalize("/bin/sh").unwrap();
+        let loader = elf_interpreter(&sh);
+        assert!(loader.as_ref().is_none_or(|l| l.to_string_lossy().contains("ld")), "{loader:?}");
+        // A script has none, and neither does a missing file.
+        let tmp = tempfile_dir("plan-elf");
+        let script = script(&tmp, "run.sh", "#!/bin/sh\n");
+        assert_eq!(elf_interpreter(&script), None);
+        assert_eq!(elf_interpreter(&tmp.join("missing")), None);
+    }
+
+    #[test]
+    fn the_network_follows_domains_then_network() {
+        let none = Permissions::default();
+        assert_eq!(wanted_net(&none), Net::Closed);
+        assert_eq!(wanted_net(&Permissions { network: true, ..none.clone() }), Net::Open);
+        let domains = Permissions { network: true, domains: vec!["a.com".into()], ..none };
+        assert_eq!(wanted_net(&domains), Net::Proxy { port: 0 });
+    }
+
+    #[test]
+    fn file_exchange_follows_the_files_permission() {
+        let tmp = tempfile_dir("plan-files");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let permissions = Permissions::default();
+        let mut request = request(&tmp, &program, &permissions);
+        request.files_dir = Some(PathBuf::from("/tmp/x-files"));
+        let plan = build(&request, &tmp.join("s"), Net::Closed, None).unwrap();
+        assert!(
+            plan.read.contains(&PathBuf::from("/tmp/x-files")) && !plan.write.contains(&PathBuf::from("/tmp/x-files"))
+        );
+        request.files_write = true;
+        let plan = build(&request, &tmp.join("s"), Net::Closed, None).unwrap();
+        assert!(plan.write.contains(&PathBuf::from("/tmp/x-files")));
+    }
+
+    fn tempfile_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("graphrt-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+}

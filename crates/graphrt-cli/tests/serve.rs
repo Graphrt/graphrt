@@ -25,6 +25,7 @@ async fn state(api_key: Option<&str>) -> Arc<AppState> {
             dirs: Vec::new(),
             no_default: true,
             trusted: Vec::new(),
+            sandbox: None,
             pool: Default::default(),
             allow_private_network: false,
             env: Default::default(),
