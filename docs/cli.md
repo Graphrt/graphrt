@@ -217,6 +217,10 @@ citations of its `llm` nodes (`grounding.cite`) as JSON, also when the run fails
 fact holds exits with code 2. See [Provenance](provenance.md). Behind the `provenance` feature
 (the default CLI has it).
 
+## `graphrt heal`
+
+`graphrt heal WORKFLOW --recording FILE [--also FILE]... --propose-model PROVIDER/NAME` proposes a fix for a workflow whose run failed because something outside it changed, proves it against the recordings and shows it as a diff. It needs the cargo feature `heal` (in the release binaries). See [workflows that mend themselves](self-healing.md).
+
 ## `graphrt eval`
 
 Runs a workflow against the test cases of an eval file (Promptfoo-shaped

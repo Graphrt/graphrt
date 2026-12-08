@@ -155,6 +155,11 @@ record = ["replay", "dep:graphrt-record", "graphrt-record/llm", "graphrt-record/
 # and which model nodes a cheaper model can serve as well. Prices and advice come from a graphrt-router
 # (`--router-url`). Not in the slim builds. See docs/cost.md.
 cost = ["record", "dep:reqwest", "dep:rustls"]
+# `graphrt heal`: a workflow that broke because something outside it changed gets a proposed fix, a
+# small diff of its YAML that is proved against the recording of the failed run and the recordings of
+# earlier good runs, and shown for a person to approve. Needs `record`. Opt-in (`--features heal`): the
+# release binaries are built with it, the slim agent builds are not. See docs/self-healing.md.
+heal = ["record", "graphrt-llm/text-model", "dep:graphrt-heal"]
 # Agent skills: `graphrt skill` and the `skills` field of `agent` nodes, served
 # from the skill store in `$GRAPHRT_SKILLS_DIR` or `~/.graphrt/skills`. Opt-in
 # (`--features skills`): the release binaries and the GHCR image are built with
@@ -318,6 +323,7 @@ graphrt-otel = { workspace = true, optional = true, features = ["http"] }
 graphrt-bundle = { workspace = true, optional = true }
 graphrt-eval = { workspace = true, optional = true }
 graphrt-record = { workspace = true, optional = true }
+graphrt-heal = { workspace = true, optional = true }
 graphrt-channel = { workspace = true, optional = true }
 graphrt-ui = { workspace = true, optional = true }
 graphrt-gateway = { workspace = true, optional = true }

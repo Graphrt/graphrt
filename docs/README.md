@@ -24,6 +24,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 
 - [Recording and replaying runs](recording.md): `graphrt run --record` keeps every model, tool, plugin and HTTP call of a run in one file, `--replay` serves them again offline, with the same answers and no cost, plus the file format for programs that read recordings
 - [What a run costs, and where a cheaper model will do](cost.md): `graphrt estimate` and `run --estimate` show the cost in rupiah and dollars before a run, `graphrt savings` replays a recording on cheaper models and says which nodes to move, with prices and the comparison from a graphrt-router
+- [Workflows that mend themselves](self-healing.md): `graphrt heal` proposes a small diff of the YAML when a node breaks because a field, a format or an endpoint changed, proves it against recorded runs and waits for your approval
 - [Evaluation](evals.md): `graphrt eval` test suites, judges as workflows, trials, baselines, calibration, the `replay` provider, CI gates, and online evaluation with `serve --evaluators`
 
 ## Running and serving

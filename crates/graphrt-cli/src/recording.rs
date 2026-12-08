@@ -94,6 +94,17 @@ fn looks_secret(name: &str) -> bool {
     ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"].iter().any(|word| name.contains(word))
 }
 
+/// Node kinds that run for real in every replay of this process instead of being served from the
+/// recording (set once by `graphrt heal`, whose edits to such a node are what it proves).
+#[cfg(feature = "heal")]
+static RUN_FOR_REAL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Let nodes of `kinds` run for real in the replays of this process. The first call wins.
+#[cfg(feature = "heal")]
+pub fn run_for_real(kinds: &[&str]) {
+    let _already_set = RUN_FOR_REAL.set(kinds.iter().map(|kind| (*kind).to_owned()).collect());
+}
+
 /// Wrap the nodes: plugin nodes and the kinds of [`WHOLE_KINDS`] are recorded, all are scoped.
 /// Safe to call again after more plugins were registered (a bundle's): a node that
 /// is wrapped twice records once.
@@ -102,6 +113,10 @@ pub fn instrument_registry(registry: &mut Registry, session: &Arc<Session>) {
     let mut recorded: BTreeSet<String> =
         registry.kinds().filter(|kind| !builtin.contains(*kind)).map(str::to_owned).collect();
     recorded.extend(WHOLE_KINDS.iter().map(|kind| (*kind).to_owned()));
+    #[cfg(feature = "heal")]
+    if let Some(kinds) = RUN_FOR_REAL.get() {
+        recorded.retain(|kind| !kinds.iter().any(|real| real == kind));
+    }
     graphrt_record::instrument_registry(registry, session, &recorded);
 }
 
@@ -171,4 +186,14 @@ pub fn finish(session: &Session, code: u8) -> u8 {
     }
     eprintln!("recording: {} call(s) were not in the recording", summary.misses.len());
     code
+}
+
+#[cfg(feature = "heal")]
+/// Like [`finish`], and prints nothing: the calls the recording did not have are returned.
+///
+/// A replay that finished but missed calls ends as a failed run.
+pub fn finish_quietly(session: &Session, code: u8) -> (u8, Vec<String>) {
+    let summary = session.finish();
+    let code = if code == EXIT_OK && !summary.misses.is_empty() { EXIT_FAILED } else { code };
+    (code, summary.misses)
 }
