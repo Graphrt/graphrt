@@ -88,8 +88,9 @@ pub mod plugin_approval;
 pub mod plugin_catalog;
 #[cfg(feature = "plugin-check")]
 pub mod plugin_check;
+// The provider of Python environments lives in `graphrt_plugin::uv_environments`.
 #[cfg(feature = "plugin-env")]
-pub mod plugin_env;
+pub use graphrt_plugin::uv_environments as plugin_env;
 #[cfg(all(feature = "files", feature = "plugins"))]
 pub mod plugin_files;
 #[cfg(feature = "plugin-yank")]
@@ -124,8 +125,7 @@ pub mod skill_cmd;
 pub mod skills_api;
 #[cfg(feature = "serve")]
 pub mod sse_ids;
-#[cfg(any(feature = "plugins", feature = "wasm"))]
-pub mod terminal_text;
+pub use graphrt_util::terminal_text;
 #[cfg(feature = "provenance")]
 pub mod trace_cmd;
 // Only the gateway starts standby agents, and only of its own binary.

@@ -25,13 +25,10 @@
 //! 6. installs the extracted `<name>/` directory exactly like a local directory
 //!    install (manifest validation, checksums, staged copy, remove-then-rename).
 
+// The index, the download and the extraction live in `graphrt_plugin::catalog`, which Graphrt Desktop uses too.
+pub use graphrt_plugin::catalog::index;
 #[cfg(feature = "plugins")]
-pub(crate) mod archive;
-#[cfg(feature = "plugins")]
-pub(crate) mod fetch;
-#[cfg(feature = "plugins")]
-mod freshness;
-pub mod index;
+pub use graphrt_plugin::catalog::{archive, fetch, freshness};
 #[cfg(feature = "plugins")]
 pub mod marketplace;
 #[cfg(all(feature = "plugins", feature = "skills"))]

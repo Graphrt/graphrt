@@ -27,6 +27,8 @@
 
 #[cfg(all(feature = "sandbox", feature = "yank-disable"))]
 pub mod approval;
+#[cfg(feature = "catalog-index")]
+pub mod catalog;
 #[cfg(feature = "catalog-signature")]
 pub mod catalog_signature;
 mod conn;
@@ -61,6 +63,8 @@ mod sandbox;
 mod state;
 mod trace;
 mod transport;
+#[cfg(feature = "uv-environments")]
+pub mod uv_environments;
 
 pub use conn::{Connection, NotifySink};
 #[cfg(feature = "yank-disable")]

@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use graphrt_plugin::catalog_signature::{SIGNATURE_SUFFIX, signature_location};
+use crate::catalog_signature::{SIGNATURE_SUFFIX, signature_location};
 
 /// Where a catalog file lives.
 #[derive(Clone, Debug, PartialEq, Eq)]

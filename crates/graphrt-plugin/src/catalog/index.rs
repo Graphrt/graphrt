@@ -123,7 +123,7 @@ impl CatalogEntry {
     /// selection and search, so names and versions printed from the index are
     /// always plain text.
     pub fn is_well_formed(&self) -> bool {
-        graphrt_plugin::is_valid_name(&self.name) && is_release_version(&self.version)
+        crate::is_valid_name(&self.name) && is_release_version(&self.version)
     }
 
     /// Whether installing needs an explicit confirmation (`--yes`); see
@@ -205,10 +205,10 @@ impl CatalogEntry {
 /// `text` on one line with every control character (C0, DEL, C1, so ESC and BEL too), every bidirectional
 /// formatting character and every zero width character replaced by `?` (white space, line breaks included, is one
 /// space) and cut at 300 characters, so catalog and tarball strings cannot drive the terminal or visually reorder
-/// what is printed around them (U+202E can make `hgih` read as `high`). The cleaner is `crate::terminal_text`, the
+/// what is printed around them (U+202E can make `hgih` read as `high`). The cleaner is `graphrt_util::terminal_text`, the
 /// one every text of a marketplace or an archive goes through.
 pub fn printable(text: &str) -> String {
-    crate::terminal_text::clean(text)
+    graphrt_util::terminal_text::clean(text)
 }
 
 /// A label trimmed and lowercased; `None` when missing or blank.
@@ -246,7 +246,7 @@ pub fn parse_plugin_spec(source: &str) -> Option<PluginSpec> {
         Some((name, version)) => (name, Some(version)),
         None => (source, None),
     };
-    if !graphrt_plugin::is_valid_name(name) || version.is_some_and(|v| !is_release_version(v)) {
+    if !crate::is_valid_name(name) || version.is_some_and(|v| !is_release_version(v)) {
         return None;
     }
     Some(PluginSpec { name: name.to_owned(), version: version.map(str::to_owned) })

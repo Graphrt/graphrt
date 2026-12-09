@@ -17,8 +17,9 @@
 //! This crate only parses and validates the declaration. Preparing it (download
 //! the interpreter, install the locked packages, cache both) is the job of an
 //! [`EnvironmentProvider`] the host registers with
-//! [`crate::PluginHost::with_environments`]: the `graphrt` CLI ships one built on
-//! `uv`. A plugin whose environment was not prepared does not start.
+//! [`crate::PluginHost::with_environments`]: `uv_environments::UvEnvironments` (feature
+//! `uv-environments`) is the one the `graphrt` CLI ships, built on `uv`. A plugin whose environment was not
+//! prepared does not start.
 
 use std::path::{Component, Path, PathBuf};
 
