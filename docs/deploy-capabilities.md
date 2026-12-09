@@ -24,7 +24,7 @@ graphrt deploy capabilities --json
       "docs": "docs/deploy-direct-aws.md",
       "schema": "docs/schemas/deploy-direct-aws.schema.json",
       "credentials": { "env": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_REGION", "AWS_SHARED_CREDENTIALS_FILE"], "flags": ["--profile", "--region"] },
-      "flags": ["--region", "--profile", "--app", "--image", "--secret", "--rotate-api-key", "--set role_arn=ARN", "--drop-store"],
+      "flags": ["--region", "--profile", "--app", "--image", "--secret", "--rotate-api-key", "--set role_arn=ARN", "--set scheduler_role_arn=ARN", "--schedule", "--no-schedules", "--drop-store"],
       "modes": ["scale-to-zero"],
       "default_mode": "scale-to-zero",
       "max_request_secs": 900,
@@ -36,6 +36,7 @@ graphrt deploy capabilities --json
       "channels": ["whatsapp", "slack", "teams"],
       "channels_always_on": [],
       "channels_refused": ["telegram", "slack-socket-mode"],
+      "schedules": { "kind": "eventbridge-scheduler", "max": 20, "expressions": ["cron", "rate"] },
       "idle_cost": "none for the function, storage of the image and the store bucket"
     }
   ]
@@ -62,6 +63,7 @@ makes no network call. The schema is
 | `channels` | values of `--channel` |
 | `channels_always_on` | channels that need `--mode always-on` |
 | `channels_refused` | channels the target cannot run at all |
+| `schedules` | the target runs the agent on a schedule with no one calling it (`--schedule`, Lambda): the `kind`, the most schedules a deployment may have (`max`) and the kinds of `expressions`. Absent when the target has none, and in tools older than the field |
 | `memory` | whether the target keeps long term memory between instances (`kept`), in which directory of the store (`dir`), or why an agent that remembers is refused (`refused`, Lambda) |
 | `agent_file` | (top level) what the agent file carries to every target: `subagents` and `limits` travel in a bundle (manifest `workflows` and `limits`), prices in its providers file, memory follows `long_term_memory` of the workflows |
 | `model_providers` | (top level) the model providers a deployed server registers from its environment, with the variables each needs (`env`) and may read (`optional_env`): send a provider's keys as `--secret`s only when it is listed. `azure-openai` takes the resource endpoint and key; its model names are deployment names. `bedrock` takes `AWS_REGION` and one set of `env_one_of` (access keys, or a Bedrock API key), and lists `targets` (Fly.io and Cloud Run: Lambda refuses `AWS_*` secrets); a provider with `targets` goes only to those. Absent in tools older than the field |

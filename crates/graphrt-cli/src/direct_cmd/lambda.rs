@@ -14,8 +14,8 @@ use graphrt_provider_api::direct::{ServiceMode, StepEvent, workflow_name_of};
 use graphrt_provider_aws::auth::profile::{SharedFiles, load_profile};
 use graphrt_provider_aws::auth::{ChainConfig, Clock, CredentialChain};
 use graphrt_provider_aws::direct::{
-    DEFAULT_ADAPTER_IMAGE, DeployRequest, DirectError, DirectSettings, ErrorCode, LambdaDirect, function_name_for,
-    is_region_code,
+    DEFAULT_ADAPTER_IMAGE, DeployRequest, DirectError, DirectSettings, ErrorCode, LambdaDirect, ScheduleSpec,
+    function_name_for, is_region_code,
 };
 use serde_json::{Value, json};
 
@@ -70,33 +70,59 @@ fn refuse_always_on_channels(
     Ok(())
 }
 
-/// `role_arn` of `--set role_arn=ARN`, the only setting the Lambda deployer takes.
-fn role_arn_setting(settings: &[String]) -> Result<Option<String>, Failure> {
-    let mut role = None;
+/// What `--set` gives the Lambda deployer: the two roles it may be told to use.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RoleSettings {
+    /// `role_arn=`: the function's execution role.
+    role_arn: Option<String>,
+    /// `scheduler_role_arn=`: the role Scheduler uses to call the function.
+    scheduler_role_arn: Option<String>,
+}
+
+/// `role_arn=ARN` and `scheduler_role_arn=ARN`, the only settings the Lambda deployer takes.
+fn role_settings(settings: &[String]) -> Result<RoleSettings, Failure> {
+    let mut roles = RoleSettings::default();
     for setting in settings {
         match setting.split_once('=') {
-            Some(("role_arn", value)) if value.starts_with("arn:aws") && value.contains(":role/") => {
-                role = Some(value.to_owned());
+            Some((key @ ("role_arn" | "scheduler_role_arn"), value))
+                if value.starts_with("arn:aws") && value.contains(":role/") =>
+            {
+                let slot = if key == "role_arn" { &mut roles.role_arn } else { &mut roles.scheduler_role_arn };
+                *slot = Some(value.to_owned());
             }
-            Some(("role_arn", _)) => {
-                return Err(Failure::invalid(
-                    "--set role_arn= takes an IAM role ARN (arn:aws:iam::<account>:role/<name>)",
-                ));
+            Some((key @ ("role_arn" | "scheduler_role_arn"), _)) => {
+                return Err(Failure::invalid(format!(
+                    "--set {key}= takes an IAM role ARN (arn:aws:iam::<account>:role/<name>)"
+                )));
             }
             _ => {
                 return Err(Failure::invalid(format!(
-                    "--set {setting}: --target lambda --direct only takes role_arn=ARN"
+                    "--set {setting}: --target lambda --direct only takes role_arn=ARN and scheduler_role_arn=ARN"
                 )));
             }
         }
     }
-    Ok(role)
+    Ok(roles)
+}
+
+/// The schedules `--schedule` and `--no-schedules` ask for: `None` leaves them as they are.
+fn schedules_asked(args: &DeployRunArgs) -> Result<Option<Vec<ScheduleSpec>>, Failure> {
+    if args.serve.no_schedules {
+        return Ok(Some(Vec::new()));
+    }
+    if args.serve.schedule.is_empty() {
+        return Ok(None);
+    }
+    let specs = args.serve.schedule.iter().map(|text| ScheduleSpec::parse(text)).collect::<Result<Vec<_>, _>>()?;
+    graphrt_provider_aws::direct::schedule::validate(&specs)?;
+    Ok(Some(specs))
 }
 
 /// `graphrt deploy --target lambda --direct ... <agent>`.
 pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Result<(), Failure> {
     refuse_fly_only_flags(args)?;
-    let role_arn = role_arn_setting(&args.settings)?;
+    let roles = role_settings(&args.settings)?;
+    let schedules = schedules_asked(args)?;
     let common = common_deploy(args, reporter)?;
     if common.mode == ServiceMode::AlwaysOn {
         return Err(Failure::invalid(
@@ -135,7 +161,9 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
         serve_flags: common.serve.serve_flags(&workflow, "", false),
         serve_summary: serde_json::to_value(common.serve.summary()).unwrap_or(Value::Null),
         workflow,
-        role_arn,
+        role_arn: roles.role_arn,
+        schedules,
+        scheduler_role_arn: roles.scheduler_role_arn,
         store: common.serve.needs_store(),
         drop_store: args.serve.drop_store,
         now_ms: graphrt_core::store::now_ms(),
@@ -146,7 +174,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     let fields = json!({
         "action": "deploy", "url": outcome.url, "version": outcome.version, "app": outcome.app,
         "region": outcome.region, "workflow": outcome.workflow, "serve": outcome.serve, "store": outcome.store,
-        "image": request.image,
+        "image": request.image, "schedules": outcome.schedules,
     });
     let mut human = format!(
         "deployed {} to {} (POST {}/v1/workflows/{}/runs)",
@@ -161,6 +189,13 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     }
     if outcome.serve.get("monitor").and_then(Value::as_bool) == Some(true) {
         human.push_str(&format!("\nmonitoring page: {}/monitor/", outcome.url));
+    }
+    if let Some(schedules) = &outcome.schedules {
+        if schedules.is_empty() {
+            human.push_str("\nschedules: none");
+        } else {
+            human.push_str(&format!("\nschedules: {}", schedules.join(", ")));
+        }
     }
     if outcome.resumed {
         human.push_str("\nthe deployment was paused: this deploy put it back online");
@@ -387,9 +422,14 @@ fn direct_for(
     };
     let mut settings = DirectSettings::new(&region);
     if let Some(endpoint) = lookup(ENDPOINT_ENV) {
-        for service in
-            [&mut settings.lambda, &mut settings.ecr, &mut settings.iam, &mut settings.sts, &mut settings.logs]
-        {
+        for service in [
+            &mut settings.lambda,
+            &mut settings.ecr,
+            &mut settings.iam,
+            &mut settings.sts,
+            &mut settings.logs,
+            &mut settings.scheduler,
+        ] {
             service.base_url.clone_from(&endpoint);
         }
         settings.s3_base_url = Some(endpoint.clone());
@@ -408,11 +448,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_role_arn_may_be_set() {
-        assert_eq!(role_arn_setting(&[]).unwrap(), None);
-        let role = role_arn_setting(&["role_arn=arn:aws:iam::123456789012:role/agents".to_owned()]).unwrap();
-        assert_eq!(role.as_deref(), Some("arn:aws:iam::123456789012:role/agents"));
-        assert!(role_arn_setting(&["role_arn=agents".to_owned()]).is_err());
-        assert!(role_arn_setting(&["memory=2048".to_owned()]).unwrap_err().message.contains("only takes role_arn"));
+    fn only_the_two_roles_may_be_set() {
+        assert_eq!(role_settings(&[]).unwrap(), RoleSettings::default());
+        let roles = role_settings(&[
+            "role_arn=arn:aws:iam::123456789012:role/agents".to_owned(),
+            "scheduler_role_arn=arn:aws:iam::123456789012:role/schedules".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(roles.role_arn.as_deref(), Some("arn:aws:iam::123456789012:role/agents"));
+        assert_eq!(roles.scheduler_role_arn.as_deref(), Some("arn:aws:iam::123456789012:role/schedules"));
+        assert!(role_settings(&["role_arn=agents".to_owned()]).is_err());
+        assert!(role_settings(&["scheduler_role_arn=agents".to_owned()]).is_err());
+        assert!(role_settings(&["memory=2048".to_owned()]).unwrap_err().message.contains("only takes role_arn"));
     }
 }
