@@ -26,11 +26,11 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use graphrt_plugin::{Environment, EnvironmentProvider, LoadedManifest, LockfileKind};
+use crate::{Environment, EnvironmentProvider, LoadedManifest, LockfileKind};
 use sha2::{Digest as _, Sha256};
 
-use crate::plugin_catalog::archive::{ExtractLimits, extract_tar_gz};
-use crate::plugin_catalog::fetch::{FetchLimits, Location, fetch_bytes};
+use crate::catalog::archive::{ExtractLimits, extract_tar_gz};
+use crate::catalog::fetch::{FetchLimits, Location, fetch_bytes};
 
 /// The runtime directory (default `~/.graphrt/runtimes`).
 pub const RUNTIME_DIR_ENV: &str = "GRAPHRT_RUNTIME_DIR";
@@ -634,7 +634,7 @@ mod tests {
         )
         .unwrap();
         let plugin = LoadedManifest::from_dir(&plugin_dir).unwrap();
-        let graphrt_plugin::Runtime::Process(process) = &plugin.manifest.runtime else { panic!("process") };
+        let crate::Runtime::Process(process) = &plugin.manifest.runtime else { panic!("process") };
         let environment = process.environment.clone().unwrap();
         let provider = UvEnvironments::new(root.join("runtimes"), true, Some(PathBuf::from("/nonexistent/uv")));
         let error = provider.prepare(&plugin, &environment).unwrap_err();

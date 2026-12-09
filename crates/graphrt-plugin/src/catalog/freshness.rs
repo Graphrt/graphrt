@@ -42,7 +42,7 @@ struct Seen {
 
 /// `~/.graphrt/plugin-catalog-state.json`, if a home directory is known.
 pub fn default_state_path() -> Option<PathBuf> {
-    Some(graphrt_plugin::default_install_dir()?.parent()?.join(STATE_FILE))
+    Some(crate::default_install_dir()?.parent()?.join(STATE_FILE))
 }
 
 /// The index whose history is tracked: where it was read from and the key

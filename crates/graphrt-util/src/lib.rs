@@ -1,6 +1,6 @@
 //! Small helpers shared by the graphrt crates: hex, constant time comparison,
-//! `Retry-After` parsing, and (behind features) HMAC-SHA256 and the `reqwest`
-//! client factory.
+//! `Retry-After` parsing, text made safe to print to a terminal, and (behind features)
+//! HMAC-SHA256 and the `reqwest` client factory.
 //!
 //! The crate depends on no other graphrt crate, so any layer may use it.
 
@@ -8,6 +8,7 @@ pub mod ct;
 pub mod hex;
 pub mod retry;
 pub mod secret_refs;
+pub mod terminal_text;
 
 #[cfg(feature = "hmac")]
 pub mod api_keys;

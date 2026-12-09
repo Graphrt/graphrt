@@ -2153,6 +2153,7 @@ dependencies = [
 name = "graphrt-plugin"
 version = "0.14.0"
 dependencies = [
+ "flate2",
  "futures",
  "graphrt-core",
  "graphrt-plugin-sdk",
