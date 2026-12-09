@@ -246,7 +246,7 @@ docker build -f examples/supabase-chatbot/Dockerfile -t supabase-chatbot .   # f
 docker run --rm -p 8080:8080 --env-file examples/supabase-chatbot/.env supabase-chatbot
 ```
 
-Multi-stage: a static musl `graphrt` with only `llm,serve,jwt,plugins` (5.4 MiB
+Multi-stage: a static musl `graphrt` with only `slim,jwt` (`llm,serve,jwt,plugins`) (5.4 MiB
 on macOS arm64; no JS engine, MCP, RAG or WASM), the supabase plugin from a
 pinned graphrt-plugins commit (`PLUGINS_REV`), on
 `gcr.io/distroless/nodejs22-debian12:nonroot` (no shell, no package manager,

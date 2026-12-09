@@ -8,8 +8,8 @@
 # Build args:
 #   FEATURES   cargo features of graphrt-cli (empty = the CLI's default set)
 #   EXTRA_FEATURES  features added to the default set when FEATURES is empty,
-#              e.g. `eval,online-eval,skills,learning,console` (the release image
-#              does this), or `gateway-all,eval,online-eval,skills,learning,console` (the
+#              e.g. `full` (the release image does this: the defaults plus the
+#              opt-in features of releases), or `full,gateway-all` (the
 #              `:<version>-gateway` release
 #              image; run it with `gateway --config ...` instead of the default
 #              `serve` command), or with FEATURES=collab the `:<version>-collab`

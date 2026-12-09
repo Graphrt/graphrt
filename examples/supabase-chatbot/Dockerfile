@@ -32,7 +32,7 @@ ARG PROFILE=min-size
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build -p graphrt-cli --profile "$PROFILE" --locked --no-default-features \
-        --features llm,serve,jwt,plugins \
+        --features slim,jwt \
     && install -D -m 0755 "target/$PROFILE/graphrt" /out/graphrt
 
 FROM alpine:${ALPINE_VERSION} AS plugin

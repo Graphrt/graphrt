@@ -38,7 +38,7 @@ idle_anon_mib = 0.7
 
 [[build]]
 name = "agent-slim"
-features = "serve,llm,plugins"
+features = "slim"
 # 2026-12-01: main measured 7.60 / 6.35 MiB, at both budgets (CI failed whenever a
 # change added a few hundred bytes, e.g. graphrt#241's Gemini tool name mapping).
 # The growth since the 2026-11-22 baseline is the features of 0.8.x in the slim
@@ -79,7 +79,7 @@ idle_anon_mib = 0.75
 # budget is that page higher.
 [[build]]
 name = "agent-slim-gateway"
-features = "serve,llm,plugins,trust-gateway"
+features = "slim,trust-gateway"
 delta_of = "agent-slim"
 delta_kib = { x86_64-linux = 98, aarch64-linux = 77, default = 65 }
 
@@ -101,7 +101,7 @@ delta_kib = { x86_64-linux = 98, aarch64-linux = 77, default = 65 }
 # Budgets are those plus about 5 %.
 [[build]]
 name = "agent-slim-wasm"
-features = "serve,llm,plugins,wasm"
+features = "slim,wasm"
 optional = true
 delta_of = "agent-slim"
 delta_kib = { x86_64-linux = 1103, aarch64-linux = 892, default = 720 }
@@ -109,7 +109,7 @@ idle_anon_mib = 0.75
 
 [[build]]
 name = "agent-slim-gateway-wasm"
-features = "serve,llm,plugins,trust-gateway,wasm"
+features = "slim,trust-gateway,wasm"
 optional = true
 delta_of = "agent-slim-gateway"
 delta_kib = { x86_64-linux = 1103, aarch64-linux = 892, default = 720 }
@@ -117,7 +117,7 @@ idle_anon_mib = 0.75
 
 [[build]]
 name = "agent-slim-gateway-wasm-net"
-features = "serve,llm,plugins,trust-gateway,wasm,http"
+features = "slim,trust-gateway,wasm,http"
 optional = true
 delta_of = "agent-slim-gateway"
 delta_kib = { x86_64-linux = 1333, aarch64-linux = 1074, default = 890 }
@@ -134,7 +134,7 @@ idle_anon_mib = 0.75
 # is not measured.
 [[build]]
 name = "agent-slim-plugin-check"
-features = "serve,llm,plugins,plugin-check"
+features = "slim,plugin-check"
 optional = true
 delta_of = "agent-slim"
 delta_kib = { x86_64-linux = 931, aarch64-linux = 790, default = 790 }

@@ -29,7 +29,7 @@ command. Every `*.yaml` /
 
 The image is the binary plus the distroless base (about 2 MB). Static musl
 `min-size` binaries of agent builds measure 7.4 MiB on x86_64 and 6.2 MiB on
-aarch64 for `FEATURES=serve,llm,plugins`, 4.4 / 3.7 MiB for `FEATURES=serve`
+aarch64 for `FEATURES=slim` (`serve,llm,plugins`), 4.4 / 3.7 MiB for `FEATURES=serve`
 ([bench/baseline/linux-musl.md](../bench/baseline/linux-musl.md)); the default
 feature set is larger (see the README's Binary size). CI keeps these within the budgets of
 [bench/budgets.toml](../bench/budgets.toml).
@@ -37,7 +37,7 @@ feature set is larger (see the README's Binary size). CI keeps these within the 
 | Build argument | Default | Meaning |
 | --- | --- | --- |
 | `FEATURES` | *(empty: CLI defaults)* | Cargo features of `graphrt-cli`, e.g. `FEATURES="llm,http,serve"` for an image without the JS engine or MCP. |
-| `EXTRA_FEATURES` | *(empty)* | Features added to the CLI defaults when `FEATURES` is empty, e.g. `EXTRA_FEATURES=eval,online-eval` for `graphrt eval` and `serve --evaluators` (the published GHCR image is built so). |
+| `EXTRA_FEATURES` | *(empty)* | Features added to the CLI defaults when `FEATURES` is empty, e.g. `EXTRA_FEATURES=eval,online-eval` for `graphrt eval` and `serve --evaluators`, or `EXTRA_FEATURES=full` for what the published GHCR image ships. |
 | `PROFILE` | `min-size` | Cargo profile. `release` is faster to run, `min-size` is smaller. |
 | `RUST_VERSION`, `ALPINE_VERSION` | `1`, `3.22` | Builder image versions. |
 
