@@ -9,5 +9,21 @@
 python-processes = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = 'test(/python/) | binary(plugins) | binary(plugin_env) | binary(local_provider) | package(graphrt-plugin)'
+filter = 'test(/python/) | binary(plugins) | binary(plugin_env) | binary(local_provider) | package(graphrt-plugin) | test(agent_trajectories_replay_from_cassettes) | test(a_warm_hint_starts_the_plugin_pool_and_hello_reports_it_warm)'
 test-group = 'python-processes'
+
+# On a Windows runner the tests that start python stall when a long CPU bound test runs next to
+# them. On 2026-12-09 five of them failed in four runs (queue runs 48221055772, 48224585122,
+# 48224708288 and 48226878134): cli `python_code_requires_explicit_opt_in`, eval
+# `agent_trajectories_replay_from_cassettes` (twice) and gateway_protocol
+# `a_warm_hint_starts_the_plugin_pool_and_hello_reports_it_warm`. Each takes 0.2 to 1.2 s in
+# every green run and took 11 to 22 s in the red ones, past its own 10 s or 15 s limit. Every
+# slow one overlapped `the_default_set_bounds_keep_a_million_host_names_out_of_the_report`
+# (graphrt-plugin-scan: one core of parsing, 34 to 54 s on the runner), and none of the green
+# runs checked had that overlap. Alone, the test is not in anyone's way: it costs about 40 s of the
+# Windows job and nothing on Linux. The eval and gateway_protocol tests also join the python group,
+# because they overlapped each other in run 48224708288.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(the_default_set_bounds_keep_a_million_host_names_out_of_the_report)'
+threads-required = 'num-cpus'
