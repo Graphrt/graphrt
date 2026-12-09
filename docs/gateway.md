@@ -209,12 +209,65 @@ second run. Completion callbacks go through an outbox written in the same
 transaction as the final status and are retried with backoff (signed
 `X-Graphrt-Signature: t=…,v1=…`).
 
-Cron: five fields or `@daily` etc., in any IANA zone (read from the system's
+Cron: five fields or `@daily` etc. (see [Schedule syntax](#schedule-syntax)), in
+any IANA zone (read from the system's
 zoneinfo; install `tzdata` in containers) or a fixed offset. In a DST overlap a
 fire happens once; a fire in a DST gap is skipped and logged, or with
 `catchup: latest|all` runs at the end of the gap. After downtime, `catchup:
 none` logs the missed fires, `latest` runs the last one, `all` runs up to
 `max_catchup`. Jitter is deterministic per fire.
+
+### Schedule syntax
+
+A schedule is five fields, `minute hour day-of-month month day-of-week`, or one
+of `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The same syntax serves
+`crons[].schedule` here and `schedule: { cron: ... }` of a
+[knowledge source](knowledge-connectors.md#schedules).
+
+| Field | Values | Forms |
+| --- | --- | --- |
+| minute | 0 to 59 | `*`, `5`, `1,15`, `9-17`, `*/15`, `10-50/10` |
+| hour | 0 to 23 | the same |
+| day-of-month | 1 to 31 | the same, and `W#N` |
+| month | 1 to 12 or `jan` to `dec` | the same |
+| day-of-week | 0 to 7 or `sun` to `sat` (0 and 7 are Sunday) | the same |
+
+When day-of-month and day-of-week are both restricted, a day that matches
+either one fires (as in Vixie cron). `0 0 13 * fri` fires on every 13th and on
+every Friday.
+
+**`W#N` is the Nth business day of the month**, counted over Monday to Friday
+in the time zone of the schedule. N goes from 1 to 23.
+
+```yaml
+crons:
+  # 08:00 on the second business day of every month
+  - { id: monthly-report, schedule: "0 8 W#2 * *", timezone: Asia/Jakarta }
+```
+
+| Month starts on | `W#1` | `W#2` |
+| --- | --- | --- |
+| Monday to Thursday | the 1st | the 2nd |
+| Friday | the 1st | the 4th (Monday) |
+| Saturday | the 3rd (Monday) | the 4th |
+| Sunday | the 2nd (Monday) | the 3rd |
+
+- A month with fewer than N business days has no fire for `W#N`, the same way
+  `31` skips a month of 30 days. Every month has at least 20, so `W#21` to
+  `W#23` skip some months.
+- `W#N` can stand in a list (`1,W#2`, `W#1,W#10`) but not in a range or a step.
+- Keep day-of-week at `*` for a plain "Nth business day". When it is
+  restricted too, a day that matches either field fires, as described above.
+- Public holidays are not known. A holiday on a Monday to Friday counts as a
+  business day.
+
+Why `W#N`: Quartz and other schedulers already use `15W` for "the business day
+nearest to the 15th", which answers another question (it is tied to a date and
+never leaves the month). A bare `W2` would sit one swap away from `2W` and
+read as the same thing. `W#N` borrows `#` from the Quartz day-of-week form
+`6#3` (the third Friday), where it also means "the Nth one", and cannot be
+mistaken for the nearest day form. The nearest day form itself (`15W`, `LW`)
+is not supported and is refused with a message that names `W#N`.
 
 ## Warm-up and cost guards
 

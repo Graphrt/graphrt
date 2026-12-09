@@ -65,7 +65,10 @@ schedule: manual                                  # only on request (the default
 schedule: { every: 6h }                           # 30m, 6h, 1d: at least 5 minutes
 schedule: { daily: "06:00", timezone: Asia/Jakarta }
 schedule: { cron: "0 */4 * * 1-5", timezone: UTC }
+schedule: { cron: "0 8 W#2 * *", timezone: Asia/Jakarta }   # 08:00 on the second business day of the month
 ```
+
+`cron` takes the [schedule syntax](gateway.md#schedule-syntax) of the gateway.
 
 A source that never synced syncs when the server starts. A sync missed while
 the server was down runs once at the next start, not once per missed slot.
