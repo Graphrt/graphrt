@@ -97,9 +97,16 @@ fn http_post(port: u16, path: &str, body: &str) -> (u16, String) {
     (status, response.split_once("\r\n\r\n").map(|(_, rest)| rest.to_owned()).unwrap_or_default())
 }
 
+/// Whether process `pid` runs (a zombie, which only waits to be reaped, does not): `ps` answers on Linux and
+/// on macOS, where there is no /proc.
 fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map(|stat| !stat.rsplit(')').next().unwrap_or_default().trim_start().starts_with('Z'))
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .map(|output| {
+            let state = String::from_utf8_lossy(&output.stdout);
+            output.status.success() && !state.trim().is_empty() && !state.trim().starts_with('Z')
+        })
         .unwrap_or(false)
 }
 
