@@ -86,6 +86,9 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     #[cfg(not(feature = "project"))]
     let project_recording: ProjectRecording = None;
     let mut options = service_options(&args.services)?;
+    // Secrets kept in Secrets Manager become variables before anything reads one.
+    #[cfg(feature = "secret-refs")]
+    super::secret_refs::resolve(&mut options).await?;
     // Recording or replaying every run the server makes, in one file.
     #[cfg(feature = "record")]
     let recording = {
@@ -106,9 +109,14 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     // newline that clients never send.
     let api_key =
         lookup_env(&options, &args.api_key_env).map(|key| key.trim().to_owned()).filter(|key| !key.is_empty());
+    // The console takes a plain key only: the signing key of named keys is no key.
+    #[cfg(feature = "console")]
+    let console_key = api_key.clone();
+    #[cfg(feature = "named-api-keys")]
+    let (api_key, named_keys) = super::named_keys::from_env(api_key, |name| lookup_env(&options, name))?;
     // The console's secrets and registry versions are part of what is served.
     #[cfg(feature = "console")]
-    let (console, files) = super::console::open(&args, &mut options, files, api_key.as_deref())?;
+    let (console, files) = super::console::open(&args, &mut options, files, console_key.as_deref())?;
     #[cfg(feature = "jwt")]
     let user_auth = user_auth_from_args(&args, &options, api_key.is_some()).await?;
     #[cfg(feature = "jwt")]
@@ -120,6 +128,8 @@ pub async fn serve(args: ServeArgs) -> Result<u8, CliError> {
     let configured =
         configured_state(&args, &options, &files, api_key.clone(), telemetry.clone(), verifies_user_tokens);
     let state = configured.await?;
+    #[cfg(feature = "named-api-keys")]
+    let state = state.with_named_keys(named_keys);
     #[cfg(feature = "web-chat")]
     let user_token_header = user_auth.as_ref().map(|auth| auth.header().to_string());
     #[cfg(feature = "jwt")]

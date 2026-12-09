@@ -28,6 +28,8 @@ graphrt deploy capabilities --json
       "modes": ["scale-to-zero"],
       "default_mode": "scale-to-zero",
       "max_request_secs": 900,
+      "named_api_keys": { "subcommands": ["list-api-keys", "add-api-key", "revoke-api-key"], "max_keys": 20 },
+      "secret_refs": { "flag": "--secret NAME=arn:aws:secretsmanager:...[#field]", "read": "when the server starts, with the function's role" },
       "serve": ["chat", "cors-origin", "conversations", "monitor", "devices", "approvals", "expire-approvals", "push", "channel"],
       "store": { "kind": "s3", "features": ["conversations", "monitor", "devices", "push", "channel"], "drop_store": true, "requires_feature": "store-s3", "available": true },
       "memory": { "kept": false, "refused": "Lambda keeps no files between requests, and requests at once would write notes apart" },
@@ -54,6 +56,7 @@ makes no network call. The schema is
 | `flags` | flags only this target takes (besides the common `--deployment`, `--version`, `--json` and the `serve` flags) |
 | `modes` | values of `--mode` |
 | `max_request_secs` | longest request the platform serves, `null` for no limit |
+| `named_api_keys`, `secret_refs` | Lambda only: several named API keys (the subcommands that manage them) and secrets kept in Secrets Manager as references. Absent in tools older than the field |
 | `serve` | `graphrt serve` features a deploy can turn on (the flags without `--`) |
 | `store` | where the features in `store.features` keep their state: a Fly volume, a Cloud Run bucket or the deployment's S3 bucket on Lambda. `drop_store`: `--drop-store` deletes it |
 | `channels` | values of `--channel` |

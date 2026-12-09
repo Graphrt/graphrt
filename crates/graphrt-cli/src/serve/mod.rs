@@ -73,10 +73,14 @@ pub mod hold;
 mod local_host;
 #[cfg(feature = "web-monitor")]
 mod monitor;
+#[cfg(feature = "named-api-keys")]
+mod named_keys;
 mod page_context;
 mod resume;
 mod router;
 mod runs;
+#[cfg(feature = "secret-refs")]
+mod secret_refs;
 mod snapshot_signature;
 mod sse;
 mod start;

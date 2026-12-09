@@ -234,3 +234,99 @@ fn an_agent_that_remembers_is_refused_before_any_aws_call() {
     assert_eq!((line["code"].as_str(), output.status.code()), (Some("invalid_input"), Some(2)), "{line}");
     assert!(line["message"].as_str().unwrap().contains("--target fly"), "{line}");
 }
+
+const REFERENCE: &str = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:prod/openai-AbCdEf";
+
+#[test]
+fn secret_references_are_checked_before_any_aws_call() {
+    let dir = Dir::new("secret-refs");
+
+    let (line, code) = deploy(&["--secret", "OPENAI_API_KEY=arn:aws:s3:::bucket"], dir.path());
+    assert_eq!((line["code"].as_str(), code), (Some("invalid_input"), Some(2)), "{line}");
+    assert!(line["message"].as_str().unwrap().contains("--secret OPENAI_API_KEY"), "{line}");
+
+    let both = format!("OPENAI_API_KEY={REFERENCE}");
+    let (line, _) = deploy(&["--secret", "OPENAI_API_KEY", "--secret", &both], dir.path());
+    assert_eq!(line["code"], "invalid_input", "{line}");
+    assert!(line["message"].as_str().unwrap().contains("given twice"), "{line}");
+
+    let reserved = format!("GRAPHRT_API_KEYS={REFERENCE}");
+    let (line, _) = deploy(&["--secret", &reserved], dir.path());
+    assert!(line["message"].as_str().unwrap().contains("reserved"), "{line}");
+
+    // A good reference goes on to AWS, which is unreachable here, and the ARN is no secret.
+    let other = format!("DB_PASSWORD={REFERENCE}#password");
+    let (line, _) = deploy(&["--secret", &other], dir.path());
+    assert_eq!(line["code"], "aws_unavailable", "{line}");
+
+    // Fly cannot read Secrets Manager.
+    let output = graphrt(
+        &[
+            "--target",
+            "fly",
+            "--direct",
+            "--deployment",
+            "support",
+            "--version",
+            "v1",
+            "--secret",
+            &both,
+            "--json",
+            &workflow(),
+        ],
+        dir.path(),
+    );
+    let line = last_line(&output);
+    assert_eq!(line["code"], "invalid_input", "{line}");
+}
+
+#[test]
+fn api_key_names_are_checked_before_any_aws_call() {
+    let dir = Dir::new("key-names");
+    for command in ["add-api-key", "revoke-api-key"] {
+        let output = graphrt(
+            &[
+                command,
+                "Bad Name",
+                "--target",
+                "lambda",
+                "--direct",
+                "--deployment",
+                "support",
+                "--region",
+                "ap-southeast-1",
+                "--json",
+            ],
+            dir.path(),
+        );
+        let line = last_line(&output);
+        assert_eq!(line["code"], "invalid_input", "{line}");
+        assert!(line["message"].as_str().unwrap().contains("API key name"), "{line}");
+    }
+    let output = graphrt(
+        &[
+            "list-api-keys",
+            "--target",
+            "lambda",
+            "--direct",
+            "--deployment",
+            "support",
+            "--region",
+            "ap-southeast-1",
+            "--json",
+        ],
+        dir.path(),
+    );
+    assert_eq!(last_line(&output)["code"], "aws_unavailable");
+}
+
+#[test]
+fn the_capabilities_say_how_many_named_keys_a_function_holds() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        .args(["deploy", "capabilities", "--json"])
+        .output()
+        .expect("run graphrt");
+    let line: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let lambda = line["targets"].as_array().unwrap().iter().find(|target| target["target"] == "lambda").unwrap();
+    assert_eq!(lambda["named_api_keys"]["max_keys"], graphrt_provider_aws::direct::MAX_KEYS);
+}

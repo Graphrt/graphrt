@@ -31,6 +31,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
         return Err(Failure::invalid("--profile is an AWS option (--target lambda)"));
     }
     let common = common_deploy(args, reporter)?;
+    common.refuse_secret_refs("fly")?;
     let direct = direct_for(&common.deployment, args.app.as_deref())?;
     let image = args.image.clone().or_else(|| super::default_image_for(&common.serve)).unwrap_or_else(default_image);
     let request = DeployRequest {
@@ -140,6 +141,12 @@ pub(super) fn run_action(action: &DeployAction, reporter: &Reporter) -> Result<(
                 "version": version, "changed": serving.is_some(),
             });
             (fields, human)
+        }
+        DeployAction::AddApiKey { .. } | DeployAction::RevokeApiKey { .. } | DeployAction::ListApiKeys(_) => {
+            return Err(Failure::invalid(format!(
+                "{} is for --target lambda: named API keys are kept by the Lambda deployer",
+                action.name()
+            )));
         }
         DeployAction::Remove(_) => {
             let removed = runtime.block_on(direct.remove())?;

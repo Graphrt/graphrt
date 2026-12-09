@@ -16,9 +16,11 @@
 //!   `RESPONSE_STREAM` for SSE): graphrt's API key protects the agent.
 //!   A new version is health checked (`GET /readyz`) by invoking it directly
 //!   before `live` moves, so a broken version never serves.
-//! - **State.** The API key and the `--secret` values are environment
-//!   variables of the function (encrypted at rest by Lambda), kept from one
-//!   deploy to the next. Lambda keeps no disk between requests, so the features
+//! - **State.** The API keys (as digests, several, each revoked alone) and
+//!   the `--secret` values are environment variables of the function
+//!   (encrypted at rest by Lambda), kept from one deploy to the next. A
+//!   `--secret NAME=arn:aws:secretsmanager:...` keeps only the ARN there: the
+//!   server reads the value when it starts. Lambda keeps no disk between requests, so the features
 //!   that need `graphrt serve --store` are refused.
 //! - **Pause** sets the reserved concurrency to 0 (every request gets 429),
 //!   **remove** deletes the function, its ECR repository, its role (when graphrt
@@ -26,6 +28,7 @@
 
 mod account;
 mod bucket;
+mod keys;
 mod layer;
 mod lifecycle;
 pub mod registry;
@@ -41,6 +44,8 @@ use crate::auth::CredentialChain;
 use crate::rest::{ApiLimits, AwsRestClient, ServiceEndpoint};
 
 pub use crate::api::direct::{AgentFile, Step, StepEvent, StepStatus};
+pub use graphrt_util::secret_refs::SecretRef;
+pub use keys::{ApiKeyInfo, DEFAULT_KEY_NAME, MAX_KEYS};
 pub use lifecycle::{DeployFailure, DeploymentState, DeploymentStatus, Progress, ServingVersion, VersionSummary};
 
 /// Environment variable holding the deployment's API key (`graphrt serve` reads it).
@@ -71,8 +76,15 @@ pub struct DeployRequest {
     pub adapter_image: String,
     /// Secrets to set: name → value (never logged or returned). Earlier ones are kept.
     pub secrets: BTreeMap<String, String>,
+    /// Secrets read from Secrets Manager when the server starts: only the
+    /// reference is stored, never the value. They replace a `secrets` entry of the same name.
+    pub secret_refs: Vec<SecretRef>,
     /// A fresh API key, used when the function has none yet or `rotate_api_key` is set.
     pub api_key_candidate: String,
+    /// A random value the server signs chat sessions and snapshots with when
+    /// the function has no plain API key; used only when it has none yet.
+    pub signing_key_candidate: String,
+    /// Replace the key named `default` (and the plain key of an older deployment).
     pub rotate_api_key: bool,
     pub agent: AgentFile,
     /// Name the agent is served under (`POST /v1/workflows/{workflow}/runs`).

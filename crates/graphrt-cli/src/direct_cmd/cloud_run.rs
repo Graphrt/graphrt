@@ -41,6 +41,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     }
     let labels = parse_labels(&args.labels)?;
     let common = common_deploy(args, reporter)?;
+    common.refuse_secret_refs("cloud-run")?;
     let direct =
         direct_for(&common.deployment, args.app.as_deref(), args.project.as_deref(), args.region.as_deref(), labels)?;
     let request = DeployRequest {
@@ -158,6 +159,12 @@ pub(super) fn run_action(action: &DeployAction, reporter: &Reporter) -> Result<(
                 "app": app, "url": url, "status": "online", "version": version, "changed": serving.is_some(),
             });
             (fields, human)
+        }
+        DeployAction::AddApiKey { .. } | DeployAction::RevokeApiKey { .. } | DeployAction::ListApiKeys(_) => {
+            return Err(Failure::invalid(format!(
+                "{} is for --target lambda: named API keys are kept by the Lambda deployer",
+                action.name()
+            )));
         }
         DeployAction::Remove(_) => {
             let removed = runtime.block_on(direct.remove())?;

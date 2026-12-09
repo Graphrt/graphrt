@@ -107,16 +107,41 @@ pub(crate) async fn put_store_policy(iam: &AwsRestClient, name: &str, document: 
     .map_err(|error| DirectError::from_aws(error, "let the function's role use the store bucket"))
 }
 
+/// Name of the inline policy that lets the role read the secrets a deploy references.
+pub(crate) const SECRETS_POLICY: &str = "graphrt-secrets";
+
+/// Lets role `name` read the Secrets Manager secrets of `document` (an inline policy, replaced each time).
+pub(crate) async fn put_secrets_policy(iam: &AwsRestClient, name: &str, document: &str) -> Result<(), DirectError> {
+    query_call(
+        iam,
+        "PutRolePolicy",
+        "2010-05-08",
+        &[("RoleName", name), ("PolicyName", SECRETS_POLICY), ("PolicyDocument", document)],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| DirectError::from_aws(error, "let the function's role read its Secrets Manager secrets"))
+}
+
+/// Removes the secrets policy of role `name` (a missing one is fine).
+pub(crate) async fn delete_secrets_policy(iam: &AwsRestClient, name: &str) -> Result<(), DirectError> {
+    delete_inline_policy(iam, name, SECRETS_POLICY, "remove the secrets policy of the function's role").await
+}
+
 /// Removes the store policy of role `name` (a missing one is fine).
 pub(crate) async fn delete_store_policy(iam: &AwsRestClient, name: &str) -> Result<(), DirectError> {
-    match query_call(iam, "DeleteRolePolicy", "2010-05-08", &[("RoleName", name), ("PolicyName", STORE_POLICY)]).await {
+    delete_inline_policy(iam, name, STORE_POLICY, "remove the store policy of the function's role").await
+}
+
+async fn delete_inline_policy(iam: &AwsRestClient, name: &str, policy: &str, context: &str) -> Result<(), DirectError> {
+    match query_call(iam, "DeleteRolePolicy", "2010-05-08", &[("RoleName", name), ("PolicyName", policy)]).await {
         Ok(_) => Ok(()),
         Err(error)
             if error.message.starts_with("NoSuchEntity") || error.kind == crate::api::ProviderErrorKind::NotFound =>
         {
             Ok(())
         }
-        Err(error) => Err(DirectError::from_aws(error, "remove the store policy of the function's role")),
+        Err(error) => Err(DirectError::from_aws(error, context)),
     }
 }
 
@@ -132,6 +157,7 @@ pub(crate) async fn delete_role(iam: &AwsRestClient, name: &str) -> Result<bool,
     }
     let context = "delete the function's IAM role";
     delete_store_policy(iam, name).await?;
+    delete_secrets_policy(iam, name).await?;
     match query_call(
         iam,
         "DetachRolePolicy",

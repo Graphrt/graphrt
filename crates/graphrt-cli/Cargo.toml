@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost"]
 # The project config `graphrt.yaml` (plugins, env file, providers, budgets),
 # read next to the workflow (or the served folder) or in the current directory
 # by `run`, `validate`, `inspect` and `serve` (`--config`, `--no-config`). Not
@@ -295,6 +295,13 @@ deploy-cloud-run = ["dep:graphrt-gcp", "graphrt-gcp/direct-cloud-run", "dep:grap
 # an agent on a public AWS Lambda Function URL, scaled to zero, no gateway. Signs
 # with the AWS credentials of the environment or a profile (`--profile`); see
 # docs/deploy-direct-aws.md.
+# Several named API keys per server (`GRAPHRT_API_KEYS`, kept as digests), which
+# `graphrt deploy --target lambda --direct` uses. Not in the slim builds.
+named-api-keys = ["serve"]
+# Secrets read from AWS Secrets Manager when the server starts
+# (`GRAPHRT_SECRET_REFS`, `--secret NAME=arn:aws:secretsmanager:...` of a direct
+# Lambda deploy). Not in the slim builds.
+secret-refs = ["serve", "dep:graphrt-provider-aws", "graphrt-provider-aws/auth-aws"]
 deploy-aws = ["dep:graphrt-provider-aws", "graphrt-provider-aws/direct-lambda", "dep:graphrt-provider-api", "graphrt-provider-api/direct", "dep:reqwest", "dep:rustls", "dep:getrandom", "dep:graphrt-bundle"]
 # Opt-in anonymous usage telemetry of the CLI binary (`graphrt telemetry`). Off
 # by default and inert unless an endpoint is configured; see docs/telemetry.md.

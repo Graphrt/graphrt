@@ -148,6 +148,15 @@ pub fn capabilities() -> Value {
         "modes": ["scale-to-zero"],
         "default_mode": "scale-to-zero",
         "max_request_secs": 900,
+        "named_api_keys": {
+            "subcommands": ["list-api-keys", "add-api-key", "revoke-api-key"],
+            // graphrt_provider_aws::direct::MAX_KEYS, which this build may not link.
+            "max_keys": 20,
+        },
+        "secret_refs": {
+            "flag": "--secret NAME=arn:aws:secretsmanager:...[#field]",
+            "read": "when the server starts, with the function's role",
+        },
         "serve": SERVE_FEATURES,
         "store": {
             "kind": "s3",

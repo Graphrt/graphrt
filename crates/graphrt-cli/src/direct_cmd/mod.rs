@@ -138,7 +138,7 @@ impl Reporter {
         if let Value::Object(fields) = self.scrub_value(fields) {
             line.extend(fields);
         }
-        if line.get("action").and_then(Value::as_str) == Some("deploy") {
+        if matches!(line.get("action").and_then(Value::as_str), Some("deploy" | "add-api-key")) {
             line.insert("api_key".to_owned(), api_key.map_or(Value::Null, Value::from));
         }
         self.stdout_line(&Value::Object(line).to_string());
@@ -190,14 +190,15 @@ pub fn deploy(args: &DeployRunArgs) -> Result<u8, CliError> {
 /// # Errors
 /// Any failure, after its `error` line (with `--json`).
 pub fn manage(action: &DeployAction) -> Result<u8, CliError> {
-    let reporter = Reporter::new(action.target().json);
+    #[allow(unused_mut)]
+    let mut reporter = Reporter::new(action.target().json);
     let outcome = match action.target().target {
         #[cfg(feature = "deploy-fly")]
         DeployTarget::Fly => fly::run_action(action, &reporter),
         #[cfg(feature = "deploy-cloud-run")]
         DeployTarget::CloudRun => cloud_run::run_action(action, &reporter),
         #[cfg(feature = "deploy-aws")]
-        DeployTarget::Lambda => lambda::run_action(action, &reporter),
+        DeployTarget::Lambda => lambda::run_action(action, &mut reporter),
         other => Err(Failure::invalid(format!("--direct does not support --target {}", other.kind()))),
     };
     match outcome {
@@ -212,8 +213,14 @@ pub(crate) struct CommonDeploy {
     pub(crate) version: String,
     pub(crate) serve: ServeOptions,
     pub(crate) secrets: BTreeMap<String, String>,
+    /// `--secret NAME=arn:aws:secretsmanager:...`: read by the agent when it starts (Lambda only).
+    #[cfg(feature = "deploy-aws")]
+    pub(crate) secret_refs: Vec<graphrt_util::secret_refs::SecretRef>,
     pub(crate) agent: AgentFile,
     pub(crate) api_key_candidate: String,
+    /// A random value the server signs with when it has no plain API key (Lambda).
+    #[cfg(feature = "deploy-aws")]
+    pub(crate) signing_key_candidate: String,
     pub(crate) mode: ServiceMode,
 }
 
@@ -225,7 +232,10 @@ pub(crate) fn common_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Re
     let workflow_path =
         args.workflow.clone().ok_or_else(|| Failure::invalid("a workflow or bundle file is required"))?;
     let serve = serve_options(&args.serve)?;
-    let secrets = read_secrets(&args.secrets)?;
+    let (plain, references): (Vec<String>, Vec<String>) =
+        args.secrets.iter().cloned().partition(|argument| !graphrt_util::secret_refs::is_reference(argument));
+    let secrets = read_secrets(&plain)?;
+    let secret_refs = read_secret_refs(&references, &secrets)?;
     for value in secrets.values() {
         reporter.hide(value);
     }
@@ -236,11 +246,27 @@ pub(crate) fn common_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Re
     let api_key_candidate = generate_api_key()?;
     // Hidden everywhere except the field that hands it over.
     reporter.hide(&api_key_candidate);
+    let signing_key_candidate = generate_api_key()?;
+    reporter.hide(&signing_key_candidate);
     let mode = match args.mode {
         Some(DirectMode::AlwaysOn) => ServiceMode::AlwaysOn,
         Some(DirectMode::ScaleToZero) | None => ServiceMode::ScaleToZero,
     };
-    Ok(CommonDeploy { deployment, version, serve, secrets, agent, api_key_candidate, mode })
+    #[cfg(not(feature = "deploy-aws"))]
+    let _ = (&secret_refs, &signing_key_candidate);
+    Ok(CommonDeploy {
+        deployment,
+        version,
+        serve,
+        secrets,
+        #[cfg(feature = "deploy-aws")]
+        secret_refs,
+        agent,
+        api_key_candidate,
+        #[cfg(feature = "deploy-aws")]
+        signing_key_candidate,
+        mode,
+    })
 }
 
 /// The `graphrt serve` features of a deploy, from its flags.
@@ -282,13 +308,32 @@ pub(crate) fn serve_options(args: &DirectServeArgs) -> Result<ServeOptions, Fail
     })
 }
 
+/// The `--secret NAME=arn:aws:secretsmanager:...` arguments, checked.
+fn read_secret_refs(
+    arguments: &[String],
+    plain: &BTreeMap<String, String>,
+) -> Result<Vec<graphrt_util::secret_refs::SecretRef>, Failure> {
+    let mut references: Vec<graphrt_util::secret_refs::SecretRef> = Vec::new();
+    for argument in arguments {
+        let reference = graphrt_util::secret_refs::SecretRef::parse(argument).map_err(|reason| {
+            Failure::invalid(format!("--secret {}: {reason}", argument.split('=').next().unwrap_or_default()))
+        })?;
+        if plain.contains_key(&reference.name) || references.iter().any(|other| other.name == reference.name) {
+            return Err(Failure::invalid(format!("--secret {} is given twice", reference.name)));
+        }
+        references.push(reference);
+    }
+    Ok(references)
+}
+
 /// Values of `--secret NAME` from the environment variables of the same name.
 pub(crate) fn read_secrets(names: &[String]) -> Result<BTreeMap<String, String>, Failure> {
     let mut secrets = BTreeMap::new();
     for name in names {
         if name.contains('=') {
             return Err(Failure::invalid(format!(
-                "--secret takes a NAME with --direct (the value comes from ${{NAME}}), got `{}`",
+                "--secret takes a NAME with --direct (the value comes from ${{NAME}}), or on Lambda \
+                 NAME=arn:aws:secretsmanager:..., got `{}`",
                 name.split('=').next().unwrap_or_default()
             )));
         }
@@ -411,6 +456,21 @@ pub(crate) fn generate_api_key() -> Result<String, Failure> {
     getrandom::fill(&mut bytes).map_err(|error| Failure::new("internal", format!("no random source: {error}")))?;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(format!("{API_KEY_PREFIX}{hex}"))
+}
+
+impl CommonDeploy {
+    /// Refuses `--secret NAME=arn:aws:secretsmanager:...` on a platform that cannot read Secrets Manager.
+    pub(crate) fn refuse_secret_refs(&self, target: &str) -> Result<(), Failure> {
+        #[cfg(feature = "deploy-aws")]
+        if !self.secret_refs.is_empty() {
+            return Err(Failure::invalid(format!(
+                "--secret NAME=arn:aws:secretsmanager:... is for --target lambda: on {target} pass --secret NAME"
+            )));
+        }
+        #[cfg(not(feature = "deploy-aws"))]
+        let _ = target;
+        Ok(())
+    }
 }
 
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, Failure> {
