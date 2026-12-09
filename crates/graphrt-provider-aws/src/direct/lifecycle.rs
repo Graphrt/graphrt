@@ -8,6 +8,7 @@ use std::time::Instant;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::keys;
 use super::layer::{Entry, build, extract_file};
 use super::registry::{
     Ecr, ImageRef, RegistryReader, config_labels, config_with_label, config_with_layer, manifest_with_layer,
@@ -21,6 +22,7 @@ use crate::auth::sigv4::uri_encode;
 use crate::lambda::lwa::AgentRequest;
 use crate::lambda::{InvokeError, LambdaConfig, LambdaProvider};
 use crate::rest::is_conflict;
+use graphrt_util::secret_refs::SecretRef;
 
 /// Progress callback of a deploy, rollback or resume.
 pub type Progress<'a> = &'a mut (dyn FnMut(StepEvent) + Send);
@@ -552,7 +554,7 @@ impl LambdaDirect {
     }
 
     /// Invokes version `number` with `GET /readyz` until it answers 200.
-    async fn check_health(&self, number: u64, max_crashes: u32) -> Result<(), DirectError> {
+    async fn check_health(&self, number: u64, max_crashes: u32, references: &[SecretRef]) -> Result<(), DirectError> {
         let config = LambdaConfig {
             endpoint: self.settings.lambda.clone(),
             limits: self.settings.limits,
@@ -597,8 +599,9 @@ impl LambdaDirect {
             ErrorCode::HealthCheckFailed,
             format!(
                 "the new version does not start: {why} ({last}). The previous version keeps serving. \
-                 The function's logs are in CloudWatch, log group {} (AWS console, CloudWatch, Log groups)",
-                self.log_group()
+                 The function's logs are in CloudWatch, log group {} (AWS console, CloudWatch, Log groups){}",
+                self.log_group(),
+                secrets_hint(references)
             ),
         ))
     }
@@ -805,34 +808,51 @@ impl LambdaDirect {
         let (image_uri, architecture) = self.push_image(request, &account).await?;
         event(&mut progress, Step::Preparing, StepStatus::Done, format!("image {image_uri} ({architecture})"));
 
-        event(&mut progress, Step::Secrets, StepStatus::Running, "API key and secrets");
+        event(&mut progress, Step::Secrets, StepStatus::Running, "API keys and secrets");
         let previous = existing_configuration.as_ref().map(environment_of).unwrap_or_default();
         let mut secrets = secrets_of(&previous);
+        let earlier_references = keys::references(&secrets)?;
         secrets.extend(request.secrets.clone());
-        let new_key = if request.rotate_api_key || !secrets.contains_key(API_KEY_ENV) {
-            secrets.insert(API_KEY_ENV.to_owned(), request.api_key_candidate.clone());
-            Some(request.api_key_candidate.clone())
-        } else {
-            None
-        };
+        let references = keys::apply_references(&mut secrets, &request.secrets, &request.secret_refs)?;
+        let new_key = keys::for_deploy(
+            &mut secrets,
+            &request.api_key_candidate,
+            &request.signing_key_candidate,
+            request.rotate_api_key,
+        )?;
         let environment = full_environment(&secrets, &request.deployment, &request.version);
-        if environment.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>() > MAX_ENVIRONMENT_BYTES {
-            return Err(DeployFailure {
-                error: DirectError::invalid(
-                    "the secrets take more than Lambda's 4 KB of environment: pass fewer or shorter --secret values",
-                ),
-                api_key: None,
-            });
+        check_environment_size(&environment)?;
+        if request.role_arn.is_none() && (!references.is_empty() || !earlier_references.is_empty()) {
+            if references.is_empty() {
+                account::delete_secrets_policy(&self.iam, &self.role_name()).await?;
+            } else {
+                account::put_secrets_policy(&self.iam, &self.role_name(), &keys::read_policy(&references)).await?;
+                // IAM takes seconds to apply a policy the first instance needs at start.
+                new_policy |= references != earlier_references;
+            }
         }
-        let names: Vec<&str> = secrets.keys().filter(|key| *key != API_KEY_ENV).map(String::as_str).collect();
+        let mut names: Vec<String> = secrets
+            .keys()
+            .filter(|key| *key != API_KEY_ENV && !keys::RESERVED.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        names.extend(references.iter().map(|reference| format!("{} (Secrets Manager)", reference.name)));
+        names.sort();
+        let key_names: Vec<String> = keys::list(&secrets)?.into_iter().map(|key| key.name).collect();
         event(
             &mut progress,
             Step::Secrets,
             StepStatus::Done,
             format!(
-                "{} API key, secrets: {}",
+                "{} API key, keys: {}, secrets: {}{}",
                 if new_key.is_some() { "new" } else { "kept the" },
-                if names.is_empty() { "none".to_owned() } else { names.join(", ") }
+                key_names.join(", "),
+                if names.is_empty() { "none".to_owned() } else { names.join(", ") },
+                if !references.is_empty() && request.role_arn.is_some() {
+                    " (the role you gave must allow secretsmanager:GetSecretValue on them)"
+                } else {
+                    ""
+                }
             ),
         );
         let failure = |error: DirectError| DeployFailure { error, api_key: new_key.clone() };
@@ -877,7 +897,7 @@ impl LambdaDirect {
             self.lift_pause().await.map_err(&failure)?;
         }
         let crash_budget = if new_policy { MAX_START_CRASHES_NEW_POLICY } else { MAX_START_CRASHES };
-        if let Err(error) = self.check_health(number, crash_budget).await {
+        if let Err(error) = self.check_health(number, crash_budget, &references).await {
             if paused {
                 let _still_paused = self.set_pause().await;
             }
@@ -1113,48 +1133,14 @@ impl LambdaDirect {
             event(&mut progress, Step::Checking, StepStatus::Running, format!("moving live to {label}"));
             target.number
         } else {
-            event(
+            self.republish(
+                &target,
+                &configuration,
+                &today,
                 &mut progress,
-                Step::Starting,
-                StepStatus::Running,
-                format!("publishing {label} again with the current API key and secrets"),
-            );
-            let old = self.get_function(Some(&target.number.to_string())).await?.ok_or_else(|| {
-                DirectError::new(ErrorCode::NotFound, format!("Lambda version {} is gone", target.number))
-            })?;
-            let old_configuration = old.get("Configuration").cloned().unwrap_or(Value::Null);
-            let image_uri = old
-                .get("Code")
-                .and_then(|code| code.get("ImageUri"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| DirectError::new(ErrorCode::AwsApi, "the old version has no image"))?
-                .to_owned();
-            let architecture = old_configuration
-                .get("Architectures")
-                .and_then(Value::as_array)
-                .and_then(|items| items.first())
-                .and_then(Value::as_str)
-                .unwrap_or("x86_64")
-                .to_owned();
-            let command: Vec<String> = old_configuration
-                .get("ImageConfigResponse")
-                .and_then(|response| response.get("ImageConfig"))
-                .and_then(|config| config.get("Command"))
-                .and_then(Value::as_array)
-                .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                .unwrap_or_else(|| serve_command(&[]));
-            let deployment =
-                target.environment.get("GRAPHRT_DEPLOYMENT").cloned().unwrap_or_else(|| self.function.clone());
-            let environment = full_environment(&today, &deployment, label);
-            let memory = old_configuration.get("MemorySize").and_then(Value::as_u64).unwrap_or(512);
-            let role = configuration.get("Role").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let description = version_description(label, &target.workflow, target.deployed_ms);
-            let new_configuration = self.configuration(&role, &environment, &command, memory, &description);
-            let number = self.publish(&new_configuration, &image_uri, &architecture, true, &description).await?;
-            event(&mut progress, Step::Starting, StepStatus::Done, format!("Lambda version {number}"));
-            event(&mut progress, Step::Checking, StepStatus::Running, "calling /readyz");
-            self.check_health(number, MAX_START_CRASHES).await?;
-            number
+                format!("publishing {label} again with the current API keys and secrets"),
+            )
+            .await?
         };
         self.point_live(number).await?;
         let url = self.ensure_function_url().await?;
@@ -1164,6 +1150,127 @@ impl LambdaDirect {
             region: self.settings.region.clone(),
             url,
             version: label.to_owned(),
+            workflow: Some(target.workflow),
+        })
+    }
+
+    /// Publishes the image of `target` again with `secrets` as its environment
+    /// and health checks it. Returns the new Lambda version's number.
+    async fn republish(
+        &self,
+        target: &PublishedVersion,
+        configuration: &Value,
+        secrets: &BTreeMap<String, String>,
+        progress: &mut Progress<'_>,
+        message: String,
+    ) -> Result<u64, DirectError> {
+        let label = target.label.as_str();
+        event(progress, Step::Starting, StepStatus::Running, message);
+        let old = self.get_function(Some(&target.number.to_string())).await?.ok_or_else(|| {
+            DirectError::new(ErrorCode::NotFound, format!("Lambda version {} is gone", target.number))
+        })?;
+        let old_configuration = old.get("Configuration").cloned().unwrap_or(Value::Null);
+        let image_uri = old
+            .get("Code")
+            .and_then(|code| code.get("ImageUri"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| DirectError::new(ErrorCode::AwsApi, "the old version has no image"))?
+            .to_owned();
+        let architecture = old_configuration
+            .get("Architectures")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(Value::as_str)
+            .unwrap_or("x86_64")
+            .to_owned();
+        let command: Vec<String> = old_configuration
+            .get("ImageConfigResponse")
+            .and_then(|response| response.get("ImageConfig"))
+            .and_then(|config| config.get("Command"))
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_else(|| serve_command(&[]));
+        let deployment = target.environment.get("GRAPHRT_DEPLOYMENT").cloned().unwrap_or_else(|| self.function.clone());
+        let environment = full_environment(secrets, &deployment, label);
+        let memory = old_configuration.get("MemorySize").and_then(Value::as_u64).unwrap_or(512);
+        let role = configuration.get("Role").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let description = version_description(label, &target.workflow, target.deployed_ms);
+        let new_configuration = self.configuration(&role, &environment, &command, memory, &description);
+        let number = self.publish(&new_configuration, &image_uri, &architecture, true, &description).await?;
+        event(progress, Step::Starting, StepStatus::Done, format!("Lambda version {number}"));
+        event(progress, Step::Checking, StepStatus::Running, "calling /readyz");
+        self.check_health(number, MAX_START_CRASHES, &keys::references(secrets)?).await?;
+        Ok(number)
+    }
+
+    /// The keys of the deployment (names only, never a key).
+    pub async fn list_api_keys(&self) -> Result<Vec<keys::ApiKeyInfo>, DirectError> {
+        let (_, target) = self.live_target().await?;
+        keys::list(&secrets_of(&target.environment))
+    }
+
+    /// The function's configuration and the version `live` serves.
+    async fn live_target(&self) -> Result<(Value, PublishedVersion), DirectError> {
+        let function = self.require_function().await?;
+        let configuration = function.get("Configuration").cloned().unwrap_or(Value::Null);
+        let live = self.live_version().await?.ok_or_else(|| {
+            DirectError::new(ErrorCode::NotFound, format!("{} has no live version yet: deploy it first", self.function))
+        })?;
+        let target = self
+            .versions()
+            .await?
+            .into_iter()
+            .find(|version| version.number == live)
+            .ok_or_else(|| DirectError::new(ErrorCode::NotFound, format!("Lambda version {live} is gone")))?;
+        Ok((configuration, target))
+    }
+
+    /// Adds the key `name` (`key` is its value, shown to the person by the caller).
+    /// The other keys keep working.
+    pub async fn add_api_key(
+        &self,
+        name: &str,
+        key: &str,
+        signing_key_candidate: &str,
+        progress: Progress<'_>,
+    ) -> Result<ServingVersion, DirectError> {
+        self.change_keys(progress, |secrets| keys::add(secrets, name, key, signing_key_candidate)).await
+    }
+
+    /// Revokes the key `name` for good; the others keep working.
+    pub async fn revoke_api_key(
+        &self,
+        name: &str,
+        signing_key_candidate: &str,
+        progress: Progress<'_>,
+    ) -> Result<ServingVersion, DirectError> {
+        self.change_keys(progress, |secrets| keys::revoke(secrets, name, signing_key_candidate)).await
+    }
+
+    /// Publishes the serving version again with the keys changed by `change`
+    /// (its image and settings stay), then moves `live` to it.
+    async fn change_keys(
+        &self,
+        progress: Progress<'_>,
+        change: impl FnOnce(&mut BTreeMap<String, String>) -> Result<(), DirectError>,
+    ) -> Result<ServingVersion, DirectError> {
+        let mut progress = progress;
+        let (configuration, target) = self.live_target().await?;
+        // The keys of the version that serves, not of a later attempt that never did.
+        let mut secrets = secrets_of(&target.environment);
+        change(&mut secrets)?;
+        let deployment = target.environment.get("GRAPHRT_DEPLOYMENT").cloned().unwrap_or_else(|| self.function.clone());
+        check_environment_size(&full_environment(&secrets, &deployment, &target.label))?;
+        let message = format!("publishing {} again with the changed API keys", target.label);
+        let number = self.republish(&target, &configuration, &secrets, &mut progress, message).await?;
+        self.point_live(number).await?;
+        let url = self.ensure_function_url().await?;
+        event(&mut progress, Step::Checking, StepStatus::Done, format!("{} serves at {url}", target.label));
+        Ok(ServingVersion {
+            app: self.function.clone(),
+            region: self.settings.region.clone(),
+            url,
+            version: target.label,
             workflow: Some(target.workflow),
         })
     }
@@ -1253,10 +1360,41 @@ fn serve_command(flags: &[String]) -> Vec<String> {
     command
 }
 
+/// Fails when the environment is over Lambda's 4 KB, telling what takes the room.
+fn check_environment_size(environment: &BTreeMap<String, String>) -> Result<(), DirectError> {
+    let used: usize = environment.iter().map(|(key, value)| key.len() + value.len()).sum();
+    if used <= MAX_ENVIRONMENT_BYTES {
+        return Ok(());
+    }
+    Err(DirectError::invalid(format!(
+        "the API keys and secrets take {used} bytes, more than Lambda's {MAX_ENVIRONMENT_BYTES} bytes of environment: \
+         revoke keys you do not use, pass fewer or shorter --secret values, or keep big secrets in Secrets Manager \
+         (--secret NAME=arn:aws:secretsmanager:...), which takes only the ARN"
+    )))
+}
+
+/// What to check when a version that reads secrets from Secrets Manager does not start.
+fn secrets_hint(references: &[SecretRef]) -> String {
+    if references.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = references.iter().map(|reference| reference.name.as_str()).collect();
+    format!(
+        ". This version reads {} from Secrets Manager when it starts: the log names the secret it could not read. \
+         The function's role needs secretsmanager:GetSecretValue on its ARN (kms:Decrypt too for a customer managed \
+         key), and the ARN must be in the function's region or name its own",
+        names.join(", ")
+    )
+}
+
 fn full_environment(secrets: &BTreeMap<String, String>, deployment: &str, version: &str) -> BTreeMap<String, String> {
     let mut environment = secrets.clone();
     // The secrets of this function: a bundle reads only the env the host names.
-    let bundle_env = graphrt_provider_api::direct::bundle_env_value(secrets.keys().map(String::as_str));
+    // The names of secrets kept in Secrets Manager count too, they are variables of the server.
+    let references = keys::references(secrets).unwrap_or_default();
+    let bundle_env = graphrt_provider_api::direct::bundle_env_value(
+        secrets.keys().map(String::as_str).chain(references.iter().map(|reference| reference.name.as_str())),
+    );
     for (key, value) in [
         (graphrt_provider_api::direct::BUNDLE_ENV_VAR, bundle_env.clone()),
         (graphrt_provider_api::direct::BUNDLE_ENV_CREDENTIALS_VAR, bundle_env),
@@ -1305,12 +1443,18 @@ fn validate(request: &DeployRequest) -> Result<(), DirectError> {
     if let Some(bad) = request.secrets.keys().find(|name| !crate::deploy::is_env_name(name)) {
         return Err(DirectError::invalid(format!("secret name {bad:?} is not a valid environment variable name")));
     }
-    if let Some(reserved) = request
-        .secrets
-        .keys()
-        .find(|name| name.as_str() == API_KEY_ENV || MANAGED_ENV.contains(&name.as_str()) || name.starts_with("AWS_"))
-    {
-        let hint = if reserved == API_KEY_ENV { " (use --rotate-api-key)" } else { "" };
+    let reference_names = request.secret_refs.iter().map(|reference| &reference.name);
+    if let Some(reserved) = request.secrets.keys().chain(reference_names).find(|name| {
+        name.as_str() == API_KEY_ENV
+            || keys::RESERVED.contains(&name.as_str())
+            || MANAGED_ENV.contains(&name.as_str())
+            || name.starts_with("AWS_")
+    }) {
+        let hint = if reserved == API_KEY_ENV || keys::RESERVED.contains(&reserved.as_str()) {
+            " (use graphrt deploy add-api-key, revoke-api-key or --rotate-api-key)"
+        } else {
+            ""
+        };
         return Err(DirectError::invalid(format!(
             "{reserved} is managed by graphrt deploy or reserved by Lambda{hint}"
         )));
@@ -1421,7 +1565,9 @@ mod tests {
             image: "ghcr.io/graphrt/graphrt:0.6.3".into(),
             adapter_image: super::super::DEFAULT_ADAPTER_IMAGE.into(),
             secrets: BTreeMap::new(),
+            secret_refs: Vec::new(),
             api_key_candidate: "grk_x".into(),
+            signing_key_candidate: "sign_x".into(),
             rotate_api_key: false,
             agent: super::super::AgentFile {
                 file_name: "support.yaml".into(),

@@ -27,9 +27,13 @@ pub fn is_bundle_env_var(name: &str) -> bool {
     name == BUNDLE_ENV_VAR || name == BUNDLE_ENV_CREDENTIALS_VAR
 }
 
-/// The value of [`BUNDLE_ENV_VAR`] for the secrets `names` (sorted, the API key left out).
+/// Variables a deploy keeps its API keys and secret references in: never a secret an agent may read.
+const DEPLOY_KEY_VARS: [&str; 4] =
+    ["GRAPHRT_API_KEY", "GRAPHRT_API_KEYS", "GRAPHRT_SIGNING_KEY", "GRAPHRT_SECRET_REFS"];
+
+/// The value of [`BUNDLE_ENV_VAR`] for the secrets `names` (sorted, the API keys left out).
 pub fn bundle_env_value<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    let mut names: Vec<&str> = names.into_iter().filter(|name| *name != "GRAPHRT_API_KEY").collect();
+    let mut names: Vec<&str> = names.into_iter().filter(|name| !DEPLOY_KEY_VARS.contains(name)).collect();
     names.sort_unstable();
     names.dedup();
     names.join(",")

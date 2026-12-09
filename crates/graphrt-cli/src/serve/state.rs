@@ -72,6 +72,9 @@ pub struct AppState {
     #[cfg(feature = "scores")]
     pub(super) scores: Arc<dyn crate::scores::ScoreStore>,
     pub(super) api_key: Option<String>,
+    /// More keys than `api_key` (`GRAPHRT_API_KEYS`).
+    #[cfg(feature = "named-api-keys")]
+    pub(super) named_keys: Option<super::named_keys::NamedKeys>,
     pub(super) next_id: AtomicU64,
     /// Node kinds (built-in and plugins) used for `/v1/nodes` and `/v1/validate`.
     pub(super) extensions: Extensions,
@@ -194,6 +197,8 @@ impl AppState {
             #[cfg(feature = "scores")]
             scores: memory,
             api_key,
+            #[cfg(feature = "named-api-keys")]
+            named_keys: None,
             next_id: AtomicU64::new(1),
             extensions: Extensions::builtin(),
             telemetry: None,
@@ -800,6 +805,13 @@ impl AppState {
     /// an unsigned snapshot can forge node state or lower the spent budget.
     pub fn with_unsigned_snapshots(mut self, allow: bool) -> Self {
         self.allow_unsigned_snapshots = allow;
+        self
+    }
+
+    /// Admit the keys of `GRAPHRT_API_KEYS` besides `api_key`.
+    #[cfg(feature = "named-api-keys")]
+    pub(super) fn with_named_keys(mut self, keys: Option<super::named_keys::NamedKeys>) -> Self {
+        self.named_keys = keys;
         self
     }
 

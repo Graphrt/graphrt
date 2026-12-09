@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Graphrt/graphrt/blob/main/docs/schemas/deploy-direct-aws.schema.json",
   "title": "graphrt deploy --target lambda --direct --json output line",
-  "description": "One line of the JSON Lines that `graphrt deploy --target lambda --direct --json` and its subcommands (status, list-versions, rollback, pause, resume, remove) print on stdout: zero or more `step` lines, then exactly one `result` or `error` line. A deploy that fails after storing a new API key prints one `api_key` line right before its `error` line. Same shape as docs/schemas/deploy-direct.schema.json (Fly) with AWS error codes, Function URLs and a `region` on every result. See docs/deploy-direct-aws.md.",
+  "description": "One line of the JSON Lines that `graphrt deploy --target lambda --direct --json` and its subcommands (status, list-versions, rollback, pause, resume, remove, list-api-keys, add-api-key, revoke-api-key) print on stdout: zero or more `step` lines, then exactly one `result` or `error` line. A deploy that fails after storing a new API key prints one `api_key` line right before its `error` line. Same shape as docs/schemas/deploy-direct.schema.json (Fly) with AWS error codes, Function URLs and a `region` on every result. See docs/deploy-direct-aws.md.",
   "oneOf": [
     {
       "$ref": "#/$defs/step"
@@ -33,6 +33,15 @@
     },
     {
       "$ref": "#/$defs/remove_result"
+    },
+    {
+      "$ref": "#/$defs/list_api_keys_result"
+    },
+    {
+      "$ref": "#/$defs/add_api_key_result"
+    },
+    {
+      "$ref": "#/$defs/revoke_api_key_result"
     }
   ],
   "$defs": {
@@ -607,6 +616,135 @@
         "in_use": {
           "type": "boolean",
           "description": "Whether the serving version uses it; false: kept from an earlier deploy until --drop-store."
+        }
+      }
+    },
+    "list_api_keys_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "action",
+        "app",
+        "url",
+        "region",
+        "api_keys"
+      ],
+      "properties": {
+        "type": {
+          "const": "result"
+        },
+        "action": {
+          "const": "list-api-keys"
+        },
+        "app": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string",
+          "description": "AWS region of the function."
+        },
+        "api_keys": {
+          "description": "The keys by name, never the keys themselves. `legacy` is the plain key of a deployment made before named keys.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "legacy"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "legacy": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "add_api_key_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "action",
+        "app",
+        "url",
+        "region",
+        "version",
+        "name",
+        "api_key"
+      ],
+      "properties": {
+        "type": {
+          "const": "result"
+        },
+        "action": {
+          "const": "add-api-key"
+        },
+        "app": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string",
+          "description": "AWS region of the function."
+        },
+        "version": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "api_key": {
+          "description": "The new key, shown once.",
+          "type": "string"
+        }
+      }
+    },
+    "revoke_api_key_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "action",
+        "app",
+        "url",
+        "region",
+        "version",
+        "name"
+      ],
+      "properties": {
+        "type": {
+          "const": "result"
+        },
+        "action": {
+          "const": "revoke-api-key"
+        },
+        "app": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string",
+          "description": "AWS region of the function."
+        },
+        "version": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
         }
       }
     }

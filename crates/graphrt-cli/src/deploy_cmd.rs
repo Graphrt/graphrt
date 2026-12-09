@@ -263,7 +263,9 @@ pub struct DeployRunArgs {
     #[arg(long = "env", value_name = "NAME=VALUE")]
     pub env: Vec<String>,
     /// Gateway: secret `ENV=REFERENCE` (a secret store reference). Direct: `NAME`, whose
-    /// value is read from the environment variable of the same name. Repeatable.
+    /// value is read from the environment variable of the same name, or on Lambda
+    /// `NAME=arn:aws:secretsmanager:...[#field]`, read from Secrets Manager when the agent
+    /// starts (the value is never stored in the function). Repeatable.
     #[arg(long = "secret", value_name = "NAME")]
     pub secrets: Vec<String>,
     /// Concurrent runs per replica.
@@ -323,6 +325,23 @@ pub enum DeployAction {
     /// the Cloud Run service with its secrets, bucket and service account, or the
     /// Lambda function with its image repository, role and logs.
     Remove(DirectTargetArgs),
+    /// Lambda: add an API key with a name. It is printed once and stored as a digest;
+    /// the other keys keep working.
+    AddApiKey {
+        /// Name of the key (lowercase letters, digits, `_` and `-`), for example `web` or `ci`.
+        name: String,
+        #[command(flatten)]
+        target: DirectTargetArgs,
+    },
+    /// Lambda: revoke the API key with this name for good. The other keys keep working.
+    RevokeApiKey {
+        /// Name of the key (from `list-api-keys`).
+        name: String,
+        #[command(flatten)]
+        target: DirectTargetArgs,
+    },
+    /// Lambda: the names of the API keys (never the keys).
+    ListApiKeys(DirectTargetArgs),
 }
 
 impl DeployAction {
@@ -334,6 +353,9 @@ impl DeployAction {
             | Self::Pause(target)
             | Self::Resume(target)
             | Self::Remove(target)
+            | Self::ListApiKeys(target)
+            | Self::AddApiKey { target, .. }
+            | Self::RevokeApiKey { target, .. }
             | Self::Rollback { target, .. } => target,
         }
     }
@@ -347,6 +369,9 @@ impl DeployAction {
             Self::Pause(_) => "pause",
             Self::Resume(_) => "resume",
             Self::Remove(_) => "remove",
+            Self::AddApiKey { .. } => "add-api-key",
+            Self::RevokeApiKey { .. } => "revoke-api-key",
+            Self::ListApiKeys(_) => "list-api-keys",
         }
     }
 }

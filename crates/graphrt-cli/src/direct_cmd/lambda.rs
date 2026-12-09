@@ -51,7 +51,7 @@ fn refuse_fly_only_flags(args: &DeployRunArgs) -> Result<(), Failure> {
 /// not keep: Telegram (long polling) and Slack's Socket Mode.
 fn refuse_always_on_channels(
     channels: &[graphrt_provider_api::direct::DirectChannel],
-    secrets: &std::collections::BTreeMap<String, String>,
+    has_secret: impl Fn(&str) -> bool,
 ) -> Result<(), Failure> {
     use graphrt_provider_api::direct::DirectChannel;
     if channels.contains(&DirectChannel::Telegram) {
@@ -61,7 +61,7 @@ fn refuse_always_on_channels(
              on Lambda",
         ));
     }
-    if channels.contains(&DirectChannel::Slack) && secrets.contains_key("SLACK_APP_TOKEN") {
+    if channels.contains(&DirectChannel::Slack) && has_secret("SLACK_APP_TOKEN") {
         return Err(Failure::invalid(
             "--channel slack with SLACK_APP_TOKEN (Socket Mode) keeps a socket open, which Lambda does not: leave \
              out SLACK_APP_TOKEN and use the Events API with SLACK_SIGNING_SECRET",
@@ -105,7 +105,9 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
         ));
     }
     common.serve.validate().map_err(Failure::invalid)?;
-    refuse_always_on_channels(&common.serve.channels, &common.secrets)?;
+    refuse_always_on_channels(&common.serve.channels, |name| {
+        common.secrets.contains_key(name) || common.secret_refs.iter().any(|reference| reference.name == name)
+    })?;
     if common.serve.memory {
         return Err(Failure::invalid(
             "the agent keeps long term memory (`long_term_memory`), which Lambda has no disk to keep between \
@@ -125,7 +127,9 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
             .filter(|image| !image.is_empty())
             .unwrap_or_else(|| DEFAULT_ADAPTER_IMAGE.to_owned()),
         secrets: common.secrets,
+        secret_refs: common.secret_refs,
         api_key_candidate: common.api_key_candidate,
+        signing_key_candidate: common.signing_key_candidate,
         rotate_api_key: args.rotate_api_key,
         agent: common.agent,
         serve_flags: common.serve.serve_flags(&workflow, "", false),
@@ -166,7 +170,7 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
 }
 
 /// `graphrt deploy status|list-versions|rollback|pause|resume|remove --target lambda --direct`.
-pub(super) fn run_action(action: &DeployAction, reporter: &Reporter) -> Result<(), Failure> {
+pub(super) fn run_action(action: &DeployAction, reporter: &mut Reporter) -> Result<(), Failure> {
     let target: &DirectTargetArgs = action.target();
     if target.org.is_some() {
         return Err(Failure::invalid("--org is a Fly setting: on AWS the account comes from the credentials"));
@@ -174,9 +178,34 @@ pub(super) fn run_action(action: &DeployAction, reporter: &Reporter) -> Result<(
     if target.project.is_some() {
         return Err(Failure::invalid("--project is a Cloud Run option (--target cloud-run)"));
     }
+    if let DeployAction::AddApiKey { name, .. } | DeployAction::RevokeApiKey { name, .. } = action
+        && !graphrt_util::api_keys::valid_name(name)
+    {
+        return Err(Failure::invalid(format!(
+            "API key name {name:?} must be 1-{} characters: lowercase letters, digits, `_` or `-`, starting with a \
+             letter or digit",
+            graphrt_util::api_keys::MAX_NAME_LEN
+        )));
+    }
     let direct =
         direct_for(&target.deployment, target.app.as_deref(), target.region.as_deref(), target.profile.as_deref())?;
     let runtime = runtime()?;
+    // A key made by `add-api-key` is the one value this command prints: hidden from every other line.
+    let mut shown_key = None;
+    if let DeployAction::AddApiKey { .. } = action {
+        let key = super::generate_api_key()?;
+        reporter.hide(&key);
+        shown_key = Some(key);
+    }
+    let signing_key = match action {
+        DeployAction::AddApiKey { .. } | DeployAction::RevokeApiKey { .. } => {
+            let signing = super::generate_api_key()?;
+            reporter.hide(&signing);
+            signing
+        }
+        _ => String::new(),
+    };
+    let reporter: &Reporter = reporter;
     let mut progress = |event: StepEvent| reporter.step(&event);
     let app = direct.function_name().to_owned();
     let (fields, human) = match action {
@@ -231,6 +260,34 @@ pub(super) fn run_action(action: &DeployAction, reporter: &Reporter) -> Result<(
             let fields = json!({
                 "app": app, "region": direct.region(), "url": url, "status": "online",
                 "version": version, "changed": serving.is_some(),
+            });
+            (fields, human)
+        }
+        DeployAction::ListApiKeys(_) => {
+            let keys = runtime.block_on(direct.list_api_keys())?;
+            let url = runtime.block_on(direct.status())?.url;
+            let human = keys
+                .iter()
+                .map(|key| format!("{}{}", key.name, if key.legacy { " (plain key of an older deploy)" } else { "" }))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (json!({"app": app, "region": direct.region(), "url": url, "api_keys": keys}), human)
+        }
+        DeployAction::AddApiKey { name, .. } => {
+            let key = shown_key.as_deref().unwrap_or_default();
+            let serving = runtime.block_on(direct.add_api_key(name, key, &signing_key, &mut progress))?;
+            let human = format!("added API key {name} to {}: the other keys keep working", serving.url);
+            let fields = json!({
+                "app": app, "region": direct.region(), "url": serving.url, "version": serving.version, "name": name,
+            });
+            reporter.result(fields, shown_key.as_deref(), &human);
+            return Ok(());
+        }
+        DeployAction::RevokeApiKey { name, .. } => {
+            let serving = runtime.block_on(direct.revoke_api_key(name, &signing_key, &mut progress))?;
+            let human = format!("revoked API key {name} of {}: the other keys keep working", serving.url);
+            let fields = json!({
+                "app": app, "region": direct.region(), "url": serving.url, "version": serving.version, "name": name,
             });
             (fields, human)
         }

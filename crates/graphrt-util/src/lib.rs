@@ -7,7 +7,10 @@
 pub mod ct;
 pub mod hex;
 pub mod retry;
+pub mod secret_refs;
 
+#[cfg(feature = "hmac")]
+pub mod api_keys;
 #[cfg(feature = "hmac")]
 pub mod digest;
 

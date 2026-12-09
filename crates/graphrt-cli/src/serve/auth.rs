@@ -159,7 +159,14 @@ impl AppState {
         }
         let expected = self.api_key.as_ref()?;
         let provided = bearer(headers);
-        if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        #[cfg(feature = "named-api-keys")]
+        let admitted = match &self.named_keys {
+            Some(named) => named.admits(provided, expected),
+            None => constant_time_eq(provided.as_bytes(), expected.as_bytes()),
+        };
+        #[cfg(not(feature = "named-api-keys"))]
+        let admitted = constant_time_eq(provided.as_bytes(), expected.as_bytes());
+        if admitted {
             return None;
         }
         Some(error_response(StatusCode::UNAUTHORIZED, "missing or invalid bearer token"))
