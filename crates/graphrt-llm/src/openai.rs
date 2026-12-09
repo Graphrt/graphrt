@@ -572,6 +572,7 @@ impl SseDecoder for OpenAiDecoder {
         if let Some(served) = chunk.get("x_graphrt").and_then(Json::as_object) {
             let text = |key: &str| served.get(key).and_then(Json::as_str).map(str::to_owned);
             let flag = |key: &str| served.get(key).and_then(Json::as_bool).unwrap_or(false);
+            let millis = |key: &str| served.get(key).and_then(Json::as_u64);
             deltas.push(ChatDelta::Served(crate::types::ServedBy {
                 tier: text("tier"),
                 served_model: text("served_model"),
@@ -580,6 +581,9 @@ impl SseDecoder for OpenAiDecoder {
                 fallback: flag("fallback"),
                 fallback_reason: text("fallback_reason"),
                 escalated: flag("escalated"),
+                first_token_ms: millis("first_token_ms"),
+                thinking_started_ms: millis("thinking_started_ms"),
+                request_first_token_ms: millis("request_first_token_ms"),
             }));
         }
         Ok(Decoded::deltas(deltas))
@@ -823,7 +827,8 @@ mod tests {
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7},",
             "\"x_graphrt\":{\"tier\":\"standard\",\"served_model\":\"gemini-3.1-pro-preview\",\"served_provider\":\"gemini\",",
             "\"priced_model\":\"claude-sonnet-5-5\",\"fallback\":true,",
-            "\"fallback_reason\":\"claude-sonnet-5-5:unavailable/timeout\"}}\n\n",
+            "\"fallback_reason\":\"claude-sonnet-5-5:unavailable/timeout\",",
+            "\"first_token_ms\":2820,\"thinking_started_ms\":1353,\"request_first_token_ms\":2859}}\n\n",
             "data: [DONE]\n\n",
         );
         let (deltas, end) = decode_all(fixture);
@@ -836,6 +841,11 @@ mod tests {
         assert_eq!(served.priced_model.as_deref(), Some("claude-sonnet-5-5"));
         assert!(served.fallback && !served.escalated);
         assert_eq!(served.fallback_reason.as_deref(), Some("claude-sonnet-5-5:unavailable/timeout"));
+        // The waits of the stream (router PR 49): when the first token came and when the model began to think.
+        assert_eq!(
+            (served.first_token_ms, served.thinking_started_ms, served.request_first_token_ms),
+            (Some(2820), Some(1353), Some(2859))
+        );
     }
 
     #[test]
