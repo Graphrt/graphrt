@@ -313,7 +313,8 @@ pub(super) fn run_action(action: &DeployAction, reporter: &mut Reporter) -> Resu
             let serving = runtime.block_on(direct.add_api_key(name, key, &signing_key, &mut progress))?;
             let human = format!("added API key {name} to {}: the other keys keep working", serving.url);
             let fields = json!({
-                "app": app, "region": direct.region(), "url": serving.url, "version": serving.version, "name": name,
+                "action": "add-api-key", "app": app, "region": direct.region(), "url": serving.url,
+                "version": serving.version, "name": name,
             });
             reporter.result(fields, shown_key.as_deref(), &human);
             return Ok(());
