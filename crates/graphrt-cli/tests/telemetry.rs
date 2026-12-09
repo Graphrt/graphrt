@@ -170,10 +170,11 @@ fn runs_are_counted_locally_per_day() {
     }
     let state = config.state();
     let days = state["days"].as_object().unwrap();
-    assert_eq!(days.len(), 1, "{state}");
-    let today = days.values().next().unwrap();
-    assert_eq!(today["runs"], 2, "{state}");
-    assert_eq!(today["serve_requests"], 0);
+    // The two runs share a day, unless UTC midnight falls between them: then each day has one.
+    assert!(matches!(days.len(), 1 | 2), "{state}");
+    let runs: u64 = days.values().map(|day| day["runs"].as_u64().unwrap()).sum();
+    assert_eq!(runs, 2, "{state}");
+    assert!(days.values().all(|day| day["serve_requests"] == 0), "{state}");
 }
 
 #[test]
