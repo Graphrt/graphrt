@@ -319,3 +319,14 @@ fn api_key_names_are_checked_before_any_aws_call() {
     );
     assert_eq!(last_line(&output)["code"], "aws_unavailable");
 }
+
+#[test]
+fn the_capabilities_say_how_many_named_keys_a_function_holds() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"))
+        .args(["deploy", "capabilities", "--json"])
+        .output()
+        .expect("run graphrt");
+    let line: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let lambda = line["targets"].as_array().unwrap().iter().find(|target| target["target"] == "lambda").unwrap();
+    assert_eq!(lambda["named_api_keys"]["max_keys"], graphrt_provider_aws::direct::MAX_KEYS);
+}

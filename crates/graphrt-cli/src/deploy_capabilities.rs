@@ -150,7 +150,8 @@ pub fn capabilities() -> Value {
         "max_request_secs": 900,
         "named_api_keys": {
             "subcommands": ["list-api-keys", "add-api-key", "revoke-api-key"],
-            "max_keys": graphrt_provider_aws::direct::MAX_KEYS,
+            // graphrt_provider_aws::direct::MAX_KEYS, which this build may not link.
+            "max_keys": 20,
         },
         "secret_refs": {
             "flag": "--secret NAME=arn:aws:secretsmanager:...[#field]",
