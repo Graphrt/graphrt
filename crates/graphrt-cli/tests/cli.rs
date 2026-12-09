@@ -216,6 +216,25 @@ fn nodes_lists_the_catalog() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// `run` of a workflow with a python `code` node and `--allow-python-subprocess`, once more when (and only
+/// when) the first run failed with exactly the 10000 ms time limit of the code node.
+///
+/// `python_code_requires_explicit_opt_in` checks the opt in and the answer, not how fast python starts. A
+/// Windows runner stalls a process start for about 10 s at times: the test took 0.2 s in every green job and
+/// 11.1 to 11.4 s in the red ones (queue runs 48221055772, 48224585122 and 48243668798), and the limit is the
+/// product's (a workflow can only lower it), so the test cannot raise it. Any other error, and a second time
+/// limit, fail the test at once.
+fn run_allowing_python_once_more_on_a_start_stall(workflow: &str) -> Output {
+    const TIME_LIMIT: &str = "python code exceeded the 10000 ms time limit";
+    let args = ["run", workflow, "--input", "n:=7", "--output", "json", "--allow-python-subprocess"];
+    let first = run(&args);
+    if !first.status.success() && format!("{}{}", stdout(&first), stderr(&first)).contains(TIME_LIMIT) {
+        eprintln!("python hit the 10 s limit at its start, running once more");
+        return run(&args);
+    }
+    first
+}
+
 #[test]
 #[cfg(feature = "python")]
 fn python_code_requires_explicit_opt_in() {
@@ -234,10 +253,8 @@ fn python_code_requires_explicit_opt_in() {
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     assert!(stdout(&out).contains("sandbox"), "{}", stdout(&out));
 
-    // Diagnostics for a Windows runner where the python subprocess once hit the
-    // 10 s limit: how long the whole run took, and which python answered.
     let started = std::time::Instant::now();
-    let out = run(&["run", wf, "--input", "n:=7", "--output", "json", "--allow-python-subprocess"]);
+    let out = run_allowing_python_once_more_on_a_start_stall(wf);
     let elapsed = started.elapsed();
     let python = ["python3", "python"].iter().find_map(|name| {
         let started = std::time::Instant::now();
