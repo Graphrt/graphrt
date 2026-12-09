@@ -1383,11 +1383,15 @@ impl LambdaDirect {
                 Err(error) => return Err(DirectError::from_aws(error, "delete the Lambda function")),
             }
         }
-        super::schedule::Schedules { client: &self.scheduler, group: &self.function }
-            .remove_all()
-            .await
-            .map_err(super::schedule::permission_hint)?;
-        account::delete_scheduler_role(&self.iam, &self.scheduler_role_name()).await?;
+        // Schedules and their role are cleaned up when the credentials may touch them. A deployment that never
+        // had any may be managed by credentials that cannot (a team's policy before it names Scheduler), and
+        // removing it must not stop on that.
+        let allowed = |result: Result<_, DirectError>| match result {
+            Err(error) if error.code == ErrorCode::PermissionDenied => Ok(Default::default()),
+            other => other,
+        };
+        allowed(super::schedule::Schedules { client: &self.scheduler, group: &self.function }.remove_all().await)?;
+        allowed(account::delete_scheduler_role(&self.iam, &self.scheduler_role_name()).await)?;
         Ecr { client: self.ecr.clone() }.delete_repository(&self.repository()).await?;
         let account = account::account_id(&self.sts).await?;
         self.bucket(&account)?.delete().await?;
