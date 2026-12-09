@@ -311,6 +311,50 @@ impl RuleCheckNode {
     }
 }
 
+/// Whether an expression of a rule (`when`, `for_each`) calls a method, filter, test or function this engine does not
+/// have, found without the data: the expression is evaluated with each name set to a text, a number, a list and a map
+/// in turn, and it is a problem only when every one of them stops on something unknown (a method a map has, such as
+/// `items()`, is fine for a name that may be a map). Returns the engine's own message, or `None` when the expression
+/// is fine as far as names go (its other errors depend on the data and are left to the run).
+#[must_use]
+pub fn expression_problem(expression: &str, names: &[&str]) -> Option<String> {
+    use minijinja::ErrorKind;
+    let mut env = super::template_transform::sandboxed_env();
+    env.set_undefined_behavior(UndefinedBehavior::Chainable);
+    let compiled = match env.compile_expression(expression) {
+        Ok(compiled) => compiled,
+        Err(error) => return Some(error.to_string()),
+    };
+    let probes: [minijinja::Value; 4] = [
+        minijinja::Value::from("text"),
+        minijinja::Value::from(1),
+        minijinja::Value::from(vec![1, 2]),
+        minijinja::Value::from(std::collections::BTreeMap::from([("a".to_owned(), 1)])),
+    ];
+    let mut message = None;
+    for probe in probes {
+        let mut entries: std::collections::BTreeMap<String, minijinja::Value> =
+            names.iter().map(|name| ((*name).to_owned(), probe.clone())).collect();
+        entries.insert("item".to_owned(), probe.clone());
+        entries.insert("index".to_owned(), minijinja::Value::from(0));
+        match compiled.eval(minijinja::Value::from(entries)) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::UnknownMethod
+                        | ErrorKind::UnknownFilter
+                        | ErrorKind::UnknownTest
+                        | ErrorKind::UnknownFunction
+                ) =>
+            {
+                message.get_or_insert_with(|| error.to_string());
+            }
+            _ => return None,
+        }
+    }
+    message
+}
+
 /// The names a rule reads: the values, and `item` and `index` of `for_each`.
 fn context(values: &[(String, minijinja::Value)], item: Option<(minijinja::Value, usize)>) -> minijinja::Value {
     let mut entries: std::collections::BTreeMap<String, minijinja::Value> = values.iter().cloned().collect();
@@ -328,6 +372,33 @@ impl Node for RuleCheckNode {
 
     fn inputs(&self) -> Vec<Selector> {
         self.values.values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod expression_tests {
+    use super::expression_problem;
+
+    #[test]
+    fn a_method_no_value_has_is_a_problem() {
+        let problem =
+            expression_problem("facts.countries | length < (countries.split(',') | length)", &["facts", "countries"]);
+        assert!(problem.as_deref().is_some_and(|text| text.contains("split")), "{problem:?}");
+        // This engine has no methods on texts, lists or maps (`items()` included): the filters do the work.
+        assert!(expression_problem("facts.items() | length > 0", &["facts"]).is_some());
+        assert_eq!(expression_problem("facts | items | length > 0", &["facts"]), None);
+        assert_eq!(expression_problem("facts.countries is none or facts.countries | length == 0", &["facts"]), None);
+    }
+
+    #[test]
+    fn an_unknown_filter_a_test_and_a_function_are_problems_and_a_known_one_is_not() {
+        for bad in ["x | nonesuch > 1", "x is nonesuch", "nonesuch(x) > 1"] {
+            assert!(expression_problem(bad, &["x"]).is_some(), "{bad}");
+        }
+        for good in ["x | length > 1", "x is number and x < 30", "(x | string) == 'a'", "x | default(0) > 1"] {
+            assert_eq!(expression_problem(good, &["x"]), None, "{good}");
+        }
+        assert!(expression_problem("x +", &["x"]).is_some(), "a syntax error is a problem");
     }
 }
 
