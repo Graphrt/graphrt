@@ -9,6 +9,10 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-09
+
+Direct deploys to AWS Lambda hold several named API keys, each revoked alone, and can read secrets from AWS Secrets Manager when the agent starts, so their values never sit in the function. The plugin marketplace gains `graphrt plugin publish`, beta channels and yanked versions, and agents gain Anthropic prompt caching, run recording and replay, self healing, fact provenance and a PII guard.
+
 ### Added
 
 - `graphrt plugin publish <folder> --publisher <slug>` submits a plugin version
@@ -23,9 +27,6 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
   it; the publisher signs nothing. `graphrt plugin publish --status` lists the
   publishers and submissions with their review status. Feature
   `plugin-publish` (default).
-
-### Added
-
 - `graphrt plugin install --channel beta` installs a plugin's marketplace
   pre-release (a plugin without a beta gets its stable version), and
   `graphrt plugin search --channel beta` lists them. The static index has only
@@ -37,6 +38,206 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
   (`DEPRECATED:` in search results).
 - `graphrt skill install` and `graphrt skill search` read the marketplace
   first too, with the same checks and the static `index-v2.json` as fallback.
+- Anthropic prompt caching: a system prompt of 4,000 characters or more is sent as a block with
+  `cache_control: ephemeral` (`AnthropicConfig::cache_system`, on by default; the provider caches only above its own
+  minimum and ignores the mark below it), so instructions sent again on every call of a conversation are read from
+  the cache. `Usage` has `cache_read_tokens` and `cache_write_tokens` (counted in `prompt_tokens`, left out of JSON
+  when zero).
+- Approvals in chat. A button of an approval (Slack, Teams, Telegram, WhatsApp) now carries a token of the request it was sent for (`ap.<token>.<n>`): a tap answers that request, once, and no longer whichever request waits in front of the approver's list. The token is made from the run, the node and the pause, so a button still answers after a restart with `--store`, and a button of an earlier pause of the same node, or of a request that expired or was answered in the inbox, answers nothing ("already answered"). A tap of someone who is not in `approvers` is ignored.
+- A WhatsApp channel can ask approvers for a decision: `approvers`, `notify` (the same numbers) and `approval_template: { name, language, buttons }` in the channels file. An approver who has not written in the last 24 hours gets the approved template with quick reply buttons carrying the same tokens; one who has gets plain reply buttons. WhatsApp `notify` stays refused for anybody who is not an approver. `WhatsAppCloud::send_template_with_buttons` sends a template with quick reply payloads. See `docs/approval-chat.md` and `examples/approval-chat/`.
+- A typed answer in a chat names its request. Every approval question now ends with a short code (`code a3f2`). With one request waiting, "1" or "approve" answers it as before. With several waiting for the same approver, a typed reply that could answer any of them answers none: the bot lists them with their codes and the approver writes `a3f2 1`. The code works after a restart on a channel that only handles approvals, is used up with its request, and only an approver's message counts. Buttons stay bound to their request as before.
+- A `human-input` step with several fields can be filled in the chat (WhatsApp, Slack, Teams, Telegram): the question offers `Fill in the form`, the bot asks the fields one at a time, checks numbers, dates (`2026-03-31` or `31/03/2026`), choices and yes or no, says what is wrong and asks again, takes `skip` for an optional field and `cancel` to stop, asks the action when the node has several, and the run continues when everything is in. The answers given so far are kept in memory only: after a restart the form starts again, and nothing is sent before it is complete. The approvals inbox works as before.
+- `human-input` fields can list `options` (for `type: select`). They are reported in the pause data and shown as numbered choices in a chat. See `docs/approval-chat.md` and `examples/approval-chat/expense-claim.yaml`.
+- A reply to the question message of an approval answers that request, with no code (WhatsApp "reply", a thread reply in Slack), also when several requests wait for the same approver and also after a restart with `--store`. A reply to the question of a request that was answered or expired says "already answered" and never falls on another request. `InboundMessage::reply_to` of `graphrt-channel` carries the id of the message replied to. The code stays as the fallback.
+- A form filled in the chat survives a restart of the server: the answers given so far are kept in the run store (shared objects of `--store`) after every field, and the approver goes on with the field that was asked. Nothing is sent to the run before the form is complete. The form ends with the time limit of its request, and is deleted when it is sent, cancelled or its request is over. See `docs/approval-chat.md`.
+- `graphrt estimate WORKFLOW` (and `graphrt run --estimate`) shows what a run is
+  expected to cost, in rupiah and dollars with a range, before it runs: from the
+  tokens of a recording (`--recording FILE`, or `--replay FILE` with
+  `run --estimate`) or from the workflow's model nodes. `graphrt savings
+  WORKFLOW --recording FILE` finds the model nodes a cheaper model can serve as
+  well: it shows the candidates and what the test costs, and with `--yes` replays
+  the recording on them (tools and data come from the recording, only the model
+  calls are made), compares the answers and says which nodes to move and what
+  that saves, with the routing rule to apply. Answers the local check cannot decide
+  can be settled by a cheap judge model (`--judge`), with its cost shown first and capped. Prices and the comparison come
+  from a graphrt-router (`--router-url`, `$GRAPHRT_ROUTER_URL`,
+  `$GRAPHRT_ROUTER_TOKEN`). Behind the `cost` feature, which the slim builds
+  leave out ([docs/cost.md](docs/cost.md)).
+- Provenance of figures: the `fact-set` node collects the figures of a report as facts with an
+  id, a value and a source (node, query, file, row, column, time), `grounding.cite` of the
+  `llm` node makes the narrative cite them as `[[id]]` and checks each figure against the facts
+  its sentence cites (`unsourced`, `mismatch`, `unknown_fact`; `on_fail: error` stops the run),
+  `graphrt run --provenance-out FILE` writes the trace as JSON and `graphrt trace` reads it back
+  (one fact, or the fact behind a figure). The example `examples/provenance/crm-report.yaml`
+  runs offline. Behind the `fact-set` and `provenance` features, which the slim builds leave out.
+- `kind: replay` providers (recorded model responses) are now in the default CLI, so offline
+  examples run with `graphrt run --providers`.
+- `graphrt-util` gets the feature `sigv4` (module `sigv4`): AWS Signature Version 4
+  header signing (`AwsCredentials`, `SigningRequest`, `canonical_request`,
+  `authorization`, `amz_date`, `uri_encode`, `signing_key`). The two copies in
+  `graphrt-llm` (Bedrock) and `graphrt-provider-aws` were the same code and are gone.
+- New crate `graphrt-util` with the small helpers that were copied between crates:
+  hex, constant time comparison, HMAC-SHA256, `Retry-After` parsing and one factory
+  for `reqwest` clients. The copies in the gateway, channel, console, collab, AWS,
+  Azure, GCP, Fly, Kubernetes, files, skill, bundle, plugin scan, OpenTelemetry, MCP,
+  image, RAG, HTTP and connect crates are gone. Behavior is unchanged. A hex string
+  of a bundle key or signature now has to be hex digits only (a leading `+` in a
+  pair was accepted before by accident).
+- `--inputs-json` of `graphrt run` (and `graphrt plugin run`) takes the JSON
+  object inline when the value starts with `{`, besides a file path or `-` for
+  stdin. A file whose name starts with `{` is still read as a file, so no
+  command that worked before changes.
+- Direct deploys to AWS Lambda hold several named API keys. `graphrt deploy add-api-key NAME`, `revoke-api-key NAME` and
+  `list-api-keys` manage them, a key is kept as a SHA-256 digest (`GRAPHRT_API_KEYS`) and shown once, the others keep
+  working, and an older deployment keeps its plain key. `graphrt serve` admits every named key (features
+  `named-api-keys`).
+- `graphrt deploy --target lambda --direct --secret NAME=arn:aws:secretsmanager:...[#field]` keeps only the reference.
+  `graphrt serve` reads the value from Secrets Manager when it starts (feature `secret-refs`), the role gets a
+  `graphrt-secrets` policy for those ARNs, and a secret that cannot be read stops the start with the name, the ARN and
+  the reason. See docs/deploy-direct-aws.md.
+- `pii_guard: off|warn|block` on the `llm` node, and at the top of a document as the default of its
+  `llm` nodes: what the model is sent is checked locally for email, phone, NIK, NPWP, card and bank
+  account numbers, so a workflow cannot forget a guard node. `block` fails with `pii_detected` before
+  the call, naming the type, count and place, never a value. Masked tokens such as `[EMAIL_1]` pass.
+  Behind the `pii-guard` feature (default CLI, not the slim builds). Example `examples/pii-guard/`.
+- `fact-set` `tables`: one fact per chosen cell of a query result or a file, with its row and column,
+  limited by `max` (`fact_limit` rather than lost rows, or `on_over: truncate`).
+- `fact-set` records the statement, parameters and connection (no credentials, secrets shown as
+  `[secret]`) of a SQL node as the source of the facts read from it (`capture_sql: false` turns it off).
+- The `[[id]]` markers of `grounding.cite` are removed from structured (JSON) answers like from text,
+  `draft` keeps the original and the trace keeps what was cited.
+- `graphrt plugin check <folder or .tar.gz>` scans a plugin offline with the
+  rules of the plugin marketplace (archive, manifest, leaked secrets, lockfile,
+  patterns in the JavaScript) and prints the findings as text, JSON or markdown.
+  A folder is packed the way `graphrt plugin publish` packs it. `--baseline`
+  reports what a version adds to the last published one, `--write-baseline`
+  saves what a version can do, `--strict` also fails on findings a reviewer
+  would read. Exit code 1 when a `block` finding rejects the plugin. Behind the
+  `plugin-check` feature, which the slim builds leave out.
+- Plugins: a plugin version that the marketplace yanks as malware (reason starting `security:malware: `, read only from a verified head) is refused by `graphrt plugin install` (`--allow-yanked` does not override it, `--allow-malware NAME@VERSION` does, with a warning) and an installed one is disabled and moved to quarantine. What disables it is kept in `~/.graphrt/plugins-state/`, outside the plugin's folder. `graphrt run` and `graphrt serve` check the installed plugins against the last verified head at start and refresh it in the background (2 seconds, every 6 hours at most; `GRAPHRT_PLUGIN_YANK_CHECK=off` turns it off, a project's `graphrt.yaml` cannot: `plugin_yank_check` there is ignored with a warning).
+- `graphrt plugin run <plugin> <operation>` runs one operation of a plugin from
+  the command line and prints its outputs as JSON on stdout, for tests and CI
+  (`--input key=value`, `--inputs-json`, `--timeout-ms`). It runs as a one node
+  workflow on the engine and plugin host of `graphrt run`, so permissions, trust
+  and limits are unchanged. Exit codes: 0 succeeded, 1 failed, 2 unknown plugin or
+  operation or bad inputs, 3 paused, 4 aborted. Behind the `plugin-run` feature,
+  which the slim builds leave out.
+- Plugin sandbox, isolated level. On Linux with bubblewrap installed, a plugin that declares `permissions.domains` runs in a network namespace whose only way out is graphrt's proxy (through a forwarder and a Unix socket), so `domains` is a boundary and not only a guard. `--plugin-sandbox-level auto|guard` (or `GRAPHRT_PLUGIN_SANDBOX_LEVEL`): `auto` uses it when it works, and `--plugin-sandbox enforce` then refuses a plugin with `domains` on a machine without it, with how to install it, unless `guard` accepts the weaker level. Landlock and seccomp still apply inside. `exec` stays a guard rail. macOS and Windows keep refusing in `enforce` and warning in `warn`, now with a message that says what to do.
+- Plugin permissions on update. graphrt records the permissions approved for each installed plugin (in `~/.graphrt/plugins-state/`) and `graphrt plugin install` compares a new version to them, from the catalog, git or a folder. The first install shows what the plugin asks for, the same or fewer permissions install, and more (a new domain, folder, program, secret, or dropping the declaration) stops with the difference until `--approve-permissions`. `graphrt plugin remove` forgets the approval.
+- Plugin sandbox. A process plugin declares what it needs in `permissions`:
+  `domains` (hosts it may connect to), `fs` (`read` and `write` folders),
+  `exec` (programs it may start) and `secret_names` (the only secrets it receives
+  in plaintext). On Linux graphrt runs such a plugin confined with Landlock and
+  seccomp (files, secrets and the environment of graphrt are enforced by the
+  kernel), and its network goes through a local proxy that only tunnels the
+  declared hosts. `domains` and `exec` are guards that keep an honest plugin to
+  what it declared, not a security boundary against a hostile plugin. `--plugin-sandbox off|warn|enforce` (or
+  `GRAPHRT_PLUGIN_SANDBOX`, default `warn`): `warn` confines the plugins that
+  declare permissions and warns about the ones that declare nothing or that this
+  host cannot confine (macOS, Windows, kernels without Landlock), `enforce` refuses them. Plugins that declare nothing keep working
+  in `warn`. See `docs/plugin-sandbox.md`. Behind the `plugin-sandbox` feature
+  (graphrt-plugin: `sandbox`), which the slim builds leave out: they refuse a
+  manifest that uses the new keys as having unknown fields.
+- New crate `graphrt-plugin-scan`: an offline security scan of plugin archives
+  (`.tar.gz`) with rules for the archive (zip slip, links, decompression bombs,
+  names that collide on Windows and macOS), the manifest, leaked secrets,
+  dependencies in the lockfile and patterns in JavaScript. The code is read with a
+  real parser (oxc), strings are folded, and what the scan cannot be sure of
+  (a file that does not parse, a computed module name, `eval` reached by an alias,
+  a file kind it cannot read) is a review finding and never clean. It computes what
+  a new version adds to the last published one, and writes JSON, markdown and text
+  reports. It reads only the bytes it is given, enforces every size and depth bound
+  while reading and runs no plugin code.
+- `graphrt serve` checks the installed plugins against the marketplace's yanks every 6 hours at most while it runs (`GRAPHRT_PLUGIN_YANK_CHECK=off` turns it off). A plugin that is running and turns out to be yanked as malware has its process stopped, the request in flight to it fails with the reason, and later ones do too. A skill installed from the catalog that is yanked as malware is turned off with the reason (`disabled_by_rule` in its entry, `Error::DisabledByRule`), and an agent that lists it fails with that reason. Rust: `SkillEntry` has a new field `disabled_by_rule`, `graphrt_skill::Error` a new variant `DisabledByRule`, `graphrt_plugin::CallError` (with `yank-disable`) a new variant `Revoked`, and the `Transport` trait a new method `stop` with a default.
+- A plugin that is stopped while `graphrt serve` runs has its process group killed with the `kill` system call (`rustix`, already used by the gateway) instead of the `kill` executable, which a distroless image does not have, so its children and grandchildren die too. Revoking no longer waits for a plugin that is starting. `GRAPHRT_PLUGIN_YANK_CHECK_EVERY` is capped at 6 hours and a process asks the marketplace at most every 5 minutes.
+- Recording and replaying cover the rest of a run. Embeddings (`knowledge-index`
+  and long term memory), image generation, and the `knowledge-retrieval`, `code`
+  and `document-extractor` nodes are recorded, and so are the WebAssembly plugin
+  nodes of a `.grt` bundle. A replay needs no embedding key, no vector store and
+  no image key. `graphrt serve` and `graphrt eval` take `--record`, `--replay`,
+  `--record-missing`, `--redact` and `--ignore`. New `graphrt recording show FILE`
+  sums up a recording node by node (models, tokens, time) and `graphrt recording
+  diff A B` shows how two recordings differ, for example two models or two
+  versions of a workflow. Calls now carry an optional `ms` and the format has a
+  new `embedding` kind ([docs/recording.md](docs/recording.md)).
+- `graphrt run --record FILE` keeps every call that leaves a run (model, tool,
+  plugin and HTTP calls, with inputs and outputs, credentials and authorization
+  headers removed) in one JSON Lines file, and `--replay FILE` serves them
+  again: the same answers, no network, no cost. A call the recording does not
+  have fails the run with the node and what differs. `--record-missing` makes
+  those calls for real and adds them. Calls are matched on what they ask, not
+  on times, UUIDs or model call ids. `--redact` and `--ignore` (or a
+  `recording:` block in `graphrt.yaml`) name more fields to keep out of the file
+  and to leave out of the comparison. New crate `graphrt-record` reads and
+  writes the format ([docs/recording.md](docs/recording.md)). Behind the
+  `record` feature, which the slim builds leave out.
+- `graphrt-plugin`: `TRUSTED_CATALOG_PUBLIC_KEYS` lists a second offline backup
+  key (`A36570A49E8797F7`), so a later rotation of the catalog key does not
+  need a client release first.
+- `graphrt heal WORKFLOW --recording FILE`: when a node fails because something outside the workflow changed (a renamed field, a new data format, a moved endpoint or parameter), a model proposes the smallest edit of the YAML. The edit passes a guard (never secrets, permissions, plugins, tools, models, hosts or the structure of the graph), is run against the recording of the failed run and against the recordings of earlier good runs (`--also`), and only then shown as a diff. Failures no edit fixes (a refused key, a quota, a network that is down, a logic bug) get no proposal and no model call. `--max-rounds` and `--max-tokens` limit the cost, `--apply` writes the fix, `--continue` runs the workflow again from the recording. Behind the cargo feature `heal` (release binaries have it, the slim builds do not), new crate `graphrt-heal`. See `docs/self-healing.md`.
+- The OpenAI-compatible provider reads the `x_graphrt` field a Graphrt router puts in its answer (the tier, the model
+  that served, the model the call is priced as, whether a backup answered and why) and gives it as
+  `ChatDelta::Served(ServedBy)`, which `collect` keeps in `ChatResponse::served`, so a host can log how a call was
+  routed without a proxy.
+- `WebPush::broadcast(message, is_urgent)` (cargo feature `web-push`) sends one JSON
+  message of the host's own to every Web Push subscription and forgets the ones the push
+  service says are gone, answering how many took it. Hosts that embed graphrt (Graphrt
+  Desktop and Studio) use it for notices that are not about a run. `Notifier::notify` for
+  run notices now goes through it, with the same messages as before.
+
+### Changed
+
+- The remaining copies of hex, HMAC-SHA256, constant time comparison and `reqwest`
+  client builders in `graphrt-cli`, `graphrt-llm`, `graphrt-plugin`, `graphrt-console`,
+  `graphrt-collab`, `graphrt-memory` and `graphrt-http` now use `graphrt-util`.
+  Behavior is unchanged, with two public API effects: `graphrt_llm::bedrock::AwsCredentials`
+  and `graphrt_provider_aws::auth::AwsCredentials` are now the same type
+  (`graphrt_util::sigv4::AwsCredentials`), and the implicit Cargo feature `rustls` of
+  `graphrt-llm` and `graphrt-plugin` is gone (use `http`, as before). The error text of
+  a client that cannot be built is now `cannot build the HTTP client: ...` everywhere.
+  The `Retry-After` readers of the LLM providers (`retry-after-ms`, fractions) and of the
+  `http` node (capped at one hour) keep their own rules, now locked by tests.
+- Providers file: a provider is built when a model node, a fallback or `--model`
+  uses it. Before, one provider with an unset `api_key_env` (or `${VAR}`)
+  stopped every run with `provider openai: environment variable OPENAI_API_KEY
+  is not set`, even when no node used it. Now the file loads, and a call to a
+  provider without its variable fails with the same message, naming it. A
+  fallback fails only when a call fails over to it. Mistakes in the entry
+  itself are still errors when the file loads.
+
+### Fixed
+
+- The `attribution` check of `grounding` flags fewer true figures: a figure followed by a linking word and an entity
+  ("938 followers in B", `link_words`: in, for, di, pada, untuk) is given to that entity, a number written as part of
+  an entity's name ("Store 12" for "Store 12 Downtown", `skip.entity_numbers`) is no figure, and "versus", "compared",
+  "sementara" and "dibandingkan" start a new clause like "while". `link_words: []` and `entity_numbers: false` give the
+  old behaviour back.
+- `graphrt gateway` and `graphrt deploy`: when the HTTP client of the callback
+  outbox or of the local deploy driver cannot be built, the command now fails with
+  that error. Before, it silently used a client without a timeout.
+- Knowledge ingest and the document extractor also read the `'` and `"` text
+  operators inside Form XObjects of a PDF, nested forms included. Before, text
+  written that way inside a form was dropped. A PDF whose forms draw each other
+  in a loop, or nest more than 16 deep, no longer overflows the stack and
+  aborts the process: the drawing that would recurse is skipped. PDFs without
+  these operators or loops extract as before.
+- Knowledge ingest and the document extractor no longer burn CPU on a PDF
+  whose Form XObjects draw each other many times over (a wide tree of forms,
+  each drawing the next one several times, runs the last form billions of
+  times). Per page, the content of forms the extractor runs is capped. A page
+  past the cap runs each form once, where it is first drawn, and skips the
+  later drawings of it. Pages under the cap, which is every ordinary PDF,
+  extract as before.
+- Knowledge ingest and the document extractor read every line of PDFs that
+  move to the next line with the `'` and `"` text operators (Ghostscript's
+  `ps2pdf` writes all lines but the first that way). Before, only the first
+  line of each page was kept. PDFs without these operators extract as before.
+- Plugin sandbox: a folder variable in `permissions.fs` must be in graphrt's namespace, `GRAPHRT_PLUGIN_<PLUGIN>__<WHAT>_DIR` with a double `_` after the plugin name (the name in capitals, `-` as `_`), so that it is a name the person who runs the plugin sets on purpose and not one that another program defined (`NVM_DIR`, `AZURE_CONFIG_DIR`), and so that a plugin never takes the folder of one whose name begins with its own (`openai` and `openai-audio`). A plugin with a `_` or two `-` in a row in its name cannot use a folder variable. This changes the variables of plugins that name a folder. `GRAPHRT_BWRAP` is held to the same rule as the system `bwrap` (absolute, owned by root, in root's closed folders, resolved once). The scratch and proxy directories of a graphrt that was killed are removed by the next start, through a lock file that a plugin cannot reach and that is opened without waiting. `graphrt plugin list` shows the folders that variables resolve to.
+
+### Security
+
+- Spreadsheet reading: calamine 0.39, which fixes RUSTSEC-2026-0628 (a crafted
+  .xls, .xlsb or .ods could panic the reader or allocate without bound).
 
 ## [0.12.1] - 2026-12-02
 

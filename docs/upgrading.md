@@ -5,8 +5,8 @@ the breaking changes, with what to do about each. It also lists the data
 Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
-0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0 and 0.12.1 (each heading names the
-version), so moving to 0.12.1 applies them.
+0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1 and 0.13.0 (each heading names
+the version), so moving to 0.13.0 applies them.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -235,6 +235,13 @@ The invite page joins in the browser and can send people back to a web app,
 so `graphrt_collab::server::config::WebClientConfig` (feature `server`) gained
 `return_urls`. Struct literals of it need `return_urls: Vec::new()`. Config
 files need no change: the field is optional there.
+
+### Rust: `DeployRequest` of `graphrt-provider-aws` has new fields (0.13.0)
+
+Direct deploys to Lambda hold named API keys and Secrets Manager references, so
+`graphrt_provider_aws::direct::DeployRequest` gained `secret_refs` and
+`signing_key_candidate`. Struct literals of it need `secret_refs: Vec::new()`
+and `signing_key_candidate` set to a random string.
 
 ## Stores and their formats
 
