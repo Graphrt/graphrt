@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use graphrt_core::grounding::entities::{AttributionRules, Entities};
+use graphrt_core::grounding::entities::{AttributionRules, Entities, LINK_WORDS};
 use graphrt_core::grounding::figures::NumberRules;
 use graphrt_core::template::Template;
 use graphrt_core::value::Value;
@@ -28,6 +28,10 @@ pub struct AttributionConfig {
     scopes: Option<Scopes>,
     #[serde(default)]
     skip: SkipConfig,
+    /// Words that give the figure before them to the entity right after them ("938 followers in
+    /// X"). `[]` turns the rule off.
+    #[serde(default = "default_link_words")]
+    link_words: Vec<String>,
 }
 
 /// Where entities come from: a value of records labelled `entity` (or an object of facts per
@@ -67,12 +71,23 @@ struct SkipConfig {
     /// Numbers written with digits alone up to this value (counts such as "3 stores").
     #[serde(default = "default_integers_up_to")]
     integers_up_to: u32,
+    /// Numbers written as part of an entity's name ("Store 12" for "Store 12 Downtown").
+    #[serde(default = "default_entity_numbers")]
+    entity_numbers: bool,
 }
 
 impl Default for SkipConfig {
     fn default() -> Self {
-        Self { integers_up_to: default_integers_up_to() }
+        Self { integers_up_to: default_integers_up_to(), entity_numbers: default_entity_numbers() }
     }
+}
+
+fn default_entity_numbers() -> bool {
+    true
+}
+
+fn default_link_words() -> Vec<String> {
+    LINK_WORDS.iter().map(|word| (*word).to_owned()).collect()
 }
 
 fn default_integers_up_to() -> u32 {
@@ -167,7 +182,12 @@ impl AttributionConfig {
                 }
             },
         };
-        let rules = AttributionRules { numbers, integers_up_to: f64::from(self.skip.integers_up_to) };
+        let rules = AttributionRules {
+            numbers,
+            integers_up_to: f64::from(self.skip.integers_up_to),
+            link_words: self.link_words.clone(),
+            entity_numbers: self.skip.entity_numbers,
+        };
         Ok(Attribution { entities, scopes, rules })
     }
 }
@@ -175,7 +195,7 @@ impl AttributionConfig {
 impl Attribution {
     /// Adds the misattributed figures of the field `field` (its text `text`) to `found`.
     pub(super) fn findings(&self, field: &str, text: &str, found: &mut Vec<Value>) {
-        for wrong in self.entities.misattributed(text, self.scope_of(field), self.rules) {
+        for wrong in self.entities.misattributed(text, self.scope_of(field), &self.rules) {
             found.push(Value::object([
                 ("field", Value::from(field)),
                 ("number", Value::from(wrong.number)),

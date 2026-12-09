@@ -14,6 +14,11 @@
 //!   else the entity the field is about (its *scope*). Clauses end at a comma or a semicolon
 //!   followed by a space, a bracket, a dash between spaces and words such as "while", "but",
 //!   "sedangkan", never inside a label.
+//! - A figure followed by a few words and a linking word ([`AttributionRules::link_words`], "in",
+//!   "for", "di") right before an entity is given to that entity, whatever is named before it:
+//!   "A had 16 posts and 938 followers in B" is about B for 938.
+//! - A figure that is a number of an entity's name ("Store 12 Downtown" written "Store 12") is the
+//!   name, not a figure ([`AttributionRules::entity_numbers`]).
 //! - A **group** ("all categories", "campaigns") names no entity of its own: when a figure is
 //!   given to a group, the entity the sentence names decides, else the scope when it holds the
 //!   figure. A group with no facts allows any figure; a group with facts (the total of all
@@ -30,19 +35,51 @@
 use super::figures::{Figures, NumberRules, scan, sentence_at, sentence_span};
 
 /// Words that start a new clause.
-const JOINERS: &[&str] = &["while", "whilst", "whereas", "but", "sedangkan", "tetapi", "tapi", "namun", "padahal"];
+const JOINERS: &[&str] = &[
+    "while",
+    "whilst",
+    "whereas",
+    "but",
+    "versus",
+    "compared",
+    "sedangkan",
+    "sementara",
+    "tetapi",
+    "tapi",
+    "namun",
+    "padahal",
+    "dibandingkan",
+    "dibanding",
+];
+
+/// The words that tie a figure to the entity right after it ("938 followers in Philippines").
+pub const LINK_WORDS: &[&str] = &["in", "for", "di", "pada", "untuk"];
+
+/// Most words between a figure and the linking word's entity ("938 followers in X").
+const LINK_GAP_WORDS: usize = 4;
 
 /// How the attribution check judges figures.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AttributionRules {
     pub numbers: NumberRules,
     /// Numbers written with digits alone up to this value are counts too common to judge.
     pub integers_up_to: f64,
+    /// Words that give the figure before them to the entity right after them ("938 followers in
+    /// Philippines"). Empty turns the rule off.
+    pub link_words: Vec<String>,
+    /// Whether a number written as part of an entity's name ("Store 12 Downtown" as "Store 12")
+    /// is left out of the figures.
+    pub entity_numbers: bool,
 }
 
 impl Default for AttributionRules {
     fn default() -> Self {
-        Self { numbers: NumberRules::default(), integers_up_to: 10.0 }
+        Self {
+            numbers: NumberRules::default(),
+            integers_up_to: 10.0,
+            link_words: LINK_WORDS.iter().map(|word| (*word).to_owned()).collect(),
+            entity_numbers: true,
+        }
     }
 }
 
@@ -194,7 +231,7 @@ impl Entities {
 
     /// The figures of `text` given to an entity whose facts do not hold them. `scope` is the
     /// label of the entity the text is about, if any: an entity no source lists holds nothing.
-    pub fn misattributed(&self, text: &str, scope: Option<&str>, rules: AttributionRules) -> Vec<Misattributed> {
+    pub fn misattributed(&self, text: &str, scope: Option<&str>, rules: &AttributionRules) -> Vec<Misattributed> {
         if self.list.is_empty() {
             return Vec::new();
         }
@@ -209,8 +246,12 @@ impl Entities {
         let blanked = blank(text, &mentions);
         let numbers = scan(&blanked);
         let spans: Vec<(usize, usize)> = numbers.iter().map(|number| (number.at, number.end)).collect();
+        let name_numbers = if rules.entity_numbers { self.name_numbers(text) } else { Vec::new() };
         let mut found = Vec::new();
         for number in numbers {
+            if name_numbers.iter().any(|(at, written)| *at == number.at && *written == number.text) {
+                continue;
+            }
             if number.plain_value().is_some_and(|value| value <= rules.integers_up_to || is_a_year(value)) {
                 continue;
             }
@@ -224,7 +265,9 @@ impl Entities {
             if owners.is_empty() {
                 continue;
             }
-            let Some(named) = self.given_to(text, &mentions, number.at, number.end, scope, &owners) else {
+            let Some(named) =
+                self.given_to(text, &mentions, (number.at, number.end), scope, &owners, &rules.link_words)
+            else {
                 continue;
             };
             if owners.contains(&named) || listed(text, &mentions, &spans, number.at, named, &owners) {
@@ -246,10 +289,10 @@ impl Entities {
         &self,
         text: &str,
         mentions: &[Mention],
-        start: usize,
-        end: usize,
+        (start, end): (usize, usize),
         scope: Option<usize>,
         owners: &[usize],
+        link_words: &[String],
     ) -> Option<usize> {
         let (sentence_start, sentence_end) = sentence_span(text, start);
         let clause = clause_span(text, sentence_start, sentence_end, start, mentions);
@@ -273,7 +316,8 @@ impl Entities {
             let sentence = within(sentence_start, sentence_end, specific);
             // Never past a joining word: "X rose 5%, while campaigns fell" is not about campaigns.
             let ahead = within(sentence_start, clause.next_statement, specific);
-            before(&in_clause, start)
+            linked(text, &in_clause, end, link_words)
+                .or_else(|| before(&in_clause, start))
                 .or_else(|| if opens_the_clause { after(&in_clause, end) } else { None })
                 .or_else(|| before(&sentence, start))
                 .or_else(|| after(&ahead, end))
@@ -289,6 +333,47 @@ impl Entities {
             return None;
         }
         Some(named)
+    }
+
+    /// The numbers `text` writes as part of an entity's name: where each starts and how it is
+    /// written. A label (or alias) with a number in it ("Store 12 Downtown") is partly written
+    /// when the number stands next to the word before it, or after it for a label that starts
+    /// with it ("Store 12"). Whole labels are no figures already.
+    fn name_numbers(&self, text: &str) -> Vec<(usize, String)> {
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut found = Vec::new();
+        for entity in &self.list {
+            for label in std::iter::once(&entity.label).chain(&entity.aliases) {
+                let words: Vec<String> = label.split_whitespace().map(str::to_lowercase).collect();
+                for (index, word) in words.iter().enumerate() {
+                    if words.len() < 2 || !is_numeric_word(word) {
+                        continue;
+                    }
+                    // The word before the number, else the word after it.
+                    let window = match (index.checked_sub(1).and_then(|before| words.get(before)), words.get(index + 1))
+                    {
+                        (Some(previous), _) => [previous.clone(), word.clone()],
+                        (None, Some(next)) => [word.clone(), next.clone()],
+                        (None, None) => continue,
+                    };
+                    let number_first = index == 0;
+                    for from in 0..chars.len() {
+                        let Some(length) = match_at(&chars, from, &window) else { continue };
+                        let (start, end) = if number_first {
+                            (from, from + word.chars().count())
+                        } else {
+                            (from + length - word.chars().count(), from + length)
+                        };
+                        let (Some((start, _)), end) = (chars.get(start), chars.get(end).map_or(text.len(), |c| c.0))
+                        else {
+                            continue;
+                        };
+                        found.push((*start, text.get(*start..end).unwrap_or_default().to_owned()));
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Where `text` names the entities: the longest label first, never two on the same words.
@@ -359,6 +444,24 @@ fn listed(
         next = previous;
     }
     run.len() >= 2 && run.contains(&named) && run.iter().any(|entity| owners.contains(entity))
+}
+
+/// Whether `word` is a number written with digits alone ("12", "1,240").
+fn is_numeric_word(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+}
+
+/// The entity of the first mention after the figure ending at `end` when only a few words and a
+/// linking word ("938 followers in B") stand between them: the figure is about that entity.
+fn linked(text: &str, mentions: &[Mention], end: usize, link_words: &[String]) -> Option<usize> {
+    let next = mentions.iter().filter(|mention| mention.start >= end).min_by_key(|mention| mention.start)?;
+    let gap = text.get(end..next.start)?;
+    let words: Vec<String> =
+        gap.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    let last = words.last()?;
+    let plain = words.len() <= LINK_GAP_WORDS
+        && words.iter().all(|word| !word.is_empty() && !word.chars().any(|c| c.is_ascii_digit()));
+    (plain && link_words.iter().any(|link| link.to_lowercase() == *last)).then_some(next.entity)
 }
 
 /// The entity of the mention closest before `start` (by where it ends).
@@ -513,6 +616,7 @@ mod tests {
         AttributionRules {
             numbers: NumberRules { tolerance: Tolerance::Rounding, ratios_as_percent: true },
             integers_up_to: 10.0,
+            ..AttributionRules::default()
         }
     }
 
@@ -536,7 +640,7 @@ mod tests {
 
     fn found(text: &str, scope: Option<&str>) -> Vec<(String, String, Vec<String>)> {
         shop()
-            .misattributed(text, scope, rules())
+            .misattributed(text, scope, &rules())
             .into_iter()
             .map(|wrong| (wrong.number, wrong.named, wrong.owners))
             .collect()
@@ -587,10 +691,10 @@ mod tests {
         entities.add("Garden", &[], false, &json!({"revenue": 500}));
         entities.add("Garden Tools", &[], false, &json!({"revenue": 21900}));
         entities.add("Store 12", &[], false, &json!({"revenue": 777}));
-        assert!(entities.misattributed("Garden  tools made 21,900.", None, rules()).is_empty());
-        assert_eq!(entities.misattributed("Garden made 21,900.", None, rules()).len(), 1);
+        assert!(entities.misattributed("Garden  tools made 21,900.", None, &rules()).is_empty());
+        assert_eq!(entities.misattributed("Garden made 21,900.", None, &rules()).len(), 1);
         // "Gardens" is not "Garden", and the 12 of "Store 12" is not a figure.
-        assert!(entities.misattributed("Gardens made 21,900. Store 12 made 777.", None, rules()).is_empty());
+        assert!(entities.misattributed("Gardens made 21,900. Store 12 made 777.", None, &rules()).is_empty());
     }
 
     #[test]
@@ -621,9 +725,9 @@ mod tests {
         assert_eq!(found("In 2026 Toys opened 4 stores and earned 99,999.", None), []);
         let mut entities = shop();
         entities.add("Books", &[], false, &json!({"stores": 3, "opened": 2025}));
-        assert!(entities.misattributed("Toys opened 3 stores in 2025.", None, rules()).is_empty());
+        assert!(entities.misattributed("Toys opened 3 stores in 2025.", None, &rules()).is_empty());
         let loose = AttributionRules { integers_up_to: 0.0, ..rules() };
-        assert_eq!(entities.misattributed("Toys opened 3 stores.", None, loose)[0].owners, ["Books"]);
+        assert_eq!(entities.misattributed("Toys opened 3 stores.", None, &loose)[0].owners, ["Books"]);
     }
 
     #[test]
@@ -636,7 +740,7 @@ mod tests {
         let mut entities = shop();
         entities.add("New Buyers", &[], false, &json!({"share": 0.2}));
         let text = "Orders came from Toys, which took 15,350 with 3 new buyers.";
-        assert!(entities.misattributed(text, None, rules()).is_empty());
+        assert!(entities.misattributed(text, None, &rules()).is_empty());
         assert_eq!(found("Electronics led, ahead of Toys with 48,200.", None)[0].1, "Toys");
     }
 
@@ -647,9 +751,9 @@ mod tests {
         offers.add("Get One", &[], false, &json!({"share": 0.617}));
         offers.add("Flat 20 Off", &[], false, &json!({"share": 0.0426}));
         let text = "Get One led with 61.70%, followed by Buy One, Get One at 12.77% and Flat 20 Off at 4.26%.";
-        assert!(offers.misattributed(text, None, rules()).is_empty());
+        assert!(offers.misattributed(text, None, &rules()).is_empty());
         let swapped = "Get One led with 12.77%, followed by Buy One, Get One at 61.70%.";
-        assert_eq!(offers.misattributed(swapped, None, rules()).len(), 2);
+        assert_eq!(offers.misattributed(swapped, None, &rules()).len(), 2);
     }
 
     #[test]
@@ -669,6 +773,116 @@ mod tests {
         assert_eq!(found("Revenue rose 31.25% for Toys.", None).len(), 1);
     }
 
+    /// Two regions with a follower count and a post count each.
+    fn regions() -> Entities {
+        let mut entities = Entities::new();
+        entities
+            .add_json(
+                &json!([
+                    {"entity": "North Region", "followers": 938, "posts": 16, "share": 0.31},
+                    {"entity": "South Region", "followers": 4210, "posts": 52, "share": 0.18},
+                    {"entity": "Store 12 Downtown", "followers": 777, "posts": 20}
+                ]),
+                "entity",
+            )
+            .unwrap();
+        entities
+    }
+
+    fn flagged(text: &str) -> Vec<(String, String)> {
+        regions().misattributed(text, None, &rules()).into_iter().map(|wrong| (wrong.number, wrong.named)).collect()
+    }
+
+    #[test]
+    fn a_figure_before_a_linking_word_goes_to_the_entity_after_it() {
+        // 938 followers are those of North Region, written "in North Region" after South Region.
+        assert_eq!(flagged("South Region had 52 posts and 938 followers in North Region."), []);
+        assert_eq!(flagged("South Region had 52 posts and 938 followers for North Region."), []);
+        assert_eq!(flagged("South Region punya 52 posts dan 938 followers di North Region."), []);
+        // The linked entity does not hold the figure: still flagged, as that entity.
+        assert_eq!(
+            flagged("North Region had 16 posts and 4,210 followers in North Region."),
+            [("4,210".to_owned(), "North Region".to_owned())]
+        );
+        assert_eq!(
+            flagged("North Region had 16 posts and 4,210 followers in South Region.").len(),
+            0,
+            "4,210 are the followers of South Region"
+        );
+    }
+
+    #[test]
+    fn linking_words_need_a_short_gap_without_figures_and_can_be_turned_off() {
+        // A figure between, a gap too long, or a word that is no link: the entity before decides.
+        assert_eq!(flagged("South Region had 938 posts, followers in North Region.").len(), 1);
+        assert_eq!(flagged("South Region had 938 followers and many more posts in North Region.").len(), 1);
+        assert_eq!(flagged("South Region had 938 followers near North Region.").len(), 1);
+        let off = AttributionRules { link_words: Vec::new(), ..rules() };
+        let text = "South Region had 52 posts and 938 followers in North Region.";
+        assert_eq!(regions().misattributed(text, None, &off).len(), 1);
+    }
+
+    #[test]
+    fn a_true_misattribution_survives_the_linking_rule() {
+        // 938 followers are North Region's, not South Region's, with or without a linking word.
+        assert_eq!(flagged("South Region had 938 followers in South Region.").len(), 1);
+        assert_eq!(flagged("South Region had 938 followers.").len(), 1);
+        assert_eq!(
+            flagged("North Region had 52 posts in North Region."),
+            [("52".to_owned(), "North Region".to_owned())]
+        );
+    }
+
+    #[test]
+    fn two_entities_in_a_sentence_keep_their_own_figures() {
+        let ok = "North Region had 938 followers versus 4,210 for South Region.";
+        assert_eq!(flagged(ok), []);
+        assert_eq!(flagged("South Region had 4,210 followers sementara North Region 938."), []);
+        assert_eq!(flagged("South Region had 4,210 followers dibandingkan North Region dengan 938."), []);
+        // Swapped, each figure is caught for the entity it is given to.
+        assert_eq!(flagged("North Region had 4,210 followers versus 938 for South Region.").len(), 2);
+        assert_eq!(flagged("North Region had 4,210 followers versus South Region with 938.").len(), 2);
+    }
+
+    #[test]
+    fn a_number_of_an_entity_name_is_no_figure() {
+        // "Store 12" is the start of "Store 12 Downtown": 12 is below the count limit, so use a
+        // limit of zero to judge it.
+        let strict = AttributionRules { integers_up_to: 0.0, ..rules() };
+        let mut entities = regions();
+        entities.add("Campaign 777", &[], false, &json!({"followers": 12}));
+        let text = "North Region had 938 followers, Store 777 gained a lot. Store 12 had 938.";
+        let judged = entities.misattributed(text, None, &strict);
+        assert!(judged.iter().all(|wrong| wrong.number != "12"), "{judged:?}");
+        // Where the name number is also a fact of another entity it is still not a figure.
+        entities.add("Plain", &[], false, &json!({"followers": 12}));
+        assert!(entities.misattributed("Store 12 grew.", None, &strict).is_empty());
+        assert!(entities.misattributed("North Region and Store 12 Downtown grew.", None, &strict).is_empty());
+    }
+
+    #[test]
+    fn a_name_number_is_only_skipped_where_the_name_is() {
+        let strict = AttributionRules { integers_up_to: 0.0, ..rules() };
+        let mut entities = Entities::new();
+        entities.add("Store 12 Downtown", &[], false, &json!({"visits": 100}));
+        entities.add("Annex", &[], false, &json!({"visits": 12}));
+        // The 12 of the name passes, the 12 of a count for Store 12 Downtown is flagged.
+        assert!(entities.misattributed("Store 12 had visits.", None, &strict).is_empty());
+        let wrong = entities.misattributed("Store 12 Downtown had 12 visits.", None, &strict);
+        assert_eq!(wrong.len(), 1);
+        assert_eq!(wrong[0].number, "12");
+        // A number first in the name: "16 Wings" written "16 wings".
+        let mut wings = Entities::new();
+        wings.add("16 Wings Bar", &[], false, &json!({"visits": 5}));
+        wings.add("Annex", &[], false, &json!({"visits": 16}));
+        wings.add("Other", &[], false, &json!({"visits": 99}));
+        let text = "Other saw 16 wings gets many.";
+        assert!(wings.misattributed(text, None, &strict).is_empty());
+        // Judged again when the rule is off.
+        let off = AttributionRules { entity_numbers: false, ..strict };
+        assert_eq!(wings.misattributed(text, None, &off).len(), 1);
+    }
+
     #[test]
     fn rows_and_objects_make_entities() {
         let mut rows = Entities::new();
@@ -682,16 +896,16 @@ mod tests {
             "entity",
         )
         .unwrap();
-        assert!(rows.misattributed("North had 830 visits and 5,100 in revenue.", None, rules()).is_empty());
-        assert_eq!(rows.misattributed("South had 830 visits.", None, rules())[0].owners, ["North"]);
+        assert!(rows.misattributed("North had 830 visits and 5,100 in revenue.", None, &rules()).is_empty());
+        assert_eq!(rows.misattributed("South had 830 visits.", None, &rules())[0].owners, ["North"]);
 
         let mut per_label = Entities::new();
         per_label.add_json(&json!({"North": {"revenue": 5100}, "South": {"revenue": 4400}}), "entity").unwrap();
-        assert_eq!(per_label.misattributed("North made 4,400.", None, rules())[0].named, "North");
+        assert_eq!(per_label.misattributed("North made 4,400.", None, &rules())[0].named, "North");
 
         let mut named = Entities::new();
         named.add_json(&json!([{"name": "East", "revenue": 3000}]), "name").unwrap();
-        assert!(named.misattributed("East made 3,000.", None, rules()).is_empty());
+        assert!(named.misattributed("East made 3,000.", None, &rules()).is_empty());
     }
 
     #[test]
@@ -709,7 +923,7 @@ mod tests {
         let mut entities = Entities::new();
         entities.add("Café Düsseldorf", &[], false, &json!({"revenue": 5100}));
         entities.add("Été", &[], false, &json!({"revenue": 4400}));
-        assert!(entities.misattributed("Café  düsseldorf — 5.100 € — été 4.400 €.", None, rules()).is_empty());
-        assert_eq!(entities.misattributed("ÉTÉ réalise 5.100 €.", None, rules())[0].named, "Été");
+        assert!(entities.misattributed("Café  düsseldorf — 5.100 € — été 4.400 €.", None, &rules()).is_empty());
+        assert_eq!(entities.misattributed("ÉTÉ réalise 5.100 €.", None, &rules())[0].named, "Été");
     }
 }

@@ -982,7 +982,8 @@ grounding:
     groups: [all categories, the shop]              # group words that name no entity
     scopes:                                         # the entity of a field that names none
       "stores[*].note": "{{#prep.top_store#}}"      # or a selector: scopes: [prep, scopes]
-    skip: { integers_up_to: 10 }                    # default 10
+    link_words: [in, for, di, pada, untuk]          # default, [] turns it off
+    skip: { integers_up_to: 10, entity_numbers: true }   # defaults
   on_fail: output
 ```
 
@@ -1017,11 +1018,21 @@ How a figure is read:
   figure to the entity named closest before it in its sentence, else the
   first one after it, else the entity of its field (`scopes`). Clauses end at
   a comma or semicolon followed by a space, a bracket, a dash between spaces
-  and words such as "while", "whereas", "but", "sedangkan", "namun", but not
+  and words such as "while", "whereas", "but", "sedangkan", "sementara", "namun", "versus", but not
   inside a label ("Buy One, Get One"). "31% of revenue came from gadgets, 14%
   from garden" gives 14% to garden, and "Toys, which took 15,350 with 3 new
   buyers" gives 15,350 to Toys. The search ahead stops at a joining word:
   "Revenue rose 31%, while Toys fell" gives 31% to no entity.
+- **Linking words**: a figure followed by up to four words and a word of
+  `link_words` right before an entity is given to that entity, whatever is
+  named before it: "FL Indonesia had 16 posts and 938 followers in FL
+  Philippines" gives 938 to FL Philippines. The default words are `in`, `for`,
+  `di`, `pada`, `untuk`; `link_words: []` turns the rule off. Words between
+  the figure and the linking word must hold no figure.
+- **Names with numbers**: a number that is part of an entity's name is no
+  figure. For the entity "Store 12 Downtown", "Store 12" in a text is the
+  name (the whole label is never a figure either). `skip.entity_numbers:
+  false` judges them again.
 - **Lists**: entities named one after the other in a clause, with no figure
   between them, share the figures that follow ("Electronics and Toys followed
   at 31% and 10%"): each figure may belong to any of them. "Electronics at 10%
