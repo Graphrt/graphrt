@@ -394,6 +394,13 @@ pub struct ServedBy {
     pub fallback_reason: Option<String>,
     /// The call was redone one tier up.
     pub escalated: bool,
+    /// Milliseconds from the request to the first token of the provider that served it (stream calls).
+    pub first_token_ms: Option<u64>,
+    /// Milliseconds until the serving model began to think, when it thinks before it answers.
+    pub thinking_started_ms: Option<u64>,
+    /// Milliseconds from the request reaching the router to the first token, providers skipped included: what the
+    /// client waited.
+    pub request_first_token_ms: Option<u64>,
 }
 
 /// Stream of deltas returned by [`ChatModel::chat`].
