@@ -133,6 +133,12 @@ impl Reporter {
             }
             return;
         }
+        self.stdout_line(&self.result_line(fields, api_key).to_string());
+    }
+
+    /// The `result` line of `--json`: `fields` scrubbed, and the key of a deploy or `add-api-key`
+    /// (`null` when there is none) added after the scrubbing.
+    fn result_line(&self, fields: Value, api_key: Option<&str>) -> Value {
         let mut line = serde_json::Map::new();
         line.insert("type".to_owned(), Value::from("result"));
         if let Value::Object(fields) = self.scrub_value(fields) {
@@ -141,7 +147,7 @@ impl Reporter {
         if matches!(line.get("action").and_then(Value::as_str), Some("deploy" | "add-api-key")) {
             line.insert("api_key".to_owned(), api_key.map_or(Value::Null, Value::from));
         }
-        self.stdout_line(&Value::Object(line).to_string());
+        Value::Object(line)
     }
 
     pub(crate) fn error(&self, failure: &Failure) -> CliError {
@@ -491,6 +497,18 @@ mod tests {
         let first = generate_api_key().unwrap();
         assert!(first.starts_with("grk_") && first.len() == 52, "{first}");
         assert_ne!(first, generate_api_key().unwrap());
+    }
+
+    #[test]
+    fn the_key_of_a_deploy_and_of_add_api_key_is_in_the_result_and_no_other_is() {
+        let mut reporter = Reporter::new(true);
+        reporter.hide("grk_the_new_key");
+        let added = reporter.result_line(json!({"action": "add-api-key", "name": "ci"}), Some("grk_the_new_key"));
+        assert_eq!(added["api_key"], "grk_the_new_key");
+        let deployed = reporter.result_line(json!({"action": "deploy"}), None);
+        assert_eq!(deployed["api_key"], Value::Null);
+        let revoked = reporter.result_line(json!({"action": "revoke-api-key", "name": "ci"}), Some("grk_the_new_key"));
+        assert!(revoked.get("api_key").is_none());
     }
 
     #[test]
