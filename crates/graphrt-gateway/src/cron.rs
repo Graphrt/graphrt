@@ -286,4 +286,22 @@ mod tests {
         let (fire, _) = schedule.next_after(utc(2026, 11, 22, 0, 0), &mut gaps).unwrap();
         assert_eq!(fire.at, utc(2026, 11, 27, 0, 0));
     }
+
+    #[test]
+    fn nth_business_day_of_the_month() {
+        // 08:00 in +07:00 on the second business day: Wed 2026-12-02, then Mon 2027-01-04.
+        let schedule = Schedule::new("s", "0 8 W#2 * *", "+07:00").unwrap();
+        let mut gaps = Vec::new();
+        let (fire, kind) = schedule.next_after(utc(2026, 12, 1, 0, 0), &mut gaps).unwrap();
+        assert_eq!((fire.at, kind), (utc(2026, 12, 2, 1, 0), FireKind::OnTime));
+        let (fire, _) = schedule.next_after(fire.at, &mut gaps).unwrap();
+        assert_eq!(fire.at, utc(2027, 1, 4, 1, 0));
+        // Fires missed while down are found the same way.
+        let plan = Schedule { catchup: Catchup::All, max_catchup: 5, ..schedule }
+            .plan_catchup(utc(2026, 12, 1, 0, 0), utc(2027, 2, 28, 0, 0));
+        assert_eq!(plan.run, [utc(2026, 12, 2, 1, 0), utc(2027, 1, 4, 1, 0), utc(2027, 2, 2, 1, 0)]);
+        // Quartz `2W` means something else and is refused with the form to use.
+        let error = Schedule::new("s", "0 8 2W * *", "UTC").unwrap_err();
+        assert!(error.contains("`W#N`"), "{error}");
+    }
 }

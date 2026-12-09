@@ -2,10 +2,13 @@
 //! schedules and the sync schedules of knowledge sources.
 //!
 //! - [`CronExpr`]: five fields (`minute hour day-of-month month day-of-week`)
-//!   or `@hourly` / `@daily` / `@weekly` / `@monthly` / `@yearly`.
+//!   or `@hourly` / `@daily` / `@weekly` / `@monthly` / `@yearly`. The
+//!   day-of-month field also takes `W#N`, the Nth business day (Monday to
+//!   Friday) of the month: `0 8 W#2 * *`.
 //! - [`tz::Zone`]: `UTC`, fixed offsets (`+07:00`) or IANA names read from the
 //!   system zoneinfo, without an embedded tz database.
 
+mod business_day;
 pub mod tz;
 
 use std::collections::BTreeSet;
@@ -21,6 +24,8 @@ pub struct CronExpr {
     minutes: BTreeSet<u32>,
     hours: BTreeSet<u32>,
     days_of_month: BTreeSet<u32>,
+    /// Bit `n` is set for `W#n` (the nth business day of the month).
+    business_days: u32,
     months: BTreeSet<u32>,
     days_of_week: BTreeSet<u32>,
     day_of_month_any: bool,
@@ -38,9 +43,24 @@ fn parse_value(text: &str, names: &[&str], base: u32) -> Option<u32> {
     text.parse().ok()
 }
 
-fn parse_field(field: &str, min: u32, max: u32, names: &[&str], base: u32) -> Result<BTreeSet<u32>, String> {
+/// Parses one field into its set of values. `business_days` is given for the
+/// day-of-month field only: a `W#N` item sets bit `N` of it instead of adding a value.
+fn parse_field(
+    field: &str,
+    min: u32,
+    max: u32,
+    names: &[&str],
+    base: u32,
+    mut business_days: Option<&mut u32>,
+) -> Result<BTreeSet<u32>, String> {
     let mut values = BTreeSet::new();
     for part in field.split(',') {
+        if let Some(business_days) = business_days.as_deref_mut()
+            && let Some(ordinal) = business_day::parse_item(part)?
+        {
+            *business_days |= 1 << ordinal;
+            continue;
+        }
         let (range, step) = match part.split_once('/') {
             Some((range, step)) => (
                 range,
@@ -68,6 +88,9 @@ fn parse_field(field: &str, min: u32, max: u32, names: &[&str], base: u32) -> Re
 
 impl CronExpr {
     /// Parses five fields or `@hourly` / `@daily` / `@weekly` / `@monthly` / `@yearly`.
+    /// In the day-of-month field `W#N` is the Nth business day (Monday to Friday)
+    /// of the month, alone or in a list (`1,W#2`). A month with fewer business
+    /// days has no fire for it.
     ///
     /// # Errors
     /// A message naming the bad field.
@@ -84,15 +107,18 @@ impl CronExpr {
         let [minute, hour, day_of_month, month, day_of_week] = fields.as_slice() else {
             return Err(format!("cron `{expression}` needs 5 fields"));
         };
-        let mut days_of_week = parse_field(day_of_week, 0, 7, &DAY_NAMES, 0)?;
+        let mut days_of_week = parse_field(day_of_week, 0, 7, &DAY_NAMES, 0, None)?;
         if days_of_week.remove(&7) {
             days_of_week.insert(0);
         }
+        let mut business_days = 0;
+        let days_of_month = parse_field(day_of_month, 1, 31, &[], 0, Some(&mut business_days))?;
         Ok(Self {
-            minutes: parse_field(minute, 0, 59, &[], 0)?,
-            hours: parse_field(hour, 0, 23, &[], 0)?,
-            days_of_month: parse_field(day_of_month, 1, 31, &[], 0)?,
-            months: parse_field(month, 1, 12, &MONTH_NAMES, 1)?,
+            minutes: parse_field(minute, 0, 59, &[], 0, None)?,
+            hours: parse_field(hour, 0, 23, &[], 0, None)?,
+            days_of_month,
+            business_days,
+            months: parse_field(month, 1, 12, &MONTH_NAMES, 1, None)?,
             days_of_week,
             day_of_month_any: *day_of_month == "*",
             day_of_week_any: *day_of_week == "*",
@@ -105,8 +131,11 @@ impl CronExpr {
         if !self.months.contains(&month) {
             return false;
         }
-        let by_month_day = self.days_of_month.contains(&day);
-        let by_week_day = self.days_of_week.contains(&weekday(days));
+        let weekday = weekday(days);
+        let by_business_day =
+            business_day::ordinal(day, weekday).is_some_and(|ordinal| self.business_days >> ordinal & 1 == 1);
+        let by_month_day = self.days_of_month.contains(&day) || by_business_day;
+        let by_week_day = self.days_of_week.contains(&weekday);
         // Vixie cron: when both are restricted, either may match.
         match (self.day_of_month_any, self.day_of_week_any) {
             (true, true) => true,
