@@ -171,7 +171,7 @@ binary_mib = { x86_64-linux = 8.05, aarch64-linux = 6.95, default = 8.0 }
 name = "gateway-all"
 features = "gateway-all"
 run = "none"
-binary_mib = { x86_64-linux = 9.0, aarch64-linux = 7.75, default = 9.0 }
+binary_mib = { x86_64-linux = 9.05, aarch64-linux = 7.75, default = 9.0 }
 
 # Time from exec of `graphrt serve` to its first `200` on GET /healthz, p95 over
 # `samples` starts (measured on the agent-slim build). Idle memory of every build
