@@ -9,6 +9,31 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
+A Lambda agent can run on a schedule with nothing running between fires, and the nth business day of the month works in cron schedules. `graphrt deploy add-api-key --json` now prints the new key (0.13.0 left it out), and the macOS archives of the release build again.
+
+### Added
+
+- Schedules (`crons[].schedule` of the gateway and `schedule: { cron: ... }` of
+  a knowledge source) take `W#N` in the day-of-month field: the Nth business
+  day (Monday to Friday) of the month in the time zone of the schedule.
+  `0 8 W#2 * *` fires at 08:00 on the second business day of every month. A
+  month with fewer than N business days is skipped, and public holidays are
+  not known. The Quartz forms `15W` and `LW` (nearest business day) are not
+  supported and are refused with a message that names `W#N`. See "Schedule
+  syntax" in `docs/gateway.md`.
+- `graphrt deploy --target lambda --direct --schedule JSON` (repeatable, and `--no-schedules`) runs an agent on a schedule
+  with no one calling it: one EventBridge Scheduler schedule per `--schedule`, in a group of the function, calling its
+  `live` alias with the run request an app would send. A fire is never retried. `--set scheduler_role_arn=ARN` names the
+  role Scheduler uses (else the deploy makes one), `remove` deletes the schedules, and `deploy capabilities` lists
+  `schedules` for the Lambda target. Fly.io and Cloud Run refuse the flag.
+
+### Fixed
+
+- `graphrt deploy add-api-key --json` prints the new key in its `result` line (`action` and `api_key` were missing, so the key
+  could not be read).
+
 ## [0.13.0] - 2026-12-09
 
 Direct deploys to AWS Lambda hold several named API keys, each revoked alone, and can read secrets from AWS Secrets Manager when the agent starts, so their values never sit in the function. The plugin marketplace gains `graphrt plugin publish`, beta channels and yanked versions, and agents gain Anthropic prompt caching, run recording and replay, self healing, fact provenance and a PII guard.
