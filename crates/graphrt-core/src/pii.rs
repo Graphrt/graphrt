@@ -141,6 +141,17 @@ fn is_nik(digits: &[u32]) -> bool {
     digits.len() == 16 && (11..=94).contains(&at(0)) && matches!(at(6), 1..=31 | 41..=71) && matches!(at(8), 1..=12)
 }
 
+/// A run of digits inside a decimal number (`0.08960000000000001`, a float with its rounding
+/// noise): a digit and a dot just before it or a dot and a digit just after it. A card number is
+/// never written as the fraction of a decimal, and one in ten such fractions passes the Luhn check.
+fn is_decimal_part(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let before =
+        start >= 2 && bytes.get(start - 1) == Some(&b'.') && bytes.get(start - 2).is_some_and(u8::is_ascii_digit);
+    let after = bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit);
+    before || after
+}
+
 fn all_same(digits: &[u32]) -> bool {
     digits.windows(2).all(|pair| pair.first() == pair.get(1))
 }
@@ -175,7 +186,7 @@ pub fn scan(text: &str) -> Vec<Finding> {
     }
     for hit in detectors.digits.find_iter(text) {
         let digits = digits_of(hit.as_str());
-        if (13..=19).contains(&digits.len()) && !all_same(&digits) {
+        if (13..=19).contains(&digits.len()) && !all_same(&digits) && !is_decimal_part(text, hit.start(), hit.end()) {
             // A number both shapes fit (a Visa, a Mastercard or a Discover number whose digits
             // also read as a province, a date and a month) is a card when it passes the Luhn
             // check: one NIK in ten does too, and is then reported as a card, still found.
@@ -304,6 +315,22 @@ mod tests {
         assert!(scan("1111 1111 1111 1111 is not a card").is_empty());
         // 16 digits that fail both the NIK layout and the Luhn check.
         assert!(scan("1234567890123456").is_empty());
+    }
+
+    #[test]
+    fn a_decimal_number_with_float_noise_is_not_a_card() {
+        // 08960000000000001 passes the Luhn check; a float prints it as the fraction of 0.0896.
+        assert!(scan("\"% CRM of All Traffic\": 0.08960000000000001, \"MoM\": 1").is_empty());
+        assert!(scan("rate 0.08960000000000001").is_empty());
+        assert!(scan("share 12.3456789012345678 of all").is_empty());
+    }
+
+    #[test]
+    fn a_real_card_is_still_found_beside_decimals() {
+        assert_eq!(kinds("rate 0.08960000000000001 and card 4111111111111111."), [Kind::Card]);
+        assert_eq!(kinds("card: 4111 1111 1111 1111, total 0.5"), [Kind::Card]);
+        assert_eq!(kinds("card.4111111111111111"), [Kind::Card]);
+        assert_eq!(kinds("0.1, 4111-1111-1111-1111, 2.5"), [Kind::Card]);
     }
 
     #[test]
