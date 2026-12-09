@@ -235,6 +235,149 @@ fn run_allowing_python_once_more_on_a_start_stall(workflow: &str) -> Output {
     first
 }
 
+/// What tells a hung python from a starved one, for the Windows runs where the code node's python hit its
+/// 10 s limit twice (queue run 48252320192, 20.7 s, while `python3 --version` took 0.4 s a moment later).
+/// Called only when the test is about to fail. The product's child gets `env_clear` plus `PATH`,
+/// `PYTHONIOENCODING` and `SYSTEMROOT` (crates/graphrt-code/src/python.rs), so each variant below times the
+/// same command line with another environment: the interpreter with the whole environment, the product's
+/// (with and without `SYSTEMROOT`) and the product's plus `TEMP`, `TMP` and `USERPROFILE`. Then it runs the
+/// workflow once more, and 6 s into the run reports the python processes: their threads and wait reasons,
+/// CPU times and parents, which say whether they sit in a wait (the pipe, stdin) or run.
+#[cfg(windows)]
+fn python_start_diagnostics(workflow: &str) -> String {
+    use std::fmt::Write as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const PROBE: [&str; 4] = ["-I", "-S", "-c", "import io, json, sys, traceback; print(1)"];
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut report = String::new();
+    let _ = writeln!(
+        report,
+        "diagnostics: PATH has {} entries, first: {:?}; SYSTEMROOT={:?} TEMP={:?} USERPROFILE={:?}",
+        path.split(';').count(),
+        path.split(';').take(8).collect::<Vec<_>>(),
+        std::env::var_os("SYSTEMROOT"),
+        std::env::var_os("TEMP"),
+        std::env::var_os("USERPROFILE")
+    );
+    let where_python = Command::new("where").arg("python3").output().ok();
+    let _ = writeln!(
+        report,
+        "where python3: {}",
+        where_python.map(|o| String::from_utf8_lossy(&o.stdout).replace("\r\n", " | ")).unwrap_or_default()
+    );
+    let tasks = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output().ok();
+    let tasks = tasks.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let _ = writeln!(
+        report,
+        "processes: {} in all, {} python, {} graphrt",
+        tasks.lines().count(),
+        tasks.lines().filter(|line| line.to_lowercase().contains("python")).count(),
+        tasks.lines().filter(|line| line.to_lowercase().contains("graphrt")).count()
+    );
+
+    // The same spawn with four environments, each given 12 s.
+    type Configure = fn(&mut Command, &str);
+    let variants: [(&str, Configure); 4] = [
+        ("whole environment", |_, _| {}),
+        ("env_clear + PATH + PYTHONIOENCODING (no SYSTEMROOT)", |command, path| {
+            command.env_clear().env("PATH", path).env("PYTHONIOENCODING", "utf-8");
+        }),
+        ("the product's: + SYSTEMROOT", |command, path| {
+            command.env_clear().env("PATH", path).env("PYTHONIOENCODING", "utf-8");
+            if let Some(root) = std::env::var_os("SYSTEMROOT") {
+                command.env("SYSTEMROOT", root);
+            }
+        }),
+        ("the product's + TEMP, TMP, USERPROFILE", |command, path| {
+            command.env_clear().env("PATH", path).env("PYTHONIOENCODING", "utf-8");
+            for name in ["SYSTEMROOT", "TEMP", "TMP", "USERPROFILE"] {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
+        }),
+    ];
+    for (label, configure) in variants {
+        let mut command = Command::new("python3");
+        command.args(PROBE).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        configure(&mut command, &path);
+        let started = Instant::now();
+        let outcome = match command.spawn() {
+            Err(error) => format!("cannot start: {error}"),
+            Ok(mut child) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break format!("exited {status} in {:?}", started.elapsed()),
+                    Ok(None) if started.elapsed() > Duration::from_secs(12) => {
+                        let _ = child.kill();
+                        break "still running after 12 s, killed".to_owned();
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(error) => break format!("wait failed: {error}"),
+                }
+            },
+        };
+        let _ = writeln!(report, "python3 {label}: {outcome}");
+    }
+
+    // The workflow once more, with the python processes looked at 6 s in.
+    let started = Instant::now();
+    let mut run = bin();
+    run.args(["run", workflow, "--input", "n:=7", "--output", "json", "--allow-python-subprocess"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match run.spawn() {
+        Err(error) => {
+            let _ = writeln!(report, "graphrt run: cannot start: {error}");
+        }
+        Ok(mut child) => {
+            let mut inspected = false;
+            let outcome = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break format!("exited {status} in {:?}", started.elapsed()),
+                    Ok(None) if started.elapsed() > Duration::from_secs(14) => {
+                        let _ = child.kill();
+                        break "still running after 14 s, killed".to_owned();
+                    }
+                    Ok(None) => {
+                        if !inspected && started.elapsed() > Duration::from_secs(6) {
+                            inspected = true;
+                            let script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -or $_.Name -like 'graphrt*' } | \
+                                 ForEach-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; \
+                                 '{0} pid {1} parent {2} threads {3} handles {4} cpu {5} kernel {6} user {7} waits: {8}' -f \
+                                 $_.Name, $_.ProcessId, $_.ParentProcessId, $_.ThreadCount, $_.HandleCount, \
+                                 $(if ($p) { $p.CPU } else { '?' }), $_.KernelModeTime, $_.UserModeTime, \
+                                 $(if ($p) { ($p.Threads | ForEach-Object { '' + $_.ThreadState + '/' + $_.WaitReason }) -join ',' } else { '?' }) }";
+                            let seen = Command::new("powershell").args(["-NoProfile", "-Command", script]).output();
+                            let _ = writeln!(
+                                report,
+                                "6 s into a run of the workflow:\n{}",
+                                seen.map(|o| format!(
+                                    "{}{}",
+                                    String::from_utf8_lossy(&o.stdout),
+                                    String::from_utf8_lossy(&o.stderr)
+                                ))
+                                .unwrap_or_default()
+                            );
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(error) => break format!("wait failed: {error}"),
+                }
+            };
+            let _ = writeln!(report, "graphrt run of the workflow: {outcome}");
+        }
+    }
+    report
+}
+
+#[cfg(not(windows))]
+fn python_start_diagnostics(_workflow: &str) -> String {
+    String::new()
+}
+
 #[test]
 #[cfg(feature = "python")]
 fn python_code_requires_explicit_opt_in() {
@@ -263,9 +406,10 @@ fn python_code_requires_explicit_opt_in() {
     });
     assert!(
         out.status.success(),
-        "{} {}\nrun took {elapsed:?}, interpreter probe: {python:?}",
+        "{} {}\nrun took {elapsed:?}, interpreter probe: {python:?}\n{}",
         stdout(&out),
-        stderr(&out)
+        stderr(&out),
+        python_start_diagnostics(wf)
     );
     let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
     assert_eq!(json["outputs"]["sq"], 49);
