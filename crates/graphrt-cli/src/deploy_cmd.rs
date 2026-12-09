@@ -131,6 +131,15 @@ pub struct DirectServeArgs {
     /// S3 bucket, where Telegram is refused). Repeatable.
     #[arg(long, value_name = "KIND")]
     pub channel: Vec<String>,
+    /// Direct, Lambda only: run the agent on a schedule with no one calling it (EventBridge Scheduler
+    /// calls the function; nothing runs between two fires). JSON like
+    /// `{"name":"morning","expression":"cron(0 9 ? * MON-FRI *)","timezone":"Asia/Jakarta","inputs":{}}`.
+    /// Repeatable: this deploy leaves the function with exactly the schedules given.
+    #[arg(long, value_name = "JSON")]
+    pub schedule: Vec<String>,
+    /// Direct, Lambda only: delete the schedules the deployment has.
+    #[arg(long, conflicts_with = "schedule")]
+    pub no_schedules: bool,
     /// Direct: delete the store (volume or bucket) and what is in it (paired devices,
     /// push subscriptions, conversations) once this deploy serves. Not with an
     /// option that uses the store.
@@ -155,6 +164,8 @@ impl DirectServeArgs {
             ("--expire-approvals", self.expire_approvals),
             ("--push", self.push.is_some()),
             ("--channel", !self.channel.is_empty()),
+            ("--schedule", !self.schedule.is_empty()),
+            ("--no-schedules", self.no_schedules),
             ("--drop-store", self.drop_store),
         ]
         .into_iter()

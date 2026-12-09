@@ -176,6 +176,20 @@
         "serve": {
           "$ref": "#/$defs/serve"
         },
+        "schedules": {
+          "description": "The schedules the function has after this deploy; null when the deploy did not touch them (no --schedule, no --no-schedules).",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "store": {
           "oneOf": [
             {

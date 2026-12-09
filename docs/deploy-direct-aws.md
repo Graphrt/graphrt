@@ -100,6 +100,9 @@ graphrt deploy revoke-api-key <name> --target lambda --direct --deployment <name
 | `--app` | `graphrt-<deployment>` | Function name, for an existing naming scheme |
 | `--set role_arn=ARN` | a role graphrt creates | Execution role to use instead (it needs to write logs, and to use the store bucket when a feature needs the store) |
 | `--chat`, `--cors-origin`, `--approvals`, `--expire-approvals`, `--conversations`, `--monitor`, `--devices`, `--push`, `--channel` | off | As on [Fly](deploy-direct.md#chat-page-monitoring-and-the-store). The ones that keep state use [the store](#the-store-an-s3-bucket) |
+| `--schedule JSON` | none | Run the agent on a [schedule](#schedules) with no one calling it. Repeatable; the deploy leaves the function with exactly the schedules given |
+| `--no-schedules` | off | Delete the schedules the deployment has |
+| `--set scheduler_role_arn=ARN` | a role graphrt creates | Role Scheduler uses to call the function instead (it needs `lambda:InvokeFunction` on the function and its aliases) |
 | `--drop-store` | off | Delete the store bucket and everything in it once this version, which must not use the store, serves |
 
 Refused on Lambda, before any AWS call: `--mode always-on`, `--org`,
@@ -261,6 +264,42 @@ so turning them on again finds the conversations and paired phones.
 `--drop-store` deletes the bucket with everything in it, `remove` too. The same
 store works outside Lambda: `graphrt serve --store s3://bucket/prefix` with
 the usual AWS credentials, on any number of servers ([serving.md](serving.md#a-store-in-s3)).
+
+## Schedules
+
+`--schedule` makes an agent run by itself, at times you name, with nothing running in between. Amazon EventBridge
+Scheduler calls the function's `live` alias; the call is the same `POST /v1/workflows/<workflow>/runs` an app would
+make, so the run shows in Runs and the monitoring page like any other. Each `--schedule` is a JSON object:
+
+```sh
+graphrt deploy flows/report.yaml --target lambda --direct --deployment report \
+  --schedule '{"name":"morning","expression":"cron(0 9 ? * MON-FRI *)","timezone":"Asia/Jakarta","inputs":{"city":"Jakarta"}}' \
+  --schedule '{"name":"hourly","expression":"rate(1 hour)"}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | 1 to 64 letters, digits, `-` or `_`, unique in the deployment |
+| `expression` | `cron(minute hour day-of-month month day-of-week year)` (one of day-of-month and day-of-week is `?`) or `rate(15 minutes)`, `rate(1 hour)`, `rate(1 day)`, as [EventBridge Scheduler](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) reads them |
+| `timezone` | IANA name of a `cron` expression, UTC when absent (a `rate` has none) |
+| `inputs` | the agent's inputs for every run of this schedule (about 8 KB at most) |
+
+- **The set is whole.** A deploy with `--schedule` leaves the function with the schedules it names, no more: a schedule
+  left out is deleted. A deploy with neither `--schedule` nor `--no-schedules` leaves them as they are, so a deploy
+  from an older tool never removes one. `remove` deletes them all.
+- **Where they live.** One Scheduler group per function (named like it), so a team's IAM policy can allow
+  `schedule-group/graphrt-<team>-*` and `schedule/graphrt-<team>-*/*`. The role Scheduler uses is made by the deploy
+  (`graphrt-<deployment>-schedule`, `lambda:InvokeFunction` on this function only) unless `--set scheduler_role_arn=` names one.
+  Your credentials also need `scheduler:CreateScheduleGroup`, `CreateSchedule`, `UpdateSchedule`, `DeleteSchedule`,
+  `ListSchedules` and `DeleteScheduleGroup`, `lambda:PutFunctionEventInvokeConfig` and, with your own role, `iam:PassRole`.
+- **Never twice.** A fire that fails is not retried, and an event the function could not take within a minute (a
+  paused deployment) is dropped, so an agent that sends a message does not send it twice.
+- **The key.** The API key of the function travels in the event, as in the function's configuration: whoever may read
+  the schedule may read the function. A deploy that rotates the key (`--rotate-api-key`) puts the schedules again with the new one.
+- **Cost.** Scheduler charges 1 USD per million fires (the first 14 million a month are free), groups and schedules
+  cost nothing while idle. Each fire is one Lambda run, billed as any run.
+- **Not for `telegram`.** Schedules are for time, channels for people: `--channel whatsapp` and `--channel slack`
+  work next to them.
 
 ## Limits
 

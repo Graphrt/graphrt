@@ -241,6 +241,26 @@
           "$ref": "#/$defs/strings",
           "description": "Channels the target cannot run at all."
         },
+        "schedules": {
+          "type": "object",
+          "description": "The target runs the agent on a schedule with no one calling it (`--schedule`). Absent when it does not, and in tools older than the field.",
+          "required": [
+            "kind",
+            "max"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expressions": {
+              "$ref": "#/$defs/strings"
+            }
+          }
+        },
         "idle_cost": {
           "type": "string"
         },

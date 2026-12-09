@@ -132,6 +132,17 @@ fn refusals_come_before_any_aws_call_with_a_fix() {
 
     let (line, _) = deploy(&["--set", "memory=4096"], dir.path());
     assert!(line["message"].as_str().unwrap().contains("role_arn"), "{line}");
+
+    // Schedules are checked before any AWS call too.
+    let (line, _) = deploy(&["--schedule", "every morning"], dir.path());
+    assert_eq!(line["code"], "invalid_input", "{line}");
+    assert!(line["message"].as_str().unwrap().contains("--schedule takes a JSON object"), "{line}");
+    let (line, _) = deploy(&["--schedule", r#"{"name":"a","expression":"0 9 * * *"}"#], dir.path());
+    assert_eq!(line["code"], "invalid_input", "{line}");
+    assert!(line["message"].as_str().unwrap().contains("cron(...) or rate(...)"), "{line}");
+    // A valid schedule goes on to AWS, which is unreachable here.
+    let (line, _) = deploy(&["--schedule", r#"{"name":"a","expression":"rate(1 hour)"}"#], dir.path());
+    assert_eq!(line["code"], "aws_unavailable", "{line}");
 }
 
 #[test]

@@ -912,6 +912,15 @@ impl LambdaDirect {
         if dropped && request.role_arn.is_none() {
             account::delete_store_policy(&self.iam, &self.role_name()).await.map_err(&failure)?;
         }
+        let schedules = match &request.schedules {
+            Some(wanted) => {
+                let api_key = secrets.get(API_KEY_ENV).map(String::as_str).unwrap_or_default();
+                event(&mut progress, Step::Checking, StepStatus::Running, "schedules");
+                let names = self.apply_schedules(request, wanted, api_key).await.map_err(&failure)?;
+                Some(names)
+            }
+            None => None,
+        };
         let store = (request.store || (had_bucket && !dropped)).then(|| super::StoreSummary {
             bucket: bucket.name.clone(),
             region: self.settings.region.clone(),
@@ -935,7 +944,59 @@ impl LambdaDirect {
             serve: request.serve_summary.clone(),
             store,
             resumed: paused,
+            schedules,
         })
+    }
+
+    /// Makes the function's schedules the ones `wanted` names (see [`super::schedule`]). Returns their names.
+    async fn apply_schedules(
+        &self,
+        request: &DeployRequest,
+        wanted: &[super::schedule::ScheduleSpec],
+        api_key: &str,
+    ) -> Result<Vec<String>, DirectError> {
+        let schedules = super::schedule::Schedules { client: &self.scheduler, group: &self.function };
+        if wanted.is_empty() {
+            schedules.remove_all().await.map_err(super::schedule::permission_hint)?;
+            return Ok(Vec::new());
+        }
+        let function = self.require_function().await?;
+        // The unqualified ARN: the alias is added below, and the role may call the versions too.
+        let function_arn = function
+            .get("Configuration")
+            .and_then(|configuration| configuration.get("FunctionArn"))
+            .and_then(Value::as_str)
+            .and_then(|arn| arn.split_once(":function:"))
+            .map(|(head, _)| format!("{head}:function:{}", self.function))
+            .ok_or_else(|| DirectError::new(ErrorCode::AwsApi, "Lambda gave no ARN for the function"))?;
+        let role_arn = match &request.scheduler_role_arn {
+            Some(role) => role.clone(),
+            None => {
+                account::ensure_scheduler_role(
+                    &self.iam,
+                    &self.scheduler_role_name(),
+                    &request.deployment,
+                    &function_arn,
+                )
+                .await?
+                .0
+            }
+        };
+        // The function's asynchronous calls (the ones Scheduler makes) never retry and drop an old event.
+        let path = format!("/2019-09-25/functions/{}/event-invoke-config", uri_encode(&self.function, false));
+        self.lambda
+            .json_rest("PUT", &path, &[("Qualifier", LIVE_ALIAS)], Some(&super::schedule::async_settings()))
+            .await
+            .map_err(|error| DirectError::from_aws(error, "set the asynchronous calls of the function"))?;
+        let alias_arn = format!("{function_arn}:{LIVE_ALIAS}");
+        let target = super::schedule::Target {
+            function_alias_arn: &alias_arn,
+            role_arn: &role_arn,
+            workflow: &request.workflow,
+            api_key,
+        };
+        let (put, _deleted) = schedules.apply(wanted, &target).await.map_err(super::schedule::permission_hint)?;
+        Ok(put)
     }
 
     /// The store bucket of this deployment in `account`.
@@ -1322,6 +1383,11 @@ impl LambdaDirect {
                 Err(error) => return Err(DirectError::from_aws(error, "delete the Lambda function")),
             }
         }
+        super::schedule::Schedules { client: &self.scheduler, group: &self.function }
+            .remove_all()
+            .await
+            .map_err(super::schedule::permission_hint)?;
+        account::delete_scheduler_role(&self.iam, &self.scheduler_role_name()).await?;
         Ecr { client: self.ecr.clone() }.delete_repository(&self.repository()).await?;
         let account = account::account_id(&self.sts).await?;
         self.bucket(&account)?.delete().await?;
@@ -1459,6 +1525,16 @@ fn validate(request: &DeployRequest) -> Result<(), DirectError> {
             "{reserved} is managed by graphrt deploy or reserved by Lambda{hint}"
         )));
     }
+    if let Some(schedules) = &request.schedules {
+        super::schedule::validate(schedules)?;
+    }
+    if let Some(role) = &request.scheduler_role_arn
+        && !(role.starts_with("arn:aws") && role.contains(":role/"))
+    {
+        return Err(DirectError::invalid(
+            "--set scheduler_role_arn= takes an IAM role ARN (arn:aws:iam::<account>:role/<name>)",
+        ));
+    }
     Ok(())
 }
 
@@ -1580,6 +1656,8 @@ mod tests {
             role_arn: None,
             store: false,
             drop_store: false,
+            schedules: None,
+            scheduler_role_arn: None,
             now_ms: 0,
         }
     }

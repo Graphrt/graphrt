@@ -15,6 +15,23 @@ pub(crate) const BASIC_EXECUTION_POLICY: &str = "arn:aws:iam::aws:policy/service
 pub(crate) const LOG_RETENTION_DAYS: u32 = 14;
 const TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
 
+const SCHEDULER_TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
+/// Name of the inline policy that lets Scheduler call the function.
+const SCHEDULER_POLICY: &str = "graphrt-invoke";
+
+/// The policy that lets the schedules call `function_arn` and its versions and aliases, nothing else.
+pub(crate) fn scheduler_invoke_policy(function_arn: &str) -> String {
+    serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Action": "lambda:InvokeFunction",
+            "Resource": [function_arn, format!("{function_arn}:*")],
+        }],
+    })
+    .to_string()
+}
+
 /// Calls an AWS Query API (STS, IAM): form-encoded `Action=...`, XML answer.
 pub(crate) async fn query_call(
     client: &AwsRestClient,
@@ -89,6 +106,73 @@ pub(crate) async fn ensure_role(
         .await
         .map_err(|error| DirectError::from_aws(error, "attach the logging policy to the function's role"))?;
     Ok((arn, true))
+}
+
+/// Creates the role Scheduler uses to call `function_arn` unless it exists, and sets its policy (replaced each time).
+/// Returns its ARN and whether it was created now (a new role takes a few seconds to be usable).
+pub(crate) async fn ensure_scheduler_role(
+    iam: &AwsRestClient,
+    name: &str,
+    deployment: &str,
+    function_arn: &str,
+) -> Result<(String, bool), DirectError> {
+    let context = "create the role the schedules use";
+    let existing = role_arn(iam, name).await?;
+    let created = existing.is_none();
+    let arn = match existing {
+        Some(arn) => arn,
+        None => {
+            let description = format!("graphrt deploy --direct: Scheduler's role to call {deployment}");
+            let parameters = [
+                ("RoleName", name),
+                ("AssumeRolePolicyDocument", SCHEDULER_TRUST_POLICY),
+                ("Description", description.as_str()),
+                ("Tags.member.1.Key", "graphrt:deployment"),
+                ("Tags.member.1.Value", deployment),
+            ];
+            match query_call(iam, "CreateRole", "2010-05-08", &parameters).await {
+                Ok(document) => xml_text(&document, "Arn"),
+                Err(error) if error.message.starts_with("EntityAlreadyExists") => role_arn(iam, name).await?,
+                Err(error) => return Err(DirectError::from_aws(error, context)),
+            }
+            .ok_or_else(|| DirectError::new(ErrorCode::AwsApi, "IAM gave no role ARN"))?
+        }
+    };
+    let document = scheduler_invoke_policy(function_arn);
+    query_call(
+        iam,
+        "PutRolePolicy",
+        "2010-05-08",
+        &[("RoleName", name), ("PolicyName", SCHEDULER_POLICY), ("PolicyDocument", document.as_str())],
+    )
+    .await
+    .map_err(|error| DirectError::from_aws(error, "let the schedules call the function"))?;
+    Ok((arn, created))
+}
+
+/// Deletes the role of the schedules if graphrt made it (tag `graphrt:deployment`); `false` when absent or not ours.
+pub(crate) async fn delete_scheduler_role(iam: &AwsRestClient, name: &str) -> Result<bool, DirectError> {
+    let context = "delete the role the schedules use";
+    let tags = match query_call(iam, "ListRoleTags", "2010-05-08", &[("RoleName", name)]).await {
+        Ok(document) => document,
+        Err(error) if error.message.starts_with("NoSuchEntity") => return Ok(false),
+        Err(error) => return Err(DirectError::from_aws(error, context)),
+    };
+    if !tags.contains("<Key>graphrt:deployment</Key>") {
+        return Ok(false);
+    }
+    match query_call(iam, "DeleteRolePolicy", "2010-05-08", &[("RoleName", name), ("PolicyName", SCHEDULER_POLICY)])
+        .await
+    {
+        Ok(_) => {}
+        Err(error) if error.message.starts_with("NoSuchEntity") => {}
+        Err(error) => return Err(DirectError::from_aws(error, context)),
+    }
+    match query_call(iam, "DeleteRole", "2010-05-08", &[("RoleName", name)]).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.message.starts_with("NoSuchEntity") => Ok(false),
+        Err(error) => Err(DirectError::from_aws(error, context)),
+    }
 }
 
 /// Name of the inline policy that lets the role use the store bucket.

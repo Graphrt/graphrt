@@ -39,6 +39,11 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     if args.profile.is_some() {
         return Err(Failure::invalid("--profile is an AWS option (--target lambda): Cloud Run signs in with Google"));
     }
+    if args.serve.schedule.len() + usize::from(args.serve.no_schedules) > 0 {
+        return Err(Failure::invalid(
+            "--schedule is offered on Lambda (--target lambda): an agent that must run on a time keeps running on Fly and Cloud Run with its own `cron` trigger",
+        ));
+    }
     let labels = parse_labels(&args.labels)?;
     let common = common_deploy(args, reporter)?;
     common.refuse_secret_refs("cloud-run")?;

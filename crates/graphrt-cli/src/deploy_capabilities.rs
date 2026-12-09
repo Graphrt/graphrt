@@ -144,7 +144,7 @@ pub fn capabilities() -> Value {
             "env": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_REGION", "AWS_SHARED_CREDENTIALS_FILE"],
             "flags": ["--profile", "--region"],
         },
-        "flags": ["--region", "--profile", "--app", "--image", "--secret", "--rotate-api-key", "--set role_arn=ARN", "--drop-store"],
+        "flags": ["--region", "--profile", "--app", "--image", "--secret", "--rotate-api-key", "--set role_arn=ARN", "--set scheduler_role_arn=ARN", "--schedule", "--no-schedules", "--drop-store"],
         "modes": ["scale-to-zero"],
         "default_mode": "scale-to-zero",
         "max_request_secs": 900,
@@ -168,6 +168,7 @@ pub fn capabilities() -> Value {
         "channels": ["whatsapp", "slack", "teams"],
         "channels_always_on": [],
         "channels_refused": ["telegram", "slack-socket-mode"],
+        "schedules": { "kind": "eventbridge-scheduler", "max": 20, "expressions": ["cron", "rate"] },
         "idle_cost": "none for the function, storage of the image and the store bucket",
     });
     #[allow(unused_mut)]

@@ -32,6 +32,7 @@ mod keys;
 mod layer;
 mod lifecycle;
 pub mod registry;
+pub mod schedule;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -47,6 +48,7 @@ pub use crate::api::direct::{AgentFile, Step, StepEvent, StepStatus};
 pub use graphrt_util::secret_refs::SecretRef;
 pub use keys::{ApiKeyInfo, DEFAULT_KEY_NAME, MAX_KEYS};
 pub use lifecycle::{DeployFailure, DeploymentState, DeploymentStatus, Progress, ServingVersion, VersionSummary};
+pub use schedule::{MAX_SCHEDULES, ScheduleSpec};
 
 /// Environment variable holding the deployment's API key (`graphrt serve` reads it).
 pub const API_KEY_ENV: &str = "GRAPHRT_API_KEY";
@@ -101,6 +103,11 @@ pub struct DeployRequest {
     /// Delete the store bucket (and what is in it) once this version, which
     /// must not need it, serves.
     pub drop_store: bool,
+    /// The schedules this deploy leaves the function with (see [`schedule`]): `None` leaves
+    /// the ones it has as they are, `Some(vec![])` deletes them all.
+    pub schedules: Option<Vec<ScheduleSpec>>,
+    /// An existing role Scheduler uses to call the function, instead of the one graphrt creates.
+    pub scheduler_role_arn: Option<String>,
     /// Wall clock of the deploy (Unix ms).
     pub now_ms: u64,
 }
@@ -135,6 +142,8 @@ pub struct DeployOutcome {
     pub store: Option<StoreSummary>,
     /// The deployment was paused and this deploy put it back online.
     pub resumed: bool,
+    /// The schedules the function has after this deploy; `None` when the deploy did not touch them.
+    pub schedules: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for DeployOutcome {
@@ -371,6 +380,7 @@ pub struct DirectSettings {
     pub iam: ServiceEndpoint,
     pub sts: ServiceEndpoint,
     pub logs: ServiceEndpoint,
+    pub scheduler: ServiceEndpoint,
     /// S3 base URL of the store bucket; `None`: `https://<bucket>.s3.<region>.amazonaws.com`.
     pub s3_base_url: Option<String>,
     pub limits: ApiLimits,
@@ -400,6 +410,7 @@ impl DirectSettings {
             },
             sts: ServiceEndpoint::regional("sts", region),
             logs: ServiceEndpoint::regional("logs", region),
+            scheduler: ServiceEndpoint::regional("scheduler", region),
             s3_base_url: None,
             limits: ApiLimits::default(),
             ready_timeout: Duration::from_secs(300),
@@ -420,6 +431,7 @@ pub struct LambdaDirect {
     iam: AwsRestClient,
     sts: AwsRestClient,
     logs: AwsRestClient,
+    scheduler: AwsRestClient,
 }
 
 impl std::fmt::Debug for LambdaDirect {
@@ -447,6 +459,7 @@ impl LambdaDirect {
             iam: client(&settings.iam)?,
             sts: client(&settings.sts)?,
             logs: client(&settings.logs)?,
+            scheduler: client(&settings.scheduler)?,
             settings,
             function,
             chain,
@@ -468,6 +481,13 @@ impl LambdaDirect {
 
     fn role_name(&self) -> String {
         let mut name = format!("{}-lambda", self.function);
+        name.truncate(64);
+        name
+    }
+
+    /// The role Scheduler uses to call this function when graphrt made it.
+    fn scheduler_role_name(&self) -> String {
+        let mut name = format!("{}-schedule", self.function);
         name.truncate(64);
         name
     }
