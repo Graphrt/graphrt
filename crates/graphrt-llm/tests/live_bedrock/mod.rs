@@ -8,7 +8,11 @@
 //! | Kind | Default model | Override |
 //! |---|---|---|
 //! | fast and cheap | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `GRAPHRT_LIVE_BEDROCK_MODEL` |
-//! | quality | `us.anthropic.claude-sonnet-4-6` | `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` |
+//! | quality | the same Claude Haiku 4.5 | `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` |
+//!
+//! Tests run on the cheap model by default, the quality tests too: the AWS credit has to last.
+//! Claude Sonnet is for a final check that needs it, asked for by name:
+//! `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL=us.anthropic.claude-sonnet-4-6`.
 //!
 //! The account the nightly runs use allows 10 requests a minute per model, so the
 //! model is wrapped in [`Paced`]: a request refused with a rate limit waits and is
@@ -32,8 +36,9 @@ pub const LIVE_SWITCH: &str = "GRAPHRT_LIVE_PROVIDERS";
 pub const PROVIDER: &str = "bedrock";
 /// Claude Haiku 4.5 through the `us.` inference profile (requests served in US regions).
 pub const FAST_MODEL: &str = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
-/// Claude Sonnet 4.6 through the `us.` inference profile.
-pub const QUALITY_MODEL: &str = "us.anthropic.claude-sonnet-4-6";
+/// The model of the quality tests: Claude Haiku 4.5 too, so that no test spends on Claude
+/// Sonnet unless `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` names it.
+pub const QUALITY_MODEL: &str = FAST_MODEL;
 
 /// A Bedrock model built from the environment, and the credential values it read.
 pub struct LiveBedrock {

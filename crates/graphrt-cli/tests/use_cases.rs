@@ -10,7 +10,8 @@
 //!
 //! The `live_*` tests run the same examples against a real model on AWS
 //! Bedrock (`--model bedrock/...`): Claude Haiku 4.5 through the global
-//! inference profile, Claude Sonnet 4.6 for the research agent. They are
+//! inference profile, the research agent too (Claude Sonnet only when
+//! `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL` names it, for a final check). They are
 //! `#[ignore]`d and also skip unless `GRAPHRT_LIVE_PROVIDERS=1` and
 //! `AWS_BEARER_TOKEN_BEDROCK` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`
 //! are set (`AWS_REGION` defaults to `us-east-1`).
@@ -106,9 +107,10 @@ fn succeeded(scratch: &Scratch, workflow: &str, args: &[&str], env: &[(String, S
 /// tests (its request quota is apart from the US profile the provider tests use).
 /// `GRAPHRT_LIVE_USE_CASES_MODEL` overrides it.
 const LIVE_FAST_MODEL: &str = "global.anthropic.claude-haiku-4-5-20251001-v1:0";
-/// Claude Sonnet 4.6, for the live tests of answer quality (the research agent).
-/// `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL` overrides it.
-const LIVE_QUALITY_MODEL: &str = "us.anthropic.claude-sonnet-4-6";
+/// The model of the live tests of answer quality (the research agent): Claude Haiku 4.5 too,
+/// so that the nightly run spends nothing on Claude Sonnet. For a final check that needs it:
+/// `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL=us.anthropic.claude-sonnet-4-6`.
+const LIVE_QUALITY_MODEL: &str = LIVE_FAST_MODEL;
 
 /// A variable of the caller, `None` when unset or empty.
 fn caller_var(name: &str) -> Option<String> {
@@ -1040,7 +1042,7 @@ fn research_agent_fetches_sources_and_asks_before_writing_its_notes() {
     assert!(answer.contains("https://rust-lang.github.io/rfcs/2094-nll.html"), "{answer}");
 }
 
-/// `examples/research-agent.yaml` with Claude Sonnet on Bedrock and the fake
+/// `examples/research-agent.yaml` with the quality model on Bedrock and the fake
 /// MCP servers: the model fetches and answers with a source. A write it asks
 /// for is approved.
 #[cfg(feature = "mcp")]
