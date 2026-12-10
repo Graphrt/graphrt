@@ -529,6 +529,9 @@ async fn bootstrap_invite_and_https() {
     assert!(link.starts_with(&format!("https://{}/join#gci1.", server.addr)), "{link}");
 
     // Over HTTPS with the server's certificate trusted.
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let root = reqwest::Certificate::from_pem(&std::fs::read(&ca).unwrap()).unwrap();
     let client = reqwest::Client::builder().add_root_certificate(root).build().unwrap();

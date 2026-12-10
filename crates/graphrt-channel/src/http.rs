@@ -169,6 +169,9 @@ pub(crate) fn safe_file_name(name: &str) -> String {
 /// provider, so one is installed first.
 #[cfg(test)]
 pub(crate) fn test_client() -> reqwest::Client {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::new()
 }

@@ -7,5 +7,8 @@ pub use graphrt_provider_fly::fake::*;
 
 /// Installs the rustls crypto provider reqwest needs (the binary does it in `main`).
 pub fn install_crypto_provider() {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
 }

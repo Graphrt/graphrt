@@ -55,6 +55,9 @@ pub type ClientResult<T> = std::result::Result<T, ClientError>;
 
 /// Use ring as rustls' crypto provider (the one the rest of graphrt uses), once.
 pub(crate) fn install_tls_provider() {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
 }
 

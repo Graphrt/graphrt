@@ -225,6 +225,9 @@ impl ConformanceTarget for RestTarget {
 #[tokio::test]
 async fn rest_provider_on_fake_server_passes() {
     // The binary installs the crypto provider; tests do it themselves.
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     let platform = Arc::new(Mutex::new(FakePlatform::default()));
     let server = FakeServer::start(platform_handler(platform.clone())).await.unwrap();

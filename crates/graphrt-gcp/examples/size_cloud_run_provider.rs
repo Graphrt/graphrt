@@ -7,6 +7,9 @@ use graphrt_provider_api::{DeploymentRef, Provider};
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let project = std::env::args().nth(1).unwrap_or_default();
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _provider = rustls::crypto::ring::default_provider().install_default();
     let Ok(auth) = graphrt_gcp::auth::GcpAuth::from_env() else { return };
     let config = CloudRunConfig::new(project, "europe-west1");

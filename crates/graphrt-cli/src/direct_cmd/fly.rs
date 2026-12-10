@@ -185,6 +185,9 @@ fn direct_for(deployment: &str, app: Option<&str>) -> Result<FlyDirect, Failure>
     if let Some(api_url) = std::env::var(API_URL_ENV).ok().filter(|url| !url.is_empty()) {
         settings.api_base_url = api_url;
     }
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     Ok(FlyDirect::new(settings, app_name)?)
 }

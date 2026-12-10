@@ -226,6 +226,9 @@ fn direct_for(
                 "--target cloud-run needs --project <id> (or {PROJECT_ENV}): the Google Cloud project to deploy into"
             ))
         })?;
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     let auth = GcpAuth::from_local_env()
         .map_err(|error| Failure::new("missing_credentials", error.message))?

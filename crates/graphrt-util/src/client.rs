@@ -11,6 +11,9 @@ use std::time::Duration;
 /// Installs the ring crypto provider of rustls. An error only means a provider
 /// is installed already, which is fine.
 pub fn install_tls_provider() {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
 }
 

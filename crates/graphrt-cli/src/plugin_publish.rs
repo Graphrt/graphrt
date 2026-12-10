@@ -68,6 +68,9 @@ pub fn publish(request: &PublishRequest, out: &mut impl Write) -> Result<u8, Cli
 }
 
 async fn publish_async(request: &PublishRequest, out: &mut impl Write) -> Result<u8, CliError> {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _provider = rustls::crypto::ring::default_provider().install_default();
     let collab = request.collab.clone().unwrap_or_else(|| DEFAULT_COLLAB_URL.to_owned());
     let marketplace = marketplace_url(request.marketplace.as_deref());
@@ -562,6 +565,9 @@ mod tests {
     }
 
     fn client() -> reqwest::Client {
+        // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+        // deprecates it for having no post-quantum key exchange.
+        #[allow(deprecated)]
         let _provider = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::new()
     }
