@@ -18,7 +18,9 @@ mod trajectory;
 mod verdict;
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 use indexmap::IndexMap;
@@ -166,6 +168,9 @@ impl AssertionResult {
     }
 }
 
+/// The most of a file an assertion reads (`file:`); a larger file fails the assertion.
+pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// An assertion ready to evaluate, with its reporting settings.
 #[derive(Debug)]
 pub struct PreparedAssertion {
@@ -173,18 +178,43 @@ pub struct PreparedAssertion {
     metric: Option<String>,
     weight: f64,
     negated: bool,
+    /// The file the run writes that is tested instead of its output (`file:`).
+    file: Option<PathBuf>,
     inner: Box<dyn Assertion>,
 }
 
 impl PreparedAssertion {
+    /// Test the text of `path` (a file the run writes) instead of the run's output.
+    pub fn with_file(mut self, path: PathBuf) -> Self {
+        self.file = Some(path);
+        self
+    }
+
     /// Evaluate and wrap the outcome into a reported result.
     pub async fn run(&self, ctx: AssertionContext<'_>) -> AssertionResult {
-        let mut outcome = self.inner.evaluate(ctx).await;
+        self.run_since(ctx, None).await
+    }
+
+    /// [`Self::run`] for a run that started at `started`: a `file:` assertion fails on a file that was last
+    /// changed before it, which this run did not write (a file left by an earlier run would pass otherwise).
+    pub async fn run_since(&self, ctx: AssertionContext<'_>, started: Option<SystemTime>) -> AssertionResult {
+        let mut outcome = match &self.file {
+            None => self.inner.evaluate(ctx).await,
+            Some(path) => match file_capture(path, ctx.capture, started) {
+                Ok(capture) => self.inner.evaluate(AssertionContext::new(ctx.case, &capture)).await,
+                // A missing or stale file fails `not-` assertions too: there is nothing to test.
+                Err(reason) => return self.result(Outcome::check(false, reason)),
+            },
+        };
         if self.negated && !outcome.excluded {
             outcome.pass = !outcome.pass;
             outcome.score = 1.0 - outcome.score;
             outcome.reason = format!("negated: {}", outcome.reason);
         }
+        self.result(outcome)
+    }
+
+    fn result(&self, outcome: Outcome) -> AssertionResult {
         AssertionResult {
             kind: self.kind.clone(),
             metric: self.metric.clone(),
@@ -273,9 +303,48 @@ impl AssertionRegistry {
             metric: spec.metric.clone(),
             weight: spec.weight,
             negated,
+            file: None,
             inner,
         })
     }
+}
+
+/// The run as an assertion with `file:` sees it: its output is the text of `path` (the value it holds, for a `.json`
+/// file), the rest is the run's.
+///
+/// @throws String - the file is missing, too large, not text, or older than the run.
+fn file_capture(path: &Path, capture: &RunCapture, started: Option<SystemTime>) -> Result<RunCapture, String> {
+    let shown = path.display();
+    let meta = std::fs::metadata(path).map_err(|e| format!("the run wrote no file {shown} ({e})"))?;
+    if !meta.is_file() {
+        return Err(format!("{shown} is not a file"));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(format!("{shown} is {} bytes, more than the {MAX_FILE_BYTES} an assertion reads", meta.len()));
+    }
+    // Two seconds of slack for file systems that keep coarse times.
+    if let (Some(started), Ok(modified)) = (started, meta.modified())
+        && modified + Duration::from_secs(2) < started
+    {
+        return Err(format!("{shown} was not written by this run: it was last changed before the run started"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{shown} is not UTF-8 text"))?;
+    let mut seen = capture.clone();
+    seen.outputs = serde_json::Map::new();
+    let is_json = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    match serde_json::from_str::<Json>(&text) {
+        Ok(value) if is_json => {
+            seen.answer = String::new();
+            seen.outputs.insert("file".into(), value);
+        }
+        _ => {
+            // `output` is the answer when there is one, else the only output: the text either way, empty too.
+            seen.outputs.insert("file".into(), Json::String(text.clone()));
+            seen.answer = text;
+        }
+    }
+    Ok(seen)
 }
 
 /// Reject `config` keys other than `allowed` (typos would otherwise be ignored).

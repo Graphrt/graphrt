@@ -146,6 +146,7 @@ pub fn eval_file_schema() -> Json {
                     "weight": { "type": "number", "minimum": 0, "default": 1, "description": "Weight in the test score; 0 reports the result without failing the test." },
                     "metric": { "type": "string", "description": "Name the score is aggregated under in the summary." },
                     "transform": { "type": "string", "description": "Path to the value under test, e.g. `output.field` or `outputs.text` (no JavaScript)." },
+                    "file": { "type": "string", "description": "Test the text of this file, which the run writes, instead of its output (the value it holds, for a `.json` file). Relative to this eval file; may reference test variables. A file missing, or last changed before the run, fails." },
                     "k": { "type": "integer", "minimum": 1, "description": "retrieval:*: rank cut-off." },
                     "node": { "type": "string", "description": "retrieval:*: only this knowledge-retrieval node." },
                     "workflow": { "type": "string", "description": "judge: the judge workflow file, relative to this eval file." },

@@ -187,7 +187,7 @@ impl Runner {
             let mut assertions = Vec::with_capacity(case.assertions.len());
             for spec in &case.assertions {
                 let rendered = render_spec(spec, &context)
-                    .and_then(|spec| self.registry.prepare(&spec))
+                    .and_then(|spec| prepare_spec(&self.registry, spec, &suite.path))
                     .map_err(|e| EvalError::invalid(format!("test `{}`: {e}", case.id)))?;
                 assertions.push(rendered);
             }
@@ -306,13 +306,43 @@ fn render_spec(spec: &AssertionSpec, context: &Json) -> Result<AssertionSpec, Ev
     Ok(rendered)
 }
 
+/// Build one rendered assertion. `file:` (a file the run writes, relative to the folder of the suite file at
+/// `suite_path`) is taken out of the spec and makes the assertion test that file's text.
+fn prepare_spec(
+    registry: &AssertionRegistry,
+    mut spec: AssertionSpec,
+    suite_path: &std::path::Path,
+) -> Result<PreparedAssertion, EvalError> {
+    let file = match spec.config.remove("file") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(file)) if !file.trim().is_empty() => Some(file),
+        Some(_) => {
+            return Err(EvalError::invalid(format!("assertion `{}`: `file` must be a path", spec.kind)));
+        }
+    };
+    let prepared = registry.prepare(&spec)?;
+    Ok(match file {
+        None => prepared,
+        Some(file) => {
+            let path = std::path::Path::new(&file);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                suite_path.parent().unwrap_or_else(|| std::path::Path::new("")).join(path)
+            };
+            prepared.with_file(path)
+        }
+    })
+}
+
 async fn run_job<T: Target + ?Sized>(target: &T, job: &Job, keep_events: bool) -> Result<TestResult, EvalError> {
     let case = &job.case;
+    let started = SystemTime::now();
     let capture = target.run(case).await?;
     let ctx = AssertionContext::new(case, &capture);
     let mut assertions = Vec::with_capacity(job.assertions.len());
     for assertion in job.assertions.iter() {
-        assertions.push(assertion.run(ctx).await);
+        assertions.push(assertion.run_since(ctx, Some(started)).await);
     }
     let (pass, score) = verdict(&assertions, case.threshold);
     let status = match (capture.status, pass) {
@@ -535,5 +565,85 @@ tests:
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let err = rt.block_on(Runner::default().run(&suite, &Greeter, |_| {})).unwrap_err().to_string();
         assert!(err.contains("test `bob`") && err.contains("regex"), "{err}");
+    }
+
+    /// A fake target that writes `vars.text` to `vars.write` (relative to `dir`) when it is set.
+    #[derive(Debug)]
+    struct Writer {
+        dir: std::path::PathBuf,
+    }
+    impl Target for Writer {
+        fn run<'a>(&'a self, case: &'a TestCase) -> BoxFuture<'a, Result<RunCapture, EvalError>> {
+            Box::pin(async move {
+                if let (Some(file), Some(text)) =
+                    (case.vars.get("write").and_then(Json::as_str), case.vars.get("text").and_then(Json::as_str))
+                {
+                    std::fs::write(self.dir.join(file), text).unwrap();
+                }
+                let mut capture = RunCapture::default();
+                capture.outputs.insert("text".into(), json!("the run's own output"));
+                Ok(capture)
+            })
+        }
+    }
+
+    #[test]
+    fn a_file_assertion_tests_the_file_the_run_wrote_and_never_an_old_one() {
+        let dir = std::env::temp_dir().join(format!("graphrt-eval-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Left by an earlier run, long before this one.
+        let old = dir.join("old.csv");
+        std::fs::write(&old, "North,1234567").unwrap();
+        let past = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+        let mut suite = EvalSuite::parse(
+            r#"
+workflow: w.yaml
+tests:
+  - id: csv
+    vars: { write: summary-csv.csv, text: "region,revenue\nNorth,\"1,234,567\"\n" }
+    assert:
+      - { type: numbers, file: "{{write}}", value: "North 1,234,567" }
+      - { type: not-contains, file: "summary-{{id}}.csv", value: "the run's own output" }
+  - id: json
+    vars: { write: totals.json, text: '{"orders": 1520}' }
+    assert: [{ type: equals, file: totals.json, transform: output.orders, value: 1520 }]
+  - id: missing
+    vars: {}
+    assert: [{ type: not-contains, file: nowhere.csv, value: x }]
+  - id: stale
+    vars: {}
+    assert: [{ type: contains, file: old.csv, value: North }]
+  - id: output
+    vars: {}
+    assert: [{ type: contains, value: "own output" }]
+"#,
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        suite.path = dir.join("files.eval.yaml");
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let target = Writer { dir: dir.clone() };
+        let report = rt.block_on(Runner::new(RunnerOptions::default()).run(&suite, &target, |_| {})).unwrap();
+        let by_id = |id: &str| report.tests.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(by_id("csv").status, TestStatus::Passed, "{:?}", by_id("csv").assertions);
+        assert_eq!(by_id("json").status, TestStatus::Passed, "{:?}", by_id("json").assertions);
+        // A file the run did not write fails, even negated.
+        let missing = &by_id("missing").assertions[0];
+        assert!(!missing.pass && missing.reason.contains("wrote no file"), "{missing:?}");
+        let stale = &by_id("stale").assertions[0];
+        assert!(!stale.pass && stale.reason.contains("not written by this run"), "{stale:?}");
+        // Without `file` the run's output is tested as before.
+        assert_eq!(by_id("output").status, TestStatus::Passed);
+        // A `file` that is not a path is refused before anything runs.
+        let bad = EvalSuite::parse(
+            "workflow: w.yaml\ntests:\n  - assert: [{ type: contains, file: 3, value: x }]\n",
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        let refused = rt.block_on(Runner::new(RunnerOptions::default()).run(&bad, &target, |_| {}));
+        assert!(refused.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
