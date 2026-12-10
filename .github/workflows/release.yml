@@ -51,7 +51,7 @@ env:
   GATEWAY_FEATURES: full,gateway-all
   # Opt-in usage telemetry endpoint compiled into release binaries (docs/telemetry.md).
   # Telemetry stays off until a user runs `graphrt telemetry enable`.
-  GRAPHRT_TELEMETRY_URL: https://graphrt-telemetry.bimapangestu280.workers.dev/v1/report
+  GRAPHRT_TELEMETRY_URL: https://telemetry.graphrt.com/v1/report
 
 jobs:
   # A dispatched run names its tag as free text; resolve it once, refuse

@@ -33,10 +33,14 @@ above), `run` and `serve` only read the state file if it exists: they never
 create the config directory, `telemetry.json` or `telemetry.lock`. Only
 `graphrt telemetry enable|disable` writes them while telemetry is off.
 
-Official release binaries, the Homebrew formula and the container image from
-graphrt 0.3.2 on report to `https://graphrt-telemetry.bimapangestu280.workers.dev/v1/report`, the
-collector in [tools/telemetry-collector](../tools/telemetry-collector) run by the
-project maintainer. Builds from source (`cargo install`, `cargo build`) have no
+Official release binaries, the Homebrew formula and the container image
+report to `https://telemetry.graphrt.com/v1/report`, the collector in
+[tools/telemetry-collector](../tools/telemetry-collector) run by the project
+maintainer. Releases 0.3.2 to 0.14.0 were built with the collector's former
+address, `https://graphrt-telemetry.bimapangestu280.workers.dev/v1/report`,
+which is switched off: with telemetry enabled they still try once a day, the
+report fails without a message, and nothing is collected. Upgrade, or set
+`GRAPHRT_TELEMETRY_URL` at run time, to report to the current address. Builds from source (`cargo install`, `cargo build`) have no
 endpoint unless you set one, so they never send anything.
 
 ## Exactly what is sent
