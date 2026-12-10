@@ -27,3 +27,19 @@ test-group = 'python-processes'
 platform = 'cfg(windows)'
 filter = 'test(the_default_set_bounds_keep_a_million_host_names_out_of_the_report)'
 threads-required = 'num-cpus'
+
+# Issue #349: what stalls the tests that start a process on Windows is not the heavy tests.
+# Timed from the job logs of 14 Windows runs on 2026-12-09 and 10 (red: 48338888889,
+# 48483429197, 48508750555): in a red run every test that starts a process in the same 10 to
+# 35 s window stalls, whatever it starts (the python plugin of eval, plugins and
+# gateway_protocol, the gateway processes of gateway_failover: 6.2 s green, 9 to 10 s red).
+# The plugin timeouts say the process was started and its first request written, and nothing
+# came back in 15 s, while `python3 --version` took 0.4 s a moment later. The heavy tests above
+# ran next to the same tests in the green runs too, for as long. So on Windows a test that
+# starts a process runs once more when it fails, nextest lists it as FLAKY, and
+# cross-platform.yml keeps the runner's load of those seconds (CPU, run queue, memory, paging,
+# disk queue, the busiest processes) to find what stalls the machine.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(/python/) | binary(plugins) | binary(plugin_env) | binary(local_provider) | package(graphrt-plugin) | test(agent_trajectories_replay_from_cassettes) | test(a_warm_hint_starts_the_plugin_pool_and_hello_reports_it_warm)'
+retries = 1
