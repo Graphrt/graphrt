@@ -85,6 +85,8 @@ struct FakeTelegram {
     updates: Mutex<Vec<Json>>,
     /// Files by `file_id`.
     files: Mutex<HashMap<String, Vec<u8>>>,
+    /// The id each `sendMessage` was given, with the chat it went to.
+    sent_ids: Mutex<Vec<(String, u64)>>,
     /// Refuse `parse_mode: HTML`, as Telegram does for markup it cannot read.
     refuse_html: AtomicBool,
     next_id: AtomicU64,
@@ -102,6 +104,11 @@ impl FakeTelegram {
             .filter(|call| call["chat_id"] == chat_id)
             .map(|call| call["text"].as_str().unwrap_or_default().to_owned())
             .collect()
+    }
+
+    /// The message ids of what was sent to `chat_id`, in order (one per text of [`Self::sent_to`]).
+    fn ids_sent_to(&self, chat_id: &str) -> Vec<u64> {
+        self.sent_ids.lock().unwrap().iter().filter(|(chat, _)| chat == chat_id).map(|(_, id)| *id).collect()
     }
 
     fn push(&self, update: Json) {
@@ -165,7 +172,10 @@ async fn telegram_method(
                     "description": "Bad Request: can't parse entities: Unsupported start tag"});
                 return (StatusCode::BAD_REQUEST, JsonBody(refusal)).into_response();
             }
-            json!({"message_id": fake.next()})
+            let id = fake.next();
+            let chat = params["chat_id"].as_str().unwrap_or_default().to_owned();
+            fake.sent_ids.lock().unwrap().push((chat, id));
+            json!({"message_id": id})
         }
         "getFile" => {
             let file_id = params["file_id"].as_str().unwrap_or_default();
@@ -948,6 +958,43 @@ async fn a_request_for_the_team_is_answered_by_an_approver_or_in_the_inbox() {
     assert_eq!(server.telegram(&telegram.text_update(7, 2, "1")).await, StatusCode::OK);
     until("a new request of the approver's own", || telegram.sent_to("7").len() >= 3).await;
     assert!(!telegram.sent_to("7").iter().any(|text| text.contains("already answered")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_telegram_reply_to_the_question_answers_that_request() {
+    let (telegram, base) = fake_telegram().await;
+    let setup = Setup {
+        channels: telegram_channel("refund", "    mode: webhook\n    approvers: [\"7\"]\n"),
+        ..Setup::default()
+    };
+    let server = start("tg-reply", setup, &base, "").await;
+    let waiting = || server.state.channels().expect("channels").waiting_for("telegram", "7");
+    assert_eq!(server.telegram(&telegram.text_update(42, 1, "refund please")).await, StatusCode::OK);
+    until("the first question", || telegram.sent_to("7").len() == 1).await;
+    assert_eq!(server.telegram(&telegram.text_update(55, 1, "refund me too")).await, StatusCode::OK);
+    until("the second request in the approver's list", || waiting() == 2).await;
+    let question = telegram.ids_sent_to("7")[0];
+
+    // Two requests wait: a bare "2" answers neither.
+    assert_eq!(server.telegram(&telegram.text_update(7, 1, "2")).await, StatusCode::OK);
+    until("the question which one", || telegram.sent_to("7").iter().any(|text| text.contains("Several requests")))
+        .await;
+    assert_eq!(waiting(), 2);
+
+    // The same "2" as a Telegram reply to the question of the first request answers that one.
+    let mut reply = telegram.text_update(7, 2, "2");
+    reply["message"]["reply_to_message"] = json!({"message_id": question, "text": "Refund 40 EUR to Ana?"});
+    assert_eq!(server.telegram(&reply).await, StatusCode::OK);
+    until("the first customer's answer", || telegram.sent_to("42").iter().any(|text| text == "rejected")).await;
+    assert!(!telegram.sent_to("55").iter().any(|text| text == "rejected" || text == "refunded"));
+
+    // A reply of somebody else to that message id (ids count per chat) answers nothing.
+    let mut forged = telegram.text_update(55, 2, "1");
+    forged["message"]["reply_to_message"] = json!({"message_id": telegram.ids_sent_to("7")[0]});
+    assert_eq!(server.telegram(&forged).await, StatusCode::OK);
+    until("one request left", || waiting() == 1).await;
+    settle().await;
+    assert!(!telegram.sent_to("55").iter().any(|text| text == "refunded"), "{:?}", telegram.sent_to("55"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

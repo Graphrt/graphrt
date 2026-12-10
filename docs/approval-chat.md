@@ -110,8 +110,8 @@ request.
 
 ### Replying to the question
 
-On **WhatsApp** (the *Reply* of a message) and **Slack** (a reply in the thread of the
-question), a reply to the question message of a request is for **that** request. No code is
+On **WhatsApp** and **Telegram** (the *Reply* of a message) and **Slack** (a reply in the
+thread of the question), a reply to the question message of a request is for **that** request. No code is
 needed, even when several requests wait for you: reply `2` to the message of the request you
 mean.
 
@@ -121,8 +121,9 @@ mean.
   customers. The server remembers which message asked which request for a week.
 - Somebody who is not in `approvers` is ignored, as always. A reply to any other message (a
   confirmation, a message of a customer) is an ordinary message.
-- The code stays as the fallback: it works everywhere, also on a channel that has no reply
-  (Telegram, Teams), and when you forgot to reply to the right message.
+- The code stays as the fallback: it works everywhere, also on Teams (a quote in a personal
+  chat does not name the message it quotes), and when you forgot to reply to the right
+  message.
 
 ## Forms with several fields
 
