@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: never
+  CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4]
+        replica: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
@@ -58,13 +58,13 @@ jobs:
       - name: Start the sampler
         shell: pwsh
         run: ./.github/probe/sampler.ps1 -Out "$env:RUNNER_TEMP\probe"
-      - name: Test, three times
+      - name: Test, five times
         shell: bash
         run: |
-          for round in 1 2 3; do
+          for round in 1 2 3 4 5; do
             echo "=== round $round $(date -u +%H:%M:%S.%3N)"
             cargo nextest run --workspace --all-features --locked --no-fail-fast -E 'not binary(failover_simulation)' \
-              > "$RUNNER_TEMP/probe/nextest-$round.log" 2>&1 || echo "round $round failed"
+              2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' > "$RUNNER_TEMP/probe/nextest-$round.log" || echo "round $round failed"
             grep -E '^\s+(FAIL|Summary|TIMEOUT)' "$RUNNER_TEMP/probe/nextest-$round.log" | sort -u || true
             cp target/nextest/default/junit.xml "$RUNNER_TEMP/probe/junit-$round.xml" 2>/dev/null || true
           done
