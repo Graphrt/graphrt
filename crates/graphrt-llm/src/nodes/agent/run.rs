@@ -61,6 +61,12 @@ fn agent_outputs(state: AgentState, final_text: String, stop: &StopReason) -> No
         Some(report) => output.with("context", Value::from_json(report)),
         None => output,
     };
+    #[cfg(feature = "pii-guard")]
+    let output = if state.pii_findings.is_empty() {
+        output
+    } else {
+        output.meta("warnings", crate::nodes::pii_guard::warnings(&state.pii_findings))
+    };
     output
         .with("iterations", i64::from(state.iteration))
         .with("stopped_reason", stop.as_str())

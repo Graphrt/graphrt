@@ -78,7 +78,7 @@
       "additionalProperties": false
     },
     "pii_guard": {
-      "description": "Default `pii_guard` of every `llm` node that does not set its own: check what a model is sent for personal data (`off`, `warn` or `block`)",
+      "description": "Default `pii_guard` of every node that calls a model (`llm`, `agent`, `question-classifier`, `parameter-extractor`) and does not set its own: check what a model is sent for personal data (`off`, `warn` or `block`)",
       "enum": [
         "off",
         "warn",
@@ -873,6 +873,14 @@
               },
               "required": []
             }
+          ]
+        },
+        "pii_guard": {
+          "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call (an agent: before every turn, the results of its tools included): `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+          "enum": [
+            "off",
+            "warn",
+            "block"
           ]
         }
       },
@@ -4962,7 +4970,7 @@
           "additionalProperties": false
         },
         "pii_guard": {
-          "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call: `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+          "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call (an agent: before every turn, the results of its tools included): `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
           "enum": [
             "off",
             "warn",
@@ -5826,6 +5834,14 @@
             }
           },
           "required": []
+        },
+        "pii_guard": {
+          "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call (an agent: before every turn, the results of its tools included): `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+          "enum": [
+            "off",
+            "warn",
+            "block"
+          ]
         }
       },
       "required": [
@@ -6172,6 +6188,14 @@
           "minimum": 0,
           "maximum": 1,
           "description": "typesafe engine: minimum probability that some class fits"
+        },
+        "pii_guard": {
+          "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call (an agent: before every turn, the results of its tools included): `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+          "enum": [
+            "off",
+            "warn",
+            "block"
+          ]
         }
       },
       "required": [

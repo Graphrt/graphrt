@@ -81,6 +81,11 @@ pub struct AgentConfig {
     pub memory: Option<MemoryConfig>,
     #[serde(default)]
     pub vision: VisionConfig,
+    /// Checks what the model is sent for personal data before every turn, the results of the
+    /// tools included (see [`crate::nodes::pii_guard`]).
+    #[cfg(feature = "pii-guard")]
+    #[serde(default)]
+    pub pii_guard: crate::nodes::pii_guard::PiiGuard,
     /// Tools that need host approval: `provider/name`, a tool name, or `*` for all.
     #[serde(default)]
     pub require_approval: Vec<String>,

@@ -56,6 +56,10 @@ pub(super) struct AgentState {
     #[cfg(all(feature = "skills", feature = "learning"))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) has_notes: bool,
+    /// What `pii_guard: warn` found in the turns of this run.
+    #[cfg(feature = "pii-guard")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pii_findings: Vec<String>,
     /// What the context guard learned and removed in this run.
     #[cfg(feature = "context")]
     #[serde(default, skip_serializing_if = "ContextState::is_empty")]

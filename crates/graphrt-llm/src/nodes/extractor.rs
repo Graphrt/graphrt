@@ -112,6 +112,10 @@ pub struct ExtractorConfig {
     pub memory: Option<MemoryConfig>,
     #[serde(default)]
     pub vision: VisionConfig,
+    /// Checks what the model is sent for personal data (see [`super::pii_guard`]).
+    #[cfg(feature = "pii-guard")]
+    #[serde(default)]
+    pub pii_guard: super::pii_guard::PiiGuard,
 }
 
 /// The `parameter-extractor` node.
@@ -187,6 +191,8 @@ impl ExtractorNode {
         }
 
         let model = model_for(&ctx, &cfg.model)?;
+        #[cfg(feature = "pii-guard")]
+        let pii_finding = cfg.pii_guard.check(&request.messages)?;
         let capped = crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
         crate::nodes::common::charge_model(
@@ -236,6 +242,11 @@ impl ExtractorNode {
             }
         }
         let usage = usage_value(&response.usage);
+        #[cfg(feature = "pii-guard")]
+        let output = match pii_finding {
+            Some(finding) => output.meta("warnings", crate::nodes::pii_guard::warnings(&[finding])),
+            None => output,
+        };
         Ok(output
             .with("__is_success", i64::from(problems.is_empty()))
             .with("__reason", problems.join("; "))
@@ -393,6 +404,45 @@ mod tests {
             NodeOutcome::Completed(o) => (o, model),
             NodeOutcome::Paused(_) => panic!("paused"),
         }
+    }
+
+    #[cfg(feature = "pii-guard")]
+    #[tokio::test]
+    async fn pii_guard_checks_the_text_before_parameters_are_extracted() {
+        let guarded = |mode: &str| {
+            ExtractorNode::from_doc(&NodeDoc::new(
+                "pe",
+                "parameter-extractor",
+                json!({
+                    "model": {"provider": "openai", "name": "gpt"},
+                    "query": ["sys", "query"],
+                    "pii_guard": mode,
+                    "parameters": [{"name": "city", "type": "string"}]
+                }),
+            ))
+            .unwrap()
+        };
+        let ctx_for = |model: &Arc<MockModel>| {
+            let mut pool = VariablePool::new();
+            // Invented personal data.
+            pool.insert("sys", "query", Value::from("Paris, call +62 812-3456-7890"));
+            let registry = ModelRegistry::new().with("openai", Arc::clone(model) as Arc<dyn crate::ChatModel>);
+            NodeContext::for_test("pe", pool).with_services(Arc::new(Services::new().with(registry)))
+        };
+        let answer = || MockModel::tool_calls(&[("c1", EXTRACT_TOOL, r#"{"city": "Paris"}"#)]);
+
+        let model = Arc::new(MockModel::new(vec![answer()]));
+        let error = guarded("block").run(ctx_for(&model)).await.unwrap_err();
+        assert_eq!(error.kind, "pii_detected");
+        assert!(error.message.contains("1 phone") && !error.message.contains("812"), "{}", error.message);
+        assert!(model.requests().is_empty(), "nothing was sent to the model");
+
+        let model = Arc::new(MockModel::new(vec![answer()]));
+        let NodeOutcome::Completed(out) = guarded("warn").run(ctx_for(&model)).await.unwrap() else { panic!("paused") };
+        assert_eq!(out.outputs["city"], Value::from("Paris"));
+        let warnings = out.metadata["warnings"].to_json().to_string();
+        assert!(warnings.contains("pii_guard") && warnings.contains("1 phone"), "{warnings}");
+        assert_eq!(model.requests().len(), 1);
     }
 
     #[tokio::test]

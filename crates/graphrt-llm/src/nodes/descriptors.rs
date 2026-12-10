@@ -63,14 +63,14 @@ pub(crate) fn llm() -> NodeDescriptor {
     descriptor
 }
 
-/// `pii_guard` in the schema of the `llm` node (builds without the feature call the key unknown).
+/// `pii_guard` in the schema of a node that calls a model (builds without the feature call the key unknown).
 #[cfg(feature = "pii-guard")]
 fn with_pii_guard(mut descriptor: NodeDescriptor) -> NodeDescriptor {
     if let Some(properties) = descriptor.config_schema.get_mut("properties").and_then(Json::as_object_mut) {
         properties.insert(
             "pii_guard".into(),
             json!({
-                "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call: `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
+                "description": "Checks what the model is sent for personal data (email, phone, NIK, NPWP, card, bank account) before the call (an agent: before every turn, the results of its tools included): `block` fails the node with `pii_detected` (types, counts and places, never values), `warn` runs it and lists the findings in the warnings. Masked tokens such as [EMAIL_1] are not personal data. Default `off`, or the `pii_guard` of the document",
                 "enum": ["off", "warn", "block"]
             }),
         );
@@ -328,6 +328,13 @@ fn long_term_memory() -> Json {
 }
 
 pub(crate) fn question_classifier() -> NodeDescriptor {
+    let descriptor = question_classifier_base();
+    #[cfg(feature = "pii-guard")]
+    let descriptor = with_pii_guard(descriptor);
+    descriptor
+}
+
+fn question_classifier_base() -> NodeDescriptor {
     let class = nested(
         json!({
             "id": { "type": "string", "minLength": 1 },
@@ -420,6 +427,13 @@ pub(crate) fn system_one() -> NodeDescriptor {
 }
 
 pub(crate) fn parameter_extractor() -> NodeDescriptor {
+    let descriptor = parameter_extractor_base();
+    #[cfg(feature = "pii-guard")]
+    let descriptor = with_pii_guard(descriptor);
+    descriptor
+}
+
+fn parameter_extractor_base() -> NodeDescriptor {
     let parameter = nested(
         json!({
             "name": { "type": "string", "minLength": 1 },
@@ -461,6 +475,13 @@ pub(crate) fn parameter_extractor() -> NodeDescriptor {
 }
 
 pub(crate) fn agent() -> NodeDescriptor {
+    let descriptor = agent_base();
+    #[cfg(feature = "pii-guard")]
+    let descriptor = with_pii_guard(descriptor);
+    descriptor
+}
+
+fn agent_base() -> NodeDescriptor {
     let tool = json!({
         "oneOf": [
             { "type": "string", "description": "`provider/tool` or `provider/*`" },

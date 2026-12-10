@@ -12,7 +12,7 @@ This page describes **format version 1**, which is frozen (see
 version: "1"                 # document format version
 name: my-workflow            # optional
 description: ...             # optional
-pii_guard: block             # optional: default of every `llm` node, see "Personal data in the model input"
+pii_guard: block             # optional: default of every node that calls a model, see "Personal data in the model input"
 env:                         # optional: variables read as {{#env.NAME#}}
   - { name: API_TOKEN, type: secret }            # value supplied by the host
   - { name: REGION, type: string, value: eu-west-1 }
@@ -830,8 +830,14 @@ the context value as data.
 
 `pii_guard: block` checks what the model is about to receive (the prompt after its templates, the
 history and the context) for personal data, locally, with no model and no network, so a workflow cannot
-forget to put a guard node in front. The same key at the top of the document is the default of all its
-`llm` nodes; a node's own `pii_guard` wins.
+forget to put a guard node in front. The `llm`, `agent`, `question-classifier` and
+`parameter-extractor` nodes take the key. The same key at the top of the document is the default of
+all of them; a node's own `pii_guard` wins.
+
+An `agent` is checked before every turn, so the result of a tool is checked before the model reads
+it: with `block` the loop stops there with `pii_detected` (the tool has run, its result is not sent),
+and the place says which message it was, for example `1 email (message 3 (tool))`. A tool that
+returns customer records needs `pii-mask` in front of the model, or `warn`.
 
 | Value | What happens |
 | --- | --- |
@@ -846,8 +852,7 @@ keyword (`rekening`, `account`, ...). The message gives the type, the count and 
 events. Masked tokens such as `[EMAIL_1]` (the [`pii-mask`](https://github.com/Graphrt/graphrt-plugins)
 plugin) are not personal data. Names and addresses have no shape and are not found: use `pii-mask` with
 its `terms` for those, and `pii_guard` as the safety net behind it. The check needs the `pii-guard`
-feature (the default CLI has it, the slim builds leave it out and refuse `warn` and `block`). It covers
-the `llm` node; the `agent`, `question-classifier` and `parameter-extractor` nodes are not checked yet.
+feature (the default CLI has it, the slim builds leave it out and refuse `warn` and `block`).
 Example: `examples/pii-guard/support-reply.yaml`.
 
 #### Prompt text from a file
