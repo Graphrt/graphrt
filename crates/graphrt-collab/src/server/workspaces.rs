@@ -124,6 +124,10 @@ pub struct Workspace {
     /// `<plugin>/<service>` -> grant.
     #[serde(default)]
     pub services: BTreeMap<String, ServiceGrant>,
+    /// The web client (`auth.web_clients`) an owner put this workspace under: the app that
+    /// made it for a team and may delete it when the team is removed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 impl Workspace {
@@ -330,6 +334,7 @@ impl Workspaces {
             invites: Vec::new(),
             projects: BTreeMap::new(),
             services: BTreeMap::new(),
+            managed_by: None,
         };
         self.save(&workspace)?;
         self.inner
@@ -375,6 +380,14 @@ impl Workspaces {
         let name = clean_name(name)?;
         self.update(id, |w| {
             w.name = name;
+            Ok(())
+        })
+    }
+
+    /// Put workspace `id` under the web client `client`, or under none.
+    pub fn set_manager(&self, id: &str, client: Option<&str>) -> ServerResult<()> {
+        self.update(id, |w| {
+            w.managed_by = client.map(str::to_owned);
             Ok(())
         })
     }

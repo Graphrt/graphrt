@@ -216,6 +216,37 @@ auth:
 One server can register the web apps of many teams (a hosted server), each
 with its own secret, so the secret of one cannot take the codes of another.
 
+### A web app that manages workspaces
+
+An app that makes a workspace for each of its teams (Graphrt Studio's hosted
+signup) must also remove it when the team is removed there, when no owner is
+signed in. A workspace says which web client may do that:
+
+- An owner puts the workspace under a client with
+  `PUT /v1/workspaces/{ws}/manager` and `{"client_id", "client_secret"}`. The
+  app sends this with the owner's access token right after it made the
+  workspace. The secret proves the app asked for it, so nobody can hand a
+  workspace to another app. `managed_by` in the workspace's details names the
+  client. `DELETE /v1/workspaces/{ws}/manager` takes it back.
+- The app deletes it with `DELETE /v1/managed/workspaces/{ws}` and
+  `Authorization: Basic <client id>:<client secret>` (base64, RFC 7617). The
+  answers: 200 deleted, 404 no such workspace (already gone), 403 a workspace
+  that is not under this client, 401 wrong credentials. The delete is in the
+  server's audit log with the client as the actor.
+- Workspaces an app made before the server kept this are named in the config:
+
+  ```yaml
+  auth:
+    web_clients:
+      - id: acme-studio
+        # ...
+        adopted_workspaces: [ws_0123456789abcdef01234567]
+  ```
+
+A client deletes only these two kinds. The secret of a client never deletes a
+workspace of another client or one that people made by themselves, and wrong
+credentials count against the sign in attempts of the address.
+
 **With invite codes only.** Without a provider (or with `invite_accounts: true`),
 an invite link alone makes an account with the name the person types. This
 fits small teams and guests. The first owner of a new server joins with:
@@ -411,6 +442,8 @@ except the first group.
 | `GET, POST /v1/workspaces` | signed in | list, create |
 | `GET, PATCH, DELETE /v1/workspaces/{ws}` | viewer, owner, owner | details, rename, delete |
 | `GET /v1/workspaces/{ws}/members`, `PUT, DELETE .../members/{account}` | viewer, owner | members, role, remove (anyone may leave) |
+| `PUT, DELETE /v1/workspaces/{ws}/manager` | owner | puts the workspace under a web client (`client_id`, `client_secret`), takes it back |
+| `DELETE /v1/managed/workspaces/{ws}` | the web client that manages it (`Authorization: Basic`) | deletes the workspace with no person signed in |
 | `GET, POST /v1/workspaces/{ws}/invites`, `DELETE .../invites/{id}` | owner | invites |
 | `GET, POST /v1/workspaces/{ws}/projects` | viewer, operator | list, create (with first `content`) |
 | `GET, PATCH, DELETE /v1/workspaces/{ws}/projects/{p}` | viewer, operator, owner | content and who is online, rename, delete |
