@@ -17,8 +17,14 @@
 # so forks and repositories without secrets stay green and spend almost nothing.
 #
 # Repository secrets (Settings > Secrets and variables > Actions > Secrets):
-#   OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, TYPESAFE_API_KEY,
+#   OPENAI_API_KEY, ANTHROPIC_API_KEY, TYPESAFE_API_KEY,
 #   Bedrock: AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY.
+# Gemini has no secret: it is tested on Vertex AI, and the job signs in to Google Cloud with its
+# GitHub identity (workload identity federation, an OIDC token of this workflow on main), as a
+# service account that may only call Vertex AI. Repository variables GCP_WORKLOAD_IDENTITY_PROVIDER
+# (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>),
+# GCP_SERVICE_ACCOUNT and GOOGLE_CLOUD_PROJECT (optional GOOGLE_CLOUD_LOCATION, default global).
+# A repository without them can still set the secret GEMINI_API_KEY (the Gemini API).
 # Optional repository variables: AWS_REGION (default us-east-1), TYPESAFE_BASE_URL,
 #   GRAPHRT_LIVE_<PROVIDER>_MODEL to override a default model (e.g. GRAPHRT_LIVE_BEDROCK_MODEL),
 #   GRAPHRT_LIVE_USE_CASES_MODEL and GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL for the use cases.
@@ -54,6 +60,10 @@ jobs:
     name: live ${{ matrix.provider }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      # The gemini job trades the OIDC token of this run for a Google access token.
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +78,7 @@ jobs:
           REQUIRE_SECRETS: ${{ github.event_name == 'workflow_dispatch' && inputs.require_secrets || false }}
           HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' }}
           HAS_ANTHROPIC: ${{ secrets.ANTHROPIC_API_KEY != '' }}
-          HAS_GEMINI: ${{ secrets.GEMINI_API_KEY != '' }}
+          HAS_GEMINI: ${{ secrets.GEMINI_API_KEY != '' || (vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' && vars.GOOGLE_CLOUD_PROJECT != '') }}
           HAS_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK != '' || (secrets.AWS_ACCESS_KEY_ID != '' && secrets.AWS_SECRET_ACCESS_KEY != '') }}
           HAS_TYPESAFE: ${{ secrets.TYPESAFE_API_KEY != '' }}
         run: |
@@ -82,7 +92,7 @@ jobs:
           case "$PROVIDER" in
             openai)    present="$HAS_OPENAI";    needs="OPENAI_API_KEY" ;;
             anthropic) present="$HAS_ANTHROPIC"; needs="ANTHROPIC_API_KEY" ;;
-            gemini)    present="$HAS_GEMINI";    needs="GEMINI_API_KEY" ;;
+            gemini)    present="$HAS_GEMINI";    needs="GEMINI_API_KEY (or the variables GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT and GOOGLE_CLOUD_PROJECT)" ;;
             bedrock)   present="$HAS_BEDROCK";   needs="AWS_BEARER_TOKEN_BEDROCK or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY" ;;
             typesafe)  present="$HAS_TYPESAFE";  needs="TYPESAFE_API_KEY" ;;
             *) echo "unknown provider $PROVIDER" >&2; exit 1 ;;
@@ -117,6 +127,17 @@ jobs:
         name: Build tests
         run: cargo test -p graphrt-llm --features gemini,bedrock --test live_providers --test live_budget --no-run
 
+      # Vertex AI: an access token of the service account, good for an hour, from the identity of this run.
+      - if: steps.credentials.outputs.run == 'true' && matrix.provider == 'gemini' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+        name: Sign in to Google Cloud
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+
       - if: steps.credentials.outputs.run == 'true'
         name: Live ${{ matrix.provider }} tests
         env:
@@ -125,7 +146,10 @@ jobs:
           # Each job receives only its own provider's secrets.
           OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
           ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
-          GEMINI_API_KEY: ${{ matrix.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ matrix.provider == 'gemini' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ matrix.provider == 'gemini' && steps.google.outputs.access_token || '' }}
+          GOOGLE_CLOUD_PROJECT: ${{ matrix.provider == 'gemini' && vars.GOOGLE_CLOUD_PROJECT || '' }}
+          GOOGLE_CLOUD_LOCATION: ${{ matrix.provider == 'gemini' && vars.GOOGLE_CLOUD_LOCATION || '' }}
           AWS_BEARER_TOKEN_BEDROCK: ${{ matrix.provider == 'bedrock' && secrets.AWS_BEARER_TOKEN_BEDROCK || '' }}
           AWS_ACCESS_KEY_ID: ${{ matrix.provider == 'bedrock' && secrets.AWS_ACCESS_KEY_ID || '' }}
           AWS_SECRET_ACCESS_KEY: ${{ matrix.provider == 'bedrock' && secrets.AWS_SECRET_ACCESS_KEY || '' }}
