@@ -7,7 +7,7 @@ command line (`graphrt run`) or serves them over HTTP with SSE
 ## Container image
 
 The repository `Dockerfile` builds a fully static (musl) binary and copies it
-into `gcr.io/distroless/static-debian12:nonroot`: CA certificates, a `nonroot`
+into `gcr.io/distroless/static-debian13:nonroot`: CA certificates, a `nonroot`
 user, no shell and no package manager.
 
 ```sh

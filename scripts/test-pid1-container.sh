@@ -45,7 +45,7 @@ mkdir -p "$work/image" "$work/workflows" "$work/store"
 cp "$binary" "$work/image/graphrt"
 # Not `scratch`: without a CA bundle the HTTP client of the model call cannot be built.
 cat > "$work/image/Dockerfile" <<DOCKERFILE
-FROM ${BASE_IMAGE:-gcr.io/distroless/static-debian12:nonroot}
+FROM ${BASE_IMAGE:-gcr.io/distroless/static-debian13:nonroot}
 COPY graphrt /usr/local/bin/graphrt
 ENTRYPOINT ["/usr/local/bin/graphrt"]
 DOCKERFILE

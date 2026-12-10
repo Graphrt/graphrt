@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --manifest-path bench/compare/rust/Cargo.toml --bin fakeoai; \
     install -D -m 0755 target/compare/release/fakeoai /out/fakeoai
 
-FROM gcr.io/distroless/static-debian12:nonroot AS graphrt-image
+FROM gcr.io/distroless/static-debian13:nonroot AS graphrt-image
 COPY --from=builder /out/graphrt /usr/local/bin/graphrt
 ENTRYPOINT ["graphrt"]
 
