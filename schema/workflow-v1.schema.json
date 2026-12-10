@@ -1398,6 +1398,137 @@
       },
       "additionalProperties": false
     },
+    "node:delay": {
+      "title": "Delay",
+      "description": "Waits before the run goes on: a fixed number of seconds, or a new random pick between two bounds each time it runs (so the items of a loop do not go out at a fixed rhythm). The wait counts toward the node's timeout.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "delay"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "seconds": {
+          "description": "A fixed wait, in seconds",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 86400
+            },
+            {
+              "type": "string",
+              "description": "A template that renders to a number of seconds"
+            }
+          ]
+        },
+        "min_seconds": {
+          "description": "The shortest wait of a random one (give `max_seconds` too)",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 86400
+            },
+            {
+              "type": "string",
+              "description": "A template that renders to a number of seconds"
+            }
+          ]
+        },
+        "max_seconds": {
+          "description": "The longest wait of a random one (give `min_seconds` too)",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 86400
+            },
+            {
+              "type": "string",
+              "description": "A template that renders to a number of seconds"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:document-extractor": {
       "title": "Document Extractor",
       "description": "Extracts text from PDF, Word, PowerPoint, Excel/ODS, EPUB, HTML, e-mail, subtitle, CSV and plain-text files.",
@@ -7798,6 +7929,7 @@
             "answer",
             "assigner",
             "code",
+            "delay",
             "document-extractor",
             "end",
             "fact-set",
@@ -7840,6 +7972,9 @@
         },
         {
           "$ref": "#/$defs/node:code"
+        },
+        {
+          "$ref": "#/$defs/node:delay"
         },
         {
           "$ref": "#/$defs/node:document-extractor"

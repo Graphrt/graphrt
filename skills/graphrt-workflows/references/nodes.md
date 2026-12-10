@@ -22,6 +22,7 @@ explains each one.
 | `iteration` | `iterator_selector`, `output_selector`, `is_parallel`, `parallel_nums`, `error_handle_mode` | `output` (one per item). Body: `iteration-start` plus nodes with `parent` |
 | `loop` | `loop_count`, `loop_variables`, `break_conditions`, `logical_operator` | the loop variables, `loop_round`. Body: `loop-start`, optional `loop-end` |
 | `workflow` | `workflow` (file name without extension), `inputs` | the child's outputs |
+| `delay` | `seconds`, or `min_seconds` and `max_seconds` (a random wait between them); numbers or templates | `waited_ms`, `waited_seconds` |
 
 ## Transform
 

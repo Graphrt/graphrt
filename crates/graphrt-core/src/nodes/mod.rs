@@ -16,6 +16,7 @@
 //! | `human-input` | branch |
 //! | `workflow` | executable (feature `subagents`) |
 //! | `text-check` | executable (feature `text-check`) |
+//! | `delay` | executable (feature `delay`) |
 //!
 //! Node implementations are internal; they are built from workflow documents
 //! through [`register_builtins`] / [`crate::node::Registry::with_builtins`].
@@ -33,6 +34,8 @@ use crate::node::{ConfigError, Node, Registry, parse_config};
 mod aggregator;
 mod answer;
 mod assigner;
+#[cfg(feature = "delay")]
+pub mod delay;
 mod descriptors;
 mod end;
 #[cfg(feature = "fact-set")]
@@ -102,6 +105,10 @@ pub fn register_builtins(registry: &mut Registry) {
     #[cfg(feature = "subagents")]
     registry.register_lazily_described(workflow::KIND, descriptors::workflow, |doc| {
         Ok(Arc::new(workflow::WorkflowNode::new(doc)?))
+    });
+    #[cfg(feature = "delay")]
+    registry.register_lazily_described("delay", descriptors::delay, |doc| {
+        Ok(Arc::new(delay::DelayNode::new(doc, parse_config(doc)?)?))
     });
     #[cfg(feature = "jinja")]
     registry.register_lazily_described("template-transform", descriptors::template_transform, |doc| {
