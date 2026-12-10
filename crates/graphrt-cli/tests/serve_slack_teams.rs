@@ -754,7 +754,8 @@ async fn slack_socket_mode_answers_dms_and_mentions_in_their_threads() {
     let envelope = |id: &str, payload: Json| json!({"envelope_id": id, "type": "events_api", "payload": payload});
     slack.envelopes.lock().unwrap().push(envelope("e1", dm("U1", "1700000000.000100", "Halo & <https://a.example|a>")));
     until("the DM answer", || slack.posted_to("DU1", None).len() == 1).await;
-    assert!(slack.acks.lock().unwrap().contains(&"e1".to_owned()), "the envelope was acknowledged");
+    // The acknowledgement travels on the socket and the answer over HTTP: either can be recorded first.
+    until("the envelope acknowledged", || slack.acks.lock().unwrap().contains(&"e1".to_owned())).await;
     let answer = &slack.posted_to("DU1", None)[0];
     let section = answer["blocks"][0]["text"]["text"].as_str().unwrap();
     assert_eq!(section, "You said: *Halo &amp; a (https://a.example)* [slack:U1 ch-slack-DU1 slack]");
@@ -950,15 +951,7 @@ impl Server {
 async fn a_slack_typed_answer_names_its_request_when_two_wait() {
     let (slack, base) = fake_slack().await;
     let server = start("slack-two", OPS, &base, "").await;
-    let first = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let second = server.api("POST", "/v1/workflows/refund/runs", json!({"inputs": {}})).await.1["run_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    until("the first question", || !slack.posted_to("U7", None).is_empty()).await;
+    let (first, second) = server.two_refunds_wait(&slack).await;
     let (_, record) = server.api("GET", &format!("/v1/runs/{second}"), Json::Null).await;
     let epoch = record["epoch"].as_u64().unwrap_or_default();
     let code =
@@ -1002,6 +995,20 @@ impl Server {
             .to_owned()
     }
 
+    /// Two `refund` runs whose requests both wait for the approver `U7` of `ops`, the first one's shown.
+    /// Only the first request of an approver is shown, so nothing the fake server records tells that the
+    /// second is in the list: a typed answer sent before it is there would answer the first. The runs
+    /// start one after the other, so the list is in their order.
+    async fn two_refunds_wait(&self, slack: &FakeSlack) -> (String, String) {
+        let channels = self.state.channels().expect("channels");
+        let first = self.start_refund().await;
+        until("the first request in the approver's list", || channels.waiting_for("ops", "U7") == 1).await;
+        let second = self.start_refund().await;
+        until("the second request in the approver's list", || channels.waiting_for("ops", "U7") == 2).await;
+        until("the first question", || question_timestamps(slack).len() == 1).await;
+        (first, second)
+    }
+
     async fn slack_thread_reply(&self, channel: &str, user: &str, ts: &str, thread: &str, text: &str) {
         let body = serde_json::to_vec(&dm_in_thread(user, ts, thread, text)).unwrap();
         assert_eq!(self.slack(channel, body, "application/json").await.0, StatusCode::OK);
@@ -1022,9 +1029,7 @@ fn question_timestamps(slack: &FakeSlack) -> Vec<String> {
 async fn a_slack_reply_in_the_thread_of_a_question_answers_that_request_also_after_a_restart() {
     let (slack, base) = fake_slack().await;
     let server = start("slack-thread", OPS, &base, "").await;
-    let first = server.start_refund().await;
-    let second = server.start_refund().await;
-    until("the first question", || question_timestamps(&slack).len() == 1).await;
+    let (first, second) = server.two_refunds_wait(&slack).await;
     let asked = question_timestamps(&slack)[0].clone();
 
     // Two requests wait: a plain "2" in the chat says nothing about which.
