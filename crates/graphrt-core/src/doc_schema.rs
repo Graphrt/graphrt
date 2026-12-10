@@ -89,7 +89,7 @@ pub fn workflow_schema(descriptors: &[NodeDescriptor]) -> Value {
         properties.insert(
             "pii_guard".into(),
             json!({
-                "description": "Default `pii_guard` of every `llm` node that does not set its own: check what a model is sent for personal data (`off`, `warn` or `block`)",
+                "description": "Default `pii_guard` of every node that calls a model (`llm`, `agent`, `question-classifier`, `parameter-extractor`) and does not set its own: check what a model is sent for personal data (`off`, `warn` or `block`)",
                 "enum": ["off", "warn", "block"]
             }),
         );

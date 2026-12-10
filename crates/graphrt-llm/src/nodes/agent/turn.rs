@@ -195,6 +195,14 @@ impl AgentNode {
         offer: TurnTools,
     ) -> Result<Turn, NodeError> {
         let cfg = &self.config;
+        // Before anything of this turn is sent, a summary of the context too: the result of a
+        // tool is checked before a model reads it.
+        #[cfg(feature = "pii-guard")]
+        if let Some(finding) = cfg.pii_guard.check(&state.messages)?
+            && !state.pii_findings.contains(&finding)
+        {
+            state.pii_findings.push(finding);
+        }
         // Everything this turn spends (a context summary too) is charged with it.
         let usage_before = state.usage;
         if let Some(keep) = cfg.keep_tool_images {

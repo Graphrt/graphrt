@@ -73,7 +73,8 @@ pub struct Workflow {
     pub env: Vec<VariableDecl>,
     /// Conversation variables (`conversation.*`), persisted by the host between runs.
     pub conversation: Vec<VariableDecl>,
-    /// `pii_guard` of the document (`off`, `warn` or `block`): the default of every `llm` node
+    /// `pii_guard` of the document (`off`, `warn` or `block`): the default of every node that calls a
+    /// model (`llm`, `agent`, `question-classifier`, `parameter-extractor`)
     /// that does not set its own. The nodes carry it in their config, so a node reads one place.
     #[cfg(feature = "pii-guard")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -579,7 +580,8 @@ pub(crate) fn decode(raw: serde_json::Value) -> Decoded {
     #[cfg(feature = "pii-guard")]
     if let Some(mode) = decoded.workflow.pii_guard.clone() {
         // The default of the document reaches every model node that has no setting of its own.
-        for node in decoded.workflow.graph.nodes.iter_mut().filter(|node| node.kind == "llm") {
+        const MODEL_NODES: [&str; 4] = ["llm", "agent", "question-classifier", "parameter-extractor"];
+        for node in decoded.workflow.graph.nodes.iter_mut().filter(|node| MODEL_NODES.contains(&node.kind.as_str())) {
             node.config.entry("pii_guard").or_insert_with(|| serde_json::Value::String(mode.clone()));
         }
     }
@@ -959,7 +961,7 @@ mod tests {
 
     #[cfg(feature = "pii-guard")]
     #[test]
-    fn a_document_pii_guard_is_the_default_of_its_llm_nodes() {
+    fn a_document_pii_guard_is_the_default_of_its_model_nodes() {
         let doc = |top: &str, own: &str| {
             format!(
                 r#"{{{top} "graph":{{"nodes":[{{"id":"s","type":"start","variables":[]}},
@@ -971,6 +973,13 @@ mod tests {
         assert_eq!(wf.graph.nodes[1].config["pii_guard"], "block");
         assert_eq!(wf.graph.nodes[2].config["pii_guard"], "warn", "a node's own setting wins");
         assert!(!wf.graph.nodes[3].config.contains_key("pii_guard"), "only model nodes read it");
+        let kinds = r#"{"pii_guard":"block","graph":{"nodes":[{"id":"s","type":"start","variables":[]},
+            {"id":"a","type":"agent"},{"id":"q","type":"question-classifier"},
+            {"id":"p","type":"parameter-extractor","pii_guard":"off"},{"id":"h","type":"http-request"}],"edges":[]}}"#;
+        let wf = Workflow::from_json(kinds).unwrap();
+        let guards: Vec<Option<&str>> =
+            wf.graph.nodes.iter().map(|node| node.config.get("pii_guard").and_then(|mode| mode.as_str())).collect();
+        assert_eq!(guards, [None, Some("block"), Some("block"), Some("off"), None]);
         let none = Workflow::from_json(&doc("", "")).unwrap();
         assert!(none.pii_guard.is_none() && !none.graph.nodes[1].config.contains_key("pii_guard"));
         let bad = Workflow::from_json(&doc(r#""pii_guard":"strict","#, "")).unwrap_err().to_string();

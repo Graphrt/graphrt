@@ -70,6 +70,10 @@ pub struct ClassifierConfig {
     /// System One engine: minimum probability of "some class fits" when `companion_noul` is on.
     #[serde(default = "default_companion_threshold")]
     pub companion_threshold: f64,
+    /// Checks what the model is sent for personal data (see [`super::pii_guard`]).
+    #[cfg(feature = "pii-guard")]
+    #[serde(default)]
+    pub pii_guard: super::pii_guard::PiiGuard,
 }
 
 fn default_companion_threshold() -> f64 {
@@ -222,6 +226,8 @@ impl ClassifierNode {
 
         let model = model_for(&ctx, &cfg.model)?;
         let mut request = cfg.model.request(messages, pool)?;
+        #[cfg(feature = "pii-guard")]
+        let pii_finding = cfg.pii_guard.check(&request.messages)?;
         let capped = crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?;
         let response = invoke(&ctx, model.as_ref(), request, StreamMode::Off).await?;
         crate::nodes::common::charge_model(
@@ -263,6 +269,10 @@ impl ClassifierNode {
             .branch(class.id.clone());
         if fallback {
             output = output.meta("fallback", true).meta("raw_answer", response.text.trim());
+        }
+        #[cfg(feature = "pii-guard")]
+        if let Some(finding) = pii_finding {
+            output = output.meta("warnings", crate::nodes::pii_guard::warnings(&[finding]));
         }
         Ok(output.into())
     }
@@ -325,6 +335,10 @@ impl ClassifierNode {
         let instruction = cfg.instruction.as_ref().map(|t| t.render(pool)).unwrap_or_default();
         let client =
             ctx.require_service::<Arc<SystemOneClient>>("TypeSafe client (graphrt_llm::typesafe::SystemOneClient)")?;
+        // System One is a model too: what it is sent is checked as a chat request is.
+        #[cfg(feature = "pii-guard")]
+        let pii_finding =
+            cfg.pii_guard.check_texts([("the query", query.as_str()), ("the instruction", &instruction)])?;
         let request = self.system_one_request(query, &instruction);
         // System One has no price: a run with a cost budget could not count it.
         if ctx.budget().is_some_and(|budget| budget.remaining_cost_micros().is_some()) {
@@ -419,6 +433,10 @@ impl ClassifierNode {
                 .meta("predicted_class", choice.as_str())
                 .meta("reasons", reasons.join(", "));
         }
+        #[cfg(feature = "pii-guard")]
+        if let Some(finding) = pii_finding {
+            output = output.meta("warnings", crate::nodes::pii_guard::warnings(&[finding]));
+        }
         Ok(output.into())
     }
 }
@@ -495,6 +513,39 @@ mod tests {
             NodeOutcome::Completed(o) => o,
             NodeOutcome::Paused(_) => panic!("paused"),
         }
+    }
+
+    #[cfg(feature = "pii-guard")]
+    async fn classify_text(node: &ClassifierNode, query: &str) -> (NodeResult, Arc<MockModel>) {
+        let model = Arc::new(MockModel::new(vec![MockModel::text("{\"category_id\": \"1\"}")]));
+        let mut pool = VariablePool::new();
+        pool.insert("sys", "query", Value::from(query));
+        let registry = ModelRegistry::new().with("openai", Arc::clone(&model) as Arc<dyn crate::ChatModel>);
+        let ctx = NodeContext::for_test("qc", pool).with_services(Arc::new(Services::new().with(registry)));
+        (node.run(ctx).await, model)
+    }
+
+    #[cfg(feature = "pii-guard")]
+    #[tokio::test]
+    async fn pii_guard_checks_the_question_before_it_is_classified() {
+        // Invented personal data.
+        let query = "charged twice, write to budi.santoso@example.com";
+        let (blocked, model) = classify_text(&node(serde_json::json!({"pii_guard": "block"})), query).await;
+        let error = blocked.unwrap_err();
+        assert_eq!(error.kind, "pii_detected");
+        assert!(error.message.contains("1 email") && !error.message.contains("budi"), "{}", error.message);
+        assert!(model.requests().is_empty(), "nothing was sent to the model");
+
+        let (warned, model) = classify_text(&node(serde_json::json!({"pii_guard": "warn"})), query).await;
+        let out = output(warned);
+        assert_eq!(out.branch.as_deref(), Some("1"));
+        let warnings = out.metadata["warnings"].to_json().to_string();
+        assert!(warnings.contains("pii_guard") && warnings.contains("1 email"), "{warnings}");
+        assert!(!warnings.contains("budi"), "{warnings}");
+        assert_eq!(model.requests().len(), 1);
+
+        let (clean, _) = classify_text(&node(serde_json::json!({"pii_guard": "block"})), "charged twice").await;
+        assert!(!output(clean).metadata.contains_key("warnings"));
     }
 
     #[tokio::test]
