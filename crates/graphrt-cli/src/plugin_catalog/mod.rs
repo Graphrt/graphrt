@@ -112,7 +112,7 @@ mod installer {
         /// `--yes`: install experimental and high-ToS-risk plugins without stopping.
         pub assume_yes: bool,
         /// `--approve-permissions`: install although the version asks for more permissions than were approved.
-        pub approve_permissions: bool,
+        pub approve_permissions: crate::plugin_approval::Consent,
     }
 
     /// Install a catalog plugin into `<install_root>/<name>`, printing its labels to `out`.
@@ -142,7 +142,7 @@ mod installer {
                 &listed.entry,
                 &marketplace.location(),
                 request.assume_yes,
-                request.approve_permissions,
+                &request.approve_permissions,
                 install_root,
                 out,
                 #[cfg(feature = "plugin-yank")]
@@ -157,7 +157,7 @@ mod installer {
             entry,
             &index_location,
             request.assume_yes,
-            request.approve_permissions,
+            &request.approve_permissions,
             install_root,
             out,
             #[cfg(feature = "plugin-yank")]
@@ -217,7 +217,7 @@ mod installer {
         entry: &CatalogEntry,
         index_location: &Location,
         assume_yes: bool,
-        approve_permissions: bool,
+        approve_permissions: &crate::plugin_approval::Consent,
         install_root: &Path,
         out: &mut impl Write,
         #[cfg(feature = "plugin-yank")] source: graphrt_plugin::InstallSource,

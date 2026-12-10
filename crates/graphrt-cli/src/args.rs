@@ -1023,10 +1023,32 @@ pub enum PluginCommand {
         yes: bool,
         /// Install a version that asks for more permissions than the installed one was approved
         /// for (a new domain, folder or program, wider secrets). Without it the install stops and
-        /// shows what is added. The first install of a plugin needs no flag.
+        /// shows what is added. The first install of a plugin needs no flag. Alone it approves
+        /// every line shown. `--approve-permissions="domain api.acme.com"` (repeatable) approves
+        /// only that line, as the refusal prints it: a version that adds anything else still stops.
         #[cfg(feature = "plugin-sandbox")]
-        #[arg(long)]
-        approve_permissions: bool,
+        #[arg(long, value_name = "GRANT", num_args = 0..=1, require_equals = true, default_missing_value = "")]
+        approve_permissions: Vec<String>,
+    },
+    /// Approve what an installed plugin's folder asks for now, when it asks for more than was
+    /// approved at its install (the folder was replaced or edited outside `graphrt plugin
+    /// install`, so graphrt does not load it). Shows the lines added first.
+    ///
+    /// Examples:
+    ///   graphrt plugin approve acme
+    ///   graphrt plugin approve acme "domain api.acme.com" "exec git"
+    #[cfg(all(feature = "plugin-sandbox", feature = "plugin-yank"))]
+    #[command(verbatim_doc_comment)]
+    Approve {
+        /// Plugin name.
+        name: String,
+        /// Approve only these lines, as `graphrt plugin list` prints them. A folder that asks
+        /// for anything else stays not loaded. None: every line shown.
+        #[arg(value_name = "GRANT")]
+        grants: Vec<String>,
+        /// The install directory [default: ~/.graphrt/plugins].
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
     },
     /// Search the plugin catalog: name, version, status and description.
     ///

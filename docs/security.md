@@ -389,7 +389,9 @@ They honour standard proxy environment variables, except the OTel exporter and
   `--plugin-sandbox-level guard` accepts that). `exec` only keeps an honest plugin to what
   it declared: it is not a boundary against a hostile one, so use a container or a virtual
   machine for plugins you do not trust. An update that asks for more permissions than the
-  installed version was approved for stops until `--approve-permissions`. Elsewhere, and for a plugin
+  installed version was approved for stops until `--approve-permissions` (all lines, or
+  each line by name), and a plugin folder changed after its install to ask for more is not
+  loaded until `graphrt plugin approve`. Elsewhere, and for a plugin
   that declares nothing, `--plugin-sandbox` (default `warn`) says that nothing
   is enforced, and `enforce` refuses the plugin ([plugin-sandbox.md](plugin-sandbox.md)).
 - **Bundles.**
