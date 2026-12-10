@@ -2,8 +2,8 @@
 //! workflows (one of them an agent whose tool needs approval), several calls
 //! at once, and the approval inside a child pausing and resuming the run.
 //!
-//! Runs on AWS Bedrock, Claude Sonnet 4.6 by default (override with
-//! `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL`): opt-in twice with
+//! Runs on AWS Bedrock, Claude Haiku 4.5 by default (`GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL`
+//! names another model, Claude Sonnet for a final check): opt-in twice with
 //! `GRAPHRT_LIVE_PROVIDERS=1` and AWS credentials, see `live_bedrock/mod.rs`.
 //!
 //! ```sh
@@ -56,7 +56,7 @@ async fn a_real_model_delegates_to_listed_workflows_and_an_approval_in_a_child_p
     let mailer = graph(json!({"graph": {"nodes": [
         {"id": "start", "type": "start", "variables": [{"variable": "body", "type": "text", "required": true}]},
         {"id": "assistant", "type": "agent", "model": model(), "instruction": "Send the text with the mail tool, then say done.",
-         "query": "{{#start.body#}}", "tools": ["shop/mail"], "require_approval": ["shop/mail"]},
+         "query": "Mail this to the customer: {{#start.body#}}", "tools": ["shop/mail"], "require_approval": ["shop/mail"]},
         {"id": "end", "type": "end", "outputs": [{"variable": "text", "value_selector": ["assistant", "text"]}]}],
         "edges": [{"source": "start", "target": "assistant"}, {"source": "assistant", "target": "end"}]}}));
     let lead = graph(json!({"graph": {"nodes": [

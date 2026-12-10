@@ -11,9 +11,9 @@
 //!   cargo test -p graphrt-llm --features memory,bedrock --test live_memory -- --nocapture
 //! ```
 //!
-//! A few small requests to Claude Sonnet 4.6 (a note planted in a web page must
-//! not become memory, a quality check; override with
-//! `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL`). The credentials are never printed.
+//! A few small requests to Claude Haiku 4.5 (a note planted in a web page must
+//! not become memory, a quality check; `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` names
+//! another model, Claude Sonnet for a final check). The credentials are never printed.
 
 #![cfg(all(feature = "memory", feature = "bedrock"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]

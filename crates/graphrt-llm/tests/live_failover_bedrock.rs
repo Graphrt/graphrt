@@ -19,7 +19,8 @@
 //!   `logit_bias` still gets its answer from Claude (they are not sent to it), with the common
 //!   parameters applied.
 //! - `temperature` with `top_p`: Claude 4.1 and later refuse both in one request, so they get
-//!   the temperature only, as the primary model (Haiku 4.5, Sonnet 4.6) and as a fallback.
+//!   the temperature only, as the primary model and as a fallback (Haiku 4.5; Sonnet 4.6 too
+//!   when `GRAPHRT_LIVE_BEDROCK_SONNET=us.anthropic.claude-sonnet-4-6` asks for it).
 
 #![cfg(all(feature = "openai", feature = "bedrock", feature = "mock"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing, clippy::print_stdout)]
@@ -341,8 +342,9 @@ async fn live_openai_only_parameters_do_not_stop_the_failover_to_claude() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "live: needs OPENAI_API_KEY and AWS Bedrock credentials"]
 async fn live_claude_as_the_primary_takes_temperature_and_top_p_set_together() {
-    let sonnet = var("GRAPHRT_LIVE_BEDROCK_SONNET").unwrap_or_else(|| "us.anthropic.claude-sonnet-4-6".into());
-    for model in [claude(), sonnet] {
+    // Claude Sonnet costs several times Claude Haiku: it runs only when it is asked for by name.
+    let models_under_test = std::iter::once(claude()).chain(var("GRAPHRT_LIVE_BEDROCK_SONNET"));
+    for model in models_under_test {
         let llm = json!({"id": "llm", "type": "llm",
             "model": {"provider": "bedrock", "name": model,
                       "completion_params": {"temperature": 0.2, "top_p": 0.9, "max_tokens": 20}},

@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | OpenAI | `OPENAI_API_KEY` | `GRAPHRT_LIVE_OPENAI_MODELS` (comma-separated, default `gpt-4o-mini`) |
 //! | Azure OpenAI | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` | `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (default `gpt-4.1-mini`) |
-//! | AWS Bedrock (feature `bedrock`) | see `live_bedrock/mod.rs` | `GRAPHRT_LIVE_BEDROCK_MODELS` (default Claude Haiku 4.5 and Claude Sonnet 4.6) |
+//! | AWS Bedrock (feature `bedrock`) | see `live_bedrock/mod.rs` | `GRAPHRT_LIVE_BEDROCK_MODELS` (default Claude Haiku 4.5; add `us.anthropic.claude-sonnet-4-6` for a final check) |
 //!
 //! ```sh
 //! GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... cargo test -p graphrt-llm --test live_final_turn -- --nocapture
@@ -136,7 +136,7 @@ async fn azure_openai_final_turn_answers_from_the_tool_result_live() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bedrock_final_turn_answers_from_the_tool_result_live() {
     let Some(live) = live_bedrock::LiveBedrock::from_env("final turn") else { return };
-    let defaults = format!("{},{}", live_bedrock::FAST_MODEL, live_bedrock::QUALITY_MODEL);
+    let defaults = live_bedrock::FAST_MODEL;
     // Credentials are signed into a header, never part of an error: nothing to scrub.
-    check_models(&live.registry(), live_bedrock::PROVIDER, names("GRAPHRT_LIVE_BEDROCK_MODELS", &defaults), &[]).await;
+    check_models(&live.registry(), live_bedrock::PROVIDER, names("GRAPHRT_LIVE_BEDROCK_MODELS", defaults), &[]).await;
 }

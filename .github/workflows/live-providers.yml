@@ -8,7 +8,9 @@
 #
 # Bedrock models: Claude Haiku 4.5 (the `us.` profile for the matrix and the budget
 # test, the `global.` profile for the use cases, so the two jobs draw on separate
-# request quotas) and Claude Sonnet 4.6 for the research agent. The test account allows
+# request quotas). No test runs Claude Sonnet by default, the AWS credit has to last: for a final
+# check that needs it, set the variable GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL (the research agent)
+# to us.anthropic.claude-sonnet-4-6 for that run and clear it afterwards. The test account allows
 # 10 requests a minute per model: the runtime tests wait out a rate limit instead of failing.
 #
 # Runs nightly and on manual dispatch, never on pull requests: it needs repository
