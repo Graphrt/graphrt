@@ -9,6 +9,49 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-10
+
+A fix for `graphrt deploy remove` on AWS Lambda, which looked for the schedules of a function in the default schedule group of the account (other people's) and failed, plus the `delay` node, feature groups `slim` and `full` for `graphrt-cli`, managed workspaces of the collab server, and the plugin catalog moved to its own crate.
+
+### Added
+
+- `graphrt-cli` has two feature groups, `slim` (`serve`, `llm`, `plugins`: the smallest agent, the base of the size
+  budgets) and `full` (the defaults plus `eval`, `online-eval`, `skills`, `learning`, `console`, `record` and `heal`:
+  what the release binaries ship). A group builds exactly what listing its members builds, no feature changed its
+  name or meaning, and the release workflow, the budgets and the chatbot image now name the group. The README of the
+  crate lists the features.
+- `graphrt collab serve`: a web app (`auth.web_clients`) can delete the
+  workspaces it manages with no person signed in, for an app that removes a
+  team (`DELETE /v1/managed/workspaces/{ws}` with the client's id and secret as
+  `Authorization: Basic`). A client deletes only a workspace an owner put under
+  it (`PUT /v1/workspaces/{ws}/manager`, taken back with `DELETE`) or one named
+  in its `adopted_workspaces` in the config, never another one. `managed_by`
+  in a workspace's details names the client.
+- `delay` node: waits before the run goes on, a fixed number of `seconds` or a
+  new random pick between `min_seconds` and `max_seconds` each time it runs
+  (a pause between the messages of a loop). Each value is a number up to a day
+  or a template, so a run input can set it. Outputs `waited_ms` and
+  `waited_seconds`. Cargo feature `delay` of `graphrt-core`, in the default
+  CLI; the slim builds leave it out.
+
+### Changed
+
+- The reading of a plugin catalog moved from `graphrt-cli` to the crates others use: `graphrt_plugin::catalog`
+  (features `catalog-index` for the index format and plugin specs, `catalog` for the download with a size cap, the
+  tar.gz extraction that refuses unsafe entries and the freshness of an index) and
+  `graphrt_plugin::uv_environments::UvEnvironments` (feature `uv-environments`, the provider of Python environments
+  built on a pinned `uv`). `graphrt_util::terminal_text` holds the text cleaning they print through. The paths
+  `graphrt_cli::plugin_catalog::{index, fetch, archive, freshness}`, `graphrt_cli::plugin_env` and
+  `graphrt_cli::terminal_text` still work, as re-exports, and the behaviour of the `graphrt` binary is the same.
+
+### Fixed
+
+- `graphrt deploy remove` (and a deploy that changes `--schedule`s) on Lambda listed the schedules with the parameter
+  `GroupName`, which Scheduler ignores, so it counted the schedules of the default group (other people's) as the
+  function's and tried to delete them, and every delete failed for lack of a client token. The list now names
+  `ScheduleGroup`, a group that does not exist lists nothing, and deletes of a schedule or a group carry a client token
+  (found on real AWS: the default group of an account with other schedules).
+
 ## [0.14.0] - 2026-12-09
 
 A Lambda agent can run on a schedule with nothing running between fires, and the nth business day of the month works in cron schedules. `graphrt deploy add-api-key --json` now prints the new key (0.13.0 left it out), and the macOS archives of the release build again.
