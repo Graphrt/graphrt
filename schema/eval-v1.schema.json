@@ -309,6 +309,10 @@
           "type": "string",
           "description": "Path to the value under test, e.g. `output.field` or `outputs.text` (no JavaScript)."
         },
+        "file": {
+          "type": "string",
+          "description": "Test the text of this file, which the run writes, instead of its output (the value it holds, for a `.json` file). Relative to this eval file; may reference test variables. A file missing, or last changed before the run, fails."
+        },
         "k": {
           "type": "integer",
           "minimum": 1,
