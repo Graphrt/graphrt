@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "graphrt-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "futures",
  "indexmap",
@@ -338,13 +338,13 @@ dependencies = [
 
 [[package]]
 name = "graphrt-llm"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "futures",
  "graphrt-core",
+ "graphrt-util",
  "indexmap",
  "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "thiserror",
@@ -368,6 +368,14 @@ dependencies = [
  "sha2",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "graphrt-util"
+version = "0.16.0"
+dependencies = [
+ "reqwest",
+ "rustls",
 ]
 
 [[package]]

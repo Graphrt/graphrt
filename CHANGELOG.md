@@ -9,6 +9,27 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-10
+
+Gemini on Vertex AI: with `GOOGLE_GENAI_USE_VERTEXAI=true` the `gemini` provider, the Gemini image model and a new `vertex` embedder call Vertex AI in a Google Cloud project, signed in with Google credentials instead of an API key, so Gemini usage is billed to a Google Cloud billing account. Workflows do not change, and a Gemini API key keeps working without the switch. A minor, since a feature went in.
+
+### Added
+
+- Gemini on Vertex AI: with `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT` (`GOOGLE_CLOUD_LOCATION`,
+  default `global`), the `gemini` provider of `graphrt run` and `graphrt serve` and `--image-model gemini/...` call
+  Vertex AI in that Google Cloud project, signed in with Google credentials (an access token in
+  `GOOGLE_OAUTH_ACCESS_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`, `gcloud auth application-default login`, or the
+  metadata server) instead of an API key. Workflows do not change: the provider and the model names stay the same. A
+  knowledge config embeds through Vertex AI with an embedder of `type: vertex` (`graphrt_rag::VertexEmbedder`), and
+  `graphrt_image::GeminiImages::vertex` is the image generator for other hosts. See docs/providers.md.
+
+### Changed
+
+- Release binaries, the Homebrew formula and the container image report opt-in telemetry to
+  `https://telemetry.graphrt.com/v1/report`. The former address
+  (`graphrt-telemetry.bimapangestu280.workers.dev`) of releases 0.3.2 to 0.14.0 is switched off: those releases
+  send nothing any more, without an error, until they are upgraded or `GRAPHRT_TELEMETRY_URL` is set at run time.
+
 ## [0.15.0] - 2026-12-10
 
 A fix for `graphrt deploy remove` on AWS Lambda, which looked for the schedules of a function in the default schedule group of the account (other people's) and failed, plus the `delay` node, feature groups `slim` and `full` for `graphrt-cli`, managed workspaces of the collab server, and the plugin catalog moved to its own crate.
