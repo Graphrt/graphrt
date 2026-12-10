@@ -101,7 +101,7 @@ pub trait ImageGenerator: Send + Sync + fmt::Debug {
 }
 
 #[cfg(feature = "generate-gemini")]
-pub use gemini::GeminiImages;
+pub use gemini::{AccessTokens, GeminiImages};
 #[cfg(feature = "generate-openai")]
 pub use openai::OpenAiImages;
 
@@ -399,7 +399,14 @@ mod gemini {
     pub struct GeminiImages {
         transport: Transport,
         model: String,
+        tokens: Option<AccessTokens>,
     }
+
+    /// Gives the access token of one request, for an endpoint that takes an OAuth
+    /// token instead of an API key (Vertex AI). Asked before every request: the
+    /// host keeps the token and renews it. The error is a message for the caller,
+    /// without a secret.
+    pub type AccessTokens = std::sync::Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
 
     impl std::fmt::Debug for GeminiImages {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -417,7 +424,16 @@ mod gemini {
         pub fn new(base_url: impl Into<String>, api_key: impl Into<String>, model: impl Into<String>) -> Self {
             let model: String = model.into();
             let model = model.trim().trim_start_matches("models/").to_owned();
-            Self { transport: Transport::new(base_url.into(), api_key.into()), model }
+            Self { transport: Transport::new(base_url.into(), api_key.into()), model, tokens: None }
+        }
+
+        /// A generator for `model` on Vertex AI: `base_url` ends in
+        /// `/publishers/google` (for example
+        /// `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/publishers/google`)
+        /// and every request carries `Authorization: Bearer` with a token of
+        /// `tokens`. No API key is sent.
+        pub fn vertex(base_url: impl Into<String>, tokens: AccessTokens, model: impl Into<String>) -> Self {
+            Self { tokens: Some(tokens), ..Self::new(base_url, String::new(), model) }
         }
 
         /// Longest time one generation may take (default 180 s).
@@ -448,12 +464,21 @@ mod gemini {
                 .collect();
             parts.push(serde_json::json!({ "text": request.prompt }));
             let body = serde_json::json!({
-                "contents": [{ "parts": parts }],
+                // Vertex AI refuses a content without a role; the Gemini API takes both.
+                "contents": [{ "role": "user", "parts": parts }],
                 "generationConfig": config,
             });
             let url = format!("{}/models/{}:generateContent", self.transport.base_url, self.model);
-            let call =
-                self.transport.client()?.post(&url).header("x-goog-api-key", self.transport.api_key()).json(&body);
+            let call = self.transport.client()?.post(&url).json(&body);
+            let call = match &self.tokens {
+                Some(tokens) => {
+                    let token = tokens().await.map_err(|message| {
+                        failed(format!("no access token for the image model: {}", self.transport.scrub(&message)))
+                    })?;
+                    call.bearer_auth(token)
+                }
+                None => call.header("x-goog-api-key", self.transport.api_key()),
+            };
             let json = self.transport.send(call).await?;
             let parts = json.pointer("/candidates/0/content/parts").and_then(serde_json::Value::as_array);
             let field = |part: &serde_json::Value, camel: &str, snake: &str| {

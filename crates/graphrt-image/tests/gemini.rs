@@ -45,7 +45,7 @@ async fn an_inline_answer_becomes_image_bytes() {
     assert_eq!(
         body,
         serde_json::json!({
-            "contents": [{ "parts": [{ "text": "a red bicycle" }] }],
+            "contents": [{ "role": "user", "parts": [{ "text": "a red bicycle" }] }],
             "generationConfig": {
                 "responseModalities": ["TEXT", "IMAGE"],
                 "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
@@ -183,5 +183,34 @@ async fn reference_images_go_first_as_inline_parts() {
     assert!(matches!(generator.generate(&asked).await, Err(ImageError::Invalid(_))));
     asked.images = vec![ReferenceImage { bytes: Vec::new(), ..one }];
     assert!(matches!(generator.generate(&asked).await, Err(ImageError::Invalid(_))));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// On Vertex AI the same request carries an access token of the host, asked for each
+/// request, and no API key.
+#[tokio::test]
+async fn on_vertex_the_request_carries_an_access_token_and_no_key() {
+    let image = b"\x89PNG\r\n\x1a\npixels";
+    let parts = format!(r#"{{"inlineData":{{"mimeType":"image/png","data":"{}"}}}}"#, base64_encode(image));
+    let (base_url, seen) = serve(vec![answer(&parts)]).await;
+    let tokens: graphrt_image::AccessTokens =
+        std::sync::Arc::new(|| Box::pin(async { Ok("ya29.vertex-token".to_owned()) }));
+    let generator = GeminiImages::vertex(base_url, tokens, MODEL);
+    let generated = generator.generate(&request("a red bicycle", None)).await.unwrap();
+    assert_eq!(generated.bytes, image);
+    let sent = seen.lock().unwrap()[0].to_ascii_lowercase();
+    assert!(sent.starts_with(&format!("post /v1/models/{MODEL}:generatecontent http/1.1")), "{sent}");
+    assert!(sent.contains("authorization: bearer ya29.vertex-token"), "{sent}");
+    assert!(!sent.contains("x-goog-api-key"), "{sent}");
+
+    // No token, no request: the host's reason is what the caller reads.
+    let (base_url, seen) = serve(vec![answer(&parts)]).await;
+    let tokens: graphrt_image::AccessTokens =
+        std::sync::Arc::new(|| Box::pin(async { Err("no Google credentials on this machine".to_owned()) }));
+    let refused = GeminiImages::vertex(base_url, tokens, MODEL).generate(&request("x", None)).await.unwrap_err();
+    assert!(
+        matches!(&refused, ImageError::Generation(message) if message.contains("no Google credentials")),
+        "{refused}"
+    );
     assert!(seen.lock().unwrap().is_empty());
 }

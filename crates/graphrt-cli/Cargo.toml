@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex"]
 # Feature groups (see the README of this crate): named sets of the features below, so that
 # a build, a script or a document names one word instead of a list. Listing the members of
 # a group is the same as naming the group.
@@ -302,6 +302,10 @@ gateway-all = ["gateway-k8s", "gateway-cloud-run", "gateway-ecs", "gateway-lambd
 # no gateway. A small Machines REST client over the reqwest + rustls `http` already
 # links; see docs/deploy-direct.md.
 deploy-fly = ["dep:graphrt-provider-fly", "graphrt-provider-fly/direct", "dep:graphrt-provider-api", "graphrt-provider-api/direct", "dep:reqwest", "dep:rustls", "dep:getrandom", "dep:graphrt-bundle"]
+# Gemini on Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=true`): the `gemini` provider,
+# `--image-model gemini/...` and `vertex` embedders call Vertex AI in a Google Cloud
+# project, signed in with Google credentials instead of an API key (vertex.rs).
+vertex = ["llm", "dep:graphrt-gcp", "graphrt-gcp/auth-user", "dep:graphrt-provider-api", "graphrt-provider-api/http"]
 # `graphrt deploy --target cloud-run --direct`: one agent served straight by
 # Google Cloud Run, no gateway (docs/deploy-cloud-run.md).
 deploy-cloud-run = ["dep:graphrt-gcp", "graphrt-gcp/direct-cloud-run", "dep:graphrt-provider-api", "graphrt-provider-api/direct", "dep:reqwest", "dep:rustls", "dep:getrandom", "dep:graphrt-bundle"]

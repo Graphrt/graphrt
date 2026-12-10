@@ -300,6 +300,146 @@ impl Embedder for OpenAiEmbedder {
 }
 
 // ---------------------------------------------------------------------------
+// Vertex AI embeddings
+// ---------------------------------------------------------------------------
+
+/// Gives the access token of one request to Vertex AI. Asked before every request:
+/// the host keeps the token and renews it. The error is a message without a secret.
+pub type AccessTokens = std::sync::Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
+
+/// Configuration of a Google embedding model on Vertex AI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VertexEmbedderConfig {
+    /// Up to and including `/publishers/google`, for example
+    /// `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/publishers/google`.
+    pub base_url: String,
+    /// For example `gemini-embedding-001`.
+    pub model: String,
+    /// Requested output dimensions (`outputDimensionality`).
+    pub dimensions: Option<usize>,
+    /// Whole-request timeout in milliseconds (default 60 000).
+    pub timeout_ms: u64,
+}
+
+impl VertexEmbedderConfig {
+    pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        Self { base_url: base_url.into(), model: model.into(), dimensions: None, timeout_ms: default_timeout() }
+    }
+}
+
+/// Embedder for the Google embedding models of Vertex AI (`:predict`), signed in with
+/// an access token of the host instead of an API key. One text per request: that is
+/// what `gemini-embedding-001` takes.
+#[derive(Clone)]
+pub struct VertexEmbedder {
+    config: VertexEmbedderConfig,
+    tokens: AccessTokens,
+    client: reqwest::Client,
+}
+
+impl fmt::Debug for VertexEmbedder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VertexEmbedder").field("config", &self.config).finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
+struct PredictResponse {
+    #[serde(default)]
+    predictions: Vec<Prediction>,
+}
+
+#[derive(Deserialize)]
+struct Prediction {
+    embeddings: PredictedEmbedding,
+}
+
+#[derive(Deserialize)]
+struct PredictedEmbedding {
+    values: Vec<f32>,
+    #[serde(default)]
+    statistics: Option<EmbeddingStatistics>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingStatistics {
+    #[serde(default)]
+    token_count: u64,
+}
+
+impl VertexEmbedder {
+    pub fn new(config: VertexEmbedderConfig, tokens: AccessTokens) -> Result<Self, RagError> {
+        // The model name becomes part of the URL path: only a plain name may.
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        if config.model.is_empty() || !config.model.chars().all(plain) {
+            return Err(RagError::Config(format!("`{}` is not an embedding model name", config.model)));
+        }
+        let settings = HttpSettings { timeout_ms: config.timeout_ms, ..HttpSettings::default() };
+        let client = build_client(&settings)?;
+        Ok(Self { config, tokens, client })
+    }
+
+    /// The vector of one text, and the input tokens Vertex AI counted.
+    async fn embed_one(&self, text: &str) -> Result<(Vec<f32>, Option<u64>), RagError> {
+        let token = (self.tokens)().await.map_err(RagError::Auth)?;
+        let settings =
+            HttpSettings { api_key: Secret::new(token), timeout_ms: self.config.timeout_ms, ..HttpSettings::default() };
+        let mut body = serde_json::json!({ "instances": [{ "content": text }] });
+        if let (Some(dims), Some(obj)) = (self.config.dimensions, body.as_object_mut()) {
+            obj.insert("parameters".into(), serde_json::json!({ "outputDimensionality": dims }));
+        }
+        let url = join_url(&self.config.base_url, &format!("models/{}:predict", self.config.model));
+        let response: PredictResponse = post_json(&self.client, &url, &settings, &body).await?;
+        let embedding = response
+            .predictions
+            .into_iter()
+            .next()
+            .ok_or_else(|| RagError::Decode("Vertex AI returned no embedding".into()))?
+            .embeddings;
+        let tokens = embedding.statistics.map(|s| s.token_count).filter(|t| *t > 0);
+        Ok((embedding.values, tokens))
+    }
+
+    async fn documents(&self, texts: &[String]) -> Result<(Vec<Vec<f32>>, Option<u64>), RagError> {
+        let mut out = Vec::with_capacity(texts.len());
+        let mut counted = Some(0_u64);
+        for text in texts {
+            let (vector, tokens) = self.embed_one(text).await?;
+            out.push(vector);
+            // Counted only when every text was.
+            counted = counted.zip(tokens).map(|(sum, tokens)| sum.saturating_add(tokens));
+        }
+        Ok((out, counted.filter(|_| !texts.is_empty())))
+    }
+}
+
+impl Embedder for VertexEmbedder {
+    fn model(&self) -> &str {
+        &self.config.model
+    }
+
+    fn dimensions(&self) -> Option<usize> {
+        self.config.dimensions
+    }
+
+    fn embed_documents<'a>(&'a self, texts: &'a [String]) -> BoxFuture<'a, Result<Vec<Vec<f32>>, RagError>> {
+        Box::pin(async move { Ok(self.documents(texts).await?.0) })
+    }
+
+    fn embed_query<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Vec<f32>, RagError>> {
+        Box::pin(async move { Ok(self.embed_one(text).await?.0) })
+    }
+
+    fn embed_documents_counted<'a>(&'a self, texts: &'a [String]) -> crate::types::CountedFuture<'a, Vec<Vec<f32>>> {
+        Box::pin(self.documents(texts))
+    }
+
+    fn embed_query_counted<'a>(&'a self, text: &'a str) -> crate::types::CountedFuture<'a, Vec<f32>> {
+        Box::pin(self.embed_one(text))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Generic retriever endpoint
 // ---------------------------------------------------------------------------
 

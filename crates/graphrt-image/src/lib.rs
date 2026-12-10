@@ -33,10 +33,10 @@ mod process;
 mod tools;
 
 pub use error::{ImageError, ImageLimits};
-#[cfg(feature = "generate-gemini")]
-pub use generate::GeminiImages;
 #[cfg(feature = "generate-openai")]
 pub use generate::OpenAiImages;
+#[cfg(feature = "generate-gemini")]
+pub use generate::{AccessTokens, GeminiImages};
 pub use generate::{GenerateRequest, GeneratedImage, ImageGenerator, ReferenceImage};
 pub use metadata::strip_metadata;
 pub use prepare::{Change, ModelImage, VisionPreparer, prepare_for_model};

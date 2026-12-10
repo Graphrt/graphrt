@@ -96,10 +96,47 @@ blocks are kept and replayed automatically during tool use.
   request top level; anything else (`thinkingConfig`, `seed`, ...) goes into
   `generationConfig`.
 
-**Vertex AI**: set `base_url` to
+### Gemini on Vertex AI
+
+Google serves the same models on Vertex AI (Google Cloud), where a call is
+signed in with a Google Cloud identity instead of an API key and billed to a
+Google Cloud project. The CLI (`graphrt run`, `graphrt serve`) switches with
+the variables Google's own SDKs read:
+
+| Variable | Meaning |
+| --- | --- |
+| `GOOGLE_GENAI_USE_VERTEXAI` | `true` or `1`: the `gemini` provider is Vertex AI |
+| `GOOGLE_CLOUD_PROJECT` | The project that is called and billed (required) |
+| `GOOGLE_CLOUD_LOCATION` | `global` (default) or a region such as `asia-southeast1` |
+
+The provider is still named `gemini` and the model names are the same, so a
+workflow does not change. `GEMINI_API_KEY` and `GOOGLE_API_KEY` do not make a
+`gemini` provider while Vertex AI is on (a providers file can still name a
+Gemini API provider of its own, under another name). `--image-model
+gemini/...` follows the same switch, and a knowledge config embeds through
+Vertex AI with an embedder of `type: vertex` (`model`, optional `dimensions`
+and `timeout_ms`; no key).
+
+The identity is found the way Google's libraries find it, in this order: an
+access token in `GOOGLE_OAUTH_ACCESS_TOKEN` (for example `gcloud auth
+print-access-token`; it lasts an hour), the credentials file named by
+`GOOGLE_APPLICATION_CREDENTIALS` (a service account key or a Google sign in),
+the file of `gcloud auth application-default login`, and on Cloud Run, GCE or
+GKE the metadata server. It needs `roles/aiplatform.user` in the project.
+Tokens are cached and renewed; a refused one is asked again once.
+
+```sh
+export GOOGLE_GENAI_USE_VERTEXAI=true GOOGLE_CLOUD_PROJECT=my-project
+gcloud auth application-default login   # once, on a developer machine
+graphrt run flow.yaml
+```
+
+In a providers file, or for another host than the CLI, Vertex AI is a `gemini`
+provider with `base_url`
 `https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/<region>/publishers/google`
-and `auth: bearer`. The bearer token is an OAuth access token; use a
-credential source (see below) to refresh it, since access tokens expire.
+(`https://aiplatform.googleapis.com/...` for `global`) and `auth: bearer`. The
+bearer token is an OAuth access token; use a credential source (see below) to
+refresh it, since access tokens expire.
 
 ## AWS Bedrock
 
