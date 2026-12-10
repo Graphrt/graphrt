@@ -266,10 +266,14 @@ pub struct Capture {
     /// Who hears when the run fails or waits for a person.
     #[cfg(feature = "notify")]
     pub notify: Option<Arc<crate::notify::Notifications>>,
-    /// The messaging channels, for a run of a channel conversation: its answer,
-    /// or its question, goes to the customer when the execution ends.
+    /// The messaging channels, told when the run ends: a run of a channel conversation has an
+    /// answer or a question to send, and a run of any origin that is over has requests to take
+    /// off its approvers' lists.
     #[cfg(feature = "channels")]
     pub channels: Option<Arc<crate::channels::Channels>>,
+    /// Whether the run is one of a channel conversation, whose answer carries the files it made.
+    #[cfg(feature = "channels")]
+    pub channel_conversation: bool,
 }
 
 /// Called when an execution ends (to drop it from the active set).
@@ -407,7 +411,7 @@ impl Recorder {
             self.tool_digest.push_str(digest.get(..end).unwrap_or_default());
         }
         #[cfg(feature = "channels")]
-        if self.capture.channels.is_some()
+        if self.capture.channel_conversation
             && let Event::NodeSucceeded { outputs, .. } = event
             && let Some(Value::Array(files)) = outputs.get("files")
         {

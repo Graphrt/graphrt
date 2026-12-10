@@ -85,6 +85,8 @@ struct FakeTelegram {
     updates: Mutex<Vec<Json>>,
     /// Files by `file_id`.
     files: Mutex<HashMap<String, Vec<u8>>>,
+    /// The id each `sendMessage` was given, with the chat it went to.
+    sent_ids: Mutex<Vec<(String, u64)>>,
     /// Refuse `parse_mode: HTML`, as Telegram does for markup it cannot read.
     refuse_html: AtomicBool,
     next_id: AtomicU64,
@@ -102,6 +104,11 @@ impl FakeTelegram {
             .filter(|call| call["chat_id"] == chat_id)
             .map(|call| call["text"].as_str().unwrap_or_default().to_owned())
             .collect()
+    }
+
+    /// The message ids of what was sent to `chat_id`, in order (one per text of [`Self::sent_to`]).
+    fn ids_sent_to(&self, chat_id: &str) -> Vec<u64> {
+        self.sent_ids.lock().unwrap().iter().filter(|(chat, _)| chat == chat_id).map(|(_, id)| *id).collect()
     }
 
     fn push(&self, update: Json) {
@@ -165,7 +172,10 @@ async fn telegram_method(
                     "description": "Bad Request: can't parse entities: Unsupported start tag"});
                 return (StatusCode::BAD_REQUEST, JsonBody(refusal)).into_response();
             }
-            json!({"message_id": fake.next()})
+            let id = fake.next();
+            let chat = params["chat_id"].as_str().unwrap_or_default().to_owned();
+            fake.sent_ids.lock().unwrap().push((chat, id));
+            json!({"message_id": id})
         }
         "getFile" => {
             let file_id = params["file_id"].as_str().unwrap_or_default();
@@ -951,6 +961,43 @@ async fn a_request_for_the_team_is_answered_by_an_approver_or_in_the_inbox() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_telegram_reply_to_the_question_answers_that_request() {
+    let (telegram, base) = fake_telegram().await;
+    let setup = Setup {
+        channels: telegram_channel("refund", "    mode: webhook\n    approvers: [\"7\"]\n"),
+        ..Setup::default()
+    };
+    let server = start("tg-reply", setup, &base, "").await;
+    let waiting = || server.state.channels().expect("channels").waiting_for("telegram", "7");
+    assert_eq!(server.telegram(&telegram.text_update(42, 1, "refund please")).await, StatusCode::OK);
+    until("the first question", || telegram.sent_to("7").len() == 1).await;
+    assert_eq!(server.telegram(&telegram.text_update(55, 1, "refund me too")).await, StatusCode::OK);
+    until("the second request in the approver's list", || waiting() == 2).await;
+    let question = telegram.ids_sent_to("7")[0];
+
+    // Two requests wait: a bare "2" answers neither.
+    assert_eq!(server.telegram(&telegram.text_update(7, 1, "2")).await, StatusCode::OK);
+    until("the question which one", || telegram.sent_to("7").iter().any(|text| text.contains("Several requests")))
+        .await;
+    assert_eq!(waiting(), 2);
+
+    // The same "2" as a Telegram reply to the question of the first request answers that one.
+    let mut reply = telegram.text_update(7, 2, "2");
+    reply["message"]["reply_to_message"] = json!({"message_id": question, "text": "Refund 40 EUR to Ana?"});
+    assert_eq!(server.telegram(&reply).await, StatusCode::OK);
+    until("the first customer's answer", || telegram.sent_to("42").iter().any(|text| text == "rejected")).await;
+    assert!(!telegram.sent_to("55").iter().any(|text| text == "rejected" || text == "refunded"));
+
+    // A reply of somebody else to that message id (ids count per chat) answers nothing.
+    let mut forged = telegram.text_update(55, 2, "1");
+    forged["message"]["reply_to_message"] = json!({"message_id": telegram.ids_sent_to("7")[0]});
+    assert_eq!(server.telegram(&forged).await, StatusCode::OK);
+    until("one request left", || waiting() == 1).await;
+    settle().await;
+    assert!(!telegram.sent_to("55").iter().any(|text| text == "refunded"), "{:?}", telegram.sent_to("55"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn files_go_in_as_sys_files_and_out_as_documents() {
     let (telegram, base) = fake_telegram().await;
     telegram.files.lock().unwrap().insert("doc1".into(), b"%PDF-1.4 fake invoice".to_vec());
@@ -1441,6 +1488,34 @@ async fn said(whatsapp: &FakeWhatsApp, to: &str, what: &str) {
     until(what, || whatsapp.said_to(to).iter().any(|text| text.contains(what))).await;
 }
 
+/// `said`, for a text the chat has seen before: wait until `to` was told `what` `times` times.
+///
+/// The hint to an approver with nothing waiting is sent for the first `hello` of every test.
+/// Waiting for it with `said` after a later message returns at once, before that message was
+/// handled, and the next step then races it.
+async fn said_times(whatsapp: &FakeWhatsApp, to: &str, what: &str, times: usize) {
+    until(what, || whatsapp.said_to(to).iter().filter(|text| text.contains(what)).count() >= times).await;
+}
+
+const NOTHING_FITS: &str = "Nothing waiting for you fits that";
+
+/// Start two `refund` runs that wait for the approver, the first one shown and the second queued
+/// behind it.
+///
+/// Only the first request of an approver is shown, so nothing in the chat tells that the second
+/// has arrived. A typed answer sent before it has is clear (one request waits) and answers the
+/// first, so the second is waited for in the channel's own list. The runs are started one after
+/// the other: started together, either could be the one shown.
+async fn two_refunds_wait(server: &Server, whatsapp: &FakeWhatsApp) -> (String, String) {
+    let waiting = || server.state.channels().expect("channels").waiting_for("whatsapp", APPROVER);
+    let first = server.start_run("refund").await;
+    until("the first question", || !whatsapp.of_type("interactive").is_empty()).await;
+    assert_eq!(waiting(), 1);
+    let second = server.start_run("refund").await;
+    until("the second request in the approver's list", || waiting() == 2).await;
+    (first, second)
+}
+
 async fn answer_of_run(server: &Server, run_id: &str) -> Json {
     server.api("GET", &format!("/v1/runs/{run_id}"), Json::Null).await.1["answer"].clone()
 }
@@ -1451,11 +1526,9 @@ async fn a_typed_answer_goes_to_one_request_when_two_wait_for_the_same_approver(
     let server = start("wa-two", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
     // Nothing waits yet: a message tells how to answer, and opens the 24 hour window.
     wa_say(&server, APPROVER, "wamid.Z0", "hello").await;
-    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    said(&whatsapp, APPROVER, NOTHING_FITS).await;
 
-    let first = server.start_run("refund").await;
-    let second = server.start_run("refund").await;
-    until("the first question", || !whatsapp.of_type("interactive").is_empty()).await;
+    let (first, second) = two_refunds_wait(&server, &whatsapp).await;
     let shown = whatsapp.said_to(APPROVER).iter().rev().find(|text| text.contains("Refund 40 EUR")).cloned().unwrap();
     assert!(shown.contains("(code "), "the question carries its code: {shown}");
 
@@ -1512,6 +1585,54 @@ async fn a_typed_code_still_finds_its_request_after_a_restart() {
     // A second time it is used up.
     wa_say(&after, APPROVER, "wamid.R3", &format!("{code} 1")).await;
     said(&whatsapp, APPROVER, "already answered").await;
+}
+
+/// How many questions of an approval the approver was shown.
+fn questions_shown(whatsapp: &FakeWhatsApp) -> usize {
+    whatsapp.said_to(APPROVER).iter().filter(|text| text.contains("Approval needed")).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_request_behind_one_that_ends_outside_the_chat_is_shown() {
+    let (whatsapp, base) = fake_whatsapp().await;
+    let server = start("wa-next", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
+    wa_say(&server, APPROVER, "wamid.N0", "hello").await;
+    let (first, second) = two_refunds_wait(&server, &whatsapp).await;
+    assert_eq!(questions_shown(&whatsapp), 1, "one question at a time");
+
+    // The first is answered in the approvals inbox. The approver never answered it in the chat, so
+    // nothing there would bring up the second: it is shown when the first goes.
+    let answer = json!({"inputs": {"ask": {"action": "approve", "values": {}}}});
+    assert_eq!(server.api("POST", &format!("/v1/approvals/{first}"), answer).await.0, StatusCode::ACCEPTED);
+    assert_eq!(server.run_ends(&first).await, "succeeded");
+    until("the second question", || questions_shown(&whatsapp) == 2).await;
+    assert_eq!(server.run_status(&second).await, "paused");
+
+    // A form with a time limit queues behind it, and a third refund behind the form.
+    let form = server.start_run("expense_timeout").await;
+    let waiting = || server.state.channels().expect("channels").waiting_for("whatsapp", APPROVER);
+    until("the form in the approver's list", || waiting() == 2).await;
+    let third = server.start_run("refund").await;
+    until("the third refund in the approver's list", || waiting() == 3).await;
+    wa_say(&server, APPROVER, "wamid.N1", "2").await;
+    said(&whatsapp, APPROVER, "Several requests wait for you").await;
+    let asked = whatsapp.said_to(APPROVER).into_iter().find(|text| text.contains("Several requests")).unwrap();
+    let codes = codes_in(&asked);
+    wa_say(&server, APPROVER, "wamid.N2", &format!("{} 2", codes[0])).await;
+    assert_eq!(server.run_ends(&second).await, "succeeded");
+    until("the form question", || questions_shown(&whatsapp) == 3).await;
+
+    // The time of the form passes with nothing to answer for it: the run is stopped where it
+    // waits. No run ends in a driver here, and the approver's list still lets go of the request.
+    let later = graphrt_core::store::now_ms() + 60_000;
+    assert_eq!(graphrt_cli::approvals::expire_due(&server.state, later).await, 1);
+    assert_ne!(server.run_ends(&form).await, "paused");
+    until("the third question", || questions_shown(&whatsapp) == 4).await;
+    assert_eq!(waiting(), 1);
+    // One request waits, and it is the one on the approver's screen: a bare answer is clear.
+    wa_say(&server, APPROVER, "wamid.N3", "1").await;
+    assert_eq!(server.run_ends(&third).await, "succeeded");
+    assert_eq!(answer_of_run(&server, &third).await, "refunded");
 }
 
 /// The id of the button that starts the form, from the last question with buttons.
@@ -1581,7 +1702,7 @@ async fn a_form_can_be_cancelled_and_started_again() {
     assert_eq!(server.run_status(&run_id).await, "paused");
     // What was typed before is gone: the next reply is no answer to the form.
     wa_say(&server, APPROVER, "wamid.C4", "2026-01-01").await;
-    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    said_times(&whatsapp, APPROVER, NOTHING_FITS, 2).await;
     assert_eq!(server.run_status(&run_id).await, "paused");
     // The same button starts it again, from the first field.
     assert_eq!(server.whatsapp(wa_reply_tap(APPROVER, "wamid.C5", &start_button)).await, StatusCode::OK);
@@ -1611,7 +1732,7 @@ async fn a_form_open_when_the_time_runs_out_ends_with_the_run() {
     assert_ne!(ended, "paused");
     // The rest of the form finds nothing to fill in.
     wa_say(&server, APPROVER, "wamid.T3", "2026-05-01").await;
-    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    said_times(&whatsapp, APPROVER, NOTHING_FITS, 2).await;
     assert_eq!(server.run_status(&run_id).await, ended, "the late reply changed nothing");
 }
 
@@ -1649,9 +1770,7 @@ async fn a_reply_to_the_question_answers_that_request_without_a_code() {
     let (whatsapp, base) = fake_whatsapp().await;
     let server = start("wa-reply", Setup { channels: APPROVAL_CHANNEL.into(), ..Setup::default() }, "", &base).await;
     wa_say(&server, APPROVER, "wamid.P0", "hello").await;
-    let first = server.start_run("refund").await;
-    let second = server.start_run("refund").await;
-    until("the first question", || !whatsapp.of_type("interactive").is_empty()).await;
+    let (first, second) = two_refunds_wait(&server, &whatsapp).await;
     let question = whatsapp.id_of_saying(APPROVER, "Refund 40 EUR");
 
     // Two requests wait, so a bare "2" says nothing about which one.
@@ -1751,7 +1870,7 @@ async fn a_form_in_the_middle_when_the_server_restarts_continues_from_its_last_f
     // The form is used up with the run: nothing is kept, and the answer cannot be given twice.
     kept_becomes(&again, "form", 0).await;
     wa_say(&again, APPROVER, "wamid.S6", "1").await;
-    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    said_times(&whatsapp, APPROVER, NOTHING_FITS, 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1792,7 +1911,7 @@ async fn a_form_cancelled_or_of_a_request_answered_elsewhere_is_not_brought_back
     // The restart does not bring the form back, and what was kept of it is deleted.
     let after = start_with_store("wa-form-gone-2", setup(), "", &base, Some(&before)).await;
     wa_say(&after, APPROVER, "wamid.G6", "2026-05-01").await;
-    said(&whatsapp, APPROVER, "Nothing waiting for you fits that").await;
+    said_times(&whatsapp, APPROVER, NOTHING_FITS, 2).await;
     kept_becomes(&after, "form", 0).await;
 }
 

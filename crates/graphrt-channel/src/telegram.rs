@@ -125,7 +125,8 @@ fn message_event(message: &Json) -> InboundEvent {
         attachments,
         choice: None,
         reference: None,
-        reply_to: None,
+        // "Reply" on a message of the bot: the id of that message, as `sendMessage` returned it.
+        reply_to: message.get("reply_to_message").and_then(|replied| id_of(replied, "message_id")),
         timestamp_ms: message.get("date").and_then(Json::as_u64).map(|seconds| seconds.saturating_mul(1000)),
         unsupported,
     }))
@@ -624,6 +625,13 @@ mod tests {
         assert_eq!(message.customer, Customer { id: "42".into(), name: Some("Sari Dewi".into()) });
         assert_eq!(message.text, "Halo");
         assert_eq!(message.timestamp_ms, Some(1_700_000_000_000));
+    }
+
+    #[test]
+    fn a_reply_names_the_message_it_answers() {
+        let reply = json!({"text": "2", "reply_to_message": {"message_id": 3, "text": "Refund 40 EUR to Ana?"}});
+        assert_eq!(message(parse_update(&private(reply)).event).reply_to.as_deref(), Some("3"));
+        assert_eq!(message(parse_update(&private(json!({"text": "2"}))).event).reply_to, None);
     }
 
     #[test]

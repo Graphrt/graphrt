@@ -135,11 +135,10 @@ pub(super) fn launch(
         #[cfg(feature = "notify")]
         notify: state.notifications.clone(),
         #[cfg(feature = "channels")]
-        channels: state
-            .channels
-            .as_ref()
-            .filter(|_| record.session_id.as_deref().is_some_and(crate::channels::is_channel_conversation))
-            .cloned(),
+        channels: state.channels.clone(),
+        #[cfg(feature = "channels")]
+        channel_conversation: state.channels.is_some()
+            && record.session_id.as_deref().is_some_and(crate::channels::is_channel_conversation),
     };
     let assembler = new_assembler(engine, &input);
     #[cfg(feature = "run-follow")]
