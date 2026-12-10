@@ -605,6 +605,7 @@ graphrt run examples/vision-agent.yaml --workspace ./workspace --image-tools \
 | --- | --- | --- | --- |
 | `NAME` or `openai/NAME` (`gpt-image-2`) | OpenAI images API, `POST .../images/generations`, and any server that implements it | `OPENAI_API_KEY` | `OPENAI_BASE_URL`, default `https://api.openai.com/v1` |
 | `gemini/NAME` (`gemini/gemini-3.1-flash-image`) | Gemini API, `POST .../models/NAME:generateContent` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `GEMINI_BASE_URL`, default `https://generativelanguage.googleapis.com/v1beta` |
+| `gemini/NAME` with `GOOGLE_GENAI_USE_VERTEXAI=true` | Vertex AI, the same request in `GOOGLE_CLOUD_PROJECT` | Google credentials, no key ([providers.md](providers.md#gemini-on-vertex-ai)) | `GOOGLE_CLOUD_LOCATION`, default `global` |
 
 ```sh
 export GEMINI_API_KEY=...

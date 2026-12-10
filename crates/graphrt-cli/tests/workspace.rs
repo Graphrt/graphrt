@@ -228,9 +228,6 @@ fn document_tools_write_pdf_word_and_excel_files() {
 #[cfg(feature = "image")]
 #[test]
 fn a_gemini_image_model_generates_into_the_workspace() {
-    use std::io::{Read, Write};
-    const PNG_1X1: &str =
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     let dir = temp_dir("gemini");
     let workflow = dir.join("draw.yaml");
     std::fs::write(
@@ -259,36 +256,14 @@ graph:
 "#,
     )
     .unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base_url = format!("http://{}/v1beta", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = socket.read(&mut buffer).unwrap_or(0);
-            request.extend_from_slice(&buffer[..read]);
-            let text = String::from_utf8_lossy(&request).into_owned();
-            let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                let length = head.lines().find_map(|line| {
-                    line.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse::<usize>().ok()
-                });
-                body.len() >= length.unwrap_or(0)
-            });
-            if read == 0 || complete {
-                break;
-            }
-        }
-        let body = format!(
-            r#"{{"candidates":[{{"content":{{"parts":[{{"inlineData":{{"mimeType":"image/png","data":"{PNG_1X1}"}}}}]}}}}]}}"#
-        );
-        let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket.write_all(response.as_bytes()).unwrap();
-        String::from_utf8_lossy(&request).into_owned()
-    });
+    // A server that answers one request with an image and gives back what it was sent.
+    let fake = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        (origin, std::thread::spawn(move || serve_one_image(&listener)))
+    };
+    let (origin, server) = fake();
+    let base_url = format!("{origin}/v1beta");
     let run = |env: &[(&str, &str)]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_graphrt"));
         command.args([
@@ -300,7 +275,8 @@ graph:
             dir.join("ws").to_str().unwrap(),
         ]);
         command.args(["--image-tools", "--image-model", "gemini/gemini-3.1-flash-image"]);
-        command.env_remove("GEMINI_API_KEY").env_remove("GOOGLE_API_KEY").envs(env.iter().copied());
+        command.env_remove("GEMINI_API_KEY").env_remove("GOOGLE_API_KEY").env_remove("GOOGLE_GENAI_USE_VERTEXAI");
+        command.envs(env.iter().copied());
         command.output().unwrap()
     };
     let out = run(&[("GEMINI_API_KEY", "test-key-for-the-fake"), ("GEMINI_BASE_URL", &base_url)]);
@@ -313,9 +289,79 @@ graph:
     assert!(request.starts_with("POST /v1beta/models/gemini-3.1-flash-image:generateContent HTTP/1.1"), "{request}");
     assert!(request.to_ascii_lowercase().contains("x-goog-api-key: test-key-for-the-fake"));
 
+    // With Vertex AI on, the same model is asked for in the Google Cloud project, with an
+    // access token and no API key, even when a Gemini API key is set next to it.
+    #[cfg(feature = "vertex")]
+    {
+        std::fs::remove_file(dir.join("ws/generated/bike.png")).unwrap();
+        let (origin, server) = fake();
+        let out = run(&[
+            ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
+            ("GOOGLE_CLOUD_PROJECT", "my-project"),
+            ("GOOGLE_VERTEX_BASE_URL", &origin),
+            ("GOOGLE_OAUTH_ACCESS_TOKEN", "ya29.token-for-the-fake"),
+            ("GEMINI_API_KEY", "test-key-for-the-fake"),
+        ]);
+        assert!(
+            out.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with(
+                "POST /v1/projects/my-project/locations/global/publishers/google/models/gemini-3.1-flash-image:generateContent HTTP/1.1"
+            ),
+            "{request}"
+        );
+        let request = request.to_ascii_lowercase();
+        assert!(request.contains("authorization: bearer ya29.token-for-the-fake"));
+        assert!(!request.contains("x-goog-api-key"), "{request}");
+        // Vertex AI on without a project is said before a run starts.
+        let out = run(&[("GOOGLE_GENAI_USE_VERTEXAI", "true")]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("GOOGLE_CLOUD_PROJECT"));
+    }
+
     // Without a key the server does not start a run at all.
     let out = run(&[]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("GEMINI_API_KEY"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reads one HTTP request, answers it with a Gemini answer that holds a 1x1 PNG, and
+/// returns the request as it was sent.
+#[cfg(feature = "image")]
+fn serve_one_image(listener: &std::net::TcpListener) -> String {
+    use std::io::{Read, Write};
+    const PNG_1X1: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let read = socket.read(&mut buffer).unwrap_or(0);
+        request.extend_from_slice(buffer.get(..read).unwrap_or_default());
+        let text = String::from_utf8_lossy(&request).into_owned();
+        let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+            let length = head.lines().find_map(|line| {
+                line.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse::<usize>().ok()
+            });
+            body.len() >= length.unwrap_or(0)
+        });
+        if read == 0 || complete {
+            break;
+        }
+    }
+    let body = format!(
+        r#"{{"candidates":[{{"content":{{"parts":[{{"inlineData":{{"mimeType":"image/png","data":"{PNG_1X1}"}}}}]}}}}]}}"#
+    );
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).unwrap();
+    String::from_utf8_lossy(&request).into_owned()
 }

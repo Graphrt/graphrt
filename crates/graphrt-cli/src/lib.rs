@@ -139,6 +139,8 @@ pub mod store_file;
 pub mod telemetry;
 #[cfg(feature = "jwt")]
 pub mod user_auth;
+#[cfg(feature = "vertex")]
+pub mod vertex;
 #[cfg(all(feature = "wasm", feature = "http"))]
 pub mod wasm_egress;
 #[cfg(feature = "wasm")]

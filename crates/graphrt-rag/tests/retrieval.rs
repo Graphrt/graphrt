@@ -350,6 +350,50 @@ mod http {
     }
 
     #[tokio::test]
+    async fn vertex_embedder_sends_one_text_per_request_with_an_access_token() {
+        use graphrt_rag::{AccessTokens, VertexEmbedder, VertexEmbedderConfig};
+        let prediction = |values: serde_json::Value, tokens: u64| {
+            json!({"predictions": [{"embeddings": {"values": values, "statistics": {"token_count": tokens}}}]})
+                .to_string()
+        };
+        let (url, mut requests) =
+            serve(vec![("200 OK", prediction(json!([1.0, 0.0]), 2)), ("200 OK", prediction(json!([0.0, 1.0]), 3))])
+                .await;
+        let tokens: AccessTokens = std::sync::Arc::new(|| Box::pin(async { Ok("ya29.vertex-token".to_owned()) }));
+        let base = format!("{url}/v1/projects/p/locations/global/publishers/google");
+        let mut cfg = VertexEmbedderConfig::new(base, "gemini-embedding-001");
+        cfg.dimensions = Some(2);
+        let embedder = VertexEmbedder::new(cfg, tokens).unwrap();
+        let texts = vec!["a".to_owned(), "b".to_owned()];
+        let (vectors, counted) = embedder.embed_documents_counted(&texts).await.unwrap();
+        assert_eq!(vectors, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        assert_eq!(counted, Some(5), "the tokens Vertex AI counted, added up");
+        let first = requests.recv().await.unwrap();
+        assert!(
+            first.starts_with(
+                "POST /v1/projects/p/locations/global/publishers/google/models/gemini-embedding-001:predict"
+            ),
+            "{first}"
+        );
+        assert!(first.to_ascii_lowercase().contains("authorization: bearer ya29.vertex-token"));
+        assert_eq!(
+            body_json(&first),
+            json!({"instances": [{"content": "a"}], "parameters": {"outputDimensionality": 2}})
+        );
+        assert_eq!(body_json(&requests.recv().await.unwrap())["instances"], json!([{"content": "b"}]));
+        assert!(!format!("{embedder:?}").contains("ya29"));
+
+        // No token: the host's reason is the error and nothing is sent. A model name that
+        // would change the path is refused before that.
+        let none: AccessTokens = std::sync::Arc::new(|| Box::pin(async { Err("no Google credentials".to_owned()) }));
+        let cfg = VertexEmbedderConfig::new("http://127.0.0.1:9", "gemini-embedding-001");
+        let refused = VertexEmbedder::new(cfg, none.clone()).unwrap().embed_query("a").await.unwrap_err();
+        assert!(matches!(&refused, RagError::Auth(message) if message.contains("no Google credentials")), "{refused}");
+        let odd = VertexEmbedderConfig::new("http://127.0.0.1:9", "../other:predict");
+        assert!(matches!(VertexEmbedder::new(odd, none), Err(RagError::Config(_))));
+    }
+
+    #[tokio::test]
     async fn openai_embedder_reports_the_tokens_the_api_counted() {
         let (url, _rx) = serve(vec![
             (

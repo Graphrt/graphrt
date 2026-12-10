@@ -290,8 +290,23 @@ pub async fn services(
     #[cfg(feature = "llm")]
     {
         let vars = options.all_vars();
-        let mut models = graphrt_llm::ModelRegistry::from_vars(&vars)
+        // With Vertex AI on, `gemini` is Vertex AI: the Gemini API key of the environment
+        // does not make the provider (a providers file can still name one of its own).
+        #[cfg(feature = "vertex")]
+        let vertex = crate::vertex::Vertex::from_vars(&vars)?;
+        #[cfg(feature = "vertex")]
+        let env_vars = match &vertex {
+            Some(_) => crate::vertex::without_gemini_api(&vars),
+            None => vars.clone(),
+        };
+        #[cfg(not(feature = "vertex"))]
+        let env_vars = vars.clone();
+        let mut models = graphrt_llm::ModelRegistry::from_vars(&env_vars)
             .map_err(|e| CliError::usage(format!("model configuration: {e}")))?;
+        #[cfg(feature = "vertex")]
+        if let Some(vertex) = &vertex {
+            models.add("gemini", vertex.chat_model()?);
+        }
         // A `typesafe` entry in the providers file's `credentials` section wins over
         // TYPESAFE_API_KEY. `source: external` entries are rejected while loading:
         // the CLI has no host app to supply credentials at run time.
@@ -690,11 +705,17 @@ fn image_generator(model: &str, vars: &[(String, String)]) -> Result<Arc<dyn gra
         found.filter(|value| !value.is_empty())
     };
     let (provider, name) = image_model_parts(model);
+    #[cfg(feature = "vertex")]
+    if provider == "gemini"
+        && let Some(vertex) = crate::vertex::Vertex::from_vars(vars)?
+    {
+        return Ok(Arc::new(graphrt_image::GeminiImages::vertex(vertex.base_url(), vertex.access_tokens(), name)));
+    }
     if provider == "gemini" {
         let key = lookup("GEMINI_API_KEY").or_else(|| lookup("GOOGLE_API_KEY")).ok_or_else(|| {
             CliError::usage(
                 "`--image-model gemini/...` needs `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the environment or the \
-                 env file",
+                 env file (or Vertex AI: `GOOGLE_GENAI_USE_VERTEXAI=true` and `GOOGLE_CLOUD_PROJECT`)",
             )
         })?;
         let base_url =
@@ -951,13 +972,39 @@ pub fn load_knowledge_with(
     let config = graphrt_rag::KnowledgeConfig::from_json(&value.to_string())
         .map_err(|e| CliError::usage(format!("knowledge config `{}`: {e}", path.display())))?;
     let lookup = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    // A `type: vertex` embedder is built here: it signs in with the host's Google
+    // credentials, which the knowledge crate does not know.
+    #[cfg(feature = "vertex")]
+    let vertex = crate::vertex::Vertex::from_vars(vars)?;
+    let host_embedder = |name: &str,
+                         raw: &serde_json::Value,
+                         built: Result<Arc<dyn graphrt_rag::Embedder>, graphrt_rag::RagError>| {
+        if raw.get("type").and_then(serde_json::Value::as_str) != Some("vertex") {
+            return built;
+        }
+        #[cfg(feature = "vertex")]
+        {
+            match &vertex {
+                Some(vertex) => vertex.embedder(name, raw),
+                None => Err(graphrt_rag::RagError::Config(format!(
+                    "`{name}`: a `vertex` embedder needs Vertex AI turned on (`{}=true` and `GOOGLE_CLOUD_PROJECT`)",
+                    crate::vertex::USE_VERTEX_ENV
+                ))),
+            }
+        }
+        #[cfg(not(feature = "vertex"))]
+        {
+            let _ = name;
+            built
+        }
+    };
     let built = match recording {
         #[cfg(feature = "record")]
         Some(session) => config.build_with_hook(&lookup, &|name, raw, embedder| {
             let model = raw.get("model").and_then(serde_json::Value::as_str).unwrap_or(name);
-            graphrt_record::instrument_embedder(name, model, embedder, session)
+            graphrt_record::instrument_embedder(name, model, host_embedder(name, raw, embedder), session)
         }),
-        _ => config.build_with_env(&lookup),
+        _ => config.build_with_hook(&lookup, &host_embedder),
     };
     let kb = built.map_err(|e| CliError::usage(format!("knowledge config `{}`: {e}", path.display())))?;
     let saved = runtime_datasets_path(path);

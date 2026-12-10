@@ -69,8 +69,8 @@ pub use filter::{Logical, MetadataCondition, MetadataFilter, UnknownOperator};
 pub use hash::HashEmbedder;
 #[cfg(feature = "http")]
 pub use http::{
-    HttpReranker, HttpRerankerConfig, HttpRetriever, HttpRetrieverConfig, HttpSettings, OpenAiEmbedder,
-    OpenAiEmbedderConfig, Secret,
+    AccessTokens, HttpReranker, HttpRerankerConfig, HttpRetriever, HttpRetrieverConfig, HttpSettings, OpenAiEmbedder,
+    OpenAiEmbedderConfig, Secret, VertexEmbedder, VertexEmbedderConfig,
 };
 pub use index_node::{INDEX_KIND, KnowledgeIndexNode, index_descriptor};
 pub use ingest::{CHAR_END_KEY, CHAR_START_KEY, Document, IngestReport, Ingestor};
