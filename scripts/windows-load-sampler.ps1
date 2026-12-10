@@ -21,7 +21,12 @@ $counters = @(
 
 while ($true) {
     try {
-        $sample = (Get-Counter -Counter $counters -SampleInterval 2 -MaxSamples 1 -ErrorAction Stop).CounterSamples
+        # A process that exits during the 2 s leaves an invalid sample, and with -ErrorAction Stop
+        # Get-Counter throws away the whole set (half the samples of the first CI run). The
+        # invalid ones are dropped instead.
+        $sample = (Get-Counter -Counter $counters -SampleInterval 2 -MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples |
+            Where-Object { $_.Status -eq 0 }
+        if (-not $sample) { throw 'no valid counter sample' }
         $value = { param($name) ($sample | Where-Object { $_.Path -like "*$name" } | Select-Object -First 1).CookedValue }
         $top = $sample |
             Where-Object { $_.Path -like '*\process(*)\% processor time' -and $_.InstanceName -notin @('_total', 'idle') } |
