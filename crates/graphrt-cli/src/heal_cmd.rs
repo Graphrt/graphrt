@@ -71,7 +71,7 @@ pub async fn heal(args: HealArgs) -> Result<u8, CliError> {
     let proposer = proposer_for(&args).await?;
     let input =
         Input { path: file_name(&args.workflow), workflow: workflow_text.clone(), failure: failure.clone(), samples };
-    let budget = Budget { max_rounds: args.max_rounds.max(1), max_tokens: args.max_tokens };
+    let budget = Budget { max_rounds: args.max_rounds.max(1), max_tokens: token_budget(&args).await? };
     let outcome = graphrt_heal::heal(&input, proposer.as_ref(), &verifier, budget).await.map_err(|e| match e {
         HealError::Propose(error) => CliError::failed(error.to_string()),
         HealError::Verify(error) => CliError::failed(error.to_string()),
@@ -403,6 +403,51 @@ async fn proposer_for(args: &HealArgs) -> Result<Box<dyn Proposer>, CliError> {
     Ok(Box::new(ModelProposer::new(Arc::new(text_model))))
 }
 
+/// Tokens of the healing when nothing else says.
+const DEFAULT_MAX_TOKENS: u64 = 40_000;
+
+/// The tokens the proposer may use: `--max-tokens`, what `--max-cost-idr` buys at the router's
+/// price, the smaller of both, or the default.
+///
+/// @throws CliError - the router cannot price the proposer's model.
+#[cfg(feature = "cost")]
+async fn token_budget(args: &HealArgs) -> Result<u64, CliError> {
+    let Some(max_idr) = args.max_cost_idr else { return Ok(args.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)) };
+    let model = args.propose_model.as_deref().unwrap_or_default();
+    let per_million = crate::cost::idr_per_million_tokens(&args.router, model).await?;
+    let bought = tokens_for(max_idr, per_million);
+    let tokens = args.max_tokens.map_or(bought, |limit| limit.min(bought));
+    if !args.json {
+        eprintln!(
+            "cost limit {}: about {tokens} tokens of {model} (at most {} per million tokens at the router's price)",
+            crate::cost::rupiah(max_idr),
+            crate::cost::rupiah(per_million)
+        );
+    }
+    if tokens == 0 {
+        return Err(CliError::usage(format!(
+            "{} buys no token of {model}: raise --max-cost-idr",
+            crate::cost::rupiah(max_idr)
+        )));
+    }
+    Ok(tokens)
+}
+
+#[cfg(not(feature = "cost"))]
+async fn token_budget(args: &HealArgs) -> Result<u64, CliError> {
+    Ok(args.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS))
+}
+
+/// Whole tokens that `max_idr` rupiah buy at `per_million` rupiah per million tokens (rounded
+/// down, so the limit holds).
+#[cfg(feature = "cost")]
+fn tokens_for(max_idr: u64, per_million: u64) -> u64 {
+    if per_million == 0 {
+        return u64::MAX;
+    }
+    u64::try_from(u128::from(max_idr) * 1_000_000 / u128::from(per_million)).unwrap_or(u64::MAX)
+}
+
 // ---- reporting ----
 
 fn out(text: &str) -> Result<(), CliError> {
@@ -616,4 +661,16 @@ async fn continue_run(args: &HealArgs) -> Result<u8, CliError> {
     run_args.sys.clone_from(&args.sys);
     eprintln!("continuing the run: what {} has is replayed, the rest is made for real", recording.name);
     run::run(run_args, None).await
+}
+
+#[cfg(all(test, feature = "cost"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rupiah_buy_whole_tokens_rounded_down() {
+        assert_eq!(tokens_for(1_000, 250_000), 4_000);
+        assert_eq!(tokens_for(1, 3_000_000), 0);
+        assert_eq!(tokens_for(5, 0), u64::MAX);
+    }
 }

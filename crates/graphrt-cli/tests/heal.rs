@@ -208,3 +208,70 @@ fn a_workflow_that_finishes_has_nothing_to_heal() {
     assert_eq!(healed.status.code(), Some(0), "{}", stderr(&healed));
     assert!(stdout(&healed).contains("Nothing to heal"));
 }
+
+/// A graphrt-router that answers every `POST /v1/estimate` with these prices (the high end, in
+/// rupiah) of a million input tokens and a million output tokens.
+#[cfg(feature = "cost")]
+fn price_router(input_idr: u64, output_idr: u64) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let Ok(mut socket) = socket else { continue };
+            let mut buffer = [0u8; 8192];
+            let _read = socket.read(&mut buffer);
+            let cost = |idr: u64| serde_json::json!({"high": {"idr": idr, "usd_micro": 1}});
+            let body = serde_json::json!({"basis": "declared", "calls": [
+                {"node": "input", "cost": cost(input_idr)}, {"node": "output", "cost": cost(output_idr)}
+            ]})
+            .to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _sent = socket.write_all(head.as_bytes()).and_then(|()| socket.write_all(body.as_bytes()));
+        }
+    });
+    url
+}
+
+#[cfg(feature = "cost")]
+#[test]
+fn a_cost_limit_in_rupiah_becomes_tokens_at_the_dearer_price_and_stops_the_healing() {
+    let dir = scratch("rupiah");
+    let service = service();
+    let wf = workflow(&dir, &service.url);
+    let (good, bad) = (dir.join("june.jsonl"), dir.join("today.jsonl"));
+    let recorded = graphrt("run", &wf, &["--record", good.to_str().unwrap()], &[]);
+    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
+    service.mode.store(1, Ordering::SeqCst);
+    let failed = graphrt("run", &wf, &["--record", bad.to_str().unwrap()], &[]);
+    assert_eq!(failed.status.code(), Some(1), "{}", stdout(&failed));
+    let router = price_router(2_500, 10_000);
+    // The first proposal breaks the earlier run, so a second one would be asked for.
+    let base = [
+        "--recording",
+        bad.to_str().unwrap(),
+        "--also",
+        good.to_str().unwrap(),
+        "--propose-model",
+        "openai/gpt-4o-mini",
+        "--router-url",
+        &router,
+    ];
+
+    // Rp 1 at Rp 10,000 per million output tokens: 100 tokens, used up by the first proposal.
+    let model = proposals();
+    let healed = graphrt("heal", &wf, &[base.as_slice(), &["--max-cost-idr", "1"]].concat(), &model.env());
+    let (out, err) = (stdout(&healed), stderr(&healed));
+    assert!(err.contains("cost limit Rp 1: about 100 tokens of openai/gpt-4o-mini"), "{err}");
+    assert!(out.contains("budget (100) is used up"), "{out}\n{err}");
+    assert_eq!(model.requests().len(), 1, "the budget stopped the second proposal");
+
+    // A limit that buys nothing calls no model.
+    let model = proposals();
+    let refused = graphrt("heal", &wf, &[base.as_slice(), &["--max-cost-idr", "0"]].concat(), &model.env());
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(stderr(&refused).contains("buys no token"), "{}", stderr(&refused));
+    assert!(model.requests().is_empty());
+}

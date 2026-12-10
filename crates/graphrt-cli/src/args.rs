@@ -345,9 +345,19 @@ pub struct HealArgs {
     #[arg(long, value_name = "N", default_value_t = 3)]
     pub max_rounds: u32,
     /// Most tokens the model may use for the whole healing (estimated from the length of what is
-    /// sent and received).
-    #[arg(long, value_name = "N", default_value_t = 40_000)]
-    pub max_tokens: u64,
+    /// sent and received) [default: 40000, or what `--max-cost-idr` buys].
+    #[arg(long, value_name = "N")]
+    pub max_tokens: Option<u64>,
+    /// The most the healing may spend on the model, in whole rupiah, at the graphrt-router's price
+    /// of `--propose-model` (`--router-url` or `$GRAPHRT_ROUTER_URL`). It becomes a number of
+    /// tokens, each counted at the dearer of the model's input and output price, before any call.
+    /// With `--max-tokens` too, the smaller wins.
+    #[cfg(feature = "cost")]
+    #[arg(long, value_name = "RP")]
+    pub max_cost_idr: Option<u64>,
+    #[cfg(feature = "cost")]
+    #[command(flatten)]
+    pub router: RouterArgs,
     /// A fix that changes a call the recording has no answer for (a new URL or parameter) cannot
     /// be proved offline. With this flag that call of the failed run is made for real, on a copy
     /// of the recording. The earlier runs are always replayed.
@@ -1537,6 +1547,11 @@ pub struct SavingsArgs {
     /// asks differently from the recording is made for real too.
     #[arg(long)]
     pub yes: bool,
+    /// After the test, write each `switch` of the advice into the workflow file: the node's model
+    /// becomes the cheaper one, reached through the provider of the test. Only those words of the
+    /// file change. Needs `--yes`.
+    #[arg(long, requires = "yes")]
+    pub apply: bool,
     /// Start input as `key=value` or `key:=json`, as for `run`. Repeatable.
     #[arg(short, long = "input", value_name = "KEY=VALUE")]
     pub inputs: Vec<String>,

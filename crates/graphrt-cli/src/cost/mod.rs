@@ -5,6 +5,7 @@
 //! `/v1/savings/*` calls, read only); this side reads the workflow and the recording, runs the
 //! replay on the candidates and shows the answer. See docs/cost.md.
 
+mod apply;
 mod declared;
 mod render;
 mod router;
@@ -35,6 +36,30 @@ fn read_recording(path: &Path) -> Result<String, CliError> {
             path.display()
         ))
     })
+}
+
+pub use render::rupiah;
+
+/// The most `model` costs per million tokens at the router's price, in whole rupiah: the dearer of
+/// its input and its output price (the high end of each), for a budget that counts tokens without
+/// telling the two apart (`graphrt heal`).
+///
+/// @throws CliError - no router, or one that cannot price the model.
+pub async fn idr_per_million_tokens(router: &RouterArgs, model: &str) -> Result<u64, CliError> {
+    let name = declared::bare(model);
+    if name.trim().is_empty() {
+        return Err(CliError::usage("a cost limit needs the model it prices: pass `--propose-model provider/name`"));
+    }
+    let body = json!({"calls": [
+        {"node": "input", "model": name, "input_tokens": 1_000_000, "max_output_tokens": 1, "count": 1},
+        {"node": "output", "model": name, "input_tokens": 1, "max_output_tokens": 1_000_000, "count": 1},
+    ]});
+    let answer = Router::connect(router)?.post("estimate", &body).await?;
+    let high = |index: usize| answer.pointer(&format!("/calls/{index}/cost/high/idr")).and_then(Value::as_u64);
+    match (high(0), high(1)) {
+        (Some(input), Some(output)) => Ok(input.max(output)),
+        _ => Err(CliError::failed(format!("the router's estimate for {name} has no price in rupiah"))),
+    }
 }
 
 /// `graphrt estimate`.
@@ -226,12 +251,56 @@ pub async fn savings(args: SavingsArgs) -> Result<u8, CliError> {
             advice = router.post("savings/recommend", &request).await?;
         }
     }
-    if args.json {
-        print_json(&json!({"plan": plan, "ran": true, "judge_calls": judged, "advice": advice}))?;
-    } else {
+    if !args.json {
         print(&render::advice(&advice))?;
     }
+    let applied = if args.apply { apply_switches(&args.workflow, &advice, &provider, args.json)? } else { Vec::new() };
+    if args.json {
+        let applied: Vec<Value> =
+            applied.iter().map(|s| json!({"node": s.node, "provider": s.provider, "model": s.model})).collect();
+        print_json(&json!({"plan": plan, "ran": true, "judge_calls": judged, "advice": advice, "applied": applied}))?;
+    }
     Ok(EXIT_OK)
+}
+
+/// `--apply`: the switches of `advice` written into `workflow`, which must not have changed
+/// since the test read it.
+fn apply_switches(
+    workflow: &Path,
+    advice: &Value,
+    provider: &str,
+    quiet: bool,
+) -> Result<Vec<apply::Switch>, CliError> {
+    let switches = apply::switches_of(advice, provider);
+    if switches.is_empty() {
+        if !quiet {
+            print("nothing to apply: no node is advised to switch\n")?;
+        }
+        return Ok(switches);
+    }
+    let original = std::fs::read_to_string(workflow)
+        .map_err(|e| CliError::failed(format!("cannot read {}: {e}", workflow.display())))?;
+    let changed = apply::apply(&original, &switches)
+        .map_err(|why| CliError::failed(format!("{} was not changed: {why}", workflow.display())))?;
+    let temporary = workflow.with_extension("savings-tmp");
+    std::fs::write(&temporary, &changed)
+        .map_err(|e| CliError::failed(format!("cannot write {}: {e}", temporary.display())))?;
+    std::fs::rename(&temporary, workflow).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        CliError::failed(format!("cannot replace {}: {e}", workflow.display()))
+    })?;
+    if !quiet {
+        for s in &switches {
+            print(&format!(
+                "applied: node {} now uses {}/{} in {}\n",
+                s.node,
+                s.provider,
+                s.model,
+                workflow.display()
+            ))?;
+        }
+    }
+    Ok(switches)
 }
 
 /// The `judge` of the recommend call: always asked for, because the plan is free and shows what

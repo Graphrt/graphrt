@@ -69,6 +69,7 @@ The error message and the samples come from outside, so they are sent as quoted 
 | `--input`, `--inputs-json`, `--sys` | The start inputs of the failed run, as for `graphrt run`. |
 | `--propose-model PROVIDER/NAME` | The model that proposes. A cheap one is enough. It is only called when an edit can fix the failure. |
 | `--max-rounds N`, `--max-tokens N` | The limits of one healing. |
+| `--max-cost-idr RP` | The most the healing may spend on the model, in rupiah, at the graphrt-router's price of `--propose-model` (`--router-url` or `$GRAPHRT_ROUTER_URL`, see [cost.md](cost.md)). Before any call it becomes a number of tokens, each counted at the dearer of the model's input and output price, so the limit holds whatever the mix: `cost limit Rp 500: about 33333 tokens of openai/gpt-4o-mini`. With `--max-tokens` too, the smaller wins. |
 | `--live` | Make the calls of the failed run that the recording lacks for real, on a copy of the recording, so that a changed URL or parameter can be proved. Earlier runs are always replayed. |
 | `--apply` | Write the fix to the workflow file without asking. |
 | `--continue` | With `--apply`: run the workflow again with the same inputs. What the recording has is replayed, so earlier steps do not repeat their cost or side effects. The rest is made for real and added to the recording. |
