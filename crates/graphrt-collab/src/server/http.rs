@@ -160,6 +160,8 @@ pub fn router(server: &Arc<Server>) -> Router {
         .route("/v1/me", get(me))
         .route("/v1/workspaces", get(list_workspaces).post(create_workspace))
         .route("/v1/workspaces/{ws}", get(get_workspace).patch(rename_workspace).delete(delete_workspace))
+        .route("/v1/workspaces/{ws}/manager", put(set_manager).delete(clear_manager))
+        .route("/v1/managed/workspaces/{ws}", axum::routing::delete(delete_managed_workspace))
         .route("/v1/workspaces/{ws}/members", get(list_members))
         .route("/v1/workspaces/{ws}/members/{account}", put(set_member).delete(remove_member))
         .route("/v1/workspaces/{ws}/invites", get(list_invites).post(create_invite))
@@ -843,6 +845,7 @@ fn workspace_summary(workspace: &Workspace, role: Role) -> Value {
         "members": workspace.members.len(),
         "projects": workspace.projects.len(),
         "created_ms": workspace.created_ms,
+        "managed_by": workspace.managed_by,
     })
 }
 
@@ -984,6 +987,109 @@ async fn delete_workspace(State(server): State<Arc<Server>>, headers: HeaderMap,
     }
     server.workspaces.delete(&ws)?;
     server.record(Event::ok(actor(&caller.account, Some(member.role)), "workspace.delete").target(ws));
+    ok(json!({ "deleted": true }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagerRequest {
+    client_id: String,
+    client_secret: String,
+}
+
+/// Put the workspace under a web client (`auth.web_clients`): an owner lets the app that made the
+/// workspace for a team delete it when the team is removed there. The app proves it is that client
+/// with its secret, so an owner cannot hand a workspace to an app that did not ask for it.
+async fn set_manager(State(server): State<Arc<Server>>, Path(ws): Path<String>, request: Request) -> ApiResult {
+    let ip = client_ip(&server, &request);
+    let headers = request.headers().clone();
+    let Json(body) = Json::<ManagerRequest>::from_request_body(request).await?;
+    let caller = server.caller(&headers)?;
+    let member = server.member(&caller, &ws, Role::Owner, "workspace.manager")?;
+    if !server.sign_in_attempts.allow(&ip) {
+        return Err(ServerError::TooMany("too many attempts, wait a minute".into()).into());
+    }
+    if !server.web_client_authenticates(&body.client_id, Some(&body.client_id), Some(&body.client_secret)) {
+        member.files.record(
+            Event::ok(actor(&caller.account, Some(member.role)), "workspace.manager").outcome("denied").status(401),
+        );
+        return Err(ServerError::Unauthorized("the client id or client secret does not match".into()).into());
+    }
+    server.workspaces.set_manager(&ws, Some(&body.client_id))?;
+    member.files.record(
+        Event::ok(actor(&caller.account, Some(member.role)), "workspace.manager")
+            .target(ws)
+            .details(json!({ "client": body.client_id })),
+    );
+    ok(json!({ "managed_by": body.client_id }))
+}
+
+/// Take the workspace back from its web client: only its owners can delete it again.
+async fn clear_manager(State(server): State<Arc<Server>>, headers: HeaderMap, Path(ws): Path<String>) -> ApiResult {
+    let caller = server.caller(&headers)?;
+    let member = server.member(&caller, &ws, Role::Owner, "workspace.manager")?;
+    server.workspaces.set_manager(&ws, None)?;
+    member.files.record(
+        Event::ok(actor(&caller.account, Some(member.role)), "workspace.manager")
+            .target(ws)
+            .details(json!({ "client": Value::Null })),
+    );
+    ok(json!({ "managed_by": Value::Null }))
+}
+
+/// The id and secret of `Authorization: Basic` (RFC 7617), as a web client sends them.
+fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
+    use base64::Engine as _;
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let encoded = value.strip_prefix("Basic ").or_else(|| value.strip_prefix("basic "))?;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()?;
+    let (id, secret) = std::str::from_utf8(&decoded).ok()?.split_once(':')?;
+    Some((id.to_owned(), secret.to_owned()))
+}
+
+/// Delete a workspace as the web client that manages it (`Authorization: Basic <client id>:<client
+/// secret>`), with no person signed in: the app removes the workspace of a team it removed.
+///
+/// A client deletes only what is its own: a workspace an owner put under it
+/// (`PUT /v1/workspaces/{ws}/manager`) or one of its `adopted_workspaces` in the config. Any other
+/// workspace is refused (403), and one that does not exist is 404, so the app can tell "already
+/// gone" from "not mine".
+async fn delete_managed_workspace(
+    State(server): State<Arc<Server>>,
+    Path(ws): Path<String>,
+    request: Request,
+) -> ApiResult {
+    let ip = client_ip(&server, &request);
+    if !server.sign_in_attempts.allow(&ip) {
+        return Err(ServerError::TooMany("too many attempts, wait a minute".into()).into());
+    }
+    let credentials = basic_credentials(request.headers());
+    let client = credentials
+        .as_ref()
+        .filter(|(id, secret)| server.web_client_authenticates(id, Some(id), Some(secret)))
+        .and_then(|(id, _)| server.config.auth.web_clients.iter().find(|client| client.id == *id));
+    let Some(client) = client else {
+        server.record(Event::ok(Actor::system(), "auth.client").outcome("denied").status(401).target(ws));
+        return Err(ServerError::Unauthorized("the client id or client secret does not match".into()).into());
+    };
+    let by = || Actor { kind: "client".into(), id: client.id.clone(), email: None, role: None };
+    if !is_id(&ws, "ws_") {
+        return Err(ServerError::NotFound("no such workspace".into()).into());
+    }
+    let Some(workspace) = server.workspaces.get(&ws) else {
+        return Err(ServerError::NotFound("no such workspace".into()).into());
+    };
+    let managed =
+        workspace.managed_by.as_deref() == Some(client.id.as_str()) || client.adopted_workspaces.contains(&ws);
+    if !managed {
+        server.record(Event::ok(by(), "workspace.delete").outcome("denied").status(403).target(ws));
+        return Err(ServerError::Forbidden("this workspace is not managed by this client".into()).into());
+    }
+    for project in workspace.projects.keys() {
+        server.rooms.close_now(&ws, project, "the workspace was deleted");
+    }
+    server.workspaces.delete(&ws)?;
+    server.record(Event::ok(by(), "workspace.delete").target(ws));
     ok(json!({ "deleted": true }))
 }
 

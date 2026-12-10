@@ -145,6 +145,11 @@ pub struct WebClientConfig {
     /// `https://team.studio.graphrt.com/`. Any other `return_to` is refused.
     #[serde(default)]
     pub return_urls: Vec<String>,
+    /// Workspaces this client manages besides the ones an owner put under it
+    /// (`PUT /v1/workspaces/{ws}/manager`): the ones the app made before the
+    /// server recorded that. The client may delete these and no other.
+    #[serde(default)]
+    pub adopted_workspaces: Vec<String>,
 }
 
 impl WebClientConfig {
@@ -161,6 +166,9 @@ impl WebClientConfig {
         }
         for url in &self.return_urls {
             check_web_redirect(url).map_err(|why| format!("auth.web_clients.{id}.return_urls: {why}"))?;
+        }
+        if let Some(other) = self.adopted_workspaces.iter().find(|ws| !super::util::is_id(ws, "ws_")) {
+            return Err(format!("auth.web_clients.{id}.adopted_workspaces: `{other}` is not a workspace id"));
         }
         let hash = self.secret_sha256.trim();
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -697,6 +705,18 @@ mod tests {
             "{{id: s, redirect_uris: ['https://s.example.com/cb'], return_urls: ['http://s.example.com/'], secret_sha256: {hash}}}"
         );
         assert!(config(&format!("{base}    - {open}\n")).is_err());
+        // Adopted workspaces are workspace ids, nothing else.
+        let adopts = |ids: &str| {
+            let client = format!(
+                "{{id: s, redirect_uris: ['https://s.example.com/cb'], secret_sha256: {hash}, adopted_workspaces: [{ids}]}}"
+            );
+            config(&format!("{base}    - {client}\n"))
+        };
+        assert_eq!(adopts("ws_0123456789abcdef01234567").unwrap().auth.web_clients[0].adopted_workspaces.len(), 1);
+        assert!(c.auth.web_clients[0].adopted_workspaces.is_empty());
+        for bad in ["ws_short", "'../x'", "acct_0123456789abcdef01234567"] {
+            assert!(adopts(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

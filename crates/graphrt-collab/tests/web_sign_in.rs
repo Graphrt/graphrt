@@ -107,12 +107,24 @@ async fn start_app(idp: &Idp) -> (String, Arc<Server>) {
 /// [`start_app`], with a public origin other than the loopback address it listens on
 /// (as behind a proxy).
 async fn start_app_at(idp: &Idp, public_origin: Option<&str>) -> (String, Arc<Server>) {
+    start_app_in(idp, public_origin, &temp_dir("app"), &[]).await
+}
+
+/// [`start_app_at`] on the data folder `data`, with `adopted` as the workspaces the web client
+/// manages by config.
+async fn start_app_in(
+    idp: &Idp,
+    public_origin: Option<&str>,
+    data: &std::path::Path,
+    adopted: &[&str],
+) -> (String, Arc<Server>) {
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = format!("http://127.0.0.1:{}", tcp.local_addr().unwrap().port());
     let base = public_origin.map_or_else(|| local.clone(), str::to_owned);
     let yaml = format!(
-        "mode: hosted\npublic_url: {base}/collab\ndata_dir: {data}\nauth:\n  providers:\n    - {{id: test, issuer: '{issuer}', client_id: collab}}\n  web_clients:\n    - {{id: {CLIENT}, redirect_uris: ['{WEB_REDIRECT}'], return_urls: ['{RETURN_URL}'], secret_sha256: {hash}}}\n",
-        data = temp_dir("app").display(),
+        "mode: hosted\npublic_url: {base}/collab\ndata_dir: {data}\nauth:\n  providers:\n    - {{id: test, issuer: '{issuer}', client_id: collab}}\n  web_clients:\n    - {{id: {CLIENT}, redirect_uris: ['{WEB_REDIRECT}'], return_urls: ['{RETURN_URL}'], secret_sha256: {hash}, adopted_workspaces: [{adopted}]}}\n",
+        data = data.display(),
+        adopted = adopted.join(", "),
         issuer = idp.issuer.lock().unwrap(),
         hash = sha256_hex(SECRET),
     );
@@ -329,4 +341,149 @@ async fn the_invite_page_signs_in_and_redeems_in_the_browser() {
     // The page signs the browser out once joined.
     api.logout(&tokens.refresh_token).await.unwrap();
     assert!(api.refresh(&tokens.refresh_token).await.is_err());
+}
+
+/// `DELETE /v1/managed/workspaces/{ws}` as the web client with `secret` (none: no credentials).
+async fn delete_as_client(collab: &str, workspace: &str, client: &str, secret: Option<&str>) -> u16 {
+    let mut request = http().delete(format!("{collab}/v1/managed/workspaces/{workspace}"));
+    if let Some(secret) = secret {
+        request = request.basic_auth(client, Some(secret));
+    }
+    request.send().await.unwrap().status().as_u16()
+}
+
+/// The ids of the workspaces of the holder of `access`.
+async fn workspaces_of(api: &Api, access: &str) -> Vec<String> {
+    let listed = api.get(access, "/v1/workspaces").await.unwrap();
+    listed["workspaces"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// Signs Ana in through the web client: her access token.
+async fn access_of_ana(api: &Api, collab: &str, idp: &Idp) -> String {
+    let pkce = Pkce::new().unwrap();
+    let code = sign_in(collab, idp, &pkce).await;
+    api.exchange_web_code(&code, &pkce, WEB_REDIRECT, CLIENT, SECRET).await.unwrap().access_token
+}
+
+/// A server with Ana signed in and the workspaces `names` of hers: the address, her API and
+/// access token, and the workspace ids. (Each test has a server of its own: client credentials
+/// are counted against the sign in attempts of an address.)
+async fn ana_with(names: &[&str]) -> (String, Arc<Server>, Api, String, Vec<String>) {
+    let idp = start_idp().await;
+    let (base, server) = start_app(&idp).await;
+    let collab = format!("{base}/collab");
+    let api = Api::new(&collab).unwrap();
+    let access = access_of_ana(&api, &collab, &idp).await;
+    let mut ids = Vec::new();
+    for name in names {
+        let made = api.post(&access, "/v1/workspaces", &json!({ "name": name })).await.unwrap();
+        ids.push(made["id"].as_str().unwrap().to_owned());
+    }
+    (collab, server, api, access, ids)
+}
+
+fn manager(workspace: &str) -> String {
+    format!("/v1/workspaces/{workspace}/manager")
+}
+
+fn client_credentials() -> Value {
+    json!({ "client_id": CLIENT, "client_secret": SECRET })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_web_client_deletes_only_the_workspaces_put_under_it() {
+    let (collab, server, api, access, ids) = ana_with(&["Team", "Other"]).await;
+    let (team, other) = (ids[0].clone(), ids[1].clone());
+
+    // Nothing is under the client yet: its secret alone deletes nothing.
+    assert_eq!(delete_as_client(&collab, &team, CLIENT, Some(SECRET)).await, 403);
+    assert!(workspaces_of(&api, &access).await.contains(&team));
+
+    // An owner puts one workspace under the client, which then deletes that one and no other.
+    let put = api.put(&access, &manager(&team), &client_credentials()).await.unwrap();
+    assert_eq!(put["managed_by"], CLIENT);
+    let shown = api.get(&access, &format!("/v1/workspaces/{team}")).await.unwrap();
+    assert_eq!(shown["managed_by"], CLIENT, "{shown}");
+    assert_eq!(delete_as_client(&collab, &other, CLIENT, Some(SECRET)).await, 403);
+    assert_eq!(workspaces_of(&api, &access).await.len(), 2);
+    let folder = server.config().data_dir.join("workspaces").join(&team);
+    assert!(folder.is_dir(), "{}", folder.display());
+
+    assert_eq!(delete_as_client(&collab, &team, CLIENT, Some(SECRET)).await, 200);
+    assert!(!folder.exists(), "{}", folder.display());
+    assert_eq!(workspaces_of(&api, &access).await, std::slice::from_ref(&other), "the other workspace is untouched");
+    // Asked again it is gone, which the app can tell from "not mine".
+    assert_eq!(delete_as_client(&collab, &team, CLIENT, Some(SECRET)).await, 404);
+
+    // An owner takes a workspace back, and the client cannot delete it any more.
+    api.put(&access, &manager(&other), &client_credentials()).await.unwrap();
+    let cleared = api.delete(&access, &manager(&other)).await.unwrap();
+    assert_eq!(cleared["managed_by"], Value::Null);
+    assert_eq!(delete_as_client(&collab, &other, CLIENT, Some(SECRET)).await, 403);
+    assert_eq!(workspaces_of(&api, &access).await, [other]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workspace_is_managed_and_deleted_only_with_the_clients_own_secret() {
+    let (collab, _server, api, access, ids) = ana_with(&["Team"]).await;
+    let team = ids[0].clone();
+
+    // Only an owner with the client's own secret puts a workspace under it.
+    for (id, secret) in [(CLIENT, "not-the-secret"), ("another-client", SECRET), ("", "")] {
+        let refused = api.put(&access, &manager(&team), &json!({ "client_id": id, "client_secret": secret })).await;
+        assert_eq!(status(&refused.unwrap_err()), 401, "{id}");
+    }
+    let signed_out =
+        http().put(format!("{collab}{}", manager(&team))).json(&client_credentials()).send().await.unwrap();
+    assert_eq!(signed_out.status().as_u16(), 401);
+    let untouched = api.get(&access, &format!("/v1/workspaces/{team}")).await.unwrap();
+    assert_eq!(untouched["managed_by"], Value::Null, "{untouched}");
+
+    // Under the client, it is still deleted by nobody else: not without the secret, with a wrong
+    // one, as another client, or with a person's token.
+    api.put(&access, &manager(&team), &client_credentials()).await.unwrap();
+    assert_eq!(delete_as_client(&collab, &team, CLIENT, None).await, 401);
+    assert_eq!(delete_as_client(&collab, &team, CLIENT, Some("not-the-secret")).await, 401);
+    assert_eq!(delete_as_client(&collab, &team, "another-client", Some(SECRET)).await, 401);
+    let with_token =
+        http().delete(format!("{collab}/v1/managed/workspaces/{team}")).bearer_auth(&access).send().await.unwrap();
+    assert_eq!(with_token.status().as_u16(), 401, "a person's token is not a client");
+    assert_eq!(workspaces_of(&api, &access).await, [team]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_web_client_is_told_that_a_workspace_does_not_exist() {
+    let (collab, _server, api, access, ids) = ana_with(&["Team"]).await;
+    api.put(&access, &manager(&ids[0]), &client_credentials()).await.unwrap();
+    for unknown in ["ws_000000000000000000000000", "ws_..", "nope", "%2e%2e"] {
+        assert_eq!(delete_as_client(&collab, unknown, CLIENT, Some(SECRET)).await, 404, "{unknown}");
+    }
+    assert_eq!(workspaces_of(&api, &access).await, ids);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_web_client_deletes_the_workspaces_the_config_adopts_for_it() {
+    let idp = start_idp().await;
+    let data = temp_dir("adopted");
+    // Two workspaces made before the server knew of managers.
+    let (old, kept) = {
+        let (base, server) = start_app_in(&idp, None, &data, &[]).await;
+        let collab = format!("{base}/collab");
+        let api = Api::new(&collab).unwrap();
+        let access = access_of_ana(&api, &collab, &idp).await;
+        let old = api.post(&access, "/v1/workspaces", &json!({ "name": "Old" })).await.unwrap();
+        let kept = api.post(&access, "/v1/workspaces", &json!({ "name": "Kept" })).await.unwrap();
+        server.shutdown();
+        (old["id"].as_str().unwrap().to_owned(), kept["id"].as_str().unwrap().to_owned())
+    };
+    // The config names one of them for the client: that one it deletes, the other it does not.
+    let (base, _server) = start_app_in(&idp, None, &data, &[&old]).await;
+    let collab = format!("{base}/collab");
+    let api = Api::new(&collab).unwrap();
+    let access = access_of_ana(&api, &collab, &idp).await;
+    assert_eq!(workspaces_of(&api, &access).await.len(), 2);
+    assert_eq!(delete_as_client(&collab, &kept, CLIENT, Some(SECRET)).await, 403);
+    assert_eq!(delete_as_client(&collab, &old, CLIENT, Some("not-the-secret")).await, 401);
+    assert_eq!(delete_as_client(&collab, &old, CLIENT, Some(SECRET)).await, 200);
+    assert_eq!(workspaces_of(&api, &access).await, [kept]);
 }
