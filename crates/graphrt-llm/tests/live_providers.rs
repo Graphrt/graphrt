@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | OpenAI | `OPENAI_API_KEY` | `gpt-4o-mini` (`GRAPHRT_LIVE_OPENAI_MODEL`) |
 //! | Anthropic | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` (`GRAPHRT_LIVE_ANTHROPIC_MODEL`) |
-//! | Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
+//! | Gemini | `GEMINI_API_KEY` (Gemini API), or `GOOGLE_OAUTH_ACCESS_TOKEN` + `GOOGLE_CLOUD_PROJECT` (Vertex AI, `GOOGLE_CLOUD_LOCATION` default `global`) | `gemini-3.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
 //! | Bedrock | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`); `AWS_REGION` (default `us-east-1`) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
 //! | TypeSafe | `TYPESAFE_API_KEY` (+ optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
 //! | Azure OpenAI | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` (+ optional `AZURE_OPENAI_API_VERSION`) | the deployments in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`), each through the v1 API |
@@ -103,7 +103,13 @@ mod chat {
     impl LiveModel {
         /// Build the provider from exactly `vars` (nothing else from the environment).
         pub fn new(provider: &'static str, model_name: String, vars: Vec<(String, String)>) -> Self {
-            let registry = ModelRegistry::from_vars(&vars).unwrap_or_else(|e| fail(provider, e, &vars));
+            let registry = match vertex_providers(provider, &vars) {
+                Some(providers) => graphrt_llm::providers::ProvidersConfig::from_json(&providers)
+                    .and_then(|config| config.load(&vars))
+                    .map(|loaded| loaded.models),
+                None => ModelRegistry::from_vars(&vars),
+            }
+            .unwrap_or_else(|e| fail(provider, e, &vars));
             let model = registry.get(provider).unwrap_or_else(|e| fail(provider, e, &vars));
             // A rate limit of the test account waits and sends again instead of failing.
             let model = Arc::new(Paced(model));
@@ -123,6 +129,32 @@ mod chat {
         fn request(&self, messages: Vec<Message>) -> ChatRequest {
             ChatRequest::new(self.model_name.clone(), messages).with_max_tokens(MAX_TOKENS).with_temperature(0.0)
         }
+    }
+
+    /// The providers file of `gemini` on Vertex AI, when `vars` hold a Google access token
+    /// instead of a Gemini API key: the same adapter at the address of the Google Cloud
+    /// project, with the token as a bearer.
+    fn vertex_providers(provider: &str, vars: &[(String, String)]) -> Option<String> {
+        let get = |name: &str| vars.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        if provider != "gemini" || get("GEMINI_API_KEY").is_some() {
+            return None;
+        }
+        get("GOOGLE_OAUTH_ACCESS_TOKEN")?;
+        let project = get("GOOGLE_CLOUD_PROJECT")?;
+        let location = get("GOOGLE_CLOUD_LOCATION").unwrap_or("global");
+        let host = if location == "global" {
+            "aiplatform.googleapis.com".to_owned()
+        } else {
+            format!("{location}-aiplatform.googleapis.com")
+        };
+        let providers = json!([{
+            "name": "gemini",
+            "kind": "gemini",
+            "auth": "bearer",
+            "api_key_env": "GOOGLE_OAUTH_ACCESS_TOKEN",
+            "base_url": format!("https://{host}/v1/projects/{project}/locations/{location}/publishers/google"),
+        }]);
+        Some(providers.to_string())
     }
 
     /// One short streamed answer: deltas arrive, add up to the final text, and usage is reported.
@@ -259,7 +291,13 @@ macro_rules! live_chat_tests {
 
 live_chat_tests!("openai", openai, "gpt-4o-mini", required: &[&["OPENAI_API_KEY"]], optional: &["OPENAI_BASE_URL"]);
 live_chat_tests!("anthropic", anthropic, "claude-haiku-4-5", required: &[&["ANTHROPIC_API_KEY"]], optional: &["ANTHROPIC_BASE_URL"]);
-live_chat_tests!("gemini", gemini, "gemini-2.5-flash-lite", required: &[&["GEMINI_API_KEY"]], optional: &["GEMINI_BASE_URL"]);
+live_chat_tests!(
+    "gemini",
+    gemini,
+    "gemini-3.5-flash-lite",
+    required: &[&["GEMINI_API_KEY"], &["GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_CLOUD_PROJECT"]],
+    optional: &["GEMINI_BASE_URL", "GOOGLE_CLOUD_LOCATION"]
+);
 live_chat_tests!(
     "bedrock",
     bedrock,

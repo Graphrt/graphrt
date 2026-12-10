@@ -320,7 +320,7 @@ GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
 | --- | --- | --- |
 | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` (`GRAPHRT_LIVE_OPENAI_MODEL`) |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5` (`GRAPHRT_LIVE_ANTHROPIC_MODEL`) |
-| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
+| `gemini` | `GEMINI_API_KEY`, or `GOOGLE_OAUTH_ACCESS_TOKEN` + `GOOGLE_CLOUD_PROJECT` (Vertex AI) | `gemini-3.5-flash-lite` (`GRAPHRT_LIVE_GEMINI_MODEL`) |
 | `bedrock` | `AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`; `AWS_REGION` (default `us-east-1`) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` (`GRAPHRT_LIVE_BEDROCK_MODEL`) |
 | `typesafe` | `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
 | `azure-openai` | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` | every deployment in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`); the tool result is answered with `tool_choice: auto` |
