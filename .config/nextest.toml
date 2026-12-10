@@ -27,3 +27,6 @@ test-group = 'python-processes'
 platform = 'cfg(windows)'
 filter = 'test(the_default_set_bounds_keep_a_million_host_names_out_of_the_report)'
 threads-required = 'num-cpus'
+
+[profile.default.junit]
+path = "junit.xml"

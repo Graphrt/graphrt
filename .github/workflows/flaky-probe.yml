@@ -1,0 +1,76 @@
+name: Flaky probe (temporary, issue 349)
+
+on:
+  push:
+    branches: ["exp/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  probe:
+    name: probe ${{ matrix.replica }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4]
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cross-platform
+          save-if: false
+      - name: Provide python3 on Windows
+        shell: pwsh
+        run: |
+          function Find-Real($name) {
+            Get-Command $name -All -CommandType Application -ErrorAction SilentlyContinue |
+              Where-Object { $_.Source -notlike '*WindowsApps*' } | Select-Object -First 1
+          }
+          if (-not (Find-Real python3)) {
+            $python = Find-Real python
+            if (-not $python) { throw 'no python.exe on PATH' }
+            Copy-Item $python.Source (Join-Path (Split-Path $python.Source) 'python3.exe')
+          }
+          python3 --version
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Build the tests
+        shell: bash
+        run: cargo nextest run --workspace --all-features --locked --no-run
+      - name: Start the sampler
+        shell: pwsh
+        run: ./.github/probe/sampler.ps1 -Out "$env:RUNNER_TEMP\probe"
+      - name: Test, three times
+        shell: bash
+        run: |
+          for round in 1 2 3; do
+            echo "=== round $round $(date -u +%H:%M:%S.%3N)"
+            cargo nextest run --workspace --all-features --locked --no-fail-fast -E 'not binary(failover_simulation)' \
+              > "$RUNNER_TEMP/probe/nextest-$round.log" 2>&1 || echo "round $round failed"
+            grep -E '^\s+(FAIL|Summary|TIMEOUT)' "$RUNNER_TEMP/probe/nextest-$round.log" | sort -u || true
+            cp target/nextest/default/junit.xml "$RUNNER_TEMP/probe/junit-$round.xml" 2>/dev/null || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-${{ matrix.replica }}
+          path: ${{ runner.temp }}/probe
+          retention-days: 3
