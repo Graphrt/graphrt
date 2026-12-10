@@ -10,6 +10,9 @@ use graphrt_provider_api::http::{ProviderHttp, SecretString, StaticToken, TokenB
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let url = std::env::args().nth(1).unwrap_or_else(|| "https://example.invalid".to_owned());
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _provider = rustls::crypto::ring::default_provider().install_default();
     let Ok(client) = reqwest::Client::builder().build() else { return };
     let http = ProviderHttp::new(client, Arc::new(TokenBucket::new(5.0, 10)));

@@ -28,6 +28,9 @@ async fn baseline(url: &str) {
 
     use graphrt_provider_api::http::{ProviderHttp, StaticToken, TokenBucket};
 
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(1)).build() else { return };
     let http = ProviderHttp::new(client, Arc::new(TokenBucket::new(10.0, 10)));

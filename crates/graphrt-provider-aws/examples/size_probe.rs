@@ -18,6 +18,9 @@ fn main() {
 
 /// Uses an HTTP client and JSON the way the gateway does (baseline).
 async fn baseline() {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     if let Ok(client) = reqwest::Client::builder().build() {
         let response = client.get("http://127.0.0.1:9/").send().await;

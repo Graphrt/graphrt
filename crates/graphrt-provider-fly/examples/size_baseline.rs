@@ -57,6 +57,9 @@ impl Provider for HttpProbe {
 }
 
 pub fn main() {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _installed = rustls::crypto::ring::default_provider().install_default();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let url = std::env::args().nth(1).unwrap_or_else(|| "http://127.0.0.1:9".to_owned());

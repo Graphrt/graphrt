@@ -35,6 +35,9 @@ pub struct TlsListener {
 ///
 /// @throws ServerError::Config - When the files cannot be read or do not hold a certificate and key.
 pub fn server_config(cert: &Path, key: &Path) -> ServerResult<rustls::ServerConfig> {
+    // ring stays the provider (a smaller binary than aws-lc-rs), though rustls
+    // deprecates it for having no post-quantum key exchange.
+    #[allow(deprecated)]
     let _already_installed = rustls::crypto::ring::default_provider().install_default();
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
         .map_err(|error| ServerError::Config(format!("tls.cert {}: {error}", cert.display())))?
