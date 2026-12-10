@@ -1128,8 +1128,9 @@ impl Channels {
         })
     }
 
-    /// An execution ended: send its answer or its question to the customer.
-    /// Called by the driver of every run of a channel conversation.
+    /// An execution ended: its requests leave the approvers' lists, and a run of a channel
+    /// conversation has its answer or its question sent to the customer.
+    /// Called by the driver of every run, whoever started it.
     pub(crate) fn run_ended(self: &Arc<Self>, record: &RunRecord, files: Vec<graphrt_core::value::File>) {
         // A run of any origin that is over has no request left for an approver to answer.
         if record.status != RunStatus::Paused {
@@ -1667,6 +1668,14 @@ impl Channels {
         found
     }
 
+    /// How many requests wait in memory for `approver` of the channel named `channel`: the one
+    /// they were shown and those queued behind it. A request is counted from the moment a typed
+    /// answer can reach it, which is what a test has to wait for before it sends one.
+    #[doc(hidden)]
+    pub fn waiting_for(&self, channel: &str, approver: &str) -> usize {
+        locked(&self.approvals).get(&(channel.to_owned(), approver.to_owned())).map_or(0, VecDeque::len)
+    }
+
     /// The requests `approver` may answer that are in memory, oldest first.
     fn open_requests(&self, bot: &Bot, approver: &str) -> Vec<Pending> {
         let approvals = locked(&self.approvals);
@@ -1862,16 +1871,47 @@ impl Channels {
         }
     }
 
-    /// Drop the requests of `run_id` from every approver's list.
-    fn forget_approvals(&self, run_id: &str) {
-        let mut approvals = locked(&self.approvals);
-        for queue in approvals.values_mut() {
-            queue.retain(|pending| pending.run_id != run_id);
-        }
-        approvals.retain(|_, queue| !queue.is_empty());
-        drop(approvals);
+    /// Drop the requests of `run_id` from every approver's list: the run is over, or was stopped
+    /// while it waited ([`Self::run_stopped`]).
+    ///
+    /// An approver sees one question at a time. When the request they were shown goes this way
+    /// (answered in the inbox, timed out, stopped), the one queued behind it is shown now: nobody
+    /// else would, and a typed answer must never reach a request its approver has not seen.
+    fn forget_approvals(self: &Arc<Self>, run_id: &str) {
+        let next: Vec<(String, String, Pending)> = {
+            let mut approvals = locked(&self.approvals);
+            let mut next = Vec::new();
+            for ((channel, approver), queue) in approvals.iter_mut() {
+                let was_first = queue.front().is_some_and(|first| first.run_id == run_id);
+                queue.retain(|pending| pending.run_id != run_id);
+                if was_first && let Some(following) = queue.front() {
+                    next.push((channel.clone(), approver.clone(), following.clone()));
+                }
+            }
+            approvals.retain(|_, queue| !queue.is_empty());
+            next
+        };
         locked(&self.forms).retain(|_, session| session.pending.run_id != run_id);
         self.forget_kept(run_id, None);
+        if next.is_empty() {
+            return;
+        }
+        let channels = Arc::clone(self);
+        let busy = crate::serve::hold::Busy::hold();
+        graphrt_core::task::spawn(async move {
+            let _busy = busy;
+            for (channel, approver, following) in next {
+                if let Some(bot) = channels.bot(&channel) {
+                    channels.show_pending(bot, &approver, &following).await;
+                }
+            }
+        });
+    }
+
+    /// A paused run was stopped without being resumed (its request timed out with no answer to
+    /// give, or it was cancelled): no driver ends it, so [`Self::run_ended`] is never called for it.
+    pub(crate) fn run_stopped(self: &Arc<Self>, run_id: &str) {
+        self.forget_approvals(run_id);
     }
 
     /// Delete the forms the approvers left halfway for `run_id` (or only for the request `token` of it).

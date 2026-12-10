@@ -127,7 +127,13 @@ pub(crate) async fn stop_paused(state: &AppState, run_id: &str, reason: &str) ->
     }
     record.apply_terminal(&event, now_ms());
     let epoch = record.epoch;
-    state.store.put_if(record, epoch).await
+    state.store.put_if(record, epoch).await?;
+    // No driver ends this run, so nobody else tells the chats that its requests are gone.
+    #[cfg(feature = "channels")]
+    if let Some(channels) = state.channels() {
+        channels.run_stopped(run_id);
+    }
+    Ok(())
 }
 
 /// Refusals that need no store access: the run executes already, the server
