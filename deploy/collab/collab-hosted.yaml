@@ -47,12 +47,6 @@ auth:
         - https://login.studio.graphrt.com/signup/callback
       return_urls: [https://studio.graphrt.com/, https://login.studio.graphrt.com/]
       secret_sha256: 79153814ba9246a5d6a96dc5ed0d5409d1fef776f5723c21662c0c4b6612f039
-      # Workspaces the cell made at signup before owners could put them under it: the cell may
-      # delete these two (teams switcher-test and switcher-test-2, removed 2026-12-10) and,
-      # besides them, only what an owner put under it. Drop the lines once they are gone.
-      adopted_workspaces:
-        - ws_6ab74daa228b80599cf6d31e
-        - ws_8f5ec5c564f716210c6df957
 limits:                                      # the free plan
   workspaces_per_account: 2
   projects_per_workspace: 10
