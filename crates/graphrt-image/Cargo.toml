@@ -43,7 +43,8 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
-heifer = { version = "0.13.0", default-features = false, optional = true }
+# `heic` is the HEVC decoder: without it heifer builds a stub that refuses every HEIC file.
+heifer = { version = "0.13.0", default-features = false, features = ["heic"], optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json"] }
 
 [dev-dependencies]
@@ -53,7 +54,7 @@ futures = { workspace = true, features = ["executor"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net", "io-util"] }
 serde_json.workspace = true
 # Its encoder writes the HEIC fixtures of the `heic` tests.
-heifer = { version = "0.13.0" }
+heifer = { version = "0.13.0", default-features = false, features = ["encoder"] }
 
 [[example]]
 name = "bench"

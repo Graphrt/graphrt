@@ -29,11 +29,9 @@ fn heic(width: u32, height: u32) -> Vec<u8> {
 /// The same with EXIF (a GPS position and an orientation tag) and XMP inside.
 fn heic_with_metadata(width: u32, height: u32) -> Vec<u8> {
     let image = heifer::decode(&heic(width, height)).unwrap();
-    let metadata = heifer::Metadata {
-        exif: Some(exif(1)),
-        xmp: Some(format!("<x:xmpmeta><gps>{SECRET}</gps></x:xmpmeta>").into_bytes()),
-        icc_profile: None,
-    };
+    let metadata = heifer::Metadata::new()
+        .with_exif(exif(1))
+        .with_xmp(format!("<x:xmpmeta><gps>{SECRET}</gps></x:xmpmeta>").into_bytes());
     heifer::encode_with_metadata(&image, &metadata, &heic_options()).unwrap()
 }
 
