@@ -485,3 +485,47 @@ fn doubtful_answers_show_the_judge_cost_first_and_are_judged_only_with_the_flag(
     assert_eq!(last.body["judgements"][0]["same"], true);
     assert_eq!(last.body["judge"]["max_cost_idr"], 300);
 }
+
+#[test]
+fn savings_with_apply_writes_the_switch_into_the_workflow_and_nothing_else() {
+    let dir = scratch("apply");
+    let wf = workflow(&dir);
+    let recording = record(&dir, &wf);
+    let before = std::fs::read_to_string(&wf).unwrap();
+    let advice = json!({
+        "nodes": [{"node": "extract", "original_model": "big-model", "action": "switch",
+                   "summary": "move node extract from big-model to cheap-model: saves Rp 50 per run",
+                   "saving_per_run": money(50, 3000),
+                   "results": [{"model": "cheap-model", "verdict": "equivalent", "reasons": []}],
+                   "apply": {"node_model": "cheap-model"}}],
+        "saving_per_run": money(50, 3000),
+        "notes": []
+    });
+    let router = StubRouter::start(vec![
+        ("savings/plan", 200, plan_answer(&["cheap-model"])),
+        ("savings/recommend", 200, advice),
+    ]);
+    let cheap = FakeModel::with_usage(&[r#"{"total":100}"#], 30);
+    let mut env = router_env(&router);
+    env.extend(cheap.env());
+    let args = [
+        "savings",
+        wf.to_str().unwrap(),
+        "--recording",
+        recording.to_str().unwrap(),
+        "--yes",
+        "--apply",
+        "--input",
+        "text=Invoice total 100",
+    ];
+    let out = graphrt(&args, &env);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("applied: node extract now uses openai/cheap-model"), "{}", stdout(&out));
+    let after = std::fs::read_to_string(&wf).unwrap();
+    assert_eq!(after, before.replace("name: big-model", "name: cheap-model"), "only the model name changes");
+
+    // `--apply` needs the test.
+    let refused =
+        graphrt(&["savings", wf.to_str().unwrap(), "--recording", recording.to_str().unwrap(), "--apply"], &env);
+    assert_ne!(refused.status.code(), Some(0));
+}

@@ -105,7 +105,23 @@ A judge is a model reading another model's text, so a judged switch is weaker th
 one. Applying it as routing is in the router's docs: the advice carries a `jev.hint_bias` patch that
 leans Jev's weights for the task hint toward the cheaper tier, and Jev still decides.
 
+## Applying a switch to the workflow file
+
+`--apply` (with `--yes`) writes each `switch` of the advice into the workflow file once the test
+is done: the node's `model` names the cheaper model, reached through the provider the test used.
+
+```text
+applied: node extract now uses openai/gpt-4o-mini in support.yaml
+```
+
+Only those words of the file change: comments, quotes, the order and the other nodes stay as they
+were. Each change is checked by reading the file again: the workflow must be the one before with
+only that node's model changed. When that cannot be shown (the model is a variable, or written in
+a way the check cannot tell apart from other text) nothing is written and the error says what to
+set by hand. A switch is a statement about the recorded run, so commit or copy the file first and
+try the changed workflow on more than one recording.
+
 ## Not covered yet
 
-A price source other than a router (the `prices` of a providers file), and applying a switch to the
-workflow file by itself.
+A price source other than a router (the `prices` of a providers file). `graphrt heal
+--max-cost-idr` uses the same router prices ([self-healing.md](self-healing.md)).
