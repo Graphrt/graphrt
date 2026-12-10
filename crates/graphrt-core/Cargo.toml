@@ -64,6 +64,9 @@ budgets = []
 # read by `validate::validate_text_with`: builds with model nodes (graphrt-llm
 # turns it on). Without it a `file` is left for the node to refuse.
 prompt-files = []
+# The `delay` node: a fixed or random wait between steps (a pause between the
+# messages of a loop). Left out of the slim builds.
+delay = []
 # The `text-check` node and `graphrt_core::text_check`: phrases, patterns and
 # contact details that must not appear in a text, texts that must, and the number
 # of paragraphs of a field. Left out of the slim builds.

@@ -43,7 +43,7 @@ cargo build -p graphrt-cli --features full,gateway-all                       # t
 The other features group by what they switch on:
 
 - Nodes and tools: `llm`, `http`, `code`, `python`, `doc`, `mcp`, `rag`,
-  `connectors`, `local-embed`, `files`, `image`, `documents`, `text-check`,
+  `connectors`, `local-embed`, `files`, `image`, `documents`, `text-check`, `delay`,
   `rule-check`, `fact-set`, `compare-numbers`, `pii-guard`, `provenance`,
   `grounding-attribution`, `context`, `memory`, `memory-graph`, `subagents`.
 - Plugins: `plugins`, `wasm`, `bundle`, `mcp-presets`, `plugin-env`,
@@ -65,7 +65,7 @@ Features keep their names between releases, because other projects ask for them
 by name (Graphrt Desktop and Graphrt Studio build `graphrt-cli` with
 `web-push`, `approvals` and `plugin-env`). Each one has a comment in
 [`Cargo.toml`](Cargo.toml) with what it adds and what builds it is left out of.
-Features that only forward to a feature of another crate (`text-check`,
+Features that only forward to a feature of another crate (`text-check`, `delay`,
 `rule-check`, `fact-set`, `compare-numbers`, `grounding-attribution`,
 `mcp-presets` and the `gateway-*` providers) have no `cfg` of their own in
 this crate.

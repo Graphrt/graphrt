@@ -93,6 +93,35 @@ pub(crate) fn template_transform() -> NodeDescriptor {
         .output(OutputDescriptor::new("output", ValueType::String))
 }
 
+#[cfg(feature = "delay")]
+pub(crate) fn delay() -> NodeDescriptor {
+    let seconds = |description: &str| {
+        json!({
+            "description": description,
+            "anyOf": [{ "type": "number", "minimum": 0, "maximum": 86400 }, template("A template that renders to a number of seconds")]
+        })
+    };
+    base("delay", "Delay", NodeCategory::Logic, "clock")
+        .describe(
+            "Waits before the run goes on: a fixed number of seconds, or a new random pick between two bounds each \
+             time it runs (so the items of a loop do not go out at a fixed rhythm). The wait counts toward the \
+             node's timeout.",
+        )
+        .schema(object(
+            json!({
+                "seconds": seconds("A fixed wait, in seconds"),
+                "min_seconds": seconds("The shortest wait of a random one (give `max_seconds` too)"),
+                "max_seconds": seconds("The longest wait of a random one (give `min_seconds` too)")
+            }),
+            &[],
+        ))
+        .output(
+            OutputDescriptor::new("waited_ms", ValueType::Integer)
+                .describe("The wait that was picked, in milliseconds"),
+        )
+        .output(OutputDescriptor::new("waited_seconds", ValueType::Number).describe("The same wait in seconds"))
+}
+
 #[cfg(feature = "text-check")]
 pub(crate) fn text_check() -> NodeDescriptor {
     let mut properties = crate::text_check::rules_schema();

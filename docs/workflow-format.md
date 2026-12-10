@@ -400,6 +400,42 @@ extract_by: { enabled: false, serial: "1" }
 
 Outputs `result`, `first_record`, `last_record`.
 
+### `delay`
+
+Waits before the run goes on: for work that must not go out in a burst (one
+message after another to different people, calls to a service with a rate
+limit).
+
+```yaml
+- { id: pause, type: delay, seconds: 10 }                      # always 10 s
+- { id: pause, type: delay, min_seconds: 5, max_seconds: 15 }  # a new pick each time it runs
+```
+
+Give `seconds`, or both `min_seconds` and `max_seconds`. With the two, the wait
+is picked evenly between them each time the node runs, so the items of an
+`iteration` do not go out at a fixed rhythm. Each value is a number from 0 to
+86400 (a day) or a template that renders to one, so a person can set the pause
+when they start a run:
+
+```yaml
+- id: pause
+  type: delay
+  parent: each
+  min_seconds: "{{#start.shortest_pause#}}"
+  max_seconds: "{{#start.longest_pause#}}"
+```
+
+Outputs `waited_ms` and `waited_seconds`, the wait that was picked. A value
+that is not a number, is negative or above a day, or a `min_seconds` above
+`max_seconds`, fails the node with `invalid_input` (a written number is refused
+when the document is read). The wait counts toward the node's timeout
+(`timeout_ms`, or the host's default) like any other work: a `delay` longer
+than its timeout fails with `timeout`, so give a long one its own `timeout_ms`.
+Cancelling the run ends the wait.
+
+`delay` is in the default CLI and in builds of `graphrt-core` with the `delay`
+feature. The slim agent builds leave it out.
+
 ### `text-check`
 
 Checks the written text of a value against rules: a model's draft before it
