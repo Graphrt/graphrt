@@ -27,9 +27,10 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             #[cfg(feature = "plugin-sandbox")]
             approve_permissions,
         } => {
-            // Builds without the sandbox have no permission keys, so nothing to approve.
+            #[cfg(feature = "plugin-sandbox")]
+            let approve_permissions = crate::plugin_approval::Consent::from_flag_values(&approve_permissions);
             #[cfg(not(feature = "plugin-sandbox"))]
-            let approve_permissions = false;
+            let approve_permissions = crate::plugin_approval::Consent::from_flag_values(&[]);
             let request = InstallSource {
                 source: &source,
                 rev: rev.as_deref(),
@@ -81,6 +82,10 @@ pub fn plugin(args: PluginCmdArgs) -> Result<u8, CliError> {
             )
         }
         PluginCommand::Remove { name, dir } => remove(&name, dir),
+        #[cfg(all(feature = "plugin-sandbox", feature = "plugin-yank"))]
+        PluginCommand::Approve { name, grants, dir } => {
+            crate::plugin_approval::approve(&install_root(dir)?, &name, &grants)
+        }
         PluginCommand::Info { name, json, plugins } => info(&name, &plugins.options(), json),
         PluginCommand::New { name, lang, dir } => scaffold(&name, lang, dir),
         #[cfg(feature = "plugin-run")]
@@ -210,7 +215,7 @@ struct InstallSource<'a> {
     /// `--yes` (catalog names only).
     assume_yes: bool,
     /// `--approve-permissions`.
-    approve_permissions: bool,
+    approve_permissions: crate::plugin_approval::Consent,
 }
 
 /// Which catalog index to read and how it is trusted.
@@ -265,7 +270,7 @@ fn install_from_source(request: &InstallSource<'_>, root: &Path) -> Result<graph
                  install `{source}` from the catalog"
             )));
         }
-        let review = crate::plugin_approval::reviewer(root, request.approve_permissions);
+        let review = crate::plugin_approval::reviewer(root, &request.approve_permissions);
         return graphrt_plugin::install_from_dir_with(local, root, &review)
             .map_err(|e| CliError::failed(e.to_string()));
     }
@@ -350,7 +355,7 @@ fn install_catalog(
         allow_malware: request.catalog.allow_malware,
         trust: request.catalog.trust(),
         assume_yes: request.assume_yes,
-        approve_permissions: request.approve_permissions,
+        approve_permissions: request.approve_permissions.clone(),
     };
     crate::plugin_catalog::install_from_catalog(&catalog_request, root, &mut std::io::stdout().lock())
 }
@@ -384,7 +389,7 @@ fn search(_query: Option<&str>, _catalog: CatalogSource<'_>) -> Result<u8, CliEr
 
 #[cfg(feature = "plugins")]
 fn install_git(request: &InstallSource<'_>, root: &Path) -> Result<graphrt_plugin::LoadedManifest, CliError> {
-    let review = crate::plugin_approval::reviewer(root, request.approve_permissions);
+    let review = crate::plugin_approval::reviewer(root, &request.approve_permissions);
     let result = match request.subdir {
         Some(subdir) => {
             graphrt_plugin::install_from_git_subdir_with(request.source, request.rev, subdir, root, &review)

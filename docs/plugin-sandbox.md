@@ -280,7 +280,7 @@ $ graphrt plugin install acme@1.1.0
 error: `acme` 1.1.0 asks for more permissions than 1.0.0, which you approved:
   + domain evil.example
   + exec any program
-the installed version stays. Review the changes, and if you accept them install again with `--approve-permissions`
+the installed version stays. Review the changes, and if you accept them install again with `--approve-permissions`, or approve each line with --approve-permissions="domain evil.example" --approve-permissions="exec any program"
 ```
 
 - The **first install** shows the permissions it asks for and records them: choosing to install
@@ -293,11 +293,27 @@ the installed version stays. Review the changes, and if you accept them install 
   was one: that plugin runs unconfined in `warn`. Domains and folders are compared as written, not
   by prefix or wildcard: being asked once too often costs less than missing a widening.
 - A plugin installed **before** this record exists is compared to what is installed now.
-- It covers `graphrt plugin install` (catalog, git, folder). A program that installs plugins through the
-  `graphrt-plugin` crate functions without the `_with` review (the Desktop app, an embedder) is not covered until
-  it passes one, and plugins loaded straight from `--plugins` or `GRAPHRT_PLUGIN_PATH` are never installed, so a
-  changed manifest there is not compared. `--approve-permissions` is one switch for the whole command, and the diff
-  is always printed first.
+- **Approve line by line** when you want the approval to match what you read: the refusal ends with one
+  `--approve-permissions="<line>"` per line added, and an install that names only some of them stops again and says
+  which are missing. So a version that changed between the refusal and the second install (a new release, another
+  mirror) never gets a line through that nobody saw. `--approve-permissions` alone still approves every line shown.
+- **A folder that changed after its install.** Whatever replaces or edits an installed plugin folder without
+  `graphrt plugin install` (a copy over it, a `git pull` in it, the Desktop app or an embedder that installs through
+  the `graphrt-plugin` functions without the `_with` review, an edit by hand) is compared too, when graphrt loads the
+  plugin: a manifest that asks for more than was approved is **not loaded**, and `graphrt plugin list` says why:
+
+  ```text
+  $ graphrt plugin list
+  NAME                  VERSION     RUNTIME   NODES / TOOLS
+  acme                                        ERROR: not loaded: its manifest asks for more permissions than were
+  approved for version 1.0.0 (2026-12-10T09:40:35Z), so the folder changed after its install: + exec curl; review
+  them, then `graphrt plugin approve acme`, or `graphrt plugin install` a version you trust
+  ```
+
+  `graphrt plugin approve acme` shows the lines added and approves them, `graphrt plugin approve acme "exec curl"`
+  only when that names every line added. Asking for the same or less loads as before. A plugin with no approval on
+  record (loaded straight from a `--plugins` folder or `GRAPHRT_PLUGIN_PATH` that graphrt never installed into) has
+  nothing to be compared to.
 - `graphrt plugin remove` forgets the approval.
 
 This is the data the marketplace review can use too: the permissions of a version against the

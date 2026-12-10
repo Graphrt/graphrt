@@ -148,6 +148,67 @@ pub fn review(approved: Option<&Permissions>, new: &Permissions) -> Review {
     }
 }
 
+/// What a person said yes to when a plugin asks for more than was approved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Consent {
+    /// Nothing: a widening stops.
+    #[default]
+    None,
+    /// Whatever the new version adds (`--approve-permissions` alone).
+    Everything,
+    /// Only these grants, as the refusal prints them (`--approve-permissions="domain api.acme.com"`). A widening
+    /// that adds any other grant still stops, so an approval never covers a line the person did not read.
+    Only(Vec<String>),
+}
+
+impl Consent {
+    /// From the values of `--approve-permissions`: none given is [`Consent::None`], the flag alone (an empty value)
+    /// is [`Consent::Everything`], grants are [`Consent::Only`].
+    pub fn from_flag_values(values: &[String]) -> Self {
+        if values.is_empty() {
+            return Self::None;
+        }
+        let grants: Vec<String> =
+            values.iter().map(|v| v.trim()).filter(|v| !v.is_empty()).map(str::to_owned).collect();
+        if grants.len() < values.len() { Self::Everything } else { Self::Only(grants) }
+    }
+
+    /// The grants of `difference.added` that this consent does not cover, in order. Empty: the widening is approved.
+    pub fn missing(&self, difference: &PermissionDiff) -> Vec<String> {
+        match self {
+            Self::None => difference.added.clone(),
+            Self::Everything => Vec::new(),
+            Self::Only(grants) => difference.added.iter().filter(|added| !grants.contains(added)).cloned().collect(),
+        }
+    }
+}
+
+/// How the permissions the manifest in a plugin folder asks for now differ from the ones approved for it, when they
+/// ask for more: the folder changed after its install (a copy over it, a `git pull` in it, an install by another
+/// program, an edit by hand), so what runs is not what was approved. `None` when nothing was approved or nothing is
+/// added.
+pub fn widened_since_approval(approved: &ApprovedPermissions, current: &Permissions) -> Option<PermissionDiff> {
+    let difference = diff(&approved.permissions, current);
+    difference.widens().then_some(difference)
+}
+
+/// The sentence that says why a plugin whose folder asks for more than was approved is not loaded.
+pub fn not_loaded_message(name: &str, approved: &ApprovedPermissions, difference: &PermissionDiff) -> String {
+    let mut text = format!(
+        "not loaded: its manifest asks for more permissions than were approved for version {} ({}), so the folder \
+         changed after its install:",
+        approved.version, approved.time
+    );
+    for line in difference.lines() {
+        let _ = write!(text, " {line};");
+    }
+    let _ = write!(
+        text,
+        " review them, then `graphrt plugin approve {name}`, or `graphrt plugin install` a version you trust"
+    );
+    text
+}
+
 /// The text of a refusal that lists what the new version asks for, and how to say yes.
 pub fn widened_message(name: &str, from: Option<&str>, to: &str, difference: &PermissionDiff) -> String {
     let mut text = match from {
@@ -159,9 +220,15 @@ pub fn widened_message(name: &str, from: Option<&str>, to: &str, difference: &Pe
     }
     text.push_str(
         "the installed version stays. Review the changes, and if you accept them install again with \
-         `--approve-permissions`",
+         `--approve-permissions`, or approve each line with ",
     );
+    text.push_str(&approve_flags(&difference.added));
     text
+}
+
+/// `--approve-permissions="<grant>"` for each grant, the way a shell takes them.
+pub fn approve_flags(grants: &[String]) -> String {
+    grants.iter().map(|grant| format!("--approve-permissions=\"{grant}\"")).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -256,5 +323,46 @@ mod tests {
         let difference = PermissionDiff { added: vec!["domain evil.example".into()], removed: vec![] };
         let text = widened_message("acme", Some("1.0.0"), "1.1.0", &difference);
         assert!(text.contains("+ domain evil.example") && text.contains("--approve-permissions"), "{text}");
+        assert!(text.contains("--approve-permissions=\"domain evil.example\""), "{text}");
+    }
+
+    #[test]
+    fn consent_to_some_grants_leaves_the_others_unapproved() {
+        let difference = PermissionDiff {
+            added: vec!["domain api.acme.com".into(), "exec git".into()],
+            removed: vec!["domain old.acme.com".into()],
+        };
+        assert_eq!(Consent::from_flag_values(&[]), Consent::None);
+        assert_eq!(Consent::None.missing(&difference), ["domain api.acme.com", "exec git"]);
+        // The flag alone (clap gives an empty value) says yes to everything.
+        let everything = Consent::from_flag_values(&[String::new()]);
+        assert_eq!(everything, Consent::Everything);
+        assert!(everything.missing(&difference).is_empty());
+        let one = Consent::from_flag_values(&[" domain api.acme.com ".into()]);
+        assert_eq!(one.missing(&difference), ["exec git"]);
+        let both = Consent::from_flag_values(&["exec git".into(), "domain api.acme.com".into()]);
+        assert!(both.missing(&difference).is_empty());
+        // Saying yes to a line that is not asked for approves nothing else.
+        let other = Consent::from_flag_values(&["exec any program".into()]);
+        assert_eq!(other.missing(&difference).len(), 2);
+    }
+
+    #[test]
+    fn a_folder_that_asks_for_more_than_was_approved_is_found_and_explained() {
+        let approved = ApprovedPermissions {
+            version: "1.0.0".into(),
+            time: "2026-12-01T00:00:00Z".into(),
+            permissions: permissions(&["api.acme.com"], Some(ExecPermission::Any(false))),
+        };
+        let same = permissions(&["api.acme.com"], Some(ExecPermission::Any(false)));
+        assert_eq!(widened_since_approval(&approved, &same), None);
+        let fewer = permissions(&[], Some(ExecPermission::Any(false)));
+        assert_eq!(widened_since_approval(&approved, &fewer), None);
+        let more = permissions(&["api.acme.com"], Some(ExecPermission::Programs(vec!["curl".into()])));
+        let difference = widened_since_approval(&approved, &more).expect("a widening");
+        assert_eq!(difference.added, ["exec curl"]);
+        let text = not_loaded_message("acme", &approved, &difference);
+        assert!(text.contains("+ exec curl") && text.contains("1.0.0"), "{text}");
+        assert!(text.contains("graphrt plugin approve acme"), "{text}");
     }
 }

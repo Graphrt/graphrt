@@ -113,6 +113,12 @@ fn disabled_explanation(dir: &Path, state: Option<&crate::state::PluginState>) -
                 if let Some(marker) = record.disabled {
                     return Some(marker.explain());
                 }
+                #[cfg(feature = "sandbox")]
+                if let Some(approved) = &record.approved
+                    && let Some(why) = widened_since_approval(dir, approved)
+                {
+                    return Some(why);
+                }
             }
             Stored::Unreadable(why) => {
                 return Some(format!(
@@ -124,6 +130,16 @@ fn disabled_explanation(dir: &Path, state: Option<&crate::state::PluginState>) -
         }
     }
     folder_marker_explanation(dir)
+}
+
+/// Why the plugin in `dir` is not loaded when its manifest asks for more than what was approved for it: whatever
+/// changed the folder after its install (a copy over it, a `git pull`, another program) did not go through the check
+/// of `graphrt plugin install`. A manifest that does not read is left to the loader, which says why.
+#[cfg(all(feature = "yank-disable", feature = "sandbox"))]
+fn widened_since_approval(dir: &Path, approved: &crate::approval::ApprovedPermissions) -> Option<String> {
+    let manifest = manifest_in(dir).and_then(|path| crate::manifest::PluginManifest::from_file(&path).ok())?;
+    let difference = crate::approval::widened_since_approval(approved, &manifest.permissions)?;
+    Some(crate::approval::not_loaded_message(&manifest.name, approved, &difference))
 }
 
 #[cfg(not(feature = "yank-disable"))]

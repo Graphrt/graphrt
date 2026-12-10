@@ -174,3 +174,81 @@ fn removing_a_plugin_forgets_what_was_approved() {
     let out = home.install(&home.source("2.0.0", declared(&["evil.example"], serde_json::json!(true))), &[]);
     assert!(out.status.success(), "{}", err(&out));
 }
+
+impl Home {
+    fn graphrt(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_graphrt"))
+            .args(args)
+            .env("HOME", &self.dir)
+            .env_remove("GRAPHRT_PLUGIN_PATH")
+            .output()
+            .expect("spawn graphrt")
+    }
+
+    fn list(&self) -> String {
+        let plugins = self.plugins();
+        let out = self.graphrt(&["plugin", "list", "--json", "--plugins", plugins.to_str().expect("utf-8")]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn approve(&self, grants: &[&str]) -> Output {
+        let plugins = self.plugins();
+        let mut args = vec!["plugin", "approve", "acme", "--dir", plugins.to_str().expect("utf-8")];
+        args.extend_from_slice(grants);
+        self.graphrt(&args)
+    }
+}
+
+#[test]
+fn approving_some_lines_installs_only_when_they_name_every_line_added() {
+    let home = Home::new("per-line");
+    assert!(
+        home.install(&home.source("1.0.0", declared(&["api.acme.com"], serde_json::json!(false))), &[])
+            .status
+            .success()
+    );
+    let wider = home.source("1.1.0", declared(&["api.acme.com", "cdn.acme.com"], serde_json::json!(["git"])));
+    // The refusal prints a flag per line, ready to copy.
+    let refused = home.install(&wider, &[]);
+    assert!(err(&refused).contains("--approve-permissions=\"domain cdn.acme.com\""), "{}", err(&refused));
+    // One of the two lines: still refused, and it names the other one.
+    let partial = home.install(&wider, &["--approve-permissions=domain cdn.acme.com"]);
+    assert!(!partial.status.success(), "a line nobody approved was installed");
+    assert!(err(&partial).contains("does not name exec git"), "{}", err(&partial));
+    assert_eq!(home.installed_version(), "1.0.0");
+    // Both lines: installed.
+    let both = home.install(&wider, &["--approve-permissions=domain cdn.acme.com", "--approve-permissions=exec git"]);
+    assert!(both.status.success(), "{}", err(&both));
+    assert_eq!(home.installed_version(), "1.1.0");
+}
+
+#[test]
+fn a_folder_changed_after_its_install_to_ask_for_more_is_not_loaded_until_approved() {
+    let home = Home::new("changed");
+    assert!(
+        home.install(&home.source("1.0.0", declared(&["api.acme.com"], serde_json::json!(false))), &[])
+            .status
+            .success()
+    );
+    assert!(!home.list().contains("not loaded"), "{}", home.list());
+    // Another program writes a manifest that asks for more into the installed folder.
+    let manifest = home.plugins().join("acme/graphrt-plugin.json");
+    let text = std::fs::read_to_string(&manifest).expect("manifest");
+    let mut value: serde_json::Value = serde_json::from_str(&text).expect("json");
+    value["permissions"]["exec"] = serde_json::json!(["curl"]);
+    std::fs::write(&manifest, value.to_string()).expect("write");
+    let listed = home.list();
+    assert!(listed.contains("not loaded") && listed.contains("+ exec curl"), "{listed}");
+    // Approving another line changes nothing.
+    let wrong = home.approve(&["exec git"]);
+    assert!(!wrong.status.success(), "{}", err(&wrong));
+    assert!(home.list().contains("not loaded"));
+    // Approving the line it adds loads it again; a narrower folder after that needs nothing.
+    let approved = home.approve(&["exec curl"]);
+    assert!(approved.status.success(), "{}", err(&approved));
+    assert!(String::from_utf8_lossy(&approved.stdout).contains("+ exec curl"));
+    assert!(!home.list().contains("not loaded"), "{}", home.list());
+    value["permissions"]["exec"] = serde_json::json!(false);
+    std::fs::write(&manifest, value.to_string()).expect("write");
+    assert!(!home.list().contains("not loaded"), "{}", home.list());
+}
