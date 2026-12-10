@@ -152,6 +152,16 @@ fn is_decimal_part(text: &str, start: usize, end: usize) -> bool {
     before || after
 }
 
+/// Whether a number of that length can be a payment card: the first digit (its major industry
+/// identifier) is 2 to 6 (Mastercard 2 and 5, American Express, JCB and Diners 3, Visa 4,
+/// Discover, UnionPay and RuPay 6), and the short lengths belong to one network each: 13 digits to
+/// old Visa cards, 14 to Diners and 15 to American Express. Order and invoice numbers of 16 to 18
+/// digits often start with 1, and an Indonesian mobile number written `628...` has 11 to 14
+/// digits; one in ten of either passes the Luhn check, and no card network issues it.
+fn issued_by_a_card_network(digits: &[u32]) -> bool {
+    matches!((digits.len(), digits.first()), (13, Some(4)) | (14 | 15, Some(3)) | (16..=19, Some(2..=6)))
+}
+
 fn all_same(digits: &[u32]) -> bool {
     digits.windows(2).all(|pair| pair.first() == pair.get(1))
 }
@@ -195,7 +205,7 @@ pub fn scan(text: &str) -> Vec<Finding> {
                 add(Kind::Card, hit.start(), hit.end(), &mut found);
             } else if is_nik(&digits) {
                 add(Kind::Nik, hit.start(), hit.end(), &mut found);
-            } else if luhn(&digits) {
+            } else if luhn(&digits) && issued_by_a_card_network(&digits) {
                 add(Kind::Card, hit.start(), hit.end(), &mut found);
             }
         }
@@ -347,6 +357,37 @@ mod tests {
             assert!(!report.counts_json().to_string().contains(secret));
         }
         assert!(format!("{report:?}").len() < 400 && !format!("{report:?}").contains(NIK));
+    }
+
+    #[test]
+    fn an_order_number_that_passes_the_luhn_check_is_not_a_card() {
+        // Invented order numbers of the shapes a shop exports (18 and 16 digits, starting with 1),
+        // each passing the Luhn check.
+        for order in ["100000000000000008", "1000000000000008"] {
+            assert!(luhn(&digits_of(order)), "{order}");
+            assert!(scan(&format!("order {order} shipped")).is_empty(), "{order}");
+        }
+        // The networks' own test numbers are still cards: Mastercard 2 series, Amex, JCB, Discover,
+        // Diners, an old 13 digit Visa.
+        for card in [
+            "2223000048400011",
+            "378282246310005",
+            "3530111333300000",
+            "6011111111111117",
+            "30569309025904",
+            "4222222222222",
+        ] {
+            assert_eq!(kinds(&format!("card {card}")), [Kind::Card], "{card}");
+        }
+    }
+
+    #[test]
+    fn an_indonesian_mobile_number_that_passes_the_luhn_check_is_a_phone() {
+        // Invented, 13 and 14 digits, each passing the Luhn check.
+        for phone in ["6281234567899", "62812345678901"] {
+            assert!(luhn(&digits_of(phone)), "{phone}");
+            assert_eq!(kinds(&format!("WA {phone}")), [Kind::Phone], "{phone}");
+        }
     }
 
     #[test]
