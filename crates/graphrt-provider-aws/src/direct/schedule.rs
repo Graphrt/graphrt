@@ -212,7 +212,8 @@ impl Schedules<'_> {
 
     /// Makes the group of the function unless it exists.
     pub async fn ensure_group(&self) -> Result<(), DirectError> {
-        match self.client.json_rest("POST", &self.group_path(), &[], Some(&json!({}))).await {
+        let body = json!({ "ClientToken": client_token(self.group) });
+        match self.client.json_rest("POST", &self.group_path(), &[], Some(&body)).await {
             Ok(_) => Ok(()),
             Err(error) if error.message.starts_with("ConflictException") => Ok(()),
             Err(error) => Err(DirectError::from_aws(error, "create the schedule group of the function")),
@@ -224,7 +225,9 @@ impl Schedules<'_> {
         let mut names = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut query = vec![("GroupName", self.group), ("MaxResults", "100")];
+            // `ScheduleGroup`, not `GroupName`: a request with the wrong name lists the schedules of the
+            // default group, which are other people's.
+            let mut query = vec![("ScheduleGroup", self.group), ("MaxResults", "100")];
             if let Some(next) = token.as_deref() {
                 query.push(("NextToken", next));
             }
@@ -259,9 +262,12 @@ impl Schedules<'_> {
         }
     }
 
-    /// Deletes one schedule; a missing one is fine.
+    /// Deletes one schedule of the function's group; a missing one is fine.
     pub async fn delete(&self, name: &str) -> Result<(), DirectError> {
-        match self.client.json_rest("DELETE", &Self::schedule_path(name), &[("groupName", self.group)], None).await {
+        // Scheduler wants a token on every delete; a new one each time, the delete is idempotent anyway.
+        let token = client_token(name);
+        let query = [("groupName", self.group), ("clientToken", token.as_str())];
+        match self.client.json_rest("DELETE", &Self::schedule_path(name), &query, None).await {
             Ok(_) => Ok(()),
             Err(error) if error.kind == ProviderErrorKind::NotFound => Ok(()),
             Err(error) => Err(DirectError::from_aws(error, &format!("delete the schedule {name}"))),
@@ -289,12 +295,14 @@ impl Schedules<'_> {
     }
 
     /// Deletes every schedule of the function and its group; `false` when there was no group.
+    /// Only a group of the function is touched, never the default one.
     pub async fn remove_all(&self) -> Result<bool, DirectError> {
         let names = self.names().await?;
         for name in &names {
             self.delete(name).await?;
         }
-        match self.client.json_rest("DELETE", &self.group_path(), &[], None).await {
+        let token = client_token(self.group);
+        match self.client.json_rest("DELETE", &self.group_path(), &[("clientToken", token.as_str())], None).await {
             Ok(_) => Ok(true),
             Err(error) if error.kind == ProviderErrorKind::NotFound => Ok(false),
             Err(error) => Err(DirectError::from_aws(error, "delete the schedule group of the function")),
@@ -302,9 +310,19 @@ impl Schedules<'_> {
     }
 }
 
+/// A client token for one request: 1 to 64 characters, different every time.
+fn client_token(name: &str) -> String {
+    let nanos =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
+    let mut token = format!("graphrt-{nanos}-{name}");
+    token.truncate(64);
+    token
+}
+
 /// The request body of one schedule, the same for create and update.
 fn body_of(group: &str, spec: &ScheduleSpec, target: &Target<'_>) -> Value {
     let mut body = json!({
+        "ClientToken": client_token(&spec.name),
         "GroupName": group,
         "ScheduleExpression": spec.expression.trim(),
         "FlexibleTimeWindow": { "Mode": "OFF" },
@@ -504,6 +522,15 @@ mod tests {
                 };
             }
             if path == "/schedules" {
+                let query = uri.query().unwrap_or_default();
+                let group = query.split('&').find_map(|pair| pair.strip_prefix("ScheduleGroup="));
+                // Like AWS: without `ScheduleGroup` the default group is listed, with other people's schedules.
+                let Some(group) = group else {
+                    return json!({ "Schedules": [{ "Name": "studio-office-hours" }] }).to_string().into_response();
+                };
+                if !fake.groups.iter().any(|known| known == group) {
+                    return error(StatusCode::NOT_FOUND, "ResourceNotFoundException");
+                }
                 let listed: Vec<Value> = fake.schedules.keys().map(|name| json!({ "Name": name })).collect();
                 return json!({ "Schedules": listed }).to_string().into_response();
             }
@@ -513,6 +540,9 @@ mod tests {
                 "POST" | "PUT" => {
                     fake.schedules.insert(name, body);
                     json!({ "ScheduleArn": "arn" }).to_string().into_response()
+                }
+                _ if !uri.query().unwrap_or_default().contains("clientToken=graphrt-") => {
+                    error(StatusCode::BAD_REQUEST, "ValidationException")
                 }
                 _ => match fake.schedules.remove(&name) {
                     Some(_) => json!({}).to_string().into_response(),
@@ -591,6 +621,17 @@ mod tests {
             assert!(schedules.remove_all().await.unwrap());
             assert!(fake.lock().unwrap().schedules.is_empty() && fake.lock().unwrap().groups.is_empty());
             assert!(!schedules.remove_all().await.unwrap(), "a second removal finds nothing");
+        }
+
+        #[tokio::test]
+        async fn a_function_without_a_group_removes_nothing_of_the_default_group() {
+            let (fake, client) = start().await;
+            let schedules = Schedules { client: &client, group: "graphrt-team-agent" };
+            assert!(schedules.names().await.unwrap().is_empty(), "no group, no schedule of its own");
+            assert!(!schedules.remove_all().await.unwrap());
+            let calls = fake.lock().unwrap().calls.clone();
+            assert!(calls.iter().all(|call| !call.contains("studio-office-hours")), "{calls:?}");
+            assert!(calls.iter().all(|call| !call.starts_with("DELETE /schedules/")), "{calls:?}");
         }
 
         #[tokio::test]
