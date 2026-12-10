@@ -129,7 +129,10 @@ impl Harness {
         Ok("drained run re-dispatched through the provider and finished (2 executions, 0 lost)".into())
     }
 
-    async fn long_stream(&self) -> HookResult {
+    /// One streamed run of 30 events that the agent emits 25 ms apart.
+    ///
+    /// @returns When each chunk with an `id:` line arrived, counted from the request.
+    async fn stream_arrivals(&self) -> Result<Vec<Duration>, String> {
         let started = tokio::time::Instant::now();
         let mut response = self
             .gateway
@@ -146,22 +149,38 @@ impl Harness {
                 arrivals.push(started.elapsed());
             }
         }
-        let mut gaps: Vec<Duration> = arrivals.windows(2).map(|pair| pair[1].saturating_sub(pair[0])).collect();
-        gaps.sort();
-        let p95 = graphrt_provider_api::conformance::percentile(&gaps, 95.0);
-        let first = arrivals.first().copied().unwrap_or_default();
-        if arrivals.len() < 30 || first > Duration::from_millis(1500) || p95 > Duration::from_millis(75) {
-            return Err(format!(
-                "{} chunks, first after {first:?}, inter-event p95 {p95:?}: buffered or slow",
+        Ok(arrivals)
+    }
+
+    /// A path that buffers the stream shows the same gaps in every run. A runner that was busy for a
+    /// moment does not: on Windows, where a 25 ms sleep already takes two timer ticks (31 ms), one
+    /// stream next to a CPU bound test had a p95 of 79.6 ms against the 75 ms allowed (run
+    /// 48222543978). So a stream that misses the limits is measured again, twice at most, and the
+    /// failure lists every measurement.
+    async fn long_stream(&self) -> HookResult {
+        let mut missed = Vec::new();
+        for _ in 0..3 {
+            let arrivals = self.stream_arrivals().await?;
+            let mut gaps: Vec<Duration> = arrivals.windows(2).map(|pair| pair[1].saturating_sub(pair[0])).collect();
+            gaps.sort();
+            let p95 = graphrt_provider_api::conformance::percentile(&gaps, 95.0);
+            let first = arrivals.first().copied().unwrap_or_default();
+            if arrivals.len() >= 30 && first <= Duration::from_millis(1500) && p95 <= Duration::from_millis(75) {
+                let again = if missed.is_empty() { String::new() } else { format!(" (after {})", missed.join("; ")) };
+                return Ok(format!(
+                    "{} chunks, inter-event p95 {:.1} ms vs 25 ms emitted, first after {:.0} ms{again}",
+                    arrivals.len(),
+                    p95.as_secs_f64() * 1000.0,
+                    first.as_secs_f64() * 1000.0
+                ));
+            }
+            let longest = gaps.last().copied().unwrap_or_default();
+            missed.push(format!(
+                "{} chunks, first after {first:?}, inter-event p95 {p95:?}, longest gap {longest:?}",
                 arrivals.len()
             ));
         }
-        Ok(format!(
-            "{} chunks, inter-event p95 {:.1} ms vs 25 ms emitted, first after {:.0} ms",
-            arrivals.len(),
-            p95.as_secs_f64() * 1000.0,
-            first.as_secs_f64() * 1000.0
-        ))
+        Err(format!("{}: buffered or slow in all {} streams", missed.join("; "), missed.len()))
     }
 
     async fn request_cap(&self) -> HookResult {

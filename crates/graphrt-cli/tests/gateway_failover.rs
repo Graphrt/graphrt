@@ -251,11 +251,19 @@ deployments:
             .nth(1)
             .and_then(|status| status.parse().ok())
             .ok_or_else(|| format!("no status line after {:?} in {:?}", started.elapsed(), response))?;
-        let payload = response.split_once("\r\n\r\n").map(|(_, payload)| payload).unwrap_or_default();
-        // Tolerate chunked encoding: parse the first JSON value found.
-        let start = payload.find(['{', '[']).unwrap_or(payload.len());
-        let end = payload.rfind(['}', ']']).map_or(payload.len(), |end| end + 1);
-        let json = serde_json::from_str(payload.get(start..end).unwrap_or_default()).unwrap_or(Json::Null);
+        let (head, payload) = response.split_once("\r\n\r\n").unwrap_or((response.as_str(), ""));
+        let chunked = head.lines().any(|line| {
+            let line = line.to_ascii_lowercase();
+            line.starts_with("transfer-encoding:") && line.contains("chunked")
+        });
+        let payload = if chunked { dechunk(payload) } else { payload.to_owned() };
+        // A body without JSON (`ok` of /healthz) is `null`. One that starts like JSON and does not
+        // parse is an error that shows the response, not a `null` that fails an assertion later.
+        let Some(start) = payload.find(['{', '[']) else {
+            return Ok((status, Json::Null));
+        };
+        let json = serde_json::from_str(payload.get(start..).unwrap_or_default().trim_end())
+            .map_err(|error| format!("unreadable body after {:?}: {error} in {response:?}", started.elapsed()))?;
         Ok((status, json))
     }
 
@@ -293,6 +301,34 @@ deployments:
             Some(&json!({ "order": 7 })),
         )
     }
+}
+
+/// The body of a chunked response: its chunks without their size lines. A body sent in more than one
+/// chunk has a size line in the middle of its JSON (CI run 48260884791: `(200, None)` for a run that
+/// succeeded), so the chunks are joined before anything is parsed.
+fn dechunk(payload: &str) -> String {
+    let mut rest = payload.as_bytes();
+    let mut body = Vec::new();
+    while let Some(line_end) = rest.windows(2).position(|pair| pair == b"\r\n") {
+        let size_line = String::from_utf8_lossy(&rest[..line_end]);
+        let size_text = size_line.split(';').next().unwrap_or_default().trim().to_owned();
+        let Ok(size) = usize::from_str_radix(&size_text, 16) else { break };
+        let chunk = rest.get(line_end + 2..).unwrap_or_default();
+        if size == 0 {
+            break;
+        }
+        body.extend_from_slice(chunk.get(..size).unwrap_or(chunk));
+        rest = chunk.get(size + 2..).unwrap_or_default();
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+#[test]
+fn a_chunked_body_is_joined_before_it_is_parsed() {
+    // Split inside the JSON, as a body written in two parts is sent, with a chunk extension.
+    let payload = "b\r\n{\"status\":\"\r\nb;ext=1\r\nsucceeded\"}\r\n0\r\n\r\n";
+    assert_eq!(dechunk(payload), r#"{"status":"succeeded"}"#);
+    assert_eq!(dechunk("0\r\n\r\n"), "");
 }
 
 /// Resident set size (0 on Windows, where it is not measured).
