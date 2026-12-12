@@ -17,6 +17,23 @@ use crate::signature::{GatewayKey, Verifier};
 /// How long a superseded version stays resumable.
 pub const VERSION_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// Environment variable that shortens [`VERSION_RETENTION`], in seconds. It exists
+/// to test retirement on a real platform without waiting a week.
+pub const VERSION_RETENTION_ENV: &str = "GRAPHRT_GATEWAY_VERSION_RETENTION_SECS";
+
+/// How long a superseded version keeps its pool: 7 days, or the seconds in
+/// `GRAPHRT_GATEWAY_VERSION_RETENTION_SECS` when that is a positive number.
+pub fn version_retention() -> Duration {
+    version_retention_from(std::env::var(VERSION_RETENTION_ENV).ok().as_deref())
+}
+
+fn version_retention_from(value: Option<&str>) -> Duration {
+    value
+        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map_or(VERSION_RETENTION, Duration::from_secs)
+}
+
 /// A deployed version, persisted at `d/<deployment>/versions/<version>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionInfo {
@@ -229,7 +246,7 @@ impl Deployment {
         if entry
             .info
             .superseded_ms
-            .is_some_and(|superseded| now_ms.saturating_sub(superseded) > VERSION_RETENTION.as_millis() as u64)
+            .is_some_and(|superseded| now_ms.saturating_sub(superseded) > version_retention().as_millis() as u64)
         {
             return Err(VersionError::Retired(version.to_owned()));
         }
@@ -244,7 +261,7 @@ impl Deployment {
     /// Removes versions retired at `now_ms` and returns their pools (to close).
     pub fn take_retired(&self, now_ms: u64) -> Vec<VersionEntry> {
         let mut versions = self.versions.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let retention = VERSION_RETENTION.as_millis() as u64;
+        let retention = version_retention().as_millis() as u64;
         let (retired, kept): (Vec<_>, Vec<_>) = versions.drain(..).partition(|entry| {
             entry.info.superseded_ms.is_some_and(|superseded| now_ms.saturating_sub(superseded) > retention)
         });
@@ -270,6 +287,14 @@ mod tests {
             activated_ms: 0,
             superseded_ms: None,
         }
+    }
+
+    #[test]
+    fn retention_is_seven_days_unless_the_variable_holds_a_positive_number() {
+        assert_eq!(version_retention_from(None), VERSION_RETENTION);
+        assert_eq!(version_retention_from(Some("0")), VERSION_RETENTION);
+        assert_eq!(version_retention_from(Some("soon")), VERSION_RETENTION);
+        assert_eq!(version_retention_from(Some(" 90 ")), Duration::from_secs(90));
     }
 
     #[test]

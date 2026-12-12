@@ -210,6 +210,10 @@ async fn start_run(State(state): State<Arc<AgentState>>, headers: HeaderMap, bod
             "hitl" if !resumed => {
                 json!({ "type": "run_paused", "reasons": [{ "frame": "", "node_id": "ask", "kind": "human_input", "data": null }], "snapshot": snapshot(&run_id) })
             }
+            "drain_once" if first_execution => {
+                // What `graphrt serve` sends after SIGTERM: the pause ends at a node boundary.
+                json!({ "type": "run_paused", "reasons": [{ "frame": "", "node_id": null, "kind": "drained", "data": { "cause": "SIGTERM", "resume": "client" } }], "snapshot": snapshot(&run_id) })
+            }
             "preempt_once" if first_execution => {
                 json!({ "type": "run_paused", "reasons": [{ "frame": "", "node_id": null, "kind": "external", "data": "drained" }], "snapshot": snapshot(&run_id) })
             }

@@ -97,6 +97,15 @@ async fn drained_runs_are_redispatched_with_their_inputs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_drained_by_sigterm_continue_on_another_execution() {
+    let gateway = start_gateway(Options::default()).await;
+    let (_, record) = gateway.post(&runs(), json!({ "inputs": { "mode": "drain_once" } })).await;
+    assert_eq!(record["status"], "succeeded", "a `drained` pause is not left for a human: {record}");
+    assert_eq!(record["outputs"]["executions"], 2);
+    assert_eq!(gateway.gateway.metrics.redispatches.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_stream_is_reclaimed_from_the_orphan_report() {
     let gateway = start_gateway(Options::default()).await;
     let (_, record) = gateway.post(&runs(), json!({ "inputs": { "mode": "break_once" } })).await;

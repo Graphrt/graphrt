@@ -6,7 +6,7 @@ It picks which replica goes away on scale-in and reports which replicas are
 ready. It works with any conformant cluster: self-hosted, kind, k3d/k3s, GKE,
 EKS and AKS. Only cluster authentication differs between them.
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)). `graphrt gateway` loads this provider with
+> Status: stable ([stability.md](stability.md)). `graphrt gateway` loads this provider with
 > `--features gateway-k8s` (`kind: k8s` under `providers:`, see
 > [docs/gateway.md](gateway.md#providers)), and `graphrt deploy --target k8s`
 > applies versions with its deploy driver.

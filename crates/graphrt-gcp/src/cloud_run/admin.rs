@@ -66,9 +66,16 @@ impl AdminApi {
         &self,
         name: &str,
         body: &Value,
+        update_mask: Option<&str>,
         validate_only: bool,
     ) -> Result<Value, ProviderError> {
-        let url = format!("{}/v2/{name}?allowMissing=true&validateOnly={validate_only}", self.endpoint);
+        // With a mask only those fields change and the service must exist, without
+        // one the call creates a missing service.
+        let selection = match update_mask {
+            Some(mask) => format!("updateMask={mask}"),
+            None => "allowMissing=true".to_owned(),
+        };
+        let url = format!("{}/v2/{name}?{selection}&validateOnly={validate_only}", self.endpoint);
         let payload = body.to_string();
         send_json(&self.http, self.tokens.as_ref(), Method::Patch, &url, Some(&payload)).await
     }

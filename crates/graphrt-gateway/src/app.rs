@@ -331,6 +331,12 @@ pub fn prewarm_predicted(deployment: &Deployment, unix_secs: u64) -> bool {
     true
 }
 
+/// Ticks (5 s) between retirement sweeps: hourly, or every minute when the retention
+/// was shortened below an hour for a test.
+fn retire_every_ticks() -> u64 {
+    if crate::deployment::version_retention() < Duration::from_secs(3600) { 12 } else { 720 }
+}
+
 /// Predictive prewarm check and idle release (charging the keep-warm budget) every 5 s, reconciliation every minute (I7: at most one
 /// `list` per minute per pool), retirement of 7-day-old versions, TTL purge hourly.
 pub async fn maintenance(gateway: Arc<Gateway>, ttl: Duration) {
@@ -348,7 +354,7 @@ pub async fn maintenance(gateway: Arc<Gateway>, ttl: Duration) {
                     eprintln!("gateway: reconcile {}@{}: {error}", deployment.name, version.info.version);
                 }
             }
-            if tick.is_multiple_of(720) {
+            if tick.is_multiple_of(retire_every_ticks()) {
                 retire_expired(&deployment, now_ms()).await;
             }
         }

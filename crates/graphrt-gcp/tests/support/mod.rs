@@ -356,7 +356,10 @@ fn admin_response(state: &Mutex<GoogleState>, request: &RecordedRequest, name: &
             }
             let instance_url = state.instance_url.clone();
             let existing = state.services.get(name).cloned();
-            let traffic_only = request.path.contains("updateMask=traffic");
+            // Cloud Run reads `updateMask` as a query parameter of its own: a mask glued to
+            // another parameter (`updateMask=traffic?allowMissing=true`) selects nothing.
+            let query = request.path.split_once('?').map_or("", |(_, query)| query);
+            let traffic_only = query.split('&').any(|parameter| parameter == "updateMask=traffic");
             let mut service = match (existing, traffic_only) {
                 (Some(mut existing), true) => {
                     existing["traffic"] = body["traffic"].clone();
