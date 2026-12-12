@@ -51,7 +51,7 @@ format version of every store, and how stores of 0.6 move to 1.0.
 - [Kubernetes provider (gateway)](kubernetes-provider.md): scale-to-zero of agent Deployments, RBAC, cluster auth (in-cluster, kubeconfig, exec plugins), optional KEDA
 - [Gateway on Cloud Run](gateway-cloud-run.md): GCP auth, the Cloud Run provider and deploy driver, IAM roles, billing caveats
 - [Gateway on AWS](gateway-aws.md): ECS Fargate and Lambda targets of the gateway, credentials, IAM policies, limits
-- [Fly Machines provider of the gateway](gateway-fly.md): Machine pools, suspend/stop, 6PN, Fly secrets, `kill_timeout` (preview)
+- [Fly Machines provider of the gateway](gateway-fly.md): Machine pools, suspend/stop, 6PN, Fly secrets, `kill_timeout`
 - [Azure Container Apps and Entra ID](deploy-azure.md): the gateway's Azure provider (`graphrt-provider-azure`), auth, RBAC, ingress timeouts, conformance
 - [Bundles (`.grt`)](bundles.md)
 - [Observability](observability.md): OpenTelemetry traces and metrics, GenAI semantic conventions, presets for Langfuse, LangSmith, Braintrust, Opik, Phoenix and MLflow
