@@ -437,10 +437,6 @@ Findings:
   `external` and `gateway_disconnected`, and the test agent of the suite used
   `external`. `graphrt serve` reports `drained` after a SIGTERM that lets the
   node finish. Fixed, with a test that sends `drained`.
-- After a drain or a preemption the `answer` field of the run record can repeat
-  the text of an answer node that ran again (`waited 100.0waited 100.0`). The
-  `outputs` of the run are exact. Read `outputs` when a run may have been
-  re-dispatched.
 - `--set max_run_secs` of a Lambda deploy only checks that the function timeout is
   at least 30 s above it. The run cap of the gateway is the `max_run_secs` of
   the provider entry in `gateway.yaml`. A run longer than the function timeout
