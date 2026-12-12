@@ -137,8 +137,8 @@ how they fit together are in [docs/compatibility.md](docs/compatibility.md).
 
 ## Next
 
-- Verification on real clouds of the gateway's Lambda and Azure Container Apps
-  providers, and of Azure Container Apps deploys.
+- Verification on a real cloud of the gateway's Azure Container Apps provider
+  and of Azure Container Apps deploys.
 - Wake percentiles on real clouds (n ≥ 50) and managed Kubernetes (GKE, EKS,
   AKS).
 - Mobile builds checked on devices: the device checklist

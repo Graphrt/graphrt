@@ -61,14 +61,16 @@ The gateway's cloud providers (Kubernetes, Cloud Run, Container Apps, ECS,
 Lambda, Fly) run the shared C1–C13 conformance suite of
 `graphrt-provider-api` plus provider-specific checks on every PR, against
 local fake servers that model each cloud API. They need no cloud account.
-Passing them does not verify a provider on the real platform: the cloud
-targets stay "preview" until they have been checked on real accounts, and each
+Passing them does not verify a provider on the real platform: a cloud
+target counts as verified only after a run on a real account (Cloud Run, ECS
+Fargate, Lambda and Fly on 2026-12-12, Container Apps not yet), and each
 provider page under `docs/` lists what that still needs. The commands, the
 fake servers and the per-case results are in
 [crates/graphrt-provider-api/CONFORMANCE.md](crates/graphrt-provider-api/CONFORMANCE.md).
 
-Keep that wording out of `docs/` and the README: those pages are published on
-the project site, which describes the cloud targets as preview only.
+Keep claims about the fakes out of `docs/` and the README: those pages are
+published on the project site. It labels a cloud target as measured only when
+the provider page records a run on a real account.
 
 ## Code guidelines
 

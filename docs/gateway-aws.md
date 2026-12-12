@@ -1,6 +1,9 @@
 # Gateway on AWS: ECS Fargate and Lambda
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)). `graphrt gateway` uses these providers with
+> Status: ECS Fargate and Lambda measured on a real AWS account, see [verified on real AWS](#verified-on-real-aws-2026-11-27)
+> and [again with 0.17.0](#verified-on-real-aws-again-2026-12-12-graphrt-0170).
+> Their settings may still change in a minor release ([stability.md](stability.md)).
+> `graphrt gateway` uses these providers with
 > `--features gateway-ecs` / `gateway-lambda` (`kind: ecs` / `kind: lambda`
 > under `providers:`), and `graphrt deploy --target ecs|lambda` deploys
 > versions. See [docs/gateway.md](gateway.md#providers).
@@ -367,20 +370,64 @@ In a VPC without a NAT gateway (the default VPC) set `assign_public_ip: true`
 so that Fargate can pull the image from ECR; the gateway still reaches the
 task on its private IP.
 
-## Still to verify on real AWS
+## Verified on real AWS again (2026-12-12, graphrt 0.17.0)
 
-ECS Fargate and Lambda are in preview. How the provider tests run is in
-[CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests).
+Run again for ECS Fargate and Lambda with the release binary and the release
+image `ghcr.io/graphrt/graphrt:0.17.0` of graphrt 0.17.0 (the agent file baked
+into a copy of it, and for Lambda also the Lambda Web Adapter 1.1.0
+extension), in an AWS account of the maintainers, `ap-southeast-1`, default
+VPC. One gateway on a `t3.micro` (IMDSv2, instance profile with the gateway
+and deploy policies of this page, plus `secretsmanager:GetSecretValue` on the
+test secrets) served two deployments, and `graphrt deploy --target ecs|lambda`
+ran on the same instance. Each deployment ran a workflow of three nodes
+(`start`, `llm`, `answer`).
 
-**Needs real AWS** (nightly, credentials via OIDC federation): Fargate wake p95
-(target 45 s) and capacity errors; `stopTimeout` behaviour under SIGTERM;
-Lambda cold start, 14-minute streams through Lambda Web Adapter with the 15 s
-heartbeat, the real `Sandbox.Timedout` shape, `InvokeWithResponseStream`
-throttling; IRSA, Pod Identity and IMDSv2 on real hosts; the IAM policies above
-(least privilege); the EKS token against a real cluster; the deploy drivers
-against real ECS / Lambda (task definition accepted by Fargate, image function
-create/update timings, Lambda Web Adapter readiness on `/healthz`, Function URL
-streaming, KMS-encrypted environment with `resolve-to-env`).
+| What | ECS Fargate | Lambda |
+| --- | --- | --- |
+| Model | Bedrock Claude Haiku 4.5, `us-east-1`, access keys from Secrets Manager | Gemini 3.1 Flash-Lite on Vertex AI, token from a Secrets Manager secret resolved with `secrets_mode: resolve-to-env` |
+| `graphrt deploy` | 0.14 s (one `RegisterTaskDefinition`, revisions 1 and 2) | 7.5 s for the first version, 14.2 s for the second (function, code, version, alias, Function URL) |
+| Run from zero | 17.4 s, 17.4 s and 16.5 s (n = 3, model call included) | 1.94 s |
+| Warm run | 1.25 s | 1.0 to 1.15 s |
+| Streaming (SSE) run | succeeded | succeeded, no buffering warning in the gateway log |
+| Three concurrent runs | not run | 1.19 s, 1.58 s and 1.86 s |
+| Platform side numbers | task `RUNNING` 14.5 s after `RunTask` | `Init Duration` 188 to 336 ms, 1.6 s for the very first start of the image, 33 MB used of 1024 MB |
+| Idle | task stopped 93 s after the last run (`idle_timeout_secs: 90`): stop reason `graphrt gateway: stop`, exit code 0, the agent logged `received SIGTERM: draining` and `drained 0 run(s)` | nothing to release |
+| Without a client key | `401` | `401` |
+
+Both versions stayed on the platform: ECS keeps one task definition revision per
+version, and Lambda one alias per version (only the current version was called).
+
+Findings:
+
+- An agent started without `--deployment` (or `$GRAPHRT_DEPLOYMENT`) exits with
+  status 2. graphrt 0.17.0 left that to the operator. `graphrt deploy` now
+  sets `GRAPHRT_DEPLOYMENT` and `GRAPHRT_DEPLOYMENT_VERSION` for every remote
+  target, as the Fly driver always did.
+- The workflow name the gateway asks for is the file name given to `graphrt
+  deploy` without its extension. The image must hold that file in the folder
+  `graphrt serve` reads, or the agent answers `404` (`agent refused (404)`).
+- The Bedrock provider of `graphrt serve` reads access keys from the environment
+  and does not use the ECS task role. Lambda reserves `AWS_REGION`, so a model
+  that needs another region than the function's has to use another provider.
+
+Everything was removed afterwards (function, task definitions, cluster, VM,
+repositories, secrets, roles, security groups, log groups).
+
+## Not verified yet on real AWS
+
+ECS Fargate and Lambda ran on a real account. How the provider tests run is in
+[CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests). These items
+have not been measured there:
+
+- Fargate wake percentiles with n of at least 50 (three samples above, the target
+  is p95 45 s), capacity errors, and `stopTimeout` behaviour with a run still
+  active under SIGTERM.
+- Lambda: cold start percentiles, 14 minute streams through Lambda Web Adapter
+  with the 15 s heartbeat, the real `Sandbox.Timedout` shape, the Function URL
+  with streaming, `InvokeWithResponseStream` throttling and KMS encrypted
+  environment variables.
+- IRSA and Pod Identity, the EKS token against a real cluster, and the least
+  privilege of the policies above beyond what ran here.
 
 ## Binary size (C13)
 

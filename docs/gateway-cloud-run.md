@@ -1,6 +1,8 @@
 # Gateway on Google Cloud Run
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)). The crate `graphrt-gcp` ships the GCP auth module and the
+> Status: measured on a real Google Cloud project, see [Verified on real GCP](#verified-on-real-gcp-2026-11-27)
+> and [again with 0.17.0](#verified-on-real-gcp-again-2026-12-12-graphrt-0170).
+> Its settings may still change in a minor release ([stability.md](stability.md)). The crate `graphrt-gcp` ships the GCP auth module and the
 > Cloud Run provider and deploy driver; `graphrt gateway` uses them with
 > `--features gateway-cloud-run` (`kind: cloud_run` under `providers:`) and
 > `graphrt deploy --target cloud-run` deploys versions. See
@@ -198,42 +200,66 @@ key files are often unavailable: run the gateway and `graphrt deploy` where a
 metadata server hands out the attached account's tokens (Compute Engine,
 Cloud Run, GKE workload identity).
 
-## Still to verify on real GCP
+## Verified on real GCP again (2026-12-12, graphrt 0.17.0)
 
-Cloud Run support is in preview. The items not covered above need a real
-sandbox project (nightly) before the provider is marked stable (how the provider tests run is in
-[CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests)):
+Run again with the release binary of graphrt 0.17.0 and the release image
+`ghcr.io/graphrt/graphrt:0.17.0` (agent file baked into a copy of it), in a
+Google Cloud project of the maintainers, `asia-southeast1`. The gateway ran
+on an `e2-micro` VM whose attached service account reached Cloud Run through
+the metadata server (the organization blocks service account keys). One
+deployment `livetest` ran a workflow of three nodes (`start`, `llm`, `answer`)
+with the model `gemini-3.1-flash-lite` on Vertex AI, reached through the
+agent's runtime service account. `graphrt deploy --target
+cloud-run` registered versions `v1` and `v2`, with the Secret Manager secret of
+the HMAC keys pinned to version 1:
 
-1. Cloud Run accepts ID tokens whose `aud` is the **custom audience**
-   `graphrt/<p>/<r>/<service>` on the service URL **and on tag URLs**.
-2. `X-Serverless-Authorization` is accepted and its signature stripped before
-   the container; the gateway's `Graphrt-Sig` header passes through untouched.
-3. `services.patch?allowMissing=true` creates a missing service; the
-   long-running operation's `response` is the service; `validateOnly` for dry runs.
-4. Revision names `<service>-<tag>` are accepted, and a re-apply of the same
-   version is a no-op; Cloud Run's error when a version is re-applied with a
-   different template.
-5. Traffic: 0 % `REVISION` targets keep their tags and `trafficStatuses[].uri`;
-   `updateMask=traffic` drops a tag without a new revision.
-6. **C2** cold start p95 ≤ 2 s from zero with startup CPU boost (n ≥ 50, small
-   image), and the warm-path overhead.
-7. **C3** SIGTERM → SIGKILL in 10 s with preempt + `POST /internal/v1/orphans`
-   inside the grace (needs F0a drain + F0b protocol).
-8. **C6** SSE through the Cloud Run front end with chunks ≤ 1 KiB: no
-   buffering, 15 s heartbeats keep the stream; **C7** behaviour at the 60-min cap
-   and the planned preempt at 3540 s.
-9. **C9** 429 when `maxInstanceCount` is saturated (mapped to `Capacity`);
-   Admin API quota under a wake storm; 403 `RESOURCE_EXHAUSTED` handling.
-10. Request-based billing: CPU throttled after the response; a held stream keeps
-    the run's CPU (billing report of a test run).
-11. **C8** the token endpoint's clock-skew error text and `Date` header match
-    the correction heuristic; metadata `identity?format=full` on Cloud Run, GCE
-    and GKE workload identity.
-12. Secret Manager: `addVersion` names versions with the project **number**
-    (graphrt rewrites to the project id); `secretKeyRef` with a pinned version
-    resolves for the runtime service account.
-13. **C12** time from last request to zero instances (platform-controlled,
-    typically up to ~15 min), and that no graphrt-created resource outlives a
-    gateway `kill -9` (none is created at run time).
-14. Workload identity federation for CI (`external_account` credentials) is
-    not implemented yet; the nightly job needs it or a short-lived key.
+| What | Measured |
+| --- | --- |
+| `graphrt deploy` (patch, operation, revision ready) | 6.8 s for the first version |
+| Blocking, streaming (SSE) and warm runs through the gateway | `succeeded` with a real model answer (3 runs after the second deploy, 3 more after the scale to zero) |
+| Run that follows a deploy (instance started by the readiness probe) | 0.69 s, warm runs 0.53 s and 0.69 s |
+| Run after the service sat at zero instances | 1.62 s, the warm run right after took 1.25 s (the model call varies by a few hundred ms) |
+| Time from the last request to zero instances | about 15 minutes (instance count metric, `min instances 0`) |
+| Service URL without a token | `403` |
+| Token for another audience | `401` |
+| Token for the custom audience `graphrt/<project>/<region>/<service>` on the tag URLs of `v1` (0 % of traffic) and `v2` (100 %) | `200` on both |
+| Traffic after the second deploy | `v2` 100 %, `v1` kept as a tag at 0 % with its own URL |
+| No client key at the gateway | `401` |
+
+Findings:
+
+- An agent started without `--deployment` (or `$GRAPHRT_DEPLOYMENT`) exits with
+  status 2 and Cloud Run reports that the container failed to start. graphrt
+  0.17.0 left that to the operator (repeat `--deployment <name>` in the command
+  after `--`). `graphrt deploy` now sets `GRAPHRT_DEPLOYMENT` and
+  `GRAPHRT_DEPLOYMENT_VERSION` for every remote target, as the Fly driver always did.
+- The Vertex model names change: `gemini-2.5-flash-lite` answered `404` for the
+  project in December 2026 while `gemini-3.1-flash-lite` worked. Check a model
+  with one `generateContent` call before a deploy.
+
+Everything was removed afterwards (service, VM, secret, repository, service
+accounts, role bindings).
+
+## Not verified yet on real GCP
+
+Cloud Run ran on a real project. These items have not been measured there:
+
+1. Cold start percentiles (n of at least 50): the figures above are single runs.
+2. A re-apply of the same version, and Cloud Run's error when a version is
+   re-applied with a different template.
+3. `updateMask=traffic` dropping a tag (the 7 day retirement), and the `410
+   version_retired` answer that follows.
+4. SIGTERM to SIGKILL in 10 s with preempt and `POST /internal/v1/orphans` inside
+   the grace, a stream at the 60 minute cap and the planned preempt at 3540 s,
+   15 s heartbeats through the front end on a long stream.
+5. `429` when `maxInstanceCount` is saturated, Admin API quota under a wake
+   storm.
+6. The Cloud Run bill of a test run (billing report), and that a held stream
+   keeps the run's CPU.
+7. The clock skew heuristic against the token endpoint, and GKE workload
+   identity.
+8. `SecretManager::store_secrets` (the secret was created with `gcloud` in this
+   run, only `secretKeyRef` with a pinned version was exercised), and the
+   project number rewrite of `addVersion`.
+9. Workload identity federation for CI (`external_account` credentials) is not
+   implemented yet.

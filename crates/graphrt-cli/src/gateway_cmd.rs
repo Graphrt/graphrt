@@ -325,6 +325,17 @@ fn import(from: &std::path::Path, store: &std::path::Path, deployment: &str) -> 
     Ok(EXIT_OK)
 }
 
+/// Name the deployment to the agents of a remote target.
+///
+/// `graphrt serve --trust-gateway` refuses to start without its deployment name, which it
+/// reads from `$GRAPHRT_DEPLOYMENT`. The Fly driver always sets these variables, so the
+/// other targets get them here instead of making every container command repeat
+/// `--deployment`. A value given with `--env` wins.
+fn add_deployment_env(env: &mut BTreeMap<String, String>, deployment: &str, version: &str) {
+    env.entry("GRAPHRT_DEPLOYMENT".to_owned()).or_insert_with(|| deployment.to_owned());
+    env.entry("GRAPHRT_DEPLOYMENT_VERSION".to_owned()).or_insert_with(|| version.to_owned());
+}
+
 /// `graphrt deploy` through a gateway.
 ///
 /// # Errors
@@ -346,6 +357,9 @@ pub fn deploy(args: DeployArgs) -> Result<u8, CliError> {
     for pair in &args.env {
         let (name, value) = split_pair(pair, "--env")?;
         env.insert(name.to_owned(), value.to_owned());
+    }
+    if args.target != DeployTarget::Local {
+        add_deployment_env(&mut env, &deployment, &version);
     }
     let mut secrets = Vec::new();
     for pair in &args.secrets {
@@ -401,6 +415,22 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn agents_of_a_remote_target_learn_their_deployment() {
+        let mut env = BTreeMap::new();
+        add_deployment_env(&mut env, "shop", "v8");
+        assert_eq!(env.get("GRAPHRT_DEPLOYMENT").map(String::as_str), Some("shop"));
+        assert_eq!(env.get("GRAPHRT_DEPLOYMENT_VERSION").map(String::as_str), Some("v8"));
+    }
+
+    #[test]
+    fn an_explicit_env_value_wins_over_the_deployment_name() {
+        let mut env = BTreeMap::from([("GRAPHRT_DEPLOYMENT".to_owned(), "other".to_owned())]);
+        add_deployment_env(&mut env, "shop", "v8");
+        assert_eq!(env.get("GRAPHRT_DEPLOYMENT").map(String::as_str), Some("other"));
+        assert_eq!(env.get("GRAPHRT_DEPLOYMENT_VERSION").map(String::as_str), Some("v8"));
+    }
 
     #[test]
     fn secret_inputs_come_from_the_start_node() {

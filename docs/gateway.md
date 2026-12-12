@@ -483,14 +483,15 @@ crash, `stale_after_ms` after a freeze). See [gateway-ha.md](gateway-ha.md).
 ## Measured so far
 
 Local measurements, `--profile min-size`, unless the row says otherwise.
-Local processes, a local Kubernetes cluster, Cloud Run, ECS Fargate and Fly
-have run for real behind the gateway (Cloud Run and ECS on 2026-11-27, Fly on
-2026-11-28, see the
-[Cloud Run](gateway-cloud-run.md#verified-on-real-gcp-2026-11-27),
-[AWS](gateway-aws.md#verified-on-real-aws-2026-11-27) and
-[Fly](gateway-fly.md#verified-on-real-fly-2026-11-28) guides). The gateway's
-Lambda and Container Apps providers have not run on a real cloud account yet.
-Every cloud provider stays in preview.
+Local processes, a local Kubernetes cluster, Cloud Run, ECS Fargate, Lambda
+and Fly have run for real behind the gateway (Cloud Run and ECS on 2026-11-27,
+Fly on 2026-11-28, and all four again with graphrt 0.17.0 on 2026-12-12, see the
+[Cloud Run](gateway-cloud-run.md#verified-on-real-gcp-again-2026-12-12-graphrt-0170),
+[AWS](gateway-aws.md#verified-on-real-aws-again-2026-12-12-graphrt-0170) and
+[Fly](gateway-fly.md#verified-on-real-fly-again-2026-12-12-graphrt-0170) guides).
+The gateway's Container Apps provider has not run on a real cloud account yet.
+Each guide lists what is still not measured on the real platform, such as
+percentiles with n of at least 50.
 
 Direct deploys (one agent online without a gateway) were tested on real Fly.io,
 Google Cloud Run and AWS Lambda: see [deploy-direct.md](deploy-direct.md#tested-on-real-fly),
@@ -521,9 +522,19 @@ Fly (one run each, 2026-11-28, see [gateway-fly.md](gateway-fly.md#verified-on-r
 a run that woke a stopped pool Machine took 4.0 to 7.0 s end to end, model call
 included, and the next run 0.7 s.
 
+Real clouds again with graphrt 0.17.0 (2026-12-12, a three node workflow with a
+small model, gateway in the same region, each figure includes the model call,
+single runs unless n is given):
+
+| What | Measured | Where |
+| --- | --- | --- |
+| Cloud Run: run after the service sat at zero instances (about 15 minutes idle) vs warm | 1.62 s vs 1.25 s | `asia-southeast1`, gateway on an `e2-micro` VM, Vertex AI model |
+| ECS Fargate: run that starts a task from zero vs warm | 17.4 s, 17.4 s and 16.5 s (n = 3) vs 1.25 s, task stopped 93 s after the last run | `ap-southeast-1`, 0.5 vCPU / 1 GiB, gateway on a `t3.micro`, Bedrock model |
+| Lambda: run from zero vs warm | 1.94 s vs 1.0 to 1.15 s, `Init Duration` 188 to 336 ms | `ap-southeast-1`, 1024 MB, Lambda Web Adapter 1.1.0, Vertex AI model |
+| Fly: run that resumes a suspended Machine vs warm | 1.97 to 2.52 s (n = 5) vs 0.8 s, first run on a stopped Machine 7.1 s | `sin`, shared CPU 256 MB, gateway as a Fly app, Vertex AI model |
+
 Not measured yet: Linux gateway RSS, cold start percentiles on real clouds
-(n ≥ 50), the gateway on Lambda and Container Apps, and managed Kubernetes
-(GKE, EKS, AKS).
+(n ≥ 50), the gateway on Container Apps, and managed Kubernetes (GKE, EKS, AKS).
 
 ## Security notes
 

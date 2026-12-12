@@ -1,10 +1,11 @@
 # Fly Machines provider (`provider-fly`)
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)). `graphrt gateway` uses this provider with
+> Status: measured on a real Fly.io organization, its settings may still change in a minor release ([stability.md](stability.md)). `graphrt gateway` uses this provider with
 > `--features gateway-fly` (`kind: fly` under `providers:`) and
 > `graphrt deploy --target fly` deploys versions. A gateway and a pool on
-> real Fly.io ran on 2026-11-28: see [Verified on real Fly](#verified-on-real-fly-2026-11-28)
-> and [Still to verify on real Fly](#still-to-verify-on-real-fly).
+> real Fly.io ran on 2026-11-28 and again on 2026-12-12: see [Verified on real Fly](#verified-on-real-fly-2026-11-28),
+> [again with 0.17.0](#verified-on-real-fly-again-2026-12-12-graphrt-0170)
+> and [Not verified yet on real Fly](#not-verified-yet-on-real-fly).
 > See [docs/gateway.md](gateway.md#providers).
 > This page describes how the Fly target behaves and how to set it up.
 
@@ -143,27 +144,60 @@ GRAPHRT_GATEWAY_KEYS=env:…`, `--secret OPENAI_API_KEY=env:…`):
   answered `no replica accepted the run: Connection refused`). The program
   now goes to `init.entrypoint`. A command written as `serve …` also works.
 
-## Still to verify on real Fly
+## Verified on real Fly again (2026-12-12, graphrt 0.17.0)
 
-The Fly target is in preview. These need a real Fly org (nightly, with an org
-token) before it is marked stable. How the provider tests run is described in
-[CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests).
+Run again with the release binary of graphrt 0.17.0 and the image
+`ghcr.io/graphrt/graphrt:0.17.0` (and its `-gateway` flavour for the gateway),
+in a Fly organization of the maintainers, region `sin`. The gateway ran as its
+own Fly app (256 MB, shared CPU, public on 443 with an IPv6 address) with
+`api_base_url = "http://_api.internal:4280"`. `graphrt deploy --target fly`
+ran on a laptop against the public API and the public gateway URL, with a
+pool of one Machine (`shared`, 256 MB) for the workflow of three nodes (`start`,
+`llm`, `answer`) and the model `gemini-3.1-flash-lite` on Vertex AI, reached
+with a short lived OAuth token written as a Fly secret by `--secret
+GOOGLE_OAUTH_ACCESS_TOKEN=env:...`.
 
-- C2 on real Machines: n ≥ 50 suspend→resume and stop→start wakes in one
-  region, to measure the real wake p95.
-- Suspend refusal: the real status and body for > 2 GB guests and swap
-  (assumed: a 4xx classified `Fatal` → stop fallback).
-- The `metadata.<key>=` list filter (the provider re-checks metadata itself
-  anyway), and the exact `/wait` semantics after `suspend`.
-- `POST /v1/apps/{app}/secrets` bulk update, plus secret injection into
-  Machines created through the API with `skip_launch`.
-- Rate limits during a wake storm (C1 with 20+ Machines), and a 412 when
-  someone else holds a lease.
-- C3/C6/C7 with the gateway: drain within `kill_timeout`, and long SSE over
-  6PN without buffering.
-- C12: orphan Machines left behind after a `kill -9` of the gateway are
-  stopped within 2 min.
-- The gateway running outside Fly over WireGuard.
+| What | Measured |
+| --- | --- |
+| `graphrt deploy` (secrets in one call, pool Machine created with `skip_launch`) | 6.9 s |
+| First run on a stopped pool Machine, model call included | 7.1 s |
+| Warm run | 0.8 s |
+| Release after `idle_timeout_secs: 60` | Machine `suspended` 62 s after the last run |
+| Run that resumes a suspended Machine, model call included | 2.52 s, 2.07 s, 2.01 s, 1.97 s and 2.02 s (n = 5), so 1.2 to 1.7 s more than a warm run |
+| Streaming (SSE) run through the gateway and 6PN | succeeded |
+| Without a client key | `401` |
+
+The resume time is above the 800 ms target of the table at the top of this page.
+
+Confirmed on the real API: the secrets bulk update reaches Machines created
+with `skip_launch`, the metadata filter finds the pool, and `suspend` is accepted for a guest of 256 MB.
+
+Findings:
+
+- An agent that exits at start (here a workflow file the image could not read)
+  makes the gateway answer `no replica accepted the run: Connection refused`
+  after 13.6 s, once per run. The Machine events show `exit_code 2` for each start.
+- A per app deploy token could not be created from the token of the deploy
+  shell (the API refused it), so that organization token also served the
+  gateway.
+
+Everything was removed afterwards (both apps, with their Machines, secrets, IPs
+and registry images).
+
+## Not verified yet on real Fly
+
+The Fly target ran on a real organization. How the provider tests run is described in
+[CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests). Not measured yet:
+
+- C2 with n of at least 50 wakes per kind in one region (five resumes above).
+- Suspend refusal: the real status and body for guests above 2 GB and for swap
+  (assumed: a 4xx classified `Fatal` and a `stop` fallback).
+- The exact `/wait` semantics after `suspend`, rate limits during a wake storm
+  (C1 with 20 or more Machines), and a 412 when someone else holds a lease.
+- C3, C6 and C7 with a run still active: drain within `kill_timeout`, and long SSE
+  over 6PN without buffering.
+- C12: orphan Machines after a `kill -9` of the gateway.
+- A per app deploy token for the gateway, and the gateway outside Fly over WireGuard.
 
 ## Size
 
