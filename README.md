@@ -175,8 +175,9 @@ prints a JSON Schema for editors. The format is in
   WebAssembly without rebuilding Graphrt (`graphrt plugin new`). See
   [docs/plugins.md](docs/plugins.md).
 - **Deploy**: a container, `graphrt deploy --direct` to Fly.io, Cloud Run or
-  AWS Lambda, or the gateway (preview) that wakes agents on demand on
-  Kubernetes, Cloud Run, ECS, Lambda, Fly or Azure Container Apps. See
+  AWS Lambda, or the gateway that wakes agents on demand on
+  Kubernetes, Cloud Run, ECS, Lambda, Fly (stable) or Azure Container Apps
+  (preview). See
   [docs/deploy.md](docs/deploy.md) and [docs/gateway.md](docs/gateway.md).
 - **Everywhere else**: Kotlin and Swift bindings for Android and iOS
   ([docs/mobile.md](docs/mobile.md)), the npm package `@graphrt-dev/graphrt`

@@ -54,7 +54,7 @@ Models come from API providers; the runtime itself needs no server.
 
 ## Done in 0.5
 
-- `graphrt gateway` (preview): always-on front of scale-to-zero agents, sole
+- `graphrt gateway`: always-on front of scale-to-zero agents, sole
   writer of the run store, re-dispatch after drains, lost replicas and gateway
   restarts, on-prem active/passive HA, warm-up and cost guards
   ([docs/gateway.md](docs/gateway.md)).
@@ -139,8 +139,7 @@ how they fit together are in [docs/compatibility.md](docs/compatibility.md).
 
 - Verification on a real cloud of the gateway's Azure Container Apps provider
   and of Azure Container Apps deploys.
-- Wake percentiles on real clouds (n ≥ 50) and managed Kubernetes (GKE, EKS,
-  AKS).
+- Managed Kubernetes (GKE, EKS, AKS) on real clusters.
 - Mobile builds checked on devices: the device checklist
   ([docs/mobile.md](docs/mobile.md#testing-on-devices)) on an Android phone
   and an iPhone.

@@ -1,8 +1,8 @@
 # Gateway on AWS: ECS Fargate and Lambda
 
-> Status: ECS Fargate and Lambda measured on a real AWS account, see [verified on real AWS](#verified-on-real-aws-2026-11-27)
-> and [again with 0.17.0](#verified-on-real-aws-again-2026-12-12-graphrt-0170).
-> Their settings may still change in a minor release ([stability.md](stability.md)).
+> Status: stable ([stability.md](stability.md)). ECS Fargate and Lambda ran on a real AWS account, see [verified on real AWS](#verified-on-real-aws-2026-11-27),
+> [again with 0.17.0](#verified-on-real-aws-again-2026-12-12-graphrt-0170) and
+> [percentiles, drain and timeouts](#percentiles-drain-long-streams-and-timeouts-2026-12-12).
 > `graphrt gateway` uses these providers with
 > `--features gateway-ecs` / `gateway-lambda` (`kind: ecs` / `kind: lambda`
 > under `providers:`), and `graphrt deploy --target ecs|lambda` deploys
@@ -413,19 +413,52 @@ Findings:
 Everything was removed afterwards (function, task definitions, cluster, VM,
 repositories, secrets, roles, security groups, log groups).
 
+## Percentiles, drain, long streams and timeouts (2026-12-12)
+
+Measured with the same kind of setup (gateway on a `t3.small`, `ap-southeast-1`,
+`graphrt deploy --target ecs|lambda`), with a workflow that answers `ok` (no
+model call, so the numbers are the platform and the gateway) and a `delay` node
+where a run has to stay open.
+
+| What | ECS Fargate | Lambda |
+| --- | --- | --- |
+| Run that starts from zero, n = 50 | p50 14.9 s, p95 19.0 s, p99 19.2 s, max 19.2 s (one run at a time, the task stopped before the next, 0.5 vCPU / 1 GiB) | 50 runs at once on a function with no warm environment: p50 0.46 s, p95 0.53 s, max 0.64 s. 45 of them had an `Init Duration`: p50 223 ms, p95 275 ms, max 288 ms (the other 5 reused an environment that had just finished) |
+| Target of this page | p95 45 s: met | none |
+| Warm run, n = 50 | p50 2 ms, p95 2 ms (49 runs, the first one started the task) | p50 58 ms, p95 63 ms, max 68 ms |
+| 14 minute stream | not run | a run of 780 s through `InvokeWithResponseStream` `succeeded`, the SSE stream carried 52 heartbeats and was not buffered |
+| Platform timeout | not applicable | function timeout 50 s and a run of 70 s: `failed` with `error_type: platform_timeout` after 50 s |
+| SIGTERM with a run active (`stop-task` 25 s into a run of 100 s, `stopTimeout` 120 s, `--drain-timeout 118s`) | the node in progress finished inside the drain, the run paused at the next node boundary (`run_paused`, reason `drained`), the gateway re-dispatched it to a new task, `run_succeeded` after 131 s | not applicable (no grace period) |
+| Function URL | not applicable | `AuthType AWS_IAM` and `InvokeMode RESPONSE_STREAM` as deployed, without a signature `403`, with a SigV4 signature `/healthz` answered `200` through Lambda Web Adapter |
+
+Findings:
+
+- A run drained by SIGTERM ended `paused` with the reason `drained` and was never
+  continued in graphrt 0.17.0: the gateway only re-dispatched the reasons
+  `external` and `gateway_disconnected`, and the test agent of the suite used
+  `external`. `graphrt serve` reports `drained` after a SIGTERM that lets the
+  node finish. Fixed, with a test that sends `drained`.
+- After a drain or a preemption the `answer` field of the run record can repeat
+  the text of an answer node that ran again (`waited 100.0waited 100.0`). The
+  `outputs` of the run are exact. Read `outputs` when a run may have been
+  re-dispatched.
+- `--set max_run_secs` of a Lambda deploy only checks that the function timeout is
+  at least 30 s above it. The run cap of the gateway is the `max_run_secs` of
+  the provider entry in `gateway.yaml`. A run longer than the function timeout
+  ends with `platform_timeout` either way.
+- Fargate quotas were not a limit here: one task at a time.
+
 ## Not verified yet on real AWS
 
 ECS Fargate and Lambda ran on a real account. How the provider tests run is in
 [CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests). These items
 have not been measured there:
 
-- Fargate wake percentiles with n of at least 50 (three samples above, the target
-  is p95 45 s), capacity errors, and `stopTimeout` behaviour with a run still
-  active under SIGTERM.
-- Lambda: cold start percentiles, 14 minute streams through Lambda Web Adapter
-  with the 15 s heartbeat, the real `Sandbox.Timedout` shape, the Function URL
-  with streaming, `InvokeWithResponseStream` throttling and KMS encrypted
-  environment variables.
+- Fargate capacity errors (`RunTask` failures), many tasks at once, and
+  `FARGATE_SPOT`.
+- Lambda: a 14 minute run that hits the function timeout (the 50 s timeout above
+  is the same path), `InvokeWithResponseStream` throttling, a stream through the
+  Function URL with a run (the agent only answers the gateway there), and KMS
+  encrypted environment variables.
 - IRSA and Pod Identity, the EKS token against a real cluster, and the least
   privilege of the policies above beyond what ran here.
 

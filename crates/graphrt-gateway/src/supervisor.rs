@@ -443,13 +443,18 @@ fn orphan_terminal(orphan: Option<&Json>) -> Option<Event> {
     serde_json::from_value(orphan?.get("terminal")?.clone()).ok()
 }
 
-/// Whether every pause reason is external (drain, preemption, lost gateway):
+/// Whether every pause reason is external (preemption, a drain, a lost gateway):
 /// such a run is re-dispatched at once instead of waiting for a human.
+///
+/// A drain by SIGTERM ends at a node boundary with the reason `drained`
+/// (`graphrt serve`), a preempted one with `external`.
 fn is_external_pause(event: &Event) -> bool {
     match event {
         Event::RunPaused { reasons, .. } => {
             !reasons.is_empty()
-                && reasons.iter().all(|reason| reason.kind == "external" || reason.kind == "gateway_disconnected")
+                && reasons
+                    .iter()
+                    .all(|reason| matches!(reason.kind.as_str(), "external" | "drained" | "gateway_disconnected"))
         }
         _ => false,
     }

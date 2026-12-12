@@ -1,8 +1,8 @@
 # Gateway on Google Cloud Run
 
-> Status: measured on a real Google Cloud project, see [Verified on real GCP](#verified-on-real-gcp-2026-11-27)
-> and [again with 0.17.0](#verified-on-real-gcp-again-2026-12-12-graphrt-0170).
-> Its settings may still change in a minor release ([stability.md](stability.md)). The crate `graphrt-gcp` ships the GCP auth module and the
+> Status: stable ([stability.md](stability.md)). It ran on a real Google Cloud project, see [Verified on real GCP](#verified-on-real-gcp-2026-11-27),
+> [again with 0.17.0](#verified-on-real-gcp-again-2026-12-12-graphrt-0170) and
+> [percentiles, retirement and saturation](#percentiles-retirement-and-saturation-2026-12-12). The crate `graphrt-gcp` ships the GCP auth module and the
 > Cloud Run provider and deploy driver; `graphrt gateway` uses them with
 > `--features gateway-cloud-run` (`kind: cloud_run` under `providers:`) and
 > `graphrt deploy --target cloud-run` deploys versions. See
@@ -240,26 +240,60 @@ Findings:
 Everything was removed afterwards (service, VM, secret, repository, service
 accounts, role bindings).
 
+## Percentiles, retirement and saturation (2026-12-12)
+
+Measured on the same kind of setup (gateway on an `e2-small` VM in
+`asia-southeast1`, `graphrt deploy --target cloud-run`), with a workflow of
+two nodes that answers `ok` (no model call, so the numbers are the platform and
+the gateway) and, where a run has to stay open, a `delay` node.
+
+| What | Measured |
+| --- | --- |
+| Warm run through the gateway, n = 50 | p50 13 ms, p95 19 ms, max 30 ms |
+| Run on an instance that has to start, n = 60 (three fresh services, 20 runs at once each, concurrency 1, so every run needs its own instance, the 2 s of the `delay` node subtracted) | p50 1.73 s, p95 5.00 s, p99 7.07 s, max 7.08 s |
+| Target of the capabilities table (`wake_p95_target_ms`) | 2 s: **not met** when 20 instances start at once, a single instance after a deploy took 0.7 s and after zero instances 1.6 s |
+| Retirement: version `v1` and then `v2` superseded, `GRAPHRT_GATEWAY_VERSION_RETENTION_SECS=90` | the traffic tags were dropped 2 minutes after the deploy that superseded them, the tag URLs of `v1` and `v2` answered `404`, the current one `200` |
+| Saturation: `maxInstanceCount` 3, concurrency 1, 8 runs of 25 s at once | 3 runs `succeeded`, 5 failed after 10.2 s with `dispatch_failed` (`agent refused (500)`) |
+
+Findings:
+
+- Cloud Run does not answer `429` when every instance is busy and the maximum
+  is reached. A request that waits about 10 s for an instance gets `500` with
+  an empty body (the log line says "The request was aborted after waiting too
+  long for an available instance"). The gateway treats that as a refusal of the
+  run, so the run fails with `dispatch_failed`. Keep `max_replicas` times
+  `max_active_runs` above the concurrent runs you expect, and set the
+  deployment's `pool.queue_timeout_secs` so the gateway queues before it
+  dispatches.
+- Retirement dropped nothing in graphrt 0.17.0: the call said "retired on the
+  platform" but the update mask was glued to another query parameter
+  (`updateMask=traffic?allowMissing=true`), which Cloud Run ignores. The fake
+  server of the conformance tests accepted it too. Fixed, and the fake now reads
+  the query like Cloud Run does.
+- The deploy of a version with more than 20 instances failed with "Max instances
+  must be set to 20 or fewer to set the requested total CPU" in a project with
+  the default quota (1 vCPU per instance). A retirement hit "Quota exceeded for
+  total allowable CPU" while a revision of the same project was failing.
+- `GRAPHRT_GATEWAY_VERSION_RETENTION_SECS` shortens the 7 days of
+  [version retention](gateway.md#deploying-versions). It exists to test
+  retirement on a real platform.
+
 ## Not verified yet on real GCP
 
 Cloud Run ran on a real project. These items have not been measured there:
 
-1. Cold start percentiles (n of at least 50): the figures above are single runs.
-2. A re-apply of the same version, and Cloud Run's error when a version is
+1. A re-apply of the same version, and Cloud Run's error when a version is
    re-applied with a different template.
-3. `updateMask=traffic` dropping a tag (the 7 day retirement), and the `410
-   version_retired` answer that follows.
-4. SIGTERM to SIGKILL in 10 s with preempt and `POST /internal/v1/orphans` inside
-   the grace, a stream at the 60 minute cap and the planned preempt at 3540 s,
+2. SIGTERM to SIGKILL in 10 s with a run still active (an instance only gets
+   SIGTERM after it has been idle, so a drain with an active run could not be
+   triggered), a stream at the 60 minute cap and the planned preempt at 3540 s,
    15 s heartbeats through the front end on a long stream.
-5. `429` when `maxInstanceCount` is saturated, Admin API quota under a wake
-   storm.
-6. The Cloud Run bill of a test run (billing report), and that a held stream
+3. The Cloud Run bill of a test run (billing report), and that a held stream
    keeps the run's CPU.
-7. The clock skew heuristic against the token endpoint, and GKE workload
+4. The clock skew heuristic against the token endpoint, and GKE workload
    identity.
-8. `SecretManager::store_secrets` (the secret was created with `gcloud` in this
-   run, only `secretKeyRef` with a pinned version was exercised), and the
+5. `SecretManager::store_secrets` (the secret was created with `gcloud` in these
+   runs, only `secretKeyRef` with a pinned version was exercised), and the
    project number rewrite of `addVersion`.
-9. Workload identity federation for CI (`external_account` credentials) is not
+6. Workload identity federation for CI (`external_account` credentials) is not
    implemented yet.

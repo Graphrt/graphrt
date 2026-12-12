@@ -1,10 +1,11 @@
 # Fly Machines provider (`provider-fly`)
 
-> Status: measured on a real Fly.io organization, its settings may still change in a minor release ([stability.md](stability.md)). `graphrt gateway` uses this provider with
+> Status: stable ([stability.md](stability.md)). It ran on a real Fly.io organization. `graphrt gateway` uses this provider with
 > `--features gateway-fly` (`kind: fly` under `providers:`) and
 > `graphrt deploy --target fly` deploys versions. A gateway and a pool on
 > real Fly.io ran on 2026-11-28 and again on 2026-12-12: see [Verified on real Fly](#verified-on-real-fly-2026-11-28),
-> [again with 0.17.0](#verified-on-real-fly-again-2026-12-12-graphrt-0170)
+> [again with 0.17.0](#verified-on-real-fly-again-2026-12-12-graphrt-0170),
+> [percentiles, retirement and drain](#percentiles-retirement-and-drain-2026-12-12)
 > and [Not verified yet on real Fly](#not-verified-yet-on-real-fly).
 > See [docs/gateway.md](gateway.md#providers).
 > This page describes how the Fly target behaves and how to set it up.
@@ -21,7 +22,7 @@ deployment version is a **pool of Fly Machines** in one app:
 | Crate / feature | `graphrt-provider-fly`, cargo feature `provider-fly` (`deploy` sub-feature for `graphrt deploy`) |
 | Addressing | per replica, over Fly's private 6PN network: `http://[fdaa:…]:8080` |
 | Scaler | the gateway (0→N, least loaded) |
-| Wake | `start` of a pooled Machine: resumes a **suspended** snapshot first (target p95 ≤ 800 ms), then a stopped one (cold, target p95 ≤ 2.5 s) |
+| Wake | `start` of a pooled Machine: resumes a **suspended** snapshot first (target p95 ≤ 800 ms, measured p50 1.2 s and p95 2.3 s, not met), then a stopped one (cold, target p95 ≤ 2.5 s, measured p95 1.5 s, met) |
 | Release | `suspend`; if Fly refuses (guest > 2 GB, swap, unsupported) it falls back to `stop` (cold) and remembers that for the Machine |
 | Request / SSE limit | none |
 | Grace | `stop_config.timeout` = Fly's `kill_timeout`, set by `graphrt deploy` (default and maximum 300 s) |
@@ -184,18 +185,50 @@ Findings:
 Everything was removed afterwards (both apps, with their Machines, secrets, IPs
 and registry images).
 
+## Percentiles, retirement and drain (2026-12-12)
+
+Measured with the same kind of setup (gateway as a Fly app in `sin`, a pool of
+one Machine of 256 MB per deployment, a workflow that answers `ok` so no model
+call is in the figures, the client on a laptop with about 90 ms of round trip,
+which is also the warm figure). Each cycle waited until the gateway had released
+the Machine (`idle_timeout_secs: 5`), read its state, and sent one run.
+
+| What | Measured |
+| --- | --- |
+| Run on a suspended Machine (`release: suspend`), n = 50 | p50 1.19 s, p95 2.31 s, p99 4.73 s, max 6.31 s, min 0.77 s |
+| Run on a stopped Machine (`release: stop`), n = 50 | p50 1.24 s, p95 1.47 s, max 1.60 s, min 0.95 s |
+| Warm run, n = 50 | p50 87 ms, p95 94 ms |
+| Retirement: version `v2` superseded by `v3`, `GRAPHRT_GATEWAY_VERSION_RETENTION_SECS=90` | the Machine pool of `v2` was destroyed 2 minutes after the deploy of `v3` (`version_retired`, `version_retired_on_platform`) |
+| SIGTERM with a run active (Machine stopped 25 s into a run of 100 s, `--drain-timeout 58s`) | the node did not finish in the drain time, the run was preempted and re-dispatched to the second Machine (epoch 2), the node ran again, `run_succeeded` after 189 s |
+
+The resume of a suspended Machine is above the 800 ms target at p50 and at p95.
+A stop and start is within its 2.5 s target. In these runs suspend was not
+faster than stop at p50, and its tail was longer. The measurement does not say
+where the time goes (the gateway's `start` and `wait` calls or the Machine).
+
+Findings:
+
+- A gateway Machine that is replaced loses its store when the store is on the
+  Machine's disk (`/tmp/gateway.db` in the test): it forgot the versions it had
+  registered, so it never retired the older pool. Put the store on a volume, or
+  expect `graphrt deploy` to register the versions again.
+- The Free plan of Fly allows 3 Machines, which limited the tests to a gateway
+  and two pool Machines at a time.
+- As on the other targets, the `answer` field of a run record can repeat the
+  text of an answer node that ran again after a preemption (`waited waited
+  100.0`). The `outputs` are exact.
+
 ## Not verified yet on real Fly
 
-The Fly target ran on a real organization. How the provider tests run is described in
-[CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests). Not measured yet:
+The Fly target ran on a real organization. How the provider tests run is
+described in [CONTRIBUTING.md](../CONTRIBUTING.md#provider-conformance-tests).
+Not measured yet:
 
-- C2 with n of at least 50 wakes per kind in one region (five resumes above).
 - Suspend refusal: the real status and body for guests above 2 GB and for swap
   (assumed: a 4xx classified `Fatal` and a `stop` fallback).
-- The exact `/wait` semantics after `suspend`, rate limits during a wake storm
-  (C1 with 20 or more Machines), and a 412 when someone else holds a lease.
-- C3, C6 and C7 with a run still active: drain within `kill_timeout`, and long SSE
-  over 6PN without buffering.
+- Rate limits during a wake storm (C1 with 20 or more Machines), and a 412 when
+  someone else holds a lease.
+- C6 and C7: long SSE over 6PN without buffering.
 - C12: orphan Machines after a `kill -9` of the gateway.
 - A per app deploy token for the gateway, and the gateway outside Fly over WireGuard.
 

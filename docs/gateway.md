@@ -6,7 +6,8 @@ nothing and can be stopped at any time. Every run (sync, streaming, async,
 webhook, cron) is a stream the gateway holds, so a run survives the agent being
 drained, preempted or killed, and survives a restart of the gateway itself.
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)). Build with `--features gateway` (local-process agents) and
+> Status: stable for the local, Kubernetes, Cloud Run, ECS Fargate, Lambda and Fly targets, preview for Azure Container Apps and active/passive HA
+> ([stability.md](stability.md#stable-in-10)). Build with `--features gateway` (local-process agents) and
 > add the providers you run on: `gateway-k8s`, `gateway-cloud-run`,
 > `gateway-ecs`, `gateway-lambda`, `gateway-fly`, `gateway-aca`, or `gateway-all`
 > (see [Providers](#providers)).
@@ -390,6 +391,11 @@ pauses with a snapshot and is re-dispatched at once, so a run longer than the
 cap continues instead of being cut. On Lambda (no grace) a run past the
 function timeout fails with `platform_timeout`.
 
+`GRAPHRT_GATEWAY_VERSION_RETENTION_SECS` (seconds, default 604800) shortens the
+7 days. It is a test aid: with it, retirement runs every minute instead of every
+hour, so a deploy and its retirement can be tried on a real platform in a few
+minutes.
+
 Retirement: when a version's 7-day pool expires the gateway closes it (new
 resumes get `410 version_retired`) and frees what the platform keeps for it:
 Cloud Run traffic tags (`deploy-cloud-run`), Container Apps revisions
@@ -521,6 +527,20 @@ in the same region, 2026-11-27):
 Fly (one run each, 2026-11-28, see [gateway-fly.md](gateway-fly.md#verified-on-real-fly-2026-11-28)):
 a run that woke a stopped pool Machine took 4.0 to 7.0 s end to end, model call
 included, and the next run 0.7 s.
+
+Real clouds with n of 50 or more (2026-12-12, a workflow that answers `ok`, no model call, gateway in the same region):
+
+| What | Measured | Where |
+| --- | --- | --- |
+| Cloud Run: run on an instance that has to start, n = 60 (20 at once) | p50 1.73 s, p95 5.00 s, p99 7.07 s (target 2 s: not met in a burst of 20) | `asia-southeast1`, gateway on an `e2-small` VM |
+| Cloud Run: warm run, n = 50 | p50 13 ms, p95 19 ms | same |
+| ECS Fargate: run that starts a task from zero, n = 50 | p50 14.9 s, p95 19.0 s, max 19.2 s (target p95 45 s: met) | `ap-southeast-1`, 0.5 vCPU / 1 GiB, gateway on a `t3.small` |
+| ECS Fargate: warm run, n = 49 | p50 2 ms, p95 2 ms | same |
+| Lambda: 50 runs at once on a function with no warm environment | p50 0.46 s, p95 0.53 s, max 0.64 s, `Init Duration` p50 223 ms, p95 275 ms (n = 45) | `ap-southeast-1`, 1024 MB |
+| Lambda: warm run, n = 50 | p50 58 ms, p95 63 ms | same |
+| Fly: run on a suspended Machine, n = 50 | p50 1.19 s, p95 2.31 s, max 6.31 s (target p95 800 ms: not met) | `sin`, shared CPU 256 MB, client with 90 ms of round trip |
+| Fly: run on a stopped Machine, n = 50 | p50 1.24 s, p95 1.47 s (target p95 2.5 s: met) | same |
+| Fly: warm run, n = 50 | p50 87 ms, p95 94 ms | same |
 
 Real clouds again with graphrt 0.17.0 (2026-12-12, a three node workflow with a
 small model, gateway in the same region, each figure includes the model call,

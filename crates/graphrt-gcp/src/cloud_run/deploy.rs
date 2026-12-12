@@ -79,8 +79,7 @@ impl CloudRunDeployDriver {
             return Err(DeployError::invalid("cannot retire the version that serves new traffic"));
         }
         let body = serde_json::json!({ "traffic": render_traffic(&latest_tag, Some(&existing), &retired) });
-        let resource = format!("{}?updateMask=traffic", names.resource);
-        let operation = self.admin.patch_service(&resource, &body, false).await?;
+        let operation = self.admin.patch_service(&names.resource, &body, Some("traffic"), false).await?;
         self.admin.wait_operation(operation, self.config.deploy_timeout, self.config.operation_poll_interval).await?;
         Ok(())
     }
@@ -103,7 +102,7 @@ impl CloudRunDeployDriver {
             }
         }
         let body = render_service(&self.config, spec, &names, &settings, existing.as_ref())?;
-        let operation = self.admin.patch_service(&names.resource, &body, false).await?;
+        let operation = self.admin.patch_service(&names.resource, &body, None, false).await?;
         let service = self
             .admin
             .wait_operation(operation, self.config.deploy_timeout, self.config.operation_poll_interval)
