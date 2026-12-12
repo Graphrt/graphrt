@@ -214,9 +214,6 @@ Findings:
   expect `graphrt deploy` to register the versions again.
 - The Free plan of Fly allows 3 Machines, which limited the tests to a gateway
   and two pool Machines at a time.
-- As on the other targets, the `answer` field of a run record can repeat the
-  text of an answer node that ran again after a preemption (`waited waited
-  100.0`). The `outputs` are exact.
 
 ## Not verified yet on real Fly
 

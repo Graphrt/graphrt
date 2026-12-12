@@ -206,7 +206,30 @@ async fn start_run(State(state): State<Arc<AgentState>>, headers: HeaderMap, bod
             }
         }
         let first_execution = previous == 0 && !resumed;
+        if mode == "answer_drain" {
+            // An answer node streams its text as the values it needs arrive. The first
+            // execution is drained after the start of that text, the next one runs the node
+            // again from its start and ends it with a final chunk.
+            let chunks: &[(&str, bool)] = if first_execution {
+                &[("waited ", false)]
+            } else {
+                &[("waited ", false), ("100.0", false), ("", true)]
+            };
+            for (text, is_final) in chunks {
+                let (_, id, _) = emit(json!({ "type": "node_started" }));
+                let _ = sender
+                    .send(frame(
+                        "response",
+                        Some(format!("{id}.0")),
+                        &json!({ "node_id": "answer", "text": text, "is_final": is_final }),
+                    ))
+                    .await;
+            }
+        }
         let terminal = match mode.as_str() {
+            "answer_drain" if first_execution => {
+                json!({ "type": "run_paused", "reasons": [{ "frame": "", "node_id": null, "kind": "drained", "data": { "cause": "SIGTERM", "resume": "client" } }], "snapshot": snapshot(&run_id) })
+            }
             "hitl" if !resumed => {
                 json!({ "type": "run_paused", "reasons": [{ "frame": "", "node_id": "ask", "kind": "human_input", "data": null }], "snapshot": snapshot(&run_id) })
             }

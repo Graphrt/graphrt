@@ -148,6 +148,17 @@ pub struct LiveRun {
     /// Id (`N.k`) of the last `response` chunk added to the record's answer, so a
     /// re-dispatched execution that repeats chunks does not add them twice.
     answer_cursor: Mutex<Option<(u64, u64)>>,
+    /// The answer as far as its nodes finished (their last chunk was `is_final`), seen by
+    /// this process. A node that ran again after a drain streams its text from the start,
+    /// so what an interrupted execution had of it is dropped when the next one starts.
+    answer_committed: Mutex<Option<AnswerCommit>>,
+}
+
+/// The answer text of finished answer nodes: its length and the last chunk it holds.
+#[derive(Debug, Clone, Copy)]
+struct AnswerCommit {
+    len: usize,
+    cursor: Option<(u64, u64)>,
 }
 
 impl std::fmt::Debug for LiveRun {
@@ -179,6 +190,7 @@ impl LiveRun {
             callback,
             new_run: std::sync::atomic::AtomicBool::new(false),
             answer_cursor: Mutex::new(None),
+            answer_committed: Mutex::new(None),
         })
     }
 
@@ -190,14 +202,29 @@ impl LiveRun {
         if cursor.is_some_and(|seen| (index, chunk) <= seen) {
             return;
         }
+        let before = *cursor;
         *cursor = Some((index, chunk));
-        if let Some(text) = serde_json::from_slice::<Json>(frame.data.as_bytes())
-            .ok()
-            .as_ref()
-            .and_then(|data| data.get("text"))
-            .and_then(Json::as_str)
-        {
+        let data = serde_json::from_slice::<Json>(frame.data.as_bytes()).ok();
+        let mut committed = self.answer_committed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if committed.is_none() {
+            *committed = Some(AnswerCommit { len: answer.len(), cursor: before });
+        }
+        if let Some(text) = data.as_ref().and_then(|data| data.get("text")).and_then(Json::as_str) {
             answer.push_str(text);
+        }
+        if data.as_ref().and_then(|data| data.get("is_final")).and_then(Json::as_bool) == Some(true) {
+            *committed = Some(AnswerCommit { len: answer.len(), cursor: *cursor });
+        }
+    }
+
+    /// Drops the text an earlier execution streamed for answer nodes it did not finish:
+    /// the node runs again and streams its text from the start.
+    fn drop_unfinished_answer(&self, answer: &mut String) {
+        let committed = *self.answer_committed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(AnswerCommit { len, cursor }) = committed else { return };
+        if answer.len() > len && answer.is_char_boundary(len) {
+            answer.truncate(len);
+            *self.answer_cursor.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
         }
     }
 
@@ -787,6 +814,7 @@ impl Gateway {
 
     /// Pumps one agent stream until a terminal event or a break.
     async fn pump(&self, run: &LiveRun, stream: &mut AgentStream, record: &mut RunRecord) -> Outcome {
+        run.drop_unfinished_answer(&mut record.answer);
         let mut buffer: Vec<(u64, StoredEvent)> = Vec::new();
         let mut flush_at: Option<Instant> = None;
         loop {

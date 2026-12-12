@@ -106,6 +106,15 @@ async fn runs_drained_by_sigterm_continue_on_another_execution() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answer_text_of_a_node_that_ran_again_after_a_drain_is_not_repeated() {
+    let gateway = start_gateway(Options::default()).await;
+    let (_, record) = gateway.post(&runs(), json!({ "inputs": { "mode": "answer_drain", "events": 0 } })).await;
+    assert_eq!(record["status"], "succeeded", "{record}");
+    assert_eq!(record["outputs"]["executions"], 2);
+    assert_eq!(record["answer"], "waited 100.0", "the unfinished text of the first execution is dropped: {record}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_stream_is_reclaimed_from_the_orphan_report() {
     let gateway = start_gateway(Options::default()).await;
     let (_, record) = gateway.post(&runs(), json!({ "inputs": { "mode": "break_once" } })).await;
