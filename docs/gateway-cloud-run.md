@@ -267,9 +267,9 @@ Findings:
   dispatches.
 - Retirement dropped nothing in graphrt 0.17.0: the call said "retired on the
   platform" but the update mask was glued to another query parameter
-  (`updateMask=traffic?allowMissing=true`), which Cloud Run ignores. The fake
-  server of the conformance tests accepted it too. Fixed, and the fake now reads
-  the query like Cloud Run does.
+  (`updateMask=traffic?allowMissing=true`), which Cloud Run ignores. The
+  conformance tests did not catch it. Fixed, and the tests now read the query
+  the way Cloud Run does.
 - The deploy of a version with more than 20 instances failed with "Max instances
   must be set to 20 or fewer to set the requested total CPU" in a project with
   the default quota (1 vCPU per instance). A retirement hit "Quota exceeded for
