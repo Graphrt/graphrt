@@ -9,6 +9,57 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-12
+
+A release for personal data and plugin permissions: `pii_guard` now covers the `agent`, `question-classifier` and `parameter-extractor` nodes, a plugin changed after its install to ask for more permissions is not loaded until approved, and permissions are approved line by line. `graphrt eval` tests files a run writes, `graphrt savings --apply` writes the cheaper models into the workflow file, and `graphrt heal --max-cost-idr` limits a healing in rupiah. A minor, since features went in and `pii_guard: block` changes behavior for those nodes.
+
+### Added
+
+- `graphrt eval`: `file: PATH` on any assertion tests a file the workflow writes (a CSV, a
+  report, a JSON summary) instead of its output. The path is relative to the eval file and may
+  use test variables. A missing file, or one last changed before the run started, fails the
+  assertion, a `not-` one too.
+- `graphrt savings --yes --apply` writes each `switch` of the advice into the workflow file: the
+  node's model becomes the cheaper one. Only those words change (comments and the other nodes
+  stay), and each change is checked by reading the file again, or nothing is written.
+- `graphrt heal --max-cost-idr RP`: the most a healing may spend on the proposing model, in
+  rupiah at the graphrt-router's price, turned into a token budget before any call.
+- `graphrt serve --channel`: on Telegram, a reply to the question message of an
+  approval answers that request with no code, as on WhatsApp and Slack.
+
+### Changed
+
+- `pii_guard` now also guards the `agent`, `question-classifier` and
+  `parameter-extractor` nodes, and the `pii_guard` of the document is their
+  default too (it reached only `llm` nodes, so those three sent personal data
+  unchecked). An agent is checked before every turn, the results of its tools
+  included. **Changes behavior:** a document with `pii_guard: block` at its top
+  now stops such a node with `pii_detected` when its model input holds personal
+  data. Set `pii_guard: off` on a node to leave it out.
+
+### Fixed
+
+- `graphrt serve --channel`: an approver is shown the next request when the one
+  on their screen ends outside the chat. A request answered in the approvals
+  inbox, or stopped when its time ran out, stayed first in the approver's list
+  for runs that were not started from a chat, so the requests behind it were
+  never shown and a typed answer could reach one the approver had not seen.
+- `pii_guard`: a number is a card only when a card network can have issued it (first digit 2
+  to 6, 13 digits only for Visa, 14 and 15 only for Diners and American Express). Order numbers
+  of 16 to 18 digits that start with 1 and Indonesian mobile numbers written `628...` no longer
+  count as card numbers when they pass the Luhn check (one in ten does), so a table of orders is
+  not stopped, and such a phone number is reported as a phone.
+
+### Security
+
+- `graphrt plugin install`: `--approve-permissions="<line>"` (repeatable) approves only the
+  lines it names, as the refusal prints them, and an update that adds any other line still
+  stops. `--approve-permissions` alone approves every line as before.
+- An installed plugin whose folder was changed outside `graphrt plugin install` (copied over,
+  pulled, installed by another program) to ask for more permissions than were approved is not
+  loaded, and `graphrt plugin list` says what it adds. `graphrt plugin approve NAME [LINE]...`
+  approves it.
+
 ## [0.16.0] - 2026-12-10
 
 Gemini on Vertex AI: with `GOOGLE_GENAI_USE_VERTEXAI=true` the `gemini` provider, the Gemini image model and a new `vertex` embedder call Vertex AI in a Google Cloud project, signed in with Google credentials instead of an API key, so Gemini usage is billed to a Google Cloud billing account. Workflows do not change, and a Gemini API key keeps working without the switch. A minor, since a feature went in.
