@@ -58,6 +58,8 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
             image_tools: args.image_tools,
             #[cfg(feature = "image")]
             image_model: args.image_model.clone(),
+            #[cfg(feature = "image")]
+            image_gps: args.image_gps,
             #[cfg(feature = "documents")]
             document_tools: args.document_tools,
         }),

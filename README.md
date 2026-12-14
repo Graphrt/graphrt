@@ -168,6 +168,10 @@ prints a JSON Schema for editors. The format is in
   sites, REST APIs, Google Drive, Notion and SharePoint. See
   [docs/serving.md](docs/serving.md#knowledge-base-api) and
   [docs/knowledge-connectors.md](docs/knowledge-connectors.md).
+- **Files and images**: an agent workspace with file tools, vision input
+  that is checked, stripped of metadata and resized, and `image` tools that
+  read a photo's capture time, orientation and compass heading (GPS only when
+  the host allows it). See [docs/files-and-images.md](docs/files-and-images.md).
 - **Evaluation**: `graphrt eval` runs test cases with assertions, agent
   trajectories and LLM judges, and gates CI on the pass rate. See
   [docs/evals.md](docs/evals.md).

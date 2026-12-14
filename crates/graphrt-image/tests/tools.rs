@@ -17,7 +17,9 @@ use graphrt_image::{
     PROVIDER, probe,
 };
 use serde_json::json;
-use support::{SECRET, black_png, contains, jpeg, jpeg_with_metadata, png, png_with_metadata};
+use support::{
+    SECRET, black_png, camera_tiff, contains, jpeg, jpeg_with_exif, jpeg_with_metadata, png, png_with_metadata,
+};
 
 fn path(raw: &str) -> WorkspacePath {
     WorkspacePath::parse(raw).unwrap()
@@ -406,4 +408,53 @@ async fn a_file_named_for_another_format_holds_that_format() {
     assert!(made.text.contains("image/jpeg"), "{}", made.text);
     let made = call(&tools, "generate", json!({"prompt": "x"})).await;
     assert!(made.text.starts_with("Generated: generated/image-1.jpg (image/jpeg"), "{}", made.text);
+}
+
+#[tokio::test]
+async fn info_returns_capture_time_orientation_and_heading_on_request() {
+    let workspace = workspace_with(&[("photos/site.jpg", jpeg_with_exif(64, 48, &camera_tiff(true)))]).await;
+    let tools = ImageTools::new(workspace);
+    let plain = call(&tools, "info", json!({"path": "photos/site.jpg"})).await;
+    assert_eq!(plain.data.get_path(&["metadata"]), None, "only on request");
+
+    let info = call(&tools, "info", json!({"path": "photos/site.jpg", "metadata": true})).await;
+    assert!(!info.is_error, "{}", info.text);
+    assert_eq!(info.data.get_path(&["metadata", "orientation"]), Some(Value::Int(6)));
+    assert_eq!(info.data.get_path(&["metadata", "taken_at"]), Some(Value::from("2026-05-01T08:30:00+07:00")));
+    assert_eq!(info.data.get_path(&["metadata", "heading"]), Some(Value::Float(123.45)));
+    assert_eq!(info.data.get_path(&["metadata", "heading_reference"]), Some(Value::from("true")));
+    assert_eq!(info.data.get_path(&["metadata", "gps"]), None);
+    assert!(info.text.contains("taken 2026-05-01T08:30:00+07:00"), "{}", info.text);
+    assert!(info.text.contains("camera facing 123.45 degrees (true north)"), "{}", info.text);
+    assert!(!info.text.contains("106.82") && !info.text.contains(SECRET), "{}", info.text);
+
+    let bare = workspace_with(&[("plain.png", png(8, 8))]).await;
+    let info = call(&ImageTools::new(bare), "info", json!({"path": "plain.png", "metadata": true})).await;
+    assert_eq!(info.data.get_path(&["metadata", "taken_at"]), Some(Value::Null));
+    assert!(info.text.contains("No capture time, orientation or heading recorded"), "{}", info.text);
+}
+
+#[tokio::test]
+async fn gps_needs_the_host_and_the_call_to_ask() {
+    let workspace = workspace_with(&[("site.jpg", jpeg_with_exif(64, 48, &camera_tiff(false)))]).await;
+    let parameters = |specs: Vec<graphrt_core::tool::ToolSpec>| {
+        specs.into_iter().find(|spec| spec.name == "info").unwrap().parameters["properties"].clone()
+    };
+
+    let closed = ImageTools::new(workspace.clone());
+    assert!(parameters(closed.list().await.unwrap()).get("gps").is_none());
+    let refused = call(&closed, "info", json!({"path": "site.jpg", "gps": true})).await;
+    assert!(refused.is_error && refused.text.contains("does not read the GPS position"), "{}", refused.text);
+
+    let open = ImageTools::new(workspace).with_gps();
+    assert!(parameters(open.list().await.unwrap()).get("gps").is_some());
+    let without = call(&open, "info", json!({"path": "site.jpg", "metadata": true})).await;
+    assert_eq!(without.data.get_path(&["metadata", "gps"]), None, "the host allowing it is not enough");
+    let info = call(&open, "info", json!({"path": "site.jpg", "gps": true})).await;
+    assert!(!info.is_error, "{}", info.text);
+    assert_eq!(info.data.get_path(&["metadata", "gps", "latitude"]), Some(Value::Float(-6.21)));
+    assert_eq!(info.data.get_path(&["metadata", "gps", "longitude"]), Some(Value::Float(106.82)));
+    assert_eq!(info.data.get_path(&["metadata", "gps", "altitude"]), Some(Value::Float(12.5)));
+    assert_eq!(info.data.get_path(&["metadata", "orientation"]), Some(Value::Int(6)));
+    assert!(info.text.contains("latitude -6.21, longitude 106.82"), "{}", info.text);
 }
