@@ -1,9 +1,15 @@
 //! Anthropic Messages API provider (streaming, tool use, extended thinking).
 //!
 //! Extended thinking is enabled through [`ChatRequest::extra`], e.g.
-//! `{"thinking": {"type": "enabled", "budget_tokens": 2048}}`. Signed thinking
+//! `{"thinking": {"type": "adaptive"}}`. Signed thinking
 //! blocks are returned as provider state and replayed on the next turn, which
 //! the API requires when thinking is combined with tool use.
+//!
+//! A JSON Schema response format is sent as native structured output
+//! (`output_config.format`) to the models that take it, adapted by
+//! [`crate::anthropic_schema`]; other models, and schemas the API would refuse,
+//! get the schema in the system prompt instead. [`ChatRequest::effort`] is sent
+//! as `output_config.effort`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -148,8 +154,12 @@ impl ChatModel for AnthropicModel {
 
     fn chat(&self, mut request: ChatRequest) -> BoxFuture<'_, Result<ChatStream, LlmError>> {
         Box::pin(async move {
-            let warning = crate::params::fit_claude_sampling(&mut request);
-            let body = build_body_with(&request, self.config.cache_system)?;
+            let sampling = crate::params::fit_claude_sampling(&mut request);
+            let (body, format) = build_body_with(&request, self.config.cache_system)?;
+            let warning = match (sampling, format) {
+                (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+                (a, b) => a.or(b),
+            };
             let name = self.config.credential_name.as_str();
             let mut retried = false;
             loop {
@@ -208,11 +218,15 @@ pub const MIN_CACHED_SYSTEM_CHARS: usize = 4_000;
 
 #[cfg(test)]
 pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
-    build_body_with(req, false)
+    build_body_with(req, false).map(|(body, _)| body)
 }
 
+/// Effort levels of `output_config.effort`.
+pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
 /// [`build_body`], marking a long system prompt for the provider's prompt cache when `cache_system` is set.
-pub(crate) fn build_body_with(req: &ChatRequest, cache_system: bool) -> Result<Json, LlmError> {
+/// Also returns a warning when a JSON Schema the model could take natively had to go in the system prompt.
+pub(crate) fn build_body_with(req: &ChatRequest, cache_system: bool) -> Result<(Json, Option<String>), LlmError> {
     check_extra(req)?;
     let mut system_parts: Vec<String> = Vec::new();
     // (role, blocks); consecutive messages with the same role are merged, as the API requires alternation.
@@ -257,13 +271,33 @@ pub(crate) fn build_body_with(req: &ChatRequest, cache_system: bool) -> Result<J
         }
     }
 
+    let mut output_config = Map::new();
+    if let Some(effort) = &req.effort {
+        if !EFFORT_LEVELS.contains(&effort.as_str()) {
+            return Err(LlmError::Config(format!(
+                "`effort` must be one of low, medium, high, xhigh, max (got `{effort}`)"
+            )));
+        }
+        output_config.insert("effort".into(), json!(effort));
+    }
+    let mut warning = None;
     match &req.response_format {
         Some(ResponseFormat::JsonObject) => {
             system_parts.push("Respond with a single valid JSON object and nothing else.".to_owned());
         }
-        Some(ResponseFormat::JsonSchema { schema, .. }) => system_parts.push(format!(
-            "Respond with a single valid JSON value matching this JSON Schema and nothing else:\n{schema}"
-        )),
+        // An `output_config.format` of the extra parameters is sent as is.
+        Some(ResponseFormat::JsonSchema { .. }) if extra_output_format(req) => {}
+        Some(ResponseFormat::JsonSchema { schema, .. }) => match native_format(&req.model, schema) {
+            Ok(format) => {
+                output_config.insert("format".into(), format);
+            }
+            Err(problem) => {
+                warning = problem;
+                system_parts.push(format!(
+                    "Respond with a single valid JSON value matching this JSON Schema and nothing else:\n{schema}"
+                ));
+            }
+        },
         None | Some(ResponseFormat::Text) => {}
     }
 
@@ -316,9 +350,41 @@ pub(crate) fn build_body_with(req: &ChatRequest, cache_system: bool) -> Result<J
         body.insert("stop_sequences".into(), json!(req.stop));
     }
     for (k, v) in &req.extra {
-        body.insert(k.clone(), v.clone());
+        match (k.as_str(), v) {
+            // The extra `output_config` adds to the request's own (`effort`, `format`), which win.
+            ("output_config", Json::Object(extra)) => {
+                for (key, value) in extra {
+                    output_config.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
+            _ => {
+                body.insert(k.clone(), v.clone());
+            }
+        }
     }
-    Ok(Json::Object(body))
+    if !output_config.is_empty() {
+        body.insert("output_config".into(), Json::Object(output_config));
+    }
+    Ok((Json::Object(body), warning))
+}
+
+/// Whether the extra parameters already set `output_config.format`.
+fn extra_output_format(req: &ChatRequest) -> bool {
+    req.extra.get("output_config").and_then(|c| c.get("format")).is_some()
+}
+
+/// The `output_config.format` for `schema`, or, when it must go in the system prompt instead,
+/// the warning to give (none for a model that does not take the native format).
+fn native_format(model: &str, schema: &Json) -> Result<Json, Option<String>> {
+    if !crate::anthropic_schema::supports_native_format(model) {
+        return Err(None);
+    }
+    let adapted = crate::anthropic_schema::native_schema(schema).map_err(|problem| {
+        Some(format!(
+            "structured output: {problem}, which {model} cannot take as native structured output; the schema was sent in the system prompt and the answer is checked against it"
+        ))
+    })?;
+    Ok(json!({"type": "json_schema", "schema": adapted}))
 }
 
 /// Kind of an open content block.
@@ -667,6 +733,96 @@ mod tests {
         assert!(matches!(d.decode(ev), Err(LlmError::Decode(_))));
     }
 
+    fn schema_request(model: &str, schema: Json) -> ChatRequest {
+        ChatRequest::new(model, vec![Message::system("be brief"), Message::user("x")])
+            .with_response_format(ResponseFormat::JsonSchema { name: "out".into(), schema, strict: false })
+    }
+
+    fn person() -> Json {
+        json!({"type": "object", "required": ["name"], "properties": {
+            "name": {"type": "string"}, "age": {"type": "integer", "minimum": 0}
+        }})
+    }
+
+    #[test]
+    fn a_schema_goes_in_output_config_for_models_that_take_it() {
+        let (body, warning) = build_body_with(&schema_request("claude-opus-5-5", person()), false).unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(body["system"], "be brief", "the system prompt is left as written");
+        let format = &body["output_config"]["format"];
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert_eq!(format["schema"]["properties"]["age"]["description"], "(minimum: 0)");
+        assert!(format.get("name").is_none(), "the format takes only `type` and `schema`");
+    }
+
+    #[test]
+    fn older_models_get_the_schema_in_the_system_prompt() {
+        let (body, warning) = build_body_with(&schema_request("claude-sonnet-4-5", person()), false).unwrap();
+        assert_eq!(warning, None, "the prompt is the only way for this model");
+        assert!(body.get("output_config").is_none());
+        let system = body["system"].as_str().unwrap();
+        assert!(system.starts_with("be brief") && system.contains("\"minimum\":0"), "{system}");
+    }
+
+    #[test]
+    fn a_schema_the_api_would_refuse_goes_in_the_system_prompt_with_a_warning() {
+        let schema = json!({"type": "object"});
+        let (body, warning) = build_body_with(&schema_request("claude-opus-5-5", schema), false).unwrap();
+        assert!(body.get("output_config").is_none());
+        assert!(body["system"].as_str().unwrap().contains("JSON Schema"));
+        let warning = warning.unwrap();
+        assert!(warning.contains("lists no properties") && warning.contains("claude-opus-5-5"), "{warning}");
+    }
+
+    #[test]
+    fn an_output_format_of_the_extra_parameters_is_kept_and_merged_with_effort() {
+        let custom = json!({"type": "json_schema", "schema": {"type": "object", "properties": {}, "additionalProperties": false}});
+        let req = schema_request("claude-opus-5-5", person()).with_effort("high").with_extra(
+            "output_config",
+            json!({"format": custom, "effort": "low", "task_budget": {"type": "tokens", "total": 20000}}),
+        );
+        let body = build_body(&req).unwrap();
+        assert_eq!(body["output_config"]["format"], custom);
+        assert_eq!(body["output_config"]["effort"], "high", "the request's own effort wins");
+        assert_eq!(body["output_config"]["task_budget"]["total"], 20000);
+        assert_eq!(body["system"], "be brief");
+    }
+
+    #[test]
+    fn effort_is_sent_in_output_config_and_checked() {
+        let req = ChatRequest::new("claude-opus-5-5", vec![Message::user("x")]).with_effort("xhigh");
+        let body = build_body(&req).unwrap();
+        assert_eq!(body["output_config"], json!({"effort": "xhigh"}));
+        assert!(body.get("effort").is_none());
+        let bad = ChatRequest::new("claude-opus-5-5", vec![Message::user("x")]).with_effort("extreme");
+        match build_body(&bad) {
+            Err(LlmError::Config(message)) => assert!(message.contains("low, medium, high, xhigh, max"), "{message}"),
+            other => panic!("expected a config error, got {other:?}"),
+        }
+        let plain = build_body(&ChatRequest::new("claude-opus-5-5", vec![Message::user("x")])).unwrap();
+        assert!(plain.get("output_config").is_none());
+    }
+
+    #[test]
+    fn native_format_keeps_tools_and_thinking() {
+        let req = schema_request("claude-sonnet-5-5", person())
+            .with_tools(vec![ToolSpec {
+                name: "lookup".into(),
+                description: "d".into(),
+                parameters: json!({"type": "object"}),
+                effects: Vec::new(),
+            }])
+            .with_tool_choice(ToolChoice::Auto)
+            .with_extra("thinking", json!({"type": "adaptive"}));
+        let body = build_body(&req).unwrap();
+        assert_eq!(body["tools"][0]["name"], "lookup");
+        assert_eq!(body["tool_choice"]["type"], "auto");
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+    }
+
     #[test]
     fn malformed_tool_arguments_are_not_replayed_as_empty_input() {
         let mut assistant = Message::assistant("");
@@ -722,15 +878,15 @@ mod tests {
         let mut req = ChatRequest::new("m", vec![Message::user("hi")]);
         req.messages.insert(0, Message::system(long.clone()));
 
-        let cached = build_body_with(&req, true).unwrap();
+        let cached = build_body_with(&req, true).unwrap().0;
         assert_eq!(cached["system"][0]["type"], "text");
         assert_eq!(cached["system"][0]["text"].as_str().unwrap().trim_end(), long.trim_end());
         assert_eq!(cached["system"][0]["cache_control"]["type"], "ephemeral");
 
-        assert!(build_body_with(&req, false).unwrap()["system"].is_string(), "off: one string as before");
+        assert!(build_body_with(&req, false).unwrap().0["system"].is_string(), "off: one string as before");
         let mut short = ChatRequest::new("m", vec![Message::user("hi")]);
         short.messages.insert(0, Message::system("be brief"));
-        assert_eq!(build_body_with(&short, true).unwrap()["system"], "be brief");
+        assert_eq!(build_body_with(&short, true).unwrap().0["system"], "be brief");
     }
 
     #[test]

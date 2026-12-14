@@ -390,7 +390,10 @@ async fn a_dead_provider_fails_over_to_claude_with_structured_output_charged_at_
     assert_eq!(outputs(&events)["structured"], json!({"city": "Paris", "sunny": true}));
     let body = anthropic_seen.lock().unwrap()[0].clone();
     assert_eq!(body["model"], "claude-haiku-4-5");
-    assert!(body["system"].as_str().unwrap().contains("JSON Schema"), "{body}");
+    // Claude Haiku 4.5 takes the schema as native structured output, closed as the API requires.
+    assert_eq!(body["output_config"]["format"]["type"], "json_schema", "{body}");
+    assert_eq!(body["output_config"]["format"]["schema"]["additionalProperties"], false);
+    assert!(!body["system"].as_str().unwrap_or_default().contains("JSON Schema"), "{body}");
     assert_eq!(failovers(&events)[0]["provider"], "anthropic");
     // The step names the model that answered, not the one it was set to.
     let metadata = events

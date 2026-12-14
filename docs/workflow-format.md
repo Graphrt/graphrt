@@ -826,6 +826,14 @@ Streams `text` (and `reasoning`). Outputs `text`, `reasoning`, `usage`,
 `finish_reason`, and `structured_output` when enabled. `{{#context#}}` inserts
 the context value as data.
 
+The schema reaches the model in the provider's own structured output mode
+where it has one (OpenAI `response_format`, Gemini `responseSchema`, Claude
+`output_config.format`; see [providers](providers.md)), otherwise in the
+system prompt; either way the answer is checked against the schema.
+`completion_params.effort` (`low`, `medium`, `high`, `xhigh`, `max`) sets how
+much the model thinks: Anthropic sends it as `output_config.effort`, OpenAI as
+`reasoning_effort`; Gemini and Bedrock refuse it.
+
 #### Personal data in the model input (`pii_guard`)
 
 `pii_guard: block` checks what the model is about to receive (the prompt after its templates, the
@@ -1663,7 +1671,9 @@ model:
   example) gets only those it has an equivalent for (`seed` for Gemini,
   `top_k` as Gemini `topK`, `top_k` and `thinking` for Claude on Bedrock) and
   the step's `warnings` name the ones it was not sent, such as
-  `presence_penalty`, `frequency_penalty` or `logit_bias`. The primary model
+  `presence_penalty`, `frequency_penalty` or `logit_bias`. `effort` reaches
+  OpenAI and Anthropic fallbacks; Gemini and Bedrock fallbacks get the request
+  without it and a warning. The primary model
   and fallbacks of the same API (OpenAI -> Azure OpenAI) get them all.
 - Claude 4.1 and later (Anthropic API and Bedrock) refuse `temperature` and
   `top_p` together. With both set, they get the temperature only and the

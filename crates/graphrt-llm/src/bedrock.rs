@@ -341,6 +341,7 @@ fn supports_tool_result_images(model: &str) -> bool {
 /// Build the Converse request body.
 pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
     check_extra(req)?;
+    crate::types::refuse_effort(req, "Bedrock")?;
     let mut system_parts: Vec<String> = Vec::new();
     let mut turns: Vec<(&'static str, Vec<Json>)> = Vec::new();
     let mut push = |role: &'static str, blocks: Vec<Json>| {
@@ -749,6 +750,12 @@ mod tests {
     use super::*;
     use crate::types::{Message, ToolCall, collect};
     use graphrt_core::tool::ToolSpec;
+
+    #[test]
+    fn effort_is_refused() {
+        let req = ChatRequest::new("anthropic.claude-sonnet-4-6", vec![Message::user("x")]).with_effort("high");
+        assert!(matches!(build_body(&req), Err(LlmError::Config(m)) if m.contains("`effort`")));
+    }
 
     fn event(kind: &str, payload: Json) -> Vec<u8> {
         encode(

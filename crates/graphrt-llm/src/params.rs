@@ -144,11 +144,20 @@ pub(crate) fn adapt_request(
     provider: &str,
     model: &str,
 ) -> Vec<String> {
-    if request.extra.is_empty() {
-        return Vec::new();
+    let mut warnings = Vec::new();
+    if !request.extra.is_empty() {
+        let (extra, dropped) = for_fallback(&request.extra, from, to, provider, model);
+        request.extra = extra;
+        warnings = dropped;
     }
-    let (extra, warnings) = for_fallback(&request.extra, from, to, provider, model);
-    request.extra = extra;
+    // `effort` is a field every provider reads, but Gemini and Bedrock refuse it.
+    if request.effort.is_some() && matches!(to, Some(ParamDialect::Gemini | ParamDialect::Bedrock)) {
+        request.effort = None;
+        warnings.push(format!(
+            "fallback {provider}/{model}: completion parameter `effort` was not sent, {} has no equivalent for this model",
+            to.map_or("", ParamDialect::as_str)
+        ));
+    }
     warnings
 }
 
@@ -340,5 +349,21 @@ mod tests {
             for_fallback(&gemini, Some(ParamDialect::Gemini), Some(ParamDialect::Anthropic), "a", "claude-haiku-4-5");
         assert_eq!(kept, extra(json!({"top_k": 3})));
         assert!(warnings[0].contains("`thinkingConfig`"), "{warnings:?}");
+    }
+
+    #[test]
+    fn effort_reaches_openai_and_anthropic_fallbacks_only() {
+        let base = ChatRequest::new("m", Vec::new()).with_effort("high");
+        for (to, kept) in [
+            (ParamDialect::OpenAi, true),
+            (ParamDialect::Anthropic, true),
+            (ParamDialect::Gemini, false),
+            (ParamDialect::Bedrock, false),
+        ] {
+            let mut request = base.clone();
+            let warnings = adapt_request(&mut request, Some(ParamDialect::Anthropic), Some(to), "p", "x");
+            assert_eq!(request.effort.is_some(), kept, "{to:?}");
+            assert_eq!(warnings.iter().any(|w| w.contains("`effort`")), !kept, "{to:?}: {warnings:?}");
+        }
     }
 }

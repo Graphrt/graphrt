@@ -70,6 +70,8 @@ pub use http::prewarm_http_client;
 
 #[cfg(feature = "anthropic")]
 pub mod anthropic;
+#[cfg(feature = "anthropic")]
+pub mod anthropic_schema;
 #[cfg(feature = "bedrock")]
 pub mod bedrock;
 #[cfg(feature = "gemini")]

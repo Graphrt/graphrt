@@ -96,6 +96,10 @@ impl ModelConfig {
                         _ => return Err(bad("a string or a list of strings")),
                     };
                 }
+                "effort" => {
+                    let effort = value.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| bad("a string"))?;
+                    req.effort = Some(effort.trim().to_owned());
+                }
                 reserved if RESERVED_EXTRA_KEYS.contains(&reserved) => {
                     return Err(NodeError::invalid_input(format!(
                         "completion parameter `{key}` is managed by the node and cannot be set"
@@ -1318,6 +1322,20 @@ mod tests {
         assert!(!req.extra.contains_key("mode"));
         assert_eq!(cfg.completion_params["temperature"], "{{#start.t#}}");
         assert_eq!(cfg.selectors(), vec![Selector::of("start", "t")]);
+    }
+
+    #[test]
+    fn effort_is_a_request_field_not_an_extra_parameter() {
+        let mut pool = VariablePool::new();
+        pool.insert("start", "effort", Value::from("xhigh"));
+        let req = model_config(serde_json::json!({"effort": "{{#start.effort#}}"})).request(vec![], &pool).unwrap();
+        assert_eq!(req.effort.as_deref(), Some("xhigh"));
+        assert!(!req.extra.contains_key("effort"));
+        let req = model_config(serde_json::json!({"effort": ""})).request(vec![], &pool).unwrap();
+        assert_eq!(req.effort, None);
+        let err = model_config(serde_json::json!({"effort": 3})).request(vec![], &pool).unwrap_err();
+        assert_eq!(err.kind, "invalid_input");
+        assert!(err.message.contains("`effort` must be a string"), "{}", err.message);
     }
 
     #[test]
