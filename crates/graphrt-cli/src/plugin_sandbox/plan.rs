@@ -280,7 +280,20 @@ fn glob_root(
         }
         return Ok(home);
     }
-    refuse_wide_folder(variable.unwrap_or_default(), &real, host_env)?;
+    // A symlink between the variable's folder and the `*` must not lead out of it. The folder itself may be a symlink:
+    // that is the operator's choice.
+    let name = variable.unwrap_or_default();
+    let value = host_env(name).map(PathBuf::from).unwrap_or_default();
+    let value_real = std::fs::canonicalize(&value).unwrap_or(value);
+    if !real.starts_with(&value_real) {
+        return Err(format!(
+            "`permissions.exec` entry `{entry}` starts at `{}`, which leads to `{}`, outside `${{{name}}}` (`{}`)",
+            fixed.display(),
+            real.display(),
+            value_real.display()
+        ));
+    }
+    refuse_wide_folder(name, &real, host_env)?;
     Ok(real)
 }
 
@@ -837,6 +850,35 @@ mod tests {
         let env = |name: &str| (name == variable).then(|| base.clone());
         let error = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
         assert!(error.contains("outside"), "{error}");
+    }
+
+    #[test]
+    fn a_symlink_between_a_variables_folder_and_the_star_leads_nowhere_but_the_folder_itself_may_be_one() {
+        let tmp = tempfile_dir("plan-exec-mid");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let variable = "GRAPHRT_PLUGIN_P__BROWSERS_DIR";
+        let real_folder = tmp.join("real-browsers");
+        std::fs::create_dir_all(real_folder.join("mid").join("chromium-1")).unwrap();
+        let permissions = Permissions {
+            env: vec![variable.into()],
+            exec: Some(ExecPermission::Programs(vec![format!("${{{variable}}}/mid/*")])),
+            ..Permissions::default()
+        };
+        // `VAR/mid` is a symlink to `/usr`: the star would list `/usr`.
+        let folder = tmp.join("browsers");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink("/usr", folder.join("mid")).unwrap();
+        let base = folder.display().to_string();
+        let env = |name: &str| (name == variable).then(|| base.clone());
+        let error = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
+        assert!(error.contains("outside"), "{error}");
+        // The variable's own value is a symlink to a folder made for the plugin: the operator's choice, and it works.
+        let link = tmp.join("link-to-browsers");
+        std::os::unix::fs::symlink(&real_folder, &link).unwrap();
+        let base = link.display().to_string();
+        let env = |name: &str| (name == variable).then(|| base.clone());
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap();
+        assert!(plan.exec.contains(&real_folder.join("mid").join("chromium-1")), "{:?}", plan.exec);
     }
 
     #[test]
