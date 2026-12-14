@@ -727,12 +727,28 @@ The slim agent builds leave it out.
   is_parallel: true
   parallel_nums: 5                   # max 100
   error_handle_mode: terminated      # terminated | continue-on-error | remove-abnormal-output
+  max_failed_ratio: 0.2              # optional, 0 to 1
   flatten_output: true
 - { id: each_start, type: iteration-start, parent: each }
 - { id: work, type: llm, parent: each, ... }   # reads {{#each.item#}} and {{#each.index#}}
 ```
 
 Output `output`: one result per item, in input order.
+
+`error_handle_mode` decides what a failed item does. `terminated` fails the
+node at the first failure and cancels the items still running.
+`continue-on-error` puts `null` in the item's place in `output`;
+`remove-abnormal-output` leaves the item out. In both, output `errors` lists
+every failed item in input order, for example
+`[{"index": 1, "error_type": "timeout", "error": "..."}]`, and is empty when
+none failed.
+
+`max_failed_ratio` fails the node with error type `failed_ratio_exceeded` when
+the share of failed items is above it: with `0.2`, 2 failures in 10 items
+pass and 3 fail the node. It stops as soon as the share is out of reach and
+cancels the items still running, and its message names the last failed item's
+error. `0` fails on the first failure. Unset, any number of items may fail.
+It has no effect in `terminated` mode.
 
 ### `workflow`
 

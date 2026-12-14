@@ -9,6 +9,11 @@
 //! - `continue-on-error`: a failed item contributes `null`.
 //! - `remove-abnormal-output`: a failed item contributes nothing.
 //!
+//! In the last two modes the `errors` output lists each failed item (`index`,
+//! `error_type`, `error`), and `max_failed_ratio` fails the node as soon as
+//! the failed share of all items is above it: past that point no remaining
+//! item can bring the share back, so in-flight items are cancelled.
+//!
 //! When an item pauses (e.g. waiting for human input), no new items are
 //! started; in-flight items finish, then the node pauses with its progress and
 //! the paused item snapshots as resume state.
@@ -34,6 +39,9 @@ use crate::value::Value;
 pub const DEFAULT_PARALLELISM: usize = 10;
 /// Upper bound on concurrently running items.
 pub const MAX_PARALLELISM: usize = 100;
+/// Error type of an iteration that failed because more items failed than
+/// `max_failed_ratio` allows.
+pub const FAILED_RATIO_EXCEEDED: &str = "failed_ratio_exceeded";
 
 /// Failure handling for individual items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +67,11 @@ pub struct IterationConfig {
     pub error_handle_mode: ErrorMode,
     #[serde(default = "yes")]
     pub flatten_output: bool,
+    /// Largest share of failed items (0.0 to 1.0) that still lets the node
+    /// succeed in `continue-on-error` and `remove-abnormal-output` mode.
+    /// Unset: any number of items may fail.
+    #[serde(default)]
+    pub max_failed_ratio: Option<f64>,
 }
 
 fn default_parallelism() -> usize {
@@ -77,6 +90,32 @@ enum ItemOutcome {
     Removed,
 }
 
+/// Error of one failed item, kept for the `errors` output.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredItemError")]
+struct ItemError {
+    error_type: String,
+    error: String,
+}
+
+/// Persisted form of [`ItemError`]: snapshots written before `error_type`
+/// existed hold the message alone.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredItemError {
+    Typed { error_type: String, error: String },
+    Message(String),
+}
+
+impl From<StoredItemError> for ItemError {
+    fn from(stored: StoredItemError) -> Self {
+        match stored {
+            StoredItemError::Typed { error_type, error } => Self { error_type, error },
+            StoredItemError::Message(error) => Self { error_type: String::new(), error },
+        }
+    }
+}
+
 /// Resume state of a paused iteration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct IterationState {
@@ -87,7 +126,7 @@ struct IterationState {
     usage: Usage,
     /// Failed items (continue-on-error / remove-abnormal-output), by index.
     #[serde(default)]
-    errors: BTreeMap<usize, String>,
+    errors: BTreeMap<usize, ItemError>,
 }
 
 impl IterationState {
@@ -150,11 +189,33 @@ impl IterationNode {
         if config.is_parallel && config.parallel_nums == 0 {
             return Err(ConfigError::new(doc, "parallel_nums must be at least 1"));
         }
+        if let Some(ratio) = config.max_failed_ratio
+            && !(0.0..=1.0).contains(&ratio)
+        {
+            return Err(ConfigError::new(doc, format!("max_failed_ratio must be between 0 and 1, got {ratio}")));
+        }
         Ok(Self { config })
     }
 
     fn concurrency(&self) -> usize {
         if self.config.is_parallel { self.config.parallel_nums.clamp(1, MAX_PARALLELISM) } else { 1 }
+    }
+
+    /// The node's error once the failed items exceed `max_failed_ratio`.
+    ///
+    /// `latest` is the item that failed last; the message carries its error.
+    fn too_many_failures(&self, state: &IterationState, latest: usize, error: &NodeError) -> Option<NodeError> {
+        let ratio = self.config.max_failed_ratio?;
+        let failed = state.errors.len();
+        // Both counts fit far below 2^52, so the conversion is exact.
+        if failed as f64 <= ratio * state.total as f64 {
+            return None;
+        }
+        let message = format!(
+            "{failed} of {} iteration items failed, above max_failed_ratio {ratio}; item {latest} failed: {}",
+            state.total, error.message
+        );
+        Some(NodeError::fatal(FAILED_RATIO_EXCEEDED, message))
     }
 
     async fn execute(&self, ctx: NodeContext) -> NodeResult {
@@ -255,7 +316,13 @@ impl IterationNode {
                             state.results.insert(index, ItemOutcome::Removed);
                         }
                     }
-                    state.errors.insert(index, error.message.clone());
+                    state
+                        .errors
+                        .insert(index, ItemError { error_type: error.kind.clone(), error: error.message.clone() });
+                    if let Some(failure) = self.too_many_failures(&state, index, &error) {
+                        // Dropping `running` cancels every in-flight item.
+                        return Err(failure);
+                    }
                 }
                 SubgraphResult::Paused { snapshot, reasons } => {
                     state.paused.insert(index, snapshot);
@@ -277,10 +344,11 @@ impl IterationNode {
             return Ok(NodeOutcome::Paused(pause_request(&pause_reasons, &state.to_persisted())?));
         }
 
-        let errors = Value::array(state.errors.iter().map(|(index, message)| {
+        let errors = Value::array(state.errors.iter().map(|(index, item_error)| {
             Value::object([
                 ("index", Value::Int(i64::try_from(*index).unwrap_or(i64::MAX))),
-                ("error", Value::from(message.as_str())),
+                ("error_type", Value::from(item_error.error_type.as_str())),
+                ("error", Value::from(item_error.error.as_str())),
             ])
         }));
         let ordered: Vec<Value> = state
@@ -439,9 +507,74 @@ mod tests {
         let NodeOutcome::Completed(o) = r else { panic!() };
         assert_eq!(o.outputs.get("output"), Some(&Value::from_json(json!([2, null]))));
 
+        assert_eq!(
+            o.outputs.get("errors"),
+            Some(&Value::from_json(json!([{"index": 1, "error_type": "boom", "error": "item three"}])))
+        );
+
         let r = node(cfg("remove-abnormal-output", false)).run(ctx(json!([1, 3]), body)).await.unwrap();
         let NodeOutcome::Completed(o) = r else { panic!() };
         assert_eq!(o.outputs.get("output"), Some(&Value::from_json(json!([2]))));
+        assert_eq!(
+            o.outputs.get("errors"),
+            Some(&Value::from_json(json!([{"index": 1, "error_type": "boom", "error": "item three"}])))
+        );
+    }
+
+    fn ratio_cfg(mode: &str, ratio: f64) -> serde_json::Value {
+        let mut config = cfg(mode, false);
+        config["max_failed_ratio"] = json!(ratio);
+        config
+    }
+
+    #[tokio::test]
+    async fn failures_within_max_failed_ratio_succeed() {
+        let body = Arc::new(FakeBody::default());
+        // One of two items failed: 0.5 is not above 0.5.
+        let r = node(ratio_cfg("continue-on-error", 0.5)).run(ctx(json!([1, 3]), body)).await.unwrap();
+        let NodeOutcome::Completed(o) = r else { panic!("{r:?}") };
+        assert_eq!(o.outputs.get("output"), Some(&Value::from_json(json!([2, null]))));
+    }
+
+    #[tokio::test]
+    async fn failures_above_max_failed_ratio_fail_the_node() {
+        for mode in ["continue-on-error", "remove-abnormal-output"] {
+            let body = Arc::new(FakeBody::default());
+            let error = node(ratio_cfg(mode, 0.5)).run(ctx(json!([3, 3, 1]), body.clone())).await.unwrap_err();
+            assert_eq!(error.kind, FAILED_RATIO_EXCEEDED, "{mode}");
+            assert!(!error.retryable);
+            assert!(error.message.contains("2 of 3 iteration items failed"), "{}", error.message);
+            assert!(error.message.contains("item three"), "{}", error.message);
+            // Sequential: the second failure already settles it, item 1 never starts.
+            assert_eq!(body.calls.load(Ordering::SeqCst), 2, "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_max_failed_ratio_fails_on_the_first_failure() {
+        let body = Arc::new(FakeBody::default());
+        let error = node(ratio_cfg("continue-on-error", 0.0)).run(ctx(json!([3, 1]), body)).await.unwrap_err();
+        assert_eq!(error.kind, FAILED_RATIO_EXCEEDED);
+    }
+
+    #[test]
+    fn max_failed_ratio_outside_zero_to_one_is_rejected() {
+        for ratio in [-0.1, 1.5] {
+            let doc = NodeDoc::new("it", "iteration", ratio_cfg("continue-on-error", ratio));
+            let config: IterationConfig = doc.parse_config().unwrap();
+            assert!(IterationNode::new(&doc, config).is_err(), "{ratio}");
+        }
+    }
+
+    #[test]
+    fn resume_state_with_message_only_errors_still_loads() {
+        let state: IterationState =
+            serde_json::from_value(json!({"total": 2, "results": {}, "paused": {}, "writes": [],
+                                          "usage": Usage::default(), "errors": {"1": "old message"}}))
+            .unwrap();
+        assert_eq!(state.errors.get(&1), Some(&ItemError { error_type: String::new(), error: "old message".into() }));
+        let round_trip: IterationState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(round_trip, state);
     }
 
     #[tokio::test]

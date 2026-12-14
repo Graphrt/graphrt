@@ -409,12 +409,18 @@ pub(crate) fn iteration() -> NodeDescriptor {
                 "parallel_nums": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
                 "error_handle_mode": { "type": "string", "enum": ["terminated", "continue-on-error", "remove-abnormal-output"], "default": "terminated" },
                 "flatten_output": { "type": "boolean", "default": true },
+                "max_failed_ratio": {
+                    "type": "number", "minimum": 0, "maximum": 1,
+                    "description": "Fail the node when the share of failed items is above this (continue-on-error and remove-abnormal-output)"
+                },
                 "start_node_id": { "type": "string", "description": "Ignored; the body entry is detected" }
             }),
             &["iterator_selector"],
         ))
         .output(OutputDescriptor::new("output", ValueType::ArrayAny).describe("Per-item results in input order"))
-        .output(OutputDescriptor::new("errors", ValueType::ArrayObject).describe("[{index, error}] in continue-on-error mode"))
+        .output(OutputDescriptor::new("errors", ValueType::ArrayObject).describe(
+            "[{index, error_type, error}] of failed items in continue-on-error and remove-abnormal-output mode",
+        ))
         .container()
 }
 
