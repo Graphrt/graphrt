@@ -311,8 +311,8 @@ pub fn bundle(args: crate::args::BundleArgs) -> Result<u8, CliError> {
 fn build_cmd(args: crate::args::BundleBuildArgs) -> Result<u8, CliError> {
     let text = std::fs::read_to_string(&args.workflow)
         .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", args.workflow.display())))?;
-    // Prompt files travel in the document: the host has no folder to read them from.
-    let (text, as_json) = crate::diagnostics::with_prompt_files(&args.workflow, text)?;
+    // Prompt and code files travel in the document: the host has no folder to read them from.
+    let (text, as_json) = crate::diagnostics::with_workflow_files(&args.workflow, text)?;
     let workflow = graphrt_core::Workflow::parse(&text)
         .map_err(|e| CliError::invalid(format!("{}: {e}", args.workflow.display())))?;
     let stem = args.workflow.file_stem().and_then(|s| s.to_str()).unwrap_or("workflow").to_owned();
@@ -526,7 +526,7 @@ fn helper_workflows(entry: &graphrt_core::Workflow, entry_name: &str, folder: &P
         };
         let text = std::fs::read_to_string(&path)
             .map_err(|e| CliError::usage(format!("cannot read `{}`: {e}", path.display())))?;
-        let (text, as_json) = crate::diagnostics::with_prompt_files(&path, text)?;
+        let (text, as_json) = crate::diagnostics::with_workflow_files(&path, text)?;
         let workflow =
             graphrt_core::Workflow::parse(&text).map_err(|e| CliError::invalid(format!("{}: {e}", path.display())))?;
         let file_name = match as_json {

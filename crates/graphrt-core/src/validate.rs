@@ -209,32 +209,24 @@ pub(crate) fn did_you_mean(suggestion: &Option<String>) -> String {
 }
 
 /// Parse, check and compile a JSON or YAML document, collecting every finding.
-/// A prompt message that names a `file` is an error: see [`validate_text_with`].
+/// A prompt message or a `code` that names a `file` is an error: see [`validate_text_with`].
 pub fn validate_text(text: &str, registry: &Registry) -> Validation {
     validate_text_with(text, registry, None)
 }
 
 /// [`validate_text`] for a document loaded from a file: `read` reads the
-/// prompt files its messages name, relative to the document
-/// ([`crate::prompt_files`]).
+/// prompt files its messages name ([`crate::prompt_files`]) and the code
+/// files of its `code` nodes (`code_files`, feature `code-files`), relative to the document.
 pub fn validate_text_with(
     text: &str,
     registry: &Registry,
     read: Option<crate::prompt_files::ReadFile<'_>>,
 ) -> Validation {
-    #[cfg_attr(not(feature = "prompt-files"), allow(unused_mut))]
     let mut raw = match parse_raw(text) {
         Ok(raw) => raw,
         Err(diagnostic) => return Validation { diagnostics: vec![*diagnostic], graph: None },
     };
-    // Only builds with model nodes have prompts to read.
-    #[cfg(feature = "prompt-files")]
-    let files = crate::prompt_files::inline(&mut raw, read);
-    #[cfg(not(feature = "prompt-files"))]
-    let files: Vec<Diagnostic> = {
-        let _ = read;
-        Vec::new()
-    };
+    let files = inline_files(&mut raw, read);
     let mut validation =
         if files.is_empty() { validate_value(raw, registry) } else { Validation { diagnostics: files, graph: None } };
     // Positions are only needed to report findings; a clean document skips the
@@ -250,6 +242,18 @@ pub fn validate_text_with(
     // Document order; findings without a position keep their relative order at the end.
     validation.diagnostics.sort_by_key(|d| d.span.map_or((u32::MAX, u32::MAX), |s| (s.line, s.column)));
     validation
+}
+
+/// Read the files the document names into it: prompt messages (builds with
+/// model nodes) and the source of `code` nodes (builds with the code node).
+#[cfg_attr(not(any(feature = "prompt-files", feature = "code-files")), allow(unused_mut, unused_variables))]
+fn inline_files(raw: &mut serde_json::Value, read: Option<crate::prompt_files::ReadFile<'_>>) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    #[cfg(feature = "prompt-files")]
+    found.extend(crate::prompt_files::inline(raw, read));
+    #[cfg(feature = "code-files")]
+    found.extend(crate::code_files::inline(raw, read));
+    found
 }
 
 /// Check and compile an already-decoded document (no source positions).

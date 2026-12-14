@@ -25,7 +25,8 @@ remote = ["dep:graphrt-http", "dep:reqwest"]
 python = ["dep:tokio", "tokio/process", "tokio/io-util", "tokio/time", "tokio/rt"]
 
 [dependencies]
-graphrt-core.workspace = true
+# `code-files`: `code: {file: ...}` is read when a workflow is validated.
+graphrt-core = { workspace = true, features = ["code-files"] }
 graphrt-http = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 futures.workspace = true

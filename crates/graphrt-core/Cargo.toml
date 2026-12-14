@@ -70,6 +70,10 @@ parallel-budget = ["budgets"]
 # read by `validate::validate_text_with`: builds with model nodes (graphrt-llm
 # turns it on). Without it a `file` is left for the node to refuse.
 prompt-files = []
+# A `code` node's `code: {file: ...}` (`graphrt_core::code_files`), read by
+# `validate::validate_text_with`: builds with the code node (graphrt-code turns
+# it on). Without it a `file` is left for the node to refuse.
+code-files = []
 # The `delay` node: a fixed or random wait between steps (a pause between the
 # messages of a loop). Left out of the slim builds.
 delay = []

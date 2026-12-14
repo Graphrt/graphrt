@@ -1555,6 +1555,29 @@ variables: [{ variable: items, value_selector: [start, items] }]
 outputs: { total: { type: number } }
 ```
 
+#### Code from a file
+
+Longer logic can live in its own `.js` or `.py` file, with editor support, a
+linter and unit tests of its own, instead of a YAML string:
+
+```yaml
+- id: merge
+  type: code
+  code_language: javascript
+  code: { file: ../scripts/merge.js }   # relative to the workflow file
+  variables: [{ variable: rows, value_selector: [fetch, json] }]
+```
+
+The file is read when the workflow is loaded (`graphrt run`, `validate`,
+`serve`, `eval`, `inspect`), and its text is the node's `code`. A missing or
+empty file is reported like any other error of the document, at the node's
+`code`. The source becomes part of the loaded document: the fingerprint of a
+paused run covers it, so a run is not resumed against a changed file, and
+`graphrt bundle build` and `graphrt deploy` put the source in what they ship. A document handed over
+as text (an HTTP API, an embedder) has no folder to read from, so a `file`
+there is an error. `code_language` is not taken from the file's extension:
+set `python3` for a `.py` file.
+
 ### `knowledge-index`
 
 Adds, replaces or removes documents of a dataset of the knowledge base the
