@@ -32,6 +32,8 @@ const UNIX_ABI: ABI = ABI::V9;
 pub const UNIX_SOCKET_ABI: u8 = UNIX_ABI as u8;
 /// Scopes (no signals or abstract sockets outside the sandbox) need Landlock 6 (Linux 6.12).
 const SCOPE_ABI: ABI = ABI::V6;
+/// The same version as a number, for messages and the decision whether a scope can be set.
+pub const SCOPE_SOCKET_ABI: u8 = SCOPE_ABI as u8;
 
 /// What this machine's kernel can enforce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

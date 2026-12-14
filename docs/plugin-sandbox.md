@@ -33,7 +33,7 @@ fields are in the [manifest reference](plugin-manifest.md#permissions).
 | `domains` | Open TCP connections to these hosts and no others. With bubblewrap installed this is a boundary (the plugin runs in a network namespace and the proxy is its only way out), without it a guard for honest plugins, see [Two levels](#two-levels-isolated-and-guard). `host` means port 443, `host:port` another port, `*.suffix` any subdomain of `suffix` (not `suffix` itself, and not a suffix other people can register: `*.com`, `*.co.uk`, `*.amazonaws.com`, `*.github.io` are refused, name the host). Needs HTTPS through the proxy, see below. |
 | `fs.read` | Read these folders or files. Absolute, relative to the plugin directory, or `${NAME}` (see below). |
 | `fs.write` | Read and write these folders. Same forms. |
-| `exec` | `false`: no other program. A list of names (looked up on `PATH`) or absolute paths: those programs. `true`: any program. |
+| `exec` | `false`: no other program. A list of names (looked up on `PATH`), absolute paths, paths inside the plugin directory or `${NAME}` folders as `fs` has them (a `*` may stand for part of one folder name, see [Versioned folders](#versioned-folders-in-exec)): those programs. `true`: any program. |
 | `display` | `true`: talk to the display server of the session graphrt runs in, so a headed browser can open its window. See [Windows: `display`](#windows-display). |
 | `env` | The host variables the process receives (as before). |
 | `secrets` / `secret_names` | The plaintext secrets the plugin receives, for a trusted plugin: `true` all of them, or the listed names only. Others stay `******`. A name is the last part of the selector (`user_jwt` for `{{#start.user_jwt#}}`) and the key of a tool call `context`. |
@@ -139,6 +139,32 @@ put it where root owns it, or use `--plugin-sandbox-level guard`.
 `bwrap` runs with `--die-with-parent`: the plugin, its forwarder and the namespace end with graphrt, also when
 graphrt is killed or a timeout ends the call.
 
+## Versioned folders in `exec`
+
+A browser installed by a tool lives in a folder with a version in its name (`chromium-1255`), which changes with every
+update. An `exec` entry can name it with the same folder variables `fs` has, and with a `*` for the part that changes:
+
+```json
+{
+  "permissions": {
+    "env": ["GRAPHRT_PLUGIN_BROWSER__BROWSERS_DIR"],
+    "display": true,
+    "exec": ["${GRAPHRT_PLUGIN_BROWSER__BROWSERS_DIR}/chromium*-*"]
+  }
+}
+```
+
+- `${NAME}` and `${NAME}/sub` are the folder the person who runs graphrt sets in that variable, listed in `env` and
+  named after the plugin, exactly as for `fs`. A variable that is not set grants nothing. A folder that names the
+  root or the person's home is refused. A name with a `/` that does not start with it (`browsers/chromium-*`) is inside the plugin directory, and a bare name is looked up on `PATH`.
+- `*` stands for any run of characters inside one folder name (`chromium-*` is `chromium-1255` and `chromium-1300`,
+  `chromium*-*` also `chromium_headless_shell-1255`). It does not cross a `/`, there is no `**` and no other pattern
+  character, and a pattern gives at most 32 folders. A pattern that matches nothing grants nothing and says so, and the
+  plugin still starts: a browser that is not installed is not an error of the manifest.
+- A folder entry grants the whole folder to read and run (a browser needs its libraries and resources next to it), where a path to one program grants that program.
+- `..` is refused, and a `*` is allowed after a folder variable or in a path inside the plugin directory only: a
+  program name (`g*t`) or an absolute path (`/usr/bin/g*`) stays what it was.
+
 ## Windows: `display`
 
 A plugin that opens windows, such as a headed browser, has to talk to the display server of the session. Under the
@@ -191,7 +217,9 @@ namespace of its own, and in a network namespace too when it has no network at a
 - no host abstract sockets. X11 clients (libxcb) try the server's abstract socket first and give up on any error but
   "not there", and Landlock's scope on abstract sockets answers "not allowed". In a namespace the socket is simply not
   there and they use the one by path. Without a network namespace (a plugin with `network: true` or no bubblewrap)
-  that scope is left off for a plugin with `display`, so it can also reach the abstract sockets of this machine.
+  that scope is left off for a plugin with `display`, so it can also reach the abstract sockets of this machine (the
+  D-Bus bus has one). `graphrt plugin list` says so next to the plugin when that is the case here. A plugin that does
+  not need the network should not declare `network: true` for that reason.
 
 Without bubblewrap `plugin list` says what is missing. It was measured with Chromium (Playwright's) headed on Xvfb:
 with the manifest above and bubblewrap the window opens, without `display` it does not, and without bubblewrap the
