@@ -282,12 +282,16 @@ mod installer {
         trust: TrustOptions<'_>,
         out: &mut impl Write,
     ) -> Result<(), CliError> {
+        let mut prereleases: Vec<(String, String)> = Vec::new();
         let from_marketplace: Option<Vec<Listed<CatalogEntry>>> =
             match open_marketplace(marketplace_flag, index_flag, trust)? {
                 Some(marketplace) => {
                     #[cfg(feature = "plugin-yank")]
                     if let Some(install_dir) = graphrt_plugin::default_install_dir() {
                         marketplace.apply_to_installed(&install_dir);
+                    }
+                    if channel == Channel::Stable {
+                        prereleases = marketplace.prerelease_only(ReleaseKind::Plugin, query);
                     }
                     Some(marketplace.search(ReleaseKind::Plugin, query, channel)?)
                 }
@@ -303,6 +307,16 @@ mod installer {
             }
         };
         let write_error = |error: std::io::Error| CliError::failed(error.to_string());
+        // The stable channel does not list a plugin that only has pre-releases: say where it is.
+        for (name, version) in &prereleases {
+            eprintln!(
+                "note: {} has no stable version, only the pre-release {}: add `--channel beta` to list it, or install it with `graphrt plugin install {}@{}`",
+                printable(name),
+                printable(version),
+                printable(name),
+                printable(version)
+            );
+        }
         if matches.is_empty() {
             let message = match query {
                 Some(query) => format!("no catalog plugins match `{query}`"),

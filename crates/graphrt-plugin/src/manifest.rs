@@ -462,6 +462,12 @@ pub struct Permissions {
     #[cfg(feature = "sandbox")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec: Option<ExecPermission>,
+    /// Process plugins: may talk to the display server of the person's session (the X11 socket `$DISPLAY` names, or
+    /// the Wayland socket of `$WAYLAND_DISPLAY`), so a headed browser can open its window. It matters in a manifest
+    /// that declares a sandbox (`domains`, `fs` or `exec`) and does not make one declare it. Enforced by a sandbox.
+    #[cfg(feature = "sandbox")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub display: bool,
 }
 
 #[cfg(feature = "sandbox")]
@@ -623,6 +629,9 @@ fn validate_permissions(plugin: &str, permissions: &Permissions, runtime: &Runti
         && process.inherit_env
     {
         return Err("`inherit_env` hands the plugin every variable of the host, which a sandbox is there to prevent: list the ones it needs in `permissions.env`".into());
+    }
+    if permissions.display && !matches!(runtime, Runtime::Process(_)) {
+        return Err("`permissions.display` applies to `runtime: process` only: WebAssembly plugins have no window, and HTTP and MCP plugins run elsewhere".into());
     }
     if sandboxed && !matches!(runtime, Runtime::Process(_)) {
         return Err("`permissions.domains`, `fs` and `exec` apply to `runtime: process` only: WebAssembly plugins have no access beyond `network`, and HTTP and MCP plugins run elsewhere".into());
@@ -1614,6 +1623,35 @@ mod tests {
                 .permissions
                 .declares_sandbox()
         );
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn display_is_a_permission_that_declares_no_sandbox_by_itself() {
+        let alone = with_permissions(serde_json::json!({"display": true})).unwrap();
+        assert!(alone.permissions.display);
+        assert!(!alone.permissions.declares_sandbox(), "display only loosens a sandbox, it does not start one");
+        let with_exec = with_permissions(serde_json::json!({"display": true, "exec": ["chromium"]})).unwrap();
+        assert!(with_exec.permissions.display && with_exec.permissions.declares_sandbox());
+        assert!(!with_permissions(serde_json::json!({"exec": false})).unwrap().permissions.display);
+        // Not written back when off, so a manifest that does not use it stays readable by older graphrt.
+        let written =
+            serde_json::to_value(&with_permissions(serde_json::json!({"exec": false})).unwrap().permissions).unwrap();
+        assert!(written.get("display").is_none(), "{written}");
+        assert!(with_permissions(serde_json::json!({"display": "yes"})).is_err());
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn display_is_for_process_plugins_only() {
+        let mut v = base();
+        v["permissions"] = serde_json::json!({"display": true});
+        assert!(PluginManifest::from_json(&v.to_string()).is_ok(), "the base manifest is a process plugin");
+        let wasm = serde_json::json!({
+            "name": "w", "runtime": "wasm", "module": "plugin.wasm", "permissions": {"display": true}
+        });
+        let error = PluginManifest::from_json(&wasm.to_string()).unwrap_err().to_string();
+        assert!(error.contains("`permissions.display` applies to `runtime: process` only"), "{error}");
     }
 
     #[cfg(feature = "sandbox")]

@@ -145,10 +145,10 @@ jobs:
           tool: cargo-nextest@0.9.152
       # The isolated level of the plugin sandbox tests runs plugins in a network namespace made by bubblewrap
       # (as the Linux job of ci.yml: Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor).
-      - name: Bubblewrap for the plugin sandbox tests
+      - name: Bubblewrap and Xvfb for the plugin sandbox tests
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends bubblewrap xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-net --unshare-pid --bind / / --proc /proc --dev /dev true
       # Issue #349: on Windows, tests that start a process sometimes all stall in the same 10 to 35 s

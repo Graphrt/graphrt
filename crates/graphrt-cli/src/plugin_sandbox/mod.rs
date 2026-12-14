@@ -19,6 +19,8 @@
 //! What the choice was made against is in `docs/plugin-sandbox.md`.
 
 #[cfg(target_os = "linux")]
+mod display;
+#[cfg(target_os = "linux")]
 mod isolate;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -109,6 +111,9 @@ impl PluginSandbox for ProcessSandbox {
         #[cfg(target_os = "linux")]
         {
             let support = linux::Support::detect();
+            if permissions.display {
+                self.display_check(&support)?;
+            }
             if permissions.domains.is_empty() {
                 return support.files();
             }
@@ -162,6 +167,10 @@ impl PluginSandbox for ProcessSandbox {
         if permissions.domains.iter().any(|d| proxy::names_a_local_address(d)) {
             limits.push("`domains` names this machine or an IP address, so private addresses are reachable".to_owned());
         }
+        #[cfg(target_os = "linux")]
+        if permissions.display {
+            limits.extend(display_limits());
+        }
         // The folders the person's own variables name, as they are on this machine: what is granted, not `${X_DIR}`.
         if let Some(fs) = &permissions.fs {
             for (access, paths) in [("read", &fs.read), ("read and write", &fs.write)] {
@@ -191,7 +200,81 @@ impl PluginSandbox for ProcessSandbox {
     }
 }
 
+/// What `permissions.display` costs on this machine, for the warnings next to the plugin.
+#[cfg(target_os = "linux")]
+fn display_limits() -> Vec<String> {
+    let host = display::resolve(&|name| std::env::var(name).ok(), &|path| path.exists());
+    let mut limits = vec![
+        "`display` lets the plugin use the display server of your session: it can see every window of that server and \
+         send keys and clicks to them, which no sandbox can prevent. Set `DISPLAY` to a dedicated server (Xvfb, \
+         Xephyr) to keep that to what runs in it"
+            .to_owned(),
+    ];
+    let landlock = linux::Support::detect().landlock;
+    if landlock < linux::UNIX_SOCKET_ABI {
+        limits.push(format!(
+            "this kernel cannot say which Unix sockets a plugin may connect to (Landlock {landlock}, it takes {}), so \
+             with `display` the plugin can also reach other sockets it can open, such as the ones of Docker, D-Bus or \
+             ssh-agent",
+            linux::UNIX_SOCKET_ABI
+        ));
+    }
+    if isolate::detect().is_err() {
+        limits.push(
+            "bubblewrap (`bwrap`) is not installed or does not work here: without it the programs the plugin starts \
+             (a browser's renderers) cannot read their own `/proc` entry, and a browser may not start. Install \
+             bubblewrap, see docs/plugin-sandbox.md"
+                .to_owned(),
+        );
+    }
+    limits.extend(host.notes);
+    limits
+}
+
 impl ProcessSandbox {
+    /// Whether this host may run a plugin that declares `display` on a kernel with `support`. Without Landlock 9 a
+    /// plugin that may use one Unix socket may use all of them, so `enforce` (which promises a boundary) refuses unless
+    /// the operator accepts a guard with `--plugin-sandbox-level guard`; `warn` runs it and says so.
+    #[cfg(target_os = "linux")]
+    fn display_check(&self, support: &linux::Support) -> Result<(), String> {
+        if support.landlock >= linux::UNIX_SOCKET_ABI
+            || self.mode != SandboxMode::Enforce
+            || self.level == SandboxLevel::Guard
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "`permissions.display` needs Landlock {} to allow the display's socket and no other (this kernel has {}): \
+             without it the plugin could also connect to the sockets of Docker, D-Bus or ssh-agent. \
+             `--plugin-sandbox-level guard` accepts that, with `enforce`",
+            linux::UNIX_SOCKET_ABI,
+            support.landlock
+        ))
+    }
+
+    /// Put a plugin that declares `display` and no `domains` in a pid namespace (bubblewrap, the network stays the
+    /// host's, closed by seccomp as before), and in a network namespace too when it has no network at all (`closed`):
+    /// the host's abstract sockets are not there then. `None`: not put in a namespace, `Some(netns)` when it is.
+    #[cfg(target_os = "linux")]
+    fn display_namespace(
+        &self,
+        request: &SandboxRequest<'_>,
+        closed: bool,
+        program: &mut PathBuf,
+        program_args: &mut Vec<OsString>,
+    ) -> Option<bool> {
+        if !request.permissions.display || !request.permissions.domains.is_empty() {
+            return None;
+        }
+        let Ok(bwrap) = isolate::detect() else { return None };
+        let mut args = bwrap.args_for(closed);
+        args.push(self.helper.clone().into_os_string());
+        args.append(program_args);
+        *program_args = args;
+        *program = bwrap.program().to_path_buf();
+        Some(closed)
+    }
+
     #[cfg(target_os = "linux")]
     async fn launch_confined(&self, request: &SandboxRequest<'_>) -> Result<SandboxLaunch, String> {
         let scratch =
@@ -247,13 +330,29 @@ impl ProcessSandbox {
             }
             other => other,
         };
+        // A plugin that opens windows starts programs of its own (a browser starts its renderers), and a program that
+        // is not the plugin cannot read its own `/proc/<pid>` under the rules (they name the plugin's pid). In a pid
+        // namespace of its own `/proc` shows nothing of the host, so the whole of it can be read.
+        let display_ns = self.display_namespace(request, matches!(net, Net::Closed), &mut program, &mut program_args);
+        let own_proc = forward.is_some() || display_ns.is_some();
         let mut plan = plan::build(request, scratch.path(), net, std::env::var_os("PATH").as_deref(), &|name| {
             std::env::var(name).ok()
         })?;
+        if own_proc {
+            plan.read.push(PathBuf::from("/proc"));
+        }
+        plan.netns = forward.is_some() || display_ns == Some(true);
         plan.forward = forward;
         let plan_json = serde_json::to_string(&plan).map_err(|e| format!("cannot write its sandbox plan: {e}"))?;
         // Only the helper sees the plan: it is removed before the plugin runs.
         helper_env.push((PLAN_ENV.to_owned(), plan_json));
+        if request.permissions.display {
+            let host = display::resolve(&|name| std::env::var(name).ok(), &|path| path.exists());
+            for note in &host.notes {
+                eprintln!("graphrt sandbox: {}: {note}", request.plugin);
+            }
+            env.extend(host.env);
+        }
         let tmp = scratch.path().display().to_string();
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.push((name.to_owned(), tmp.clone()));

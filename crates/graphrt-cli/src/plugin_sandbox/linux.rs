@@ -28,6 +28,8 @@ const NET_ABI: ABI = ABI::V4;
 /// Connecting to a Unix socket by path is a Landlock right from version 9 (Linux 7.0). Before it
 /// seccomp refuses `socket(AF_UNIX)` instead, so a plugin cannot reach `docker.sock` or a D-Bus bus.
 const UNIX_ABI: ABI = ABI::V9;
+/// The Landlock version that can say which Unix sockets by path a process may connect to, for messages.
+pub const UNIX_SOCKET_ABI: u8 = UNIX_ABI as u8;
 /// Scopes (no signals or abstract sockets outside the sandbox) need Landlock 6 (Linux 6.12).
 const SCOPE_ABI: ABI = ABI::V6;
 
@@ -97,7 +99,7 @@ pub fn apply(plan: &Plan) -> Result<(), String> {
     let support = Support::detect();
     check_support(plan, &support)?;
     restrict_with_landlock(plan, &support)?;
-    install_seccomp(&plan.net, support.landlock)
+    install_seccomp(&plan.net, support.landlock, plan.unix)
 }
 
 /// Whether this kernel can enforce `plan`. A plugin in a network namespace (`plan.forward`) has nothing to reach but
@@ -137,6 +139,15 @@ pub fn apply_forwarder(socket_dir: &Path) -> Result<(), String> {
     }
 }
 
+/// What the process may not reach outside itself: other processes' signals and the host's abstract Unix sockets. A
+/// plugin with `permissions.display` outside a network namespace keeps the second one open: X11 clients (libxcb) try
+/// the server's abstract socket first and give up on any error but "not there", so a refusal would leave them with no
+/// display at all. Inside a namespace of its own that socket is not there, and they use the one by path.
+fn scopes(plan: &Plan) -> landlock::BitFlags<Scope> {
+    let open_abstract = plan.unix && !plan.netns && plan.forward.is_none();
+    if open_abstract { Scope::Signal.into() } else { Scope::from_all(SCOPE_ABI) }
+}
+
 fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> {
     let handles_net = !matches!(plan.net, Net::Open) && support.landlock >= NET_ABI as u8;
     let mut ruleset =
@@ -145,7 +156,7 @@ fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> 
         ruleset = ruleset.handle_access(AccessNet::from_all(NET_ABI)).map_err(|e| format!("landlock: {e}"))?;
     }
     if support.landlock >= SCOPE_ABI as u8 {
-        ruleset = ruleset.scope(Scope::from_all(SCOPE_ABI)).map_err(|e| format!("landlock: {e}"))?;
+        ruleset = ruleset.scope(scopes(plan)).map_err(|e| format!("landlock: {e}"))?;
     }
     let mut ruleset = ruleset.create().map_err(|e| format!("landlock: {e}"))?;
 
@@ -166,6 +177,17 @@ fn restrict_with_landlock(plan: &Plan, support: &Support) -> Result<(), String> 
             };
             ruleset = ruleset.add_rule(PathBeneath::new(fd, access)).map_err(|e| format!("landlock: {path:?}: {e}"))?;
         }
+    }
+    // The display server's socket: connecting to it by path is a right from Landlock 9, and a kernel without it
+    // leaves the right out (the rule is best effort), which is why `plan.unix` opens seccomp's door for it.
+    for path in &plan.connect {
+        let Ok(fd) = PathFd::new(path) else {
+            eprintln!("graphrt sandbox: the display socket {} does not exist, so it is not granted", path.display());
+            continue;
+        };
+        ruleset = ruleset
+            .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
+            .map_err(|e| format!("landlock: {path:?}: {e}"))?;
     }
     if let (true, Net::Proxy { port }) = (handles_net, &plan.net) {
         ruleset = ruleset
@@ -220,20 +242,21 @@ const DENIED_CALLS: &[i64] = &[
 /// Before Landlock 3 `truncate(2)` is not a right, so any file the user can write could be emptied.
 const TRUNCATE_CALLS: &[i64] = &[libc::SYS_truncate, libc::SYS_ftruncate];
 
-fn install_seccomp(net: &Net, landlock: u8) -> Result<(), String> {
-    let program = seccomp_program(net, landlock)?;
+fn install_seccomp(net: &Net, landlock: u8, unix: bool) -> Result<(), String> {
+    let program = seccomp_program(net, landlock, unix)?;
     seccompiler::apply_filter(&program).map_err(|e| format!("seccomp: {e}"))
 }
 
-/// The syscall filter for `net` on a kernel with Landlock `landlock`.
-fn seccomp_program(net: &Net, landlock: u8) -> Result<BpfProgram, String> {
+/// The syscall filter for `net` on a kernel with Landlock `landlock`. `unix`: Unix sockets are allowed whatever the
+/// kernel can pin them to (a plugin with `permissions.display`).
+fn seccomp_program(net: &Net, landlock: u8, unix: bool) -> Result<BpfProgram, String> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     let truncate = if landlock < ABI::V3 as u8 { TRUNCATE_CALLS } else { &[] };
     for call in DENIED_CALLS.iter().chain(truncate) {
         // An empty list matches the call whatever its arguments.
         rules.insert(*call, Vec::new());
     }
-    let unix_by_path_open = landlock >= UNIX_ABI as u8;
+    let unix_by_path_open = landlock >= UNIX_ABI as u8 || unix;
     let mut sockets = Vec::new();
     match net {
         // The network is open on purpose. Unix sockets by path still need the right kernel.
@@ -319,7 +342,41 @@ mod tests {
             exec: vec![],
             net: Net::Proxy { port: 3128 },
             forward: forward.then(|| Forward { socket: "/tmp/x/p.sock".into() }),
+            connect: vec![],
+            unix: false,
+            netns: false,
             optional: vec![],
+        }
+    }
+
+    #[test]
+    fn abstract_sockets_stay_scoped_unless_a_display_outside_a_namespace_needs_them() {
+        let all = Scope::from_all(SCOPE_ABI);
+        let mut plan = plan(false);
+        assert_eq!(scopes(&plan), all);
+        plan.unix = true;
+        assert_eq!(
+            scopes(&plan),
+            landlock::BitFlags::from(Scope::Signal),
+            "libxcb tries the abstract socket first and gives up on EPERM"
+        );
+        plan.netns = true;
+        assert_eq!(scopes(&plan), all, "inside a network namespace the host's abstract sockets are not there");
+        plan.netns = false;
+        plan.forward = Some(Forward { socket: "/tmp/x/p.sock".into() });
+        assert_eq!(scopes(&plan), all);
+    }
+
+    #[test]
+    fn seccomp_programs_build_for_every_way_a_plugin_may_use_unix_sockets() {
+        for (net, landlock, unix) in [
+            (Net::Closed, 6, false),
+            (Net::Closed, 6, true),
+            (Net::Closed, 9, false),
+            (Net::Open, 6, true),
+            (Net::Proxy { port: 3128 }, 6, true),
+        ] {
+            assert!(seccomp_program(&net, landlock, unix).is_ok(), "{net:?} {landlock} {unix}");
         }
     }
 

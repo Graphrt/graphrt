@@ -101,6 +101,9 @@ pub fn grants(permissions: &Permissions) -> BTreeSet<String> {
         grants.extend(fs.read.iter().map(|path| format!("fs read {path}")));
         grants.extend(fs.write.iter().map(|path| format!("fs write {path}")));
     }
+    if permissions.display {
+        grants.insert("display (the windows, screen and keys of your session's display server)".to_owned());
+    }
     match &permissions.exec {
         Some(ExecPermission::Any(true)) => {
             grants.insert("exec any program".to_owned());
@@ -272,6 +275,18 @@ mod tests {
         assert_eq!(diff(&git, &any).added, ["exec any program"]);
         let none = permissions(&[], Some(ExecPermission::Any(false)));
         assert_eq!(diff(&none, &git).added, ["exec git"]);
+    }
+
+    #[test]
+    fn asking_for_the_display_is_a_widening_and_giving_it_up_is_not() {
+        let without = permissions(&["api.acme.com"], Some(ExecPermission::Any(false)));
+        let with = Permissions { display: true, ..without.clone() };
+        let widened = diff(&without, &with);
+        assert_eq!(widened.added.len(), 1, "{widened:?}");
+        assert!(widened.added[0].starts_with("display "), "{widened:?}");
+        assert!(matches!(review(Some(&without), &with), Review::Widened(_)));
+        assert!(!diff(&with, &without).widens());
+        assert!(matches!(review(None, &with), Review::First(lines) if lines.iter().any(|l| l.starts_with("display "))));
     }
 
     #[test]

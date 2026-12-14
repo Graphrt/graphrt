@@ -57,30 +57,37 @@ impl Bwrap {
         &self.path
     }
 
-    /// The arguments that put the command after them in the namespaces.
+    /// The arguments that put the command after them in the namespaces (network, pid, ipc, uts).
     pub fn args(&self) -> Vec<OsString> {
-        [
-            "--unshare-net",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            // The plugin and everything in the namespace die with graphrt, however graphrt ends (SIGKILL, a
-            // timeout that ends the process, an OOM kill): without it they would live on, hold the folders
-            // they were granted and outlast every limit.
-            "--die-with-parent",
-            // No controlling terminal to inject keystrokes into.
-            "--new-session",
-            "--bind",
-            "/",
-            "/",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect()
+        self.args_for(true)
+    }
+
+    /// The arguments for the namespaces of a plugin that has a network of its own (`network`) or shares the host's
+    /// (`permissions.display` without `domains`: it is in a pid namespace for its own `/proc`, not for the network).
+    pub fn args_for(&self, network: bool) -> Vec<OsString> {
+        let net: &[&str] = if network { &["--unshare-net"] } else { &[] };
+        net.iter()
+            .copied()
+            .chain([
+                "--unshare-pid",
+                "--unshare-ipc",
+                "--unshare-uts",
+                // The plugin and everything in the namespace die with graphrt, however graphrt ends (SIGKILL, a
+                // timeout that ends the process, an OOM kill): without it they would live on, hold the folders
+                // they were granted and outlast every limit.
+                "--die-with-parent",
+                // No controlling terminal to inject keystrokes into.
+                "--new-session",
+                "--bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+            ])
+            .map(OsString::from)
+            .collect()
     }
 }
 

@@ -785,6 +785,11 @@ warning: whatsapp-web: automating a personal WhatsApp account breaks WhatsApp's 
 error: `whatsapp-web` 0.1.0 is labelled status experimental and ToS risk high; re-run with `--yes` to install it anyway (there is no interactive prompt)
 ```
 
+A plugin that only has pre-releases (`0.3.0-beta.1`) has no stable version: `graphrt plugin install <name>` on the
+marketplace says so, names the pre-release and how to get it (`--channel beta`, or `<name>@<version>`), and
+`graphrt plugin search` notes the names it did not list for the same reason. `--channel beta` lists and installs
+the newest of each plugin, pre-release or not.
+
 How a name is resolved and installed:
 
 1. The source is a catalog name when it is not an existing directory and has

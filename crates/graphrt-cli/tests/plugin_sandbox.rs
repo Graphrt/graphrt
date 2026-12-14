@@ -157,7 +157,51 @@ def interfaces(_):
     return ",".join(sorted(names))
 
 
+def x11(display):
+    # The setup handshake of the X11 protocol, by hand: connect to the server's Unix socket and ask to be let in.
+    number = display.split(":")[1].split(".")[0]
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(5)
+    sock.connect("/tmp/.X11-unix/X" + number)
+    sock.sendall(b"l\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    reply = sock.recv(8)
+    return {1: "accepted", 0: "refused", 2: "authenticate"}.get(reply[0], "unknown") if reply else "closed"
+
+
+def display_env(_):
+    names = ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"]
+    return ",".join("%s=%s" % (name, os.environ[name]) for name in names if name in os.environ) or "none"
+
+
+def chrome(spec):
+    # A headed browser, as a browser plugin starts it: a window must open on the display. The plugin looks for it
+    # the way a person would, in the list of the server's windows.
+    binary, _, extra = spec.partition("|")
+    profile = os.path.join(os.environ["TMPDIR"], "profile")
+    try:
+        process = subprocess.Popen(
+            [binary, "--no-first-run", "--no-sandbox", "--disable-gpu", "--disable-breakpad",
+             "--user-data-dir=" + profile] + extra.split() + ["about:blank"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            env=dict(os.environ, HOME=os.environ["TMPDIR"], CHROME_HEADLESS="1"))
+    except OSError as error:
+        return "no start: %s" % error
+    try:
+        for _ in range(60):
+            if process.poll() is not None:
+                return "exited:" + process.stderr.read().decode(errors="replace")[:1500].replace("\n", " | ")
+            listing = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, timeout=5)
+            if b"about:blank" in listing.stdout:
+                return "window"
+            time.sleep(0.25)
+        return "no window"
+    finally:
+        process.kill()
+        process.wait()
+
+
 ACTIONS = {
+    "x11": x11, "display_env": display_env, "chrome": chrome,
     "odd_socket": odd_socket, "io_uring": io_uring, "unix_socket": unix_socket,
     "interfaces": interfaces, "lock_attack": lock_attack, "nap": nap,
     "read": read_file, "write": write_file, "direct": direct, "udp": udp, "tunnel": tunnel, "run": run,
@@ -272,7 +316,11 @@ impl Fixture {
             .env("GRAPHRT_TEST_HOST_SECRET", "host-secret-value")
             .env_remove("GRAPHRT_PLUGIN_PATH")
             .env_remove("GRAPHRT_PLUGIN_SANDBOX_LEVEL")
-            .env_remove("GRAPHRT_BWRAP");
+            .env_remove("GRAPHRT_BWRAP")
+            .env_remove("DISPLAY")
+            .env_remove("XAUTHORITY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_RUNTIME_DIR");
         if let Some(level) = self.level {
             command.args(["--plugin-sandbox-level", level]);
         }
@@ -1132,4 +1180,196 @@ fn a_fifo_where_a_lock_should_be_cannot_stop_another_graphrt_from_starting() {
     );
     assert!(status.success());
     let _ = finish_within(attacker, 30, "the attacking plugin");
+}
+
+// The display: a plugin that opens windows (a headed browser) needs the X server of the session.
+
+/// An Xvfb server that lives as long as this value, on a display number it picked.
+struct Xvfb {
+    child: std::process::Child,
+    display: String,
+}
+
+impl Xvfb {
+    /// Start one, or `None` when this machine has no Xvfb.
+    fn start() -> Option<Self> {
+        use std::io::BufRead;
+        let mut child = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-nolisten", "tcp", "-screen", "0", "800x600x24"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take()?).read_line(&mut line).ok()?;
+        let number = line.trim();
+        if number.is_empty() {
+            let _ = child.kill();
+            return None;
+        }
+        Some(Self { child, display: format!(":{number}") })
+    }
+}
+
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// An Xvfb server for a `display` test. A CI runner without Xvfb is a failure: the tests would pass by skipping.
+fn xvfb_or_skip() -> Option<Xvfb> {
+    let xvfb = Xvfb::start();
+    if xvfb.is_none() {
+        assert!(std::env::var_os("CI").is_none(), "Xvfb does not work on this CI runner");
+        eprintln!("skipping: no Xvfb on this machine");
+    }
+    xvfb
+}
+
+/// The chromium the Playwright browsers cache holds, and the folder it lives in: what a browser plugin starts.
+fn playwright_chromium() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let cache = PathBuf::from(home).join(".cache/ms-playwright");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(cache)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("chromium-")))
+        .map(|path| path.join("chrome-linux64"))
+        .filter(|dir| dir.join("chrome").is_file() && dir.join("chrome_crashpad_handler").is_file())
+        .collect();
+    found.sort();
+    found.pop()
+}
+
+fn has_program(name: &str) -> bool {
+    Command::new("which").arg(name).output().is_ok_and(|o| o.status.success())
+}
+
+/// The permissions of a plugin that opens a window on the display, with the probe's SDK readable.
+fn display_permissions(extra_exec: &[&str]) -> serde_json::Value {
+    let sdk = root().join("sdk/python");
+    serde_json::json!({"fs": {"read": [path_str(&sdk)]}, "exec": extra_exec, "display": true})
+}
+
+#[test]
+fn a_plugin_reaches_the_display_only_when_it_declares_it() {
+    require_sandbox!();
+    let Some(xvfb) = xvfb_or_skip() else { return };
+    let sdk = root().join("sdk/python");
+    let without = Fixture::new("display-none", serde_json::json!({"fs": {"read": [path_str(&sdk)]}, "exec": false}))
+        .host_var("DISPLAY", xvfb.display.clone());
+    assert_eq!(without.probe("enforce", "x11", &xvfb.display).expect("graphrt ran"), "denied");
+    assert_eq!(without.probe("enforce", "display_env", "").expect("graphrt ran"), "ok:none");
+    // The control: without the sandbox the same probe is let in, so the refusal above is the sandbox's.
+    assert_eq!(without.probe("off", "x11", &xvfb.display).expect("graphrt ran"), "ok:accepted");
+
+    let with = Fixture::new("display-yes", display_permissions(&[])).guard().host_var("DISPLAY", xvfb.display.clone());
+    assert_eq!(with.probe("enforce", "x11", &xvfb.display).expect("graphrt ran"), "ok:accepted");
+    // The plugin is told which server, and nothing else of the session.
+    assert_eq!(with.probe("enforce", "display_env", "").expect("graphrt ran"), format!("ok:DISPLAY={}", xvfb.display));
+    // A display is not a way to the rest of the files or the network.
+    let key = path_str(&with.home.join(".ssh/id_rsa"));
+    assert_eq!(with.probe("enforce", "read", &key).expect("graphrt ran"), "denied");
+    assert_eq!(with.probe("enforce", "direct", "127.0.0.1:9").expect("graphrt ran"), "denied");
+}
+
+#[test]
+fn the_display_comes_from_the_session_graphrt_runs_in_and_not_from_the_manifest() {
+    require_sandbox!();
+    let Some(xvfb) = xvfb_or_skip() else { return };
+    // Another display number is another socket: the plugin that asks for the one in its environment cannot use it.
+    let other = format!(":{}", xvfb.display.trim_start_matches(':').parse::<u32>().expect("number") + 40);
+    let fixture =
+        Fixture::new("display-other", display_permissions(&[])).guard().host_var("DISPLAY", xvfb.display.clone());
+    assert_eq!(fixture.probe("enforce", "x11", &other).expect("graphrt ran"), "error:2", "no such socket");
+    // A remote server is not allowed, and the plugin is not given the variable.
+    let remote =
+        Fixture::new("display-remote", display_permissions(&[])).guard().host_var("DISPLAY", "server:0".into());
+    assert_eq!(remote.probe("enforce", "display_env", "").expect("graphrt ran"), "ok:none");
+    // Nothing in the environment: nothing to give, and `plugin list` says why.
+    let nothing = Fixture::new("display-nothing", display_permissions(&[])).guard();
+    let listed = nothing.graphrt("warn", &["plugin", "list"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&listed.stdout), String::from_utf8_lossy(&listed.stderr));
+    assert!(text.contains("no DISPLAY or WAYLAND_DISPLAY"), "{text}");
+    assert!(text.contains("it can see every window of that server"), "{text}");
+}
+
+#[test]
+fn enforce_asks_for_landlock_9_or_the_guard_level_and_a_kernel_that_has_it_pins_the_socket() {
+    require_sandbox!();
+    let Some(xvfb) = xvfb_or_skip() else { return };
+    let dir = std::env::temp_dir().join(format!("graphrt-sandbox-test-{}-display-sock", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("agent.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.write_all(b"hello");
+        }
+    });
+    let auto = Fixture::new("display-enforce", display_permissions(&[])).host_var("DISPLAY", xvfb.display.clone());
+    match auto.probe("enforce", "x11", &xvfb.display) {
+        // A kernel without Landlock 9 cannot say which sockets: `enforce` says no, and what to do about it.
+        Err(refusal) => {
+            assert!(refusal.contains("needs Landlock 9"), "{refusal}");
+            assert!(refusal.contains("--plugin-sandbox-level guard"), "{refusal}");
+            // `warn` runs it, with the gap said next to the plugin.
+            assert_eq!(auto.probe("warn", "x11", &xvfb.display).expect("warn runs it"), "ok:accepted");
+            let listed = auto.graphrt("warn", &["plugin", "list"]);
+            let text =
+                format!("{}{}", String::from_utf8_lossy(&listed.stdout), String::from_utf8_lossy(&listed.stderr));
+            assert!(text.contains("this kernel cannot say which Unix sockets a plugin may connect to"), "{text}");
+        }
+        // A kernel that has it: the display's socket, and no other.
+        Ok(result) => {
+            assert_eq!(result, "ok:accepted");
+            assert_eq!(auto.probe("enforce", "unix_socket", &path_str(&path)).expect("graphrt ran"), "denied");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_headed_chromium_opens_its_window_in_the_sandbox_and_not_without_the_display() {
+    require_sandbox!();
+    let Some(chromium) = playwright_chromium() else {
+        eprintln!("skipping: no Playwright chromium in ~/.cache/ms-playwright");
+        return;
+    };
+    let Some(xvfb) = xvfb_or_skip().filter(|_| has_program("xwininfo")) else {
+        eprintln!("skipping: no xwininfo");
+        return;
+    };
+    let chrome = path_str(&chromium.join("chrome"));
+    let handler = path_str(&chromium.join("chrome_crashpad_handler"));
+    let mut permissions = display_permissions(&[&chrome, &handler, "xwininfo"]);
+    permissions["fs"]["read"].as_array_mut().expect("read list").push(serde_json::json!(path_str(&chromium)));
+    let fixture = Fixture::new("chromium", permissions.clone()).guard().host_var("DISPLAY", xvfb.display.clone());
+    let spec = format!("{chrome}|");
+    assert_eq!(fixture.probe("enforce", "chrome", &spec).expect("graphrt ran"), "ok:window");
+
+    // The same plugin without `display` gets no window: this is what a manifest that only declares fs and exec did.
+    permissions["display"] = serde_json::json!(false);
+    let without = Fixture::new("chromium-none", permissions).guard().host_var("DISPLAY", xvfb.display.clone());
+    let result = without.probe("enforce", "chrome", &spec).expect("graphrt ran");
+    assert!(result.starts_with("ok:exited:") || result.starts_with("ok:no window"), "{result}");
+}
+
+#[test]
+fn without_bubblewrap_the_display_is_still_allowed_and_plugin_list_says_what_is_missing() {
+    require_sandbox!();
+    let Some(xvfb) = xvfb_or_skip() else { return };
+    let fixture = Fixture::new("display-nobwrap", display_permissions(&[]))
+        .guard()
+        .bwrap_at("/nonexistent/bwrap")
+        .host_var("DISPLAY", xvfb.display.clone());
+    assert_eq!(fixture.probe("enforce", "x11", &xvfb.display).expect("graphrt ran"), "ok:accepted");
+    let listed = fixture.graphrt("warn", &["plugin", "list"]);
+    let text = format!("{}{}", String::from_utf8_lossy(&listed.stdout), String::from_utf8_lossy(&listed.stderr));
+    assert!(text.contains("cannot read their own `/proc` entry"), "{text}");
 }

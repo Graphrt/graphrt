@@ -147,6 +147,15 @@ pub struct HeadEntry {
 }
 
 impl HeadEntry {
+    /// The pre-release (`beta` pointer) of a name that has no stable version, when it was not yanked: what a person who
+    /// asked for the stable one can be told about.
+    pub fn prerelease_only(&self) -> Option<&str> {
+        match (self.stable.as_deref(), self.beta.as_deref()) {
+            (None, Some(beta)) if !self.yanked.contains_key(beta) => Some(beta),
+            _ => None,
+        }
+    }
+
     /// The version `channel` points at; `beta` falls back to `stable` when
     /// there is no beta.
     pub fn pointer(&self, channel: Channel) -> Option<&str> {
@@ -262,8 +271,27 @@ pub enum MarketplaceError {
     Malware { kind: &'static str, name: String, version: String, reason: String },
     #[error("the marketplace has no {kind} named `{name}`")]
     UnknownName { kind: &'static str, name: String },
-    #[error("{kind} `{name}` has no {channel} version in the marketplace")]
-    NoVersion { kind: &'static str, name: String, channel: &'static str },
+    #[error(
+        "{kind} `{name}` has no {channel} version in the marketplace{}",
+        prerelease_hint(.name, .prerelease.as_deref())
+    )]
+    NoVersion {
+        kind: &'static str,
+        name: String,
+        channel: &'static str,
+        /// The pre-release the `beta` channel points at, when the plugin has one and `channel` is `stable`.
+        prerelease: Option<String>,
+    },
+}
+
+/// What to add to the "no stable version" error when the plugin has a pre-release: where it is and how to get it.
+fn prerelease_hint(name: &str, prerelease: Option<&str>) -> String {
+    match prerelease {
+        Some(version) => format!(
+            ", only the pre-release {version}: install it with `--channel beta`, or by its version (`{name}@{version}`)"
+        ),
+        None => String::new(),
+    }
 }
 
 /// Trusted comment of a head's signature.
@@ -472,10 +500,11 @@ pub fn select_version_allowing(
             }
             version
         }
-        None => entry.pointer(channel).ok_or(MarketplaceError::NoVersion {
+        None => entry.pointer(channel).ok_or_else(|| MarketplaceError::NoVersion {
             kind: kind.as_str(),
             name: name.to_owned(),
             channel: channel.as_str(),
+            prerelease: (channel == Channel::Stable).then(|| entry.prerelease_only().map(str::to_owned)).flatten(),
         })?,
     };
     if let Some(reason) = entry.yanked.get(version) {
@@ -693,6 +722,52 @@ mod tests {
             select_version(&head, ReleaseKind::Skill, "a", None, Channel::Stable, false),
             Err(MarketplaceError::UnknownName { .. })
         ));
+    }
+
+    fn prerelease_head() -> Head {
+        serde_json::from_str(&head_text(
+            1,
+            "2026-12-16T00:00:00Z",
+            &[
+                ("early", "0.3.0-beta.1", "p"),
+                ("early", "0.3.0-beta.2", "q"),
+                ("broken", "0.1.0-beta.1", "r"),
+                ("steady", "1.0.0", "s"),
+            ],
+            json!({"broken": {"0.1.0-beta.1": "crashes"}}),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_plugin_with_only_pre_releases_says_which_one_and_how_to_install_it() {
+        let head = prerelease_head();
+        let error = select_version(&head, ReleaseKind::Plugin, "early", None, Channel::Stable, false).unwrap_err();
+        let text = error.to_string();
+        assert_eq!(
+            text,
+            "plugin `early` has no stable version in the marketplace, only the pre-release 0.3.0-beta.2: install it \
+             with `--channel beta`, or by its version (`early@0.3.0-beta.2`)"
+        );
+        // What the message says to do works.
+        assert_eq!(
+            select_version(&head, ReleaseKind::Plugin, "early", None, Channel::Beta, false).unwrap(),
+            "0.3.0-beta.2"
+        );
+        assert_eq!(
+            select_version(&head, ReleaseKind::Plugin, "early", Some("0.3.0-beta.2"), Channel::Stable, false).unwrap(),
+            "0.3.0-beta.2"
+        );
+    }
+
+    #[test]
+    fn a_yanked_pre_release_is_not_offered_and_a_plugin_with_a_stable_version_has_no_hint() {
+        let head = prerelease_head();
+        let error = select_version(&head, ReleaseKind::Plugin, "broken", None, Channel::Stable, false).unwrap_err();
+        assert!(matches!(&error, MarketplaceError::NoVersion { prerelease: None, .. }), "{error:?}");
+        assert_eq!(error.to_string(), "plugin `broken` has no stable version in the marketplace");
+        assert!(head.entry(ReleaseKind::Plugin, "steady").and_then(HeadEntry::prerelease_only).is_none());
+        assert_eq!(head.entry(ReleaseKind::Plugin, "early").and_then(HeadEntry::prerelease_only), Some("0.3.0-beta.2"));
     }
 
     #[test]
