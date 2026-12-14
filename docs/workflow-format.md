@@ -237,6 +237,20 @@ Every node has:
 
 Node configs cannot use these field names or the [reserved names](#reserved-names).
 
+`retry` fields, all optional:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `max_retries` | integer | `0` | Attempts after the first one |
+| `interval_ms` | integer | `0` | Delay before the first retry, in milliseconds |
+| `backoff` | number | `1` | Multiplier applied to the delay after each retry: `1` keeps it constant, `2` doubles it, `1.5` grows it by half. Below `1` counts as `1`. A word such as `exponential` is rejected by `graphrt validate`. |
+
+```yaml
+retry: { max_retries: 3, interval_ms: 500, backoff: 2 }   # waits 500, 1000, 2000 ms
+```
+
+A delay is capped at one hour.
+
 With `fail-branch`, failures follow edges whose `handle` is `fail-branch`;
 outputs are `error_message` and `error_type`. With `default-value`, the node
 outputs `values` plus `error_message` / `error_type` and continues normally.
