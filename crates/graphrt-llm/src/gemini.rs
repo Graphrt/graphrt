@@ -356,6 +356,7 @@ pub(crate) fn build_body(req: &ChatRequest) -> Result<Json, LlmError> {
 /// Build the JSON request body, also returning conversion warnings.
 pub(crate) fn build_body_with_warnings(req: &ChatRequest) -> Result<(Json, Vec<String>), LlmError> {
     check_extra(req)?;
+    crate::types::refuse_effort(req, "Gemini")?;
     if req.extra.get("candidateCount").and_then(Json::as_u64).is_some_and(|n| n > 1) {
         return Err(LlmError::Config(
             "`candidateCount` > 1 is not supported: only one candidate is streamed back".into(),
@@ -920,6 +921,12 @@ mod tests {
     use crate::sse::SseParser;
     use crate::types::{Message, ToolCall, collect};
     use graphrt_core::tool::ToolSpec;
+
+    #[test]
+    fn effort_is_refused() {
+        let req = ChatRequest::new("gemini-2.5-flash", vec![Message::user("x")]).with_effort("high");
+        assert!(matches!(build_body(&req), Err(LlmError::Config(m)) if m.contains("`effort`")));
+    }
 
     fn decode_all(fixture: &str) -> Result<(Vec<ChatDelta>, bool), LlmError> {
         let mut parser = SseParser::new();

@@ -69,6 +69,33 @@ through a providers file entry (below), one entry per deployment.
 Extended thinking is enabled through extra request parameters; signed thinking
 blocks are kept and replayed automatically during tool use.
 
+- Structured output: a node's JSON Schema is sent as native structured output
+  (`output_config: {format: {type: json_schema, schema}}`), so the answer is
+  constrained to the schema and the system prompt stays as written. This
+  covers the models Anthropic lists for it: Claude Fable and Mythos, Opus 4.5
+  and later, Sonnet 4.6 and later, Haiku 4.5 and later, and every model of
+  generation 5. The schema is adapted to what the API accepts: every object
+  gets `additionalProperties: false`, `oneOf` is sent as `anyOf`, and
+  constraints the API cannot enforce (`minimum`, `maximum`, `multipleOf`,
+  `minLength`, `maxLength`, `maxItems`, `minItems` above 1, string formats
+  other than `date-time`, `time`, `date`, `duration`, `email`, `hostname`,
+  `uri`, `ipv4`, `ipv6`, `uuid`) move into the property's `description`. The
+  node still checks the answer against the schema as written, so they hold.
+- Older models (`claude-sonnet-4-5`, `claude-opus-4-1`, Claude 3), model names
+  that are not Claude ids (an alias of a proxy) and schemas the API refuses
+  get the schema in the system prompt, as before. A schema is refused for
+  `not`, recursion, an external `$ref`, `additionalProperties` other than
+  `false`, `patternProperties`, an object that lists no properties (the API
+  would only answer `{}`), `anyOf` next to `type` or `properties`, or more
+  than 24 optional or 16 union-typed properties; for a model that takes the
+  native format, the step's `warnings` then say why.
+- An `output_config` in `completion_params` is merged into the request's own:
+  its `format`, when set, is sent as is (and the prompt is not changed), and
+  its other keys (such as `task_budget`) are kept.
+- Effort: `completion_params: { effort: high }` (`low`, `medium`, `high`,
+  `xhigh` or `max`) is sent as `output_config.effort`; any other value is a
+  configuration error before the call. In code: `ChatRequest::with_effort`.
+
 ## Gemini
 
 | Variables | Provider |

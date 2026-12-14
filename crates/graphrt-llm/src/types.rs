@@ -244,6 +244,13 @@ pub struct ChatRequest {
     pub stop: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<ResponseFormat>,
+    /// How much effort the model spends on the answer (thinking depth and
+    /// token spend): `low`, `medium`, `high`, `xhigh` or `max` for Claude.
+    /// Anthropic sends it as `output_config.effort`, OpenAI as
+    /// `reasoning_effort`; Gemini and Bedrock have no equivalent and refuse it
+    /// (a fallback of theirs gets the request without it, with a warning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Provider-specific parameters merged into the request body as-is.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -299,6 +306,12 @@ impl ChatRequest {
         self
     }
 
+    /// Set the effort level (see [`ChatRequest::effort`]).
+    pub fn with_effort(mut self, effort: impl Into<String>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
     /// Add a provider-specific body parameter.
     pub fn with_extra(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
         self.extra.insert(key.into(), value);
@@ -320,6 +333,17 @@ pub fn check_extra(req: &ChatRequest) -> Result<(), LlmError> {
         }
     }
     Ok(())
+}
+
+/// Refuse a request with an [`ChatRequest::effort`] for a provider that has no equivalent.
+#[cfg(any(feature = "gemini", feature = "bedrock"))]
+pub(crate) fn refuse_effort(req: &ChatRequest, provider: &str) -> Result<(), LlmError> {
+    match &req.effort {
+        Some(effort) => Err(LlmError::Config(format!(
+            "completion parameter `effort` ({effort}) is not supported by {provider}; remove it or use a provider-specific parameter"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Why generation stopped.

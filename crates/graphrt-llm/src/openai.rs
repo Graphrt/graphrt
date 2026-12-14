@@ -410,6 +410,10 @@ pub(crate) fn build_body(req: &ChatRequest, config: &OpenAiConfig) -> Result<Jso
             );
         }
     }
+    // `reasoning_effort` in the extra parameters, if any, wins below.
+    if let Some(effort) = &req.effort {
+        body.insert("reasoning_effort".into(), json!(effort));
+    }
     for (k, v) in &req.extra {
         body.insert(k.clone(), v.clone());
     }
@@ -715,6 +719,16 @@ mod tests {
         assert_eq!(images["role"], "user");
         assert_eq!(images["content"][2]["text"], "Images returned by tool `clock` (call c2):");
         assert_eq!(images["content"][3]["image_url"]["url"], "https://x/b.png");
+    }
+
+    #[test]
+    fn effort_is_sent_as_reasoning_effort_unless_the_extra_parameters_set_it() {
+        let req = ChatRequest::new("o4-mini", vec![Message::user("x")]).with_effort("low");
+        assert_eq!(build_body(&req, &OpenAiConfig::default()).unwrap()["reasoning_effort"], "low");
+        let req = req.with_extra("reasoning_effort", json!("minimal"));
+        assert_eq!(build_body(&req, &OpenAiConfig::default()).unwrap()["reasoning_effort"], "minimal");
+        let plain = ChatRequest::new("o4-mini", vec![Message::user("x")]);
+        assert!(build_body(&plain, &OpenAiConfig::default()).unwrap().get("reasoning_effort").is_none());
     }
 
     #[test]
