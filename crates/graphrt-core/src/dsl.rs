@@ -1036,6 +1036,23 @@ mod tests {
         assert_eq!(p.delay_ms(3), 400);
     }
 
+    /// The documented forms of `retry.backoff` (docs/workflow-format.md).
+    #[test]
+    fn retry_backoff_is_a_multiplier_number() {
+        let retry_of = |backoff: &str| {
+            Workflow::from_json(&format!(
+                r#"{{"graph":{{"nodes":[{{"id":"s","type":"start",
+                  "retry":{{"max_retries":3,"interval_ms":500,"backoff":{backoff}}}}}],"edges":[]}}}}"#
+            ))
+            .map(|doc| doc.graph.nodes[0].policy.retry.clone())
+        };
+        let doubling = retry_of("2").unwrap();
+        assert_eq!([1, 2, 3].map(|attempt| doubling.delay_ms(attempt)), [500, 1000, 2000]);
+        let below_one = retry_of("0.5").unwrap();
+        assert_eq!([1, 2, 3].map(|attempt| below_one.delay_ms(attempt)), [500, 500, 500]);
+        assert!(retry_of(r#""exponential""#).is_err());
+    }
+
     #[cfg(feature = "yaml")]
     #[test]
     fn parses_yaml() {
