@@ -143,6 +143,86 @@ fn run_iteration_with_code() {
     assert!(json["outputs"]["summary"].as_str().unwrap_or_default().contains("Grand total: 17"));
 }
 
+/// An iteration whose code body fails for every item above 1.
+#[cfg(feature = "code")]
+fn failing_iteration(extra: &str) -> PathBuf {
+    let path = temp_path(&format!("failing-iteration{}.yaml", extra.len()));
+    let workflow = format!(
+        r#"version: 1
+graph:
+  nodes:
+    - {{ id: start, type: start, variables: [{{ variable: items, type: "array[number]" }}] }}
+    - id: each
+      type: iteration
+      iterator_selector: [start, items]
+      output_selector: [work, r]
+      error_handle_mode: continue-on-error
+{extra}
+    - {{ id: each_start, type: iteration-start, parent: each }}
+    - id: work
+      type: code
+      parent: each
+      code: |
+        function main({{ n }}) {{ if (n > 1) throw new Error("bad item " + n); return {{ r: n * 2 }}; }}
+      variables: [{{ variable: n, value_selector: [each, item] }}]
+      outputs: {{ r: {{ type: number }} }}
+    - {{ id: end, type: end, outputs: [{{ variable: out, value_selector: [each, output] }}] }}
+  edges:
+    - {{ source: start, target: each }}
+    - {{ source: each_start, target: work }}
+    - {{ source: each, target: end }}
+"#
+    );
+    std::fs::write(&path, workflow).expect("write workflow");
+    path
+}
+
+#[test]
+#[cfg(feature = "code")]
+fn run_json_lists_the_errors_of_failed_iteration_items() {
+    let path = failing_iteration("");
+    let out = run(&["run", path.to_str().expect("utf8"), "-i", "items=[1,2,3]", "-o", "json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(json["outputs"]["out"], serde_json::json!([2, null, null]));
+    let errors = json["errors"].as_array().expect("errors");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0]["node_id"], "work");
+    assert_eq!(errors[0]["frame"], "each[1]");
+    assert_eq!(errors[0]["error_type"], "code_error");
+    assert_eq!(errors[0]["error"], "Error: bad item 2");
+    assert_eq!(errors[0]["handled"], false);
+
+    let text = run(&["run", path.to_str().expect("utf8"), "-i", "items=[1,2,3]"]);
+    assert!(text.status.success(), "{}", stderr(&text));
+    assert!(stderr(&text).contains("warning: node `work` failed in `each[2]`: Error: bad item 3"), "{}", stderr(&text));
+}
+
+#[test]
+#[cfg(feature = "code")]
+fn run_json_has_no_errors_key_when_no_node_failed() {
+    let path = failing_iteration("");
+    let out = run(&["run", path.to_str().expect("utf8"), "-i", "items=[1]", "-o", "json"]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(json["status"], "succeeded");
+    assert!(json.get("errors").is_none(), "{json}");
+}
+
+#[test]
+#[cfg(feature = "code")]
+fn iteration_above_max_failed_ratio_fails_the_run() {
+    let path = failing_iteration("      max_failed_ratio: 0.5");
+    let out = run(&["run", path.to_str().expect("utf8"), "-i", "items=[1,2,3]", "-o", "json"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(json["status"], "failed");
+    assert_eq!(json["error_type"], "failed_ratio_exceeded");
+    assert!(json["error"].as_str().unwrap_or_default().contains("bad item"), "{json}");
+
+    let within = run(&["run", path.to_str().expect("utf8"), "-i", "items=[1,0,2]", "-o", "json"]);
+    assert!(within.status.success(), "{}", stdout(&within));
+}
+
 #[test]
 fn run_approval_pauses_and_writes_snapshot() {
     let path = example("approval.yaml");

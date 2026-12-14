@@ -180,7 +180,8 @@ fn iteration_doc(parallel: bool, mode: &str) -> Json {
             {"id": "it_start", "type": "iteration-start", "parentId": "it"},
             {"id": "call", "type": "tool", "parentId": "it", "provider_id": "math", "tool_name": "double",
              "arguments": {"n": "{{#it.item#}}"}},
-            {"id": "end", "type": "end", "outputs": [{"variable": "out", "value_selector": ["it", "output"]}]}
+            {"id": "end", "type": "end", "outputs": [{"variable": "out", "value_selector": ["it", "output"]},
+                                                     {"variable": "errors", "value_selector": ["it", "errors"]}]}
         ],
         "edges": [edge("start", "it"), edge("it_start", "call"), edge("it", "end")]
     }})
@@ -221,9 +222,31 @@ async fn iteration_error_modes() {
 
         let events = run_iteration(parallel, "continue-on-error", true).await;
         assert_eq!(json_of(&outputs(&events)["out"]), json!([2, null, 6]), "parallel={parallel}");
+        let errors = json_of(&outputs(&events)["errors"]);
+        assert_eq!(errors.as_array().map(Vec::len), Some(1), "parallel={parallel}: {errors}");
+        assert_eq!(errors[0]["index"], 1);
+        assert!(!errors[0]["error_type"].as_str().unwrap_or_default().is_empty(), "{errors}");
+        assert!(errors[0]["error"].as_str().unwrap_or_default().contains("two is not allowed"), "{errors}");
 
         let events = run_iteration(parallel, "remove-abnormal-output", true).await;
         assert_eq!(json_of(&outputs(&events)["out"]), json!([2, 6]), "parallel={parallel}");
+    }
+}
+
+#[tokio::test]
+async fn iteration_above_max_failed_ratio_fails_the_run() {
+    for parallel in [false, true] {
+        let mut doc = iteration_doc(parallel, "continue-on-error");
+        doc["graph"]["nodes"][1]["max_failed_ratio"] = json!(0.25);
+        let e = engine(doc).with_services(Services::new().with(math_tools(true)));
+        let events = collect(&e, RunInput::new().input("items", Value::from_json(json!([1, 2, 3])))).await;
+        match terminal(&events) {
+            Event::RunFailed { error, error_type, .. } => {
+                assert_eq!(error_type, "failed_ratio_exceeded", "parallel={parallel}");
+                assert!(error.contains("1 of 3 iteration items failed"), "{error}");
+            }
+            other => panic!("expected RunFailed, got {other:?}"),
+        }
     }
 }
 

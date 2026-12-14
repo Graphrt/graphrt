@@ -3342,6 +3342,12 @@
           "type": "boolean",
           "default": true
         },
+        "max_failed_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Fail the node when the share of failed items is above this (continue-on-error and remove-abnormal-output)"
+        },
         "start_node_id": {
           "type": "string",
           "description": "Ignored; the body entry is detected"

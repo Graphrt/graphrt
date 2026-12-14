@@ -575,11 +575,26 @@ struct Printer {
     mode: OutputMode,
     printed_text: bool,
     run_id: String,
+    /// Node failures the run outlived: handled by an error strategy, or inside
+    /// a container body that went on (an iteration item in continue-on-error
+    /// mode). Reported with the result so a succeeded run does not hide them.
+    node_errors: Vec<ReportedNodeError>,
+}
+
+/// One entry of the `errors` list of `-o json`.
+#[derive(serde::Serialize)]
+struct ReportedNodeError {
+    node_id: String,
+    /// Frame the node ran in: empty for the top level, `<container>[<index>]` in a body.
+    frame: String,
+    error_type: String,
+    error: String,
+    handled: bool,
 }
 
 impl Printer {
     fn new(mode: OutputMode) -> Self {
-        Self { mode, printed_text: false, run_id: String::new() }
+        Self { mode, printed_text: false, run_id: String::new(), node_errors: Vec::new() }
     }
 
     /// Nothing is printed (`graphrt heal` runs workflows this way).
@@ -625,8 +640,18 @@ impl Printer {
                 eprintln!("warning: node `{node_id}`: {message}");
                 Ok(None)
             }
-            Event::NodeFailed { node_id, error, handled: true, .. } if self.mode == OutputMode::Text => {
-                eprintln!("warning: node `{node_id}` failed and was handled: {error}");
+            Event::NodeFailed { frame, node_id, error, error_type, handled, .. } => {
+                if self.mode == OutputMode::Text && *handled {
+                    eprintln!("warning: node `{node_id}` failed and was handled: {error}");
+                } else if matches!(self.mode, OutputMode::Text | OutputMode::Json) {
+                    self.node_errors.push(ReportedNodeError {
+                        node_id: node_id.to_string(),
+                        frame: frame.to_string(),
+                        error_type: error_type.clone(),
+                        error: error.clone(),
+                        handled: *handled,
+                    });
+                }
                 Ok(None)
             }
             Event::RunSucceeded { outputs, usage, handled_errors, elapsed_ms } => {
@@ -642,10 +667,16 @@ impl Printer {
                         } else {
                             String::new()
                         };
+                        for failure in &self.node_errors {
+                            eprintln!(
+                                "warning: node `{}` failed in `{}`: {}",
+                                failure.node_id, failure.frame, failure.error
+                            );
+                        }
                         eprintln!("done in {elapsed_ms} ms, {} tokens{partial}", usage.total_tokens);
                     }
                     OutputMode::Json => {
-                        let result = serde_json::json!({
+                        let mut result = serde_json::json!({
                             "run_id": self.run_id,
                             "status": "succeeded",
                             "outputs": outputs_json(outputs),
@@ -653,6 +684,12 @@ impl Printer {
                             "handled_errors": handled_errors,
                             "elapsed_ms": elapsed_ms,
                         });
+                        if let Some(fields) = result.as_object_mut()
+                            && !self.node_errors.is_empty()
+                        {
+                            fields
+                                .insert("errors".into(), serde_json::to_value(&self.node_errors).map_err(json_error)?);
+                        }
                         self.line(&pretty(&result)?)?;
                     }
                     OutputMode::Events => {}
