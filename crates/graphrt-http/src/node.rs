@@ -12,6 +12,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 
 use graphrt_core::dsl::NodeDoc;
+use graphrt_core::file::{FileError, FileResolver};
 use graphrt_core::node::{ConfigError, Node, NodeContext, NodeError, NodeOutput, NodeResult, parse_config};
 use graphrt_core::template::Template;
 use graphrt_core::value::{File, FileKind, FileTransfer, SECRET_MASK};
@@ -25,6 +26,12 @@ use crate::policy::{EgressError, EgressPolicy};
 pub const KIND: &str = "http-request";
 
 /// Binary responses up to this size are returned inline as `data:` URL files.
+///
+/// A larger binary response is stored through the run's file resolver (the
+/// CLI's `--workspace`) and returned as a file reference, so megabytes of
+/// base64 do not travel through the variable pool, checkpoints and events.
+/// Without a resolver that stores files it stays inline. Either way the limit
+/// on its size is the response limit (`max_response_bytes`).
 pub const INLINE_FILE_LIMIT: usize = 1024 * 1024;
 
 /// Key/value list accepted as `"k: v\nk2: v2"`, `[{key, value}]` or `{k: v}`.
@@ -226,7 +233,9 @@ fn yes() -> bool {
 /// Makes an HTTP request.
 ///
 /// Outputs: `status_code`, `body` (text; empty for binary responses), `headers`
-/// (object, lower-case names), `files` (binary responses as inline files) and, for
+/// (object, lower-case names), `files` (a binary response as a file: inline up to
+/// [`INLINE_FILE_LIMIT`], stored by the run's [`FileResolver`] past it when one
+/// stores files) and, for
 /// JSON content types, `json` (the parsed body, or `null` when the body is not valid
 /// JSON — the parse error is reported in metadata `json_error`; set
 /// `parse_json: strict` to fail instead).
@@ -425,7 +434,7 @@ impl HttpRequestNode {
             ("body_bytes", Value::Int(i64::try_from(body_len).unwrap_or(i64::MAX))),
             ("redirects", Value::Int(i64::try_from(redirects).unwrap_or(i64::MAX))),
         ]);
-        let output = self.read_response(response, cap, &final_url).await?;
+        let output = self.read_response(ctx, response, cap, &final_url).await?;
         Ok(output.meta("request", request_meta))
     }
 
@@ -556,6 +565,7 @@ impl HttpRequestNode {
 
     async fn read_response(
         &self,
+        ctx: &NodeContext,
         mut response: reqwest::Response,
         cap: usize,
         url: &reqwest::Url,
@@ -647,34 +657,7 @@ impl HttpRequestNode {
                 output = output.with("body", text).with("text", readable).with("files", Value::array([]));
             }
             None => {
-                if bytes.len() > INLINE_FILE_LIMIT {
-                    return Err(NodeError::fatal(
-                        "response_too_large",
-                        format!(
-                            "binary response of {} bytes exceeds the inline file limit of {INLINE_FILE_LIMIT} bytes",
-                            bytes.len()
-                        ),
-                    ));
-                }
-                let mime = content_type.split(';').next().unwrap_or_default().trim();
-                let mime = if mime.is_empty() { "application/octet-stream" } else { mime };
-                let name = filename_from_disposition(&disposition)
-                    .or_else(|| {
-                        url.path_segments().and_then(|mut s| s.next_back()).filter(|s| !s.is_empty()).map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| "download".to_owned());
-                let file = File {
-                    marker: true,
-                    id: None,
-                    extension: name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()),
-                    name,
-                    kind: file_kind(mime),
-                    transfer: FileTransfer::Inline,
-                    url: Some(data_url(mime, &bytes)),
-                    reference: None,
-                    mime_type: Some(mime.to_owned()),
-                    size: u64::try_from(bytes.len()).ok(),
-                };
+                let file = binary_file(ctx, bytes, &content_type, &disposition, url).await?;
                 output = output.with("body", "").with("text", "").with("files", Value::array([Value::from(file)]));
             }
         }
@@ -950,6 +933,52 @@ fn filename_from_disposition(disposition: &str) -> Option<String> {
 fn parse_retry_after_ms(value: &str) -> Option<u64> {
     let delay = graphrt_util::parse_retry_after(value)?.min(Duration::from_secs(3600));
     Some(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The file value of a binary response body: inline as a `data:` URL up to
+/// [`INLINE_FILE_LIMIT`], past it stored by the run's file resolver when it
+/// stores files (inline otherwise). The body is already within the response limit.
+async fn binary_file(
+    ctx: &NodeContext,
+    bytes: Vec<u8>,
+    content_type: &str,
+    disposition: &str,
+    url: &reqwest::Url,
+) -> Result<File, NodeError> {
+    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    let mime = if mime.is_empty() { "application/octet-stream" } else { mime };
+    let name = filename_from_disposition(disposition)
+        .or_else(|| url.path_segments().and_then(|mut s| s.next_back()).filter(|s| !s.is_empty()).map(str::to_owned))
+        .unwrap_or_else(|| "download".to_owned());
+    let resolver = ctx.service::<Arc<dyn FileResolver>>().filter(|_| bytes.len() > INLINE_FILE_LIMIT);
+    let bytes = match resolver {
+        Some(resolver) => match resolver.store(&name, Some(mime), bytes.clone()).await {
+            Ok(stored) => return Ok(stored),
+            Err(FileError::Unsupported(_)) => bytes,
+            Err(e) => return Err(store_error(&e)),
+        },
+        None => bytes,
+    };
+    Ok(File {
+        marker: true,
+        id: None,
+        extension: name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()),
+        name,
+        kind: file_kind(mime),
+        transfer: FileTransfer::Inline,
+        url: Some(data_url(mime, &bytes)),
+        reference: None,
+        mime_type: Some(mime.to_owned()),
+        size: u64::try_from(bytes.len()).ok(),
+    })
+}
+
+/// A binary response the file resolver refused to store (a full workspace, a
+/// file past its size limit, a program). Only I/O failures are worth a retry.
+fn store_error(error: &FileError) -> NodeError {
+    let mut err = NodeError::new("file_store", format!("the binary response was not stored: {error}"));
+    err.retryable = error.is_retryable();
+    err
 }
 
 fn too_large(cap: usize) -> NodeError {

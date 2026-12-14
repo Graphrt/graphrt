@@ -9,8 +9,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use futures::future::BoxFuture;
 use graphrt_core::dsl::NodeDoc;
+use graphrt_core::file::{FileBytes, FileError, FileResolver};
 use graphrt_core::node::{Node, NodeContext, NodeError, NodeOutcome, NodeOutput};
+use graphrt_core::value::{File, FileTransfer};
 use graphrt_core::{Services, Value, VariablePool};
 use graphrt_http::{EgressPolicy, HttpClient, HttpRequestNode, KIND};
 
@@ -216,6 +219,153 @@ async fn binary_response_becomes_inline_file() {
     assert_eq!(file.mime_type.as_deref(), Some("image/png"));
     assert!(file.url.as_deref().unwrap().starts_with("data:image/png;base64,"));
     assert_eq!(out.outputs.get("body"), Some(&Value::from("")));
+}
+
+/// A phone photo's worth of bytes behind a JPEG signature.
+fn photo(len: usize) -> Reply {
+    let mut body = vec![0xff, 0xd8, 0xff, 0xe0];
+    body.resize(len, 0x5a);
+    Reply {
+        status: "200 OK",
+        headers: vec![
+            ("content-type", "image/jpeg".to_owned()),
+            ("content-disposition", "attachment; filename=\"photo.jpg\"".to_owned()),
+        ],
+        body,
+    }
+}
+
+/// A file resolver that keeps what it is asked to store, or refuses it.
+#[derive(Debug, Default)]
+struct KeepingResolver {
+    stored: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+    refuse: bool,
+}
+
+impl FileResolver for KeepingResolver {
+    fn read<'a>(&'a self, file: &'a File, _max_bytes: u64) -> BoxFuture<'a, Result<FileBytes, FileError>> {
+        Box::pin(futures::future::ready(Err(FileError::Unsupported(file.name.clone()))))
+    }
+
+    fn store<'a>(
+        &'a self,
+        name: &'a str,
+        mime_type: Option<&'a str>,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Result<File, FileError>> {
+        if self.refuse {
+            let refused = FileError::Denied { name: name.to_owned(), reason: "the workspace is full".into() };
+            return Box::pin(futures::future::ready(Err(refused)));
+        }
+        let file = File {
+            name: name.to_owned(),
+            transfer: FileTransfer::ToolFile,
+            reference: Some(format!("workspace:outputs/{name}")),
+            mime_type: mime_type.map(str::to_owned),
+            size: Some(bytes.len() as u64),
+            ..File::default()
+        };
+        self.stored.lock().unwrap().push((name.to_owned(), bytes));
+        Box::pin(futures::future::ready(Ok(file)))
+    }
+}
+
+async fn run_with_files(
+    config: serde_json::Value,
+    resolver: Option<Arc<dyn FileResolver>>,
+) -> Result<NodeOutput, NodeError> {
+    let node = HttpRequestNode::from_doc(&NodeDoc::new("h", KIND, config)).unwrap();
+    let mut services = Services::new().with(HttpClient::new(EgressPolicy::trusted()).unwrap());
+    if let Some(resolver) = resolver {
+        services.insert(resolver);
+    }
+    let ctx = NodeContext::for_test("h", pool()).with_services(Arc::new(services));
+    match node.run(ctx).await? {
+        NodeOutcome::Completed(o) => Ok(o),
+        NodeOutcome::Paused(_) => panic!("unexpected pause"),
+    }
+}
+
+fn only_file(out: &NodeOutput) -> File {
+    let files = out.outputs.get("files").and_then(Value::as_array).unwrap();
+    assert_eq!(files.len(), 1);
+    files[0].as_file().unwrap().clone()
+}
+
+const MIB: usize = 1024 * 1024;
+
+#[tokio::test]
+async fn binary_responses_past_one_mib_download_without_a_workspace() {
+    for len in [3 * MIB / 2, 5 * MIB] {
+        let (base, _rx) = serve(vec![photo(len)]).await;
+        let out = run_with_files(serde_json::json!({ "url": format!("{base}/p") }), None).await.unwrap();
+        let file = only_file(&out);
+        assert_eq!(file.transfer, FileTransfer::Inline);
+        assert_eq!(file.size, Some(len as u64));
+        let decoded = graphrt_core::file::decode_data_url("photo.jpg", file.url.as_deref().unwrap(), u64::MAX).unwrap();
+        assert_eq!(decoded.bytes.len(), len);
+        assert_eq!(decoded.mime_type.as_deref(), Some("image/jpeg"));
+    }
+}
+
+#[tokio::test]
+async fn binary_responses_past_one_mib_are_stored_by_reference() {
+    let resolver = Arc::new(KeepingResolver::default());
+    for len in [3 * MIB / 2, 5 * MIB] {
+        let (base, _rx) = serve(vec![photo(len)]).await;
+        let config = serde_json::json!({ "url": format!("{base}/p"), "max_response_bytes": 20 * MIB });
+        let out = run_with_files(config, Some(resolver.clone())).await.unwrap();
+        let file = only_file(&out);
+        assert_eq!(file.transfer, FileTransfer::ToolFile);
+        assert_eq!(file.reference.as_deref(), Some("workspace:outputs/photo.jpg"));
+        assert!(file.url.is_none(), "a stored file carries no data URL");
+    }
+    let stored = resolver.stored.lock().unwrap();
+    let sizes: Vec<usize> = stored.iter().map(|(_, bytes)| bytes.len()).collect();
+    assert_eq!(sizes, [3 * MIB / 2, 5 * MIB]);
+    assert_eq!(stored[0].0, "photo.jpg");
+}
+
+#[tokio::test]
+async fn small_binary_responses_stay_inline_when_a_workspace_is_there() {
+    let resolver = Arc::new(KeepingResolver::default());
+    let (base, _rx) = serve(vec![photo(MIB)]).await;
+    let out = run_with_files(serde_json::json!({ "url": base }), Some(resolver.clone())).await.unwrap();
+    assert_eq!(only_file(&out).transfer, FileTransfer::Inline);
+    assert!(resolver.stored.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_resolver_that_stores_nothing_leaves_the_file_inline() {
+    let chain: Arc<dyn FileResolver> = Arc::new(graphrt_core::file::ChainResolver::with_data_urls());
+    let (base, _rx) = serve(vec![photo(2 * MIB)]).await;
+    let out = run_with_files(serde_json::json!({ "url": base }), Some(chain)).await.unwrap();
+    assert_eq!(only_file(&out).transfer, FileTransfer::Inline);
+}
+
+#[tokio::test]
+async fn the_configured_limit_still_holds_for_binary_responses() {
+    let resolver: Arc<dyn FileResolver> = Arc::new(KeepingResolver::default());
+    let (base, _rx) = serve(vec![photo(5 * MIB)]).await;
+    let config = serde_json::json!({ "url": base, "max_response_bytes": 4 * MIB });
+    let err = run_with_files(config, Some(resolver.clone())).await.unwrap_err();
+    assert_eq!(err.kind, "response_too_large", "{err}");
+
+    // The policy's own limit (10 MiB by default) caps a node that asks for more.
+    let (base, _rx) = serve(vec![photo(11 * MIB)]).await;
+    let config = serde_json::json!({ "url": base, "max_response_bytes": 64 * MIB });
+    let err = run_with_files(config, None).await.unwrap_err();
+    assert_eq!(err.kind, "response_too_large", "{err}");
+}
+
+#[tokio::test]
+async fn a_refused_store_fails_the_node() {
+    let resolver: Arc<dyn FileResolver> = Arc::new(KeepingResolver { refuse: true, ..KeepingResolver::default() });
+    let (base, _rx) = serve(vec![photo(2 * MIB)]).await;
+    let err = run_with_files(serde_json::json!({ "url": base }), Some(resolver)).await.unwrap_err();
+    assert_eq!(err.kind, "file_store");
+    assert!(err.message.contains("the workspace is full"), "{err}");
+    assert!(!err.retryable);
 }
 
 #[tokio::test]

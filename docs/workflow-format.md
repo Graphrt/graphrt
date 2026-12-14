@@ -1399,11 +1399,22 @@ idempotency_key: true            # Idempotency-Key on POST / PUT / PATCH / DELET
 
 JSON bodies insert values JSON-escaped (inside strings) or as typed JSON
 (outside strings); invalid JSON fails the node. Outputs `status_code`, `body`,
-`text`, `headers`, `json` (for JSON responses) and `files` (small binary
-responses). `text` is the readable text of an HTML page (markup, scripts and
+`text`, `headers`, `json` (for JSON responses) and `files` (a binary
+response as a file). `text` is the readable text of an HTML page (markup, scripts and
 styles removed) and the body for other text responses: hand it to a model step
 instead of raw HTML. A request without a `User-Agent` header is sent as
 `graphrt/<version>`.
+
+A binary response (an image, a PDF, an archive) becomes one file in `files`,
+as large as `max_response_bytes` allows (at most the host's limit, 10 MiB by
+default). Up to 1 MiB it is inline, as a `data:` URL. A larger one is written
+to the workspace when the run has one (`--workspace`, under `outputs/`) and
+passed on by reference (`workspace:outputs/photo.jpg`), so the run's state
+and events do not carry megabytes of base64. Without a workspace, or with
+`--workspace-per-user`, it stays inline. A workspace that refuses the file (it
+is full, the file is past its size limit, the content is a program) fails the
+node with `file_store`. See
+[files-and-images.md](files-and-images.md#downloads-from-http-request).
 
 A node can run more than once: after a retry, and after a run that was
 preempted (a shutdown drain, a lost gateway stream) resumes, when the node
