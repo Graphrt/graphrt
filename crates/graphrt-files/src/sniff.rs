@@ -17,7 +17,7 @@ pub enum MediaClass {
     Text,
     /// Text a browser or webview would execute or render actively: HTML, SVG, XHTML.
     ActiveText,
-    /// PNG, JPEG, GIF, WebP, BMP or TIFF.
+    /// PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC, HEIF or AVIF.
     Image,
     /// PDF.
     Pdf,
@@ -118,6 +118,9 @@ fn sniff_binary(head: &[u8], extension: Option<&str>) -> Option<MediaType> {
     if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
         return image("image/tiff");
     }
+    if let Some(mime) = isobmff_image(head) {
+        return image(mime);
+    }
     if head.starts_with(b"%PDF-") {
         return Some(MediaType::new("application/pdf", MediaClass::Pdf));
     }
@@ -157,6 +160,32 @@ fn sniff_binary(head: &[u8], extension: Option<&str>) -> Option<MediaType> {
         return executable("application/x-mach-binary");
     }
     None
+}
+
+/// HEIC, HEIF and AVIF: an ISO base media file whose `ftyp` box names an
+/// image brand. Recognised in every build, so a phone photo counts as an image
+/// whatever it is called: whether it can be decoded is decided by the image
+/// gate (`graphrt-image`, feature `heic`), which refuses it with a reason
+/// instead of the photo being treated as an unknown binary.
+fn isobmff_image(head: &[u8]) -> Option<&'static str> {
+    if head.get(4..8) != Some(b"ftyp") {
+        return None;
+    }
+    let size = head.get(..4).and_then(|bytes| <[u8; 4]>::try_from(bytes).ok()).map(u32::from_be_bytes)?;
+    let end = usize::try_from(size).ok()?.clamp(8, head.len().min(512));
+    // Major brand, minor version, then compatible brands, four bytes each.
+    let ftyp = head.get(8..end)?;
+    let brands = || ftyp.as_chunks::<4>().0.iter().enumerate().filter(|(index, _)| *index != 1).map(|(_, brand)| brand);
+    let names = |wanted: &[&[u8; 4]]| brands().any(|brand| wanted.contains(&brand));
+    if names(&[b"avif", b"avis"]) {
+        Some("image/avif")
+    } else if names(&[b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs"]) {
+        Some("image/heic")
+    } else if names(&[b"mif1", b"msf1"]) {
+        Some("image/heif")
+    } else {
+        None
+    }
 }
 
 /// A zip container is named by its extension; without a known one it is an archive.
@@ -239,6 +268,32 @@ mod tests {
         assert_eq!(sniff(b"PK\x03\x04", Some("DOCX")).class, MediaClass::Document);
         assert_eq!(sniff(b"PK\x03\x04", Some("xlsx")).file_kind(), FileKind::Document);
         assert_eq!(sniff(b"\x89PNG\r\n\x1a\n", None).file_kind(), FileKind::Image);
+    }
+
+    #[test]
+    fn phone_photos_are_images_whatever_their_name() {
+        let cases: [(&[u8], &str); 6] = [
+            (b"\0\0\0\x18ftypheic\0\0\0\0mif1heic", "image/heic"),
+            (b"\0\0\0\x18ftypheix\0\0\0\0mif1heix", "image/heic"),
+            // HEIF announced by its structural brand, with HEVC among the compatible ones.
+            (b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic", "image/heic"),
+            (b"\0\0\0\x14ftypmif1\0\0\0\0mif1", "image/heif"),
+            (b"\0\0\0\x14ftypmsf1\0\0\0\0msf1", "image/heif"),
+            (b"\0\0\0\x1cftypavif\0\0\0\0avifmif1miaf", "image/avif"),
+        ];
+        for (bytes, mime) in cases {
+            for extension in [None, Some("HEIC"), Some("heif"), Some("bin")] {
+                let found = sniff(bytes, extension);
+                assert_eq!((found.mime, found.file_kind()), (mime, FileKind::Image), "{bytes:?}");
+            }
+        }
+        // Other ISO media files (an MP4 video, a QuickTime movie) and a bare box are not images.
+        for other in [&b"\0\0\0\x18ftypisom\0\0\0\0isomiso2"[..], b"\0\0\0\x14ftypqt  \0\0\0\0qt  ", b"\0\0\0\x08ftyp"]
+        {
+            assert_ne!(sniff(other, Some("heic")).class, MediaClass::Image);
+        }
+        // The minor version is not a brand.
+        assert_ne!(sniff(b"\0\0\0\x14ftypisomheic", None).class, MediaClass::Image);
     }
 
     #[test]
