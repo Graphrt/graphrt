@@ -1342,12 +1342,6 @@ pub struct ServiceArgs {
     #[cfg(feature = "image")]
     #[arg(long, value_name = "[PROVIDER/]NAME", requires = "image_tools")]
     pub image_model: Option<String>,
-    /// Let `image/info` return the GPS position of a photo when a call asks
-    /// for it with `gps: true`. Off by default: the position often says where
-    /// someone lives.
-    #[cfg(feature = "image")]
-    #[arg(long, requires = "image_tools")]
-    pub image_gps: bool,
     /// Add the `documents` tools to the workspace: `documents/create_pdf`,
     /// `create_docx` and `create_xlsx` write PDF, Word and Excel files.
     #[cfg(feature = "documents")]

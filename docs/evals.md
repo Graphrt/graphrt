@@ -139,12 +139,8 @@ By default an assertion checks the run's **output**: the streamed answer when
 the workflow has answer nodes, else the single output of the end node, else
 the outputs object. `transform` selects something else with a path (no
 JavaScript): `output.field`, `outputs.text`, `outputs.items[0].name`,
-`answer`, `usage.total_tokens`, `vars.question`. A path is identifiers, `.`,
-`[n]` (an array index), `["key"]` for a key with spaces or other characters
-(`outputs.rows[0]["Auto ID"]`) and `length`, the number of items of an array
-(`outputs.rows.length`), as in workflow selectors; on an object, `length` is
-its `length` key. Strings holding JSON are parsed on the way, so
-`output.score` works when the output is JSON text.
+`answer`, `usage.total_tokens`, `vars.question`. Strings holding JSON are
+parsed on the way, so `output.score` works when the output is JSON text.
 
 ### Files the run writes
 

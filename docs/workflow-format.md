@@ -237,20 +237,6 @@ Every node has:
 
 Node configs cannot use these field names or the [reserved names](#reserved-names).
 
-`retry` fields, all optional:
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `max_retries` | integer | `0` | Attempts after the first one |
-| `interval_ms` | integer | `0` | Delay before the first retry, in milliseconds |
-| `backoff` | number | `1` | Multiplier applied to the delay after each retry: `1` keeps it constant, `2` doubles it, `1.5` grows it by half. Below `1` counts as `1`. A word such as `exponential` is rejected by `graphrt validate`. |
-
-```yaml
-retry: { max_retries: 3, interval_ms: 500, backoff: 2 }   # waits 500, 1000, 2000 ms
-```
-
-A delay is capped at one hour.
-
 With `fail-branch`, failures follow edges whose `handle` is `fail-branch`;
 outputs are `error_message` and `error_type`. With `default-value`, the node
 outputs `values` plus `error_message` / `error_type` and continues normally.
@@ -749,6 +735,14 @@ pass and 3 fail the node. It stops as soon as the share is out of reach and
 cancels the items still running, and its message names the last failed item's
 error. `0` fails on the first failure. Unset, any number of items may fail.
 It has no effect in `terminated` mode.
+
+When the run's token or cost budget stops the run while items are running, the
+items that finished are not lost: the node reports them in an
+`iteration_partial` progress event, `{"total": 6, "items": [{"index": 0,
+"output": ...}, ...]}` in input order, and `graphrt run` prints them with the
+failure (`partial` in `-o json`). The slim builds leave this out (cargo
+feature `parallel-budget`). Under a budget, parallel items wait for each
+other's model calls rather than run past it (see the `agent` node, budgets).
 
 ### `workflow`
 
@@ -1379,7 +1373,8 @@ is called (`price_missing`).
 
 A budget is checked before every model call of these nodes, not only after
 it. The call's input is estimated (about four characters a token, its tool
-definitions included, with a margin of a tenth and 8 tokens), and the call
+definitions included, 1 000 tokens an image, with a margin of a tenth and 8
+tokens), and the call
 asks for no more output than the tokens left and what the cost left buys at
 the model's output price once the input is paid. That limit only lowers the
 output limit of the node (`max_tokens`) or of the providers file
@@ -1394,17 +1389,30 @@ output the budget left. An `llm` node's answer cut that way carries a warning,
 and a `question-classifier` or `parameter-extractor` answer cut that way
 fails with `limit_exceeded` (a class or parameters cut short would be wrong).
 
-A run passes its budget by at most:
+Model calls at the same time (the items of a parallel `iteration`, parallel
+branches, subagents called together) each hold what they may cost while they
+run: the estimated input and the most output they may ask for (the node's
+`max_tokens`, else the providers file's default, else 4 096 tokens), and at
+least what the run's dearest call so far cost. A call that does not fit in
+what the calls in flight leave waits for them to end, and is then fitted to
+what is left (it is held back, not refused). The run's first call runs alone,
+since its real cost (an image, a long prompt) is known only once it is charged;
+the calls after it run in parallel while they fit. A call alone is never held
+back, so a run with parallel calls passes its budget by at most one call, as a
+sequential run does. A waiting call counts toward its node's `timeout_ms`.
+The slim builds leave the hold out (cargo feature `parallel-budget`): there
+each call is fitted to what is left when it starts, so calls at the same time
+can pass the budget together, by up to what was left once for each further
+call.
 
-- the error of the input estimate of its last call: text the estimate counts
-  poorly (some languages and scripts), images (not counted), a structured
-  output schema;
+A run passes its budget by at most one call, and that call by at most:
+
+- the error of the input estimate: text the estimate counts poorly (some
+  languages and scripts), images (counted at 1 000 tokens each), a
+  structured output schema;
 - when more than 4 096 output tokens are left, the excess of one answer over
   what is left (the output is not limited then: many models refuse a
-  `max_tokens` above their own limit);
-- with calls at the same time (parallel branches, subagents called together),
-  each call is limited to what was left when it started, so together they can
-  pass it by up to what was left once for each further call.
+  `max_tokens` above their own limit).
 
 Reasoning models count their reasoning in the output limit: a call limited to
 a few hundred tokens may spend them all on reasoning and answer nothing.
@@ -1493,22 +1501,11 @@ idempotency_key: true            # Idempotency-Key on POST / PUT / PATCH / DELET
 
 JSON bodies insert values JSON-escaped (inside strings) or as typed JSON
 (outside strings); invalid JSON fails the node. Outputs `status_code`, `body`,
-`text`, `headers`, `json` (for JSON responses) and `files` (a binary
-response as a file). `text` is the readable text of an HTML page (markup, scripts and
+`text`, `headers`, `json` (for JSON responses) and `files` (small binary
+responses). `text` is the readable text of an HTML page (markup, scripts and
 styles removed) and the body for other text responses: hand it to a model step
 instead of raw HTML. A request without a `User-Agent` header is sent as
 `graphrt/<version>`.
-
-A binary response (an image, a PDF, an archive) becomes one file in `files`,
-as large as `max_response_bytes` allows (at most the host's limit, 10 MiB by
-default). Up to 1 MiB it is inline, as a `data:` URL. A larger one is written
-to the workspace when the run has one (`--workspace`, under `outputs/`) and
-passed on by reference (`workspace:outputs/photo.jpg`), so the run's state
-and events do not carry megabytes of base64. Without a workspace, or with
-`--workspace-per-user`, it stays inline. A workspace that refuses the file (it
-is full, the file is past its size limit, the content is a program) fails the
-node with `file_store`. See
-[files-and-images.md](files-and-images.md#downloads-from-http-request).
 
 A node can run more than once: after a retry, and after a run that was
 preempted (a shutdown drain, a lost gateway stream) resumes, when the node

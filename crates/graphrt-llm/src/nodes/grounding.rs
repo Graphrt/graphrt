@@ -539,9 +539,10 @@ async fn confirm(
     request.temperature = Some(0.0);
     request.max_tokens = Some(u32::try_from(14 * sentences.len() + 16).unwrap_or(128));
     request.response_format = None;
-    super::common::fit_budget(ctx, model_config, &mut request, false)?;
+    let (_capped, held) = super::common::fit_and_hold!(ctx, model_config, &mut request, false)?;
     let response = invoke(ctx, model, request, StreamMode::Off).await?;
     super::common::charge_model(ctx, &super::common::answered_by(model_config, &response), &response.usage)?;
+    super::common::release(held);
     let confirmed = named_facts(&response.text, sentences.len())
         .into_iter()
         .filter(|(number, named)| {

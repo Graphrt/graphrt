@@ -46,6 +46,7 @@ pub mod fact_set;
 mod human_input;
 mod if_else;
 mod iteration;
+pub use iteration::ITERATION_PARTIAL_PROGRESS;
 mod list_operator;
 mod loop_node;
 mod markers;

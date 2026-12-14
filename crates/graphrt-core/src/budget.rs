@@ -8,6 +8,13 @@
 //! every other node the tokens it reports when it completes. The counters and
 //! the limits are in the snapshot and go on after resume.
 //!
+//! Model calls in parallel (the items of a parallel `iteration`, the branches
+//! of a fan-out) each hold what they may cost while they run
+//! ([`RunBudget::try_hold`]): a call whose estimate does not fit next to the
+//! calls in flight waits for them ([`RunBudget::released`]) instead of being
+//! made against a budget they are about to spend. A call alone always runs, so
+//! the run passes its limit by at most one call, as a sequential run does.
+//!
 //! A checkpoint ([`NodeProgress`]) is the progress a running node keeps for
 //! its next attempt: a retry after an error or a timeout gets it, and so does
 //! the attempt that runs after the run was preempted and resumed.
@@ -79,6 +86,37 @@ impl BudgetState {
     }
 }
 
+/// What one model call may cost at most: its estimated input and the output
+/// it may produce, in tokens and at its price.
+#[cfg(feature = "parallel-budget")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallEstimate {
+    pub tokens: u64,
+    /// In millionths of the price unit of the providers file.
+    pub cost_micros: u64,
+}
+
+#[cfg(feature = "parallel-budget")]
+impl CallEstimate {
+    fn max(self, other: Self) -> Self {
+        Self { tokens: self.tokens.max(other.tokens), cost_micros: self.cost_micros.max(other.cost_micros) }
+    }
+}
+
+/// The calls in flight and what they hold of the budget.
+#[cfg(feature = "parallel-budget")]
+#[derive(Debug, Default)]
+struct Holds {
+    held: CallEstimate,
+    calls: u64,
+    /// The dearest call of the run so far, what any next call is assumed to
+    /// cost at least (an estimate misses what a model bills for an image).
+    dearest: CallEstimate,
+    /// Changes when a call ends, for [`RunBudget::released`].
+    version: u64,
+    wakers: Vec<std::task::Waker>,
+}
+
 /// The budget of one run: limits, and what was charged against them.
 pub struct RunBudget {
     max_tokens: Option<u64>,
@@ -89,6 +127,8 @@ pub struct RunBudget {
     /// stops the run there, as at the step limit).
     on_exceeded: Box<dyn Fn(String) + Send + Sync>,
     exceeded: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "parallel-budget")]
+    holds: Mutex<Holds>,
 }
 
 impl std::fmt::Debug for RunBudget {
@@ -115,6 +155,8 @@ impl RunBudget {
             cost_micros: AtomicU64::new(used.1),
             on_exceeded,
             exceeded: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "parallel-budget")]
+            holds: Mutex::new(Holds::default()),
         }
     }
 
@@ -143,9 +185,7 @@ impl RunBudget {
             }
             _ => return Ok(()),
         };
-        if !self.exceeded.swap(true, Ordering::AcqRel) {
-            (self.on_exceeded)(why.clone());
-        }
+        self.stop_run(&why);
         Err(NodeError::fatal("limit_exceeded", why))
     }
 
@@ -163,26 +203,124 @@ impl RunBudget {
     ///
     /// @throws NodeError - `limit_exceeded` (fatal) when the budget is spent.
     pub fn stop_if_spent(&self) -> Result<(), NodeError> {
-        let spent = self.exceeded.load(Ordering::Acquire)
-            || self.remaining_tokens() == Some(0)
-            || self.remaining_cost_micros() == Some(0);
-        if !spent {
+        if !self.is_spent() {
             return Ok(());
         }
         let why = "the run's token or cost budget is spent".to_owned();
-        if !self.exceeded.swap(true, Ordering::AcqRel) {
-            (self.on_exceeded)(why.clone());
-        }
+        self.stop_run(&why);
         Err(NodeError::fatal("limit_exceeded", why))
     }
 
     /// Stop the run for `why` (once), as a charge past a limit does: for a
     /// node that finds the budget cannot afford its next call before making it.
     pub fn refuse(&self, why: String) -> NodeError {
-        if !self.exceeded.swap(true, Ordering::AcqRel) {
-            (self.on_exceeded)(why.clone());
-        }
+        self.stop_run(&why);
         NodeError::fatal("limit_exceeded", why)
+    }
+
+    /// Report `why` (the first time) and wake the calls waiting for room:
+    /// they end too.
+    fn stop_run(&self, why: &str) {
+        if !self.exceeded.swap(true, Ordering::AcqRel) {
+            (self.on_exceeded)(why.to_owned());
+        }
+        #[cfg(feature = "parallel-budget")]
+        std::mem::take(&mut self.lock_holds().wakers).into_iter().for_each(std::task::Waker::wake);
+    }
+
+    /// Whether the budget stopped the run, or nothing is left of a limit.
+    pub fn is_spent(&self) -> bool {
+        self.exceeded.load(Ordering::Acquire)
+            || self.remaining_tokens() == Some(0)
+            || self.remaining_cost_micros() == Some(0)
+    }
+
+    #[cfg(feature = "parallel-budget")]
+    fn lock_holds(&self) -> std::sync::MutexGuard<'_, Holds> {
+        self.holds.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold what a model call may cost while it runs. A call alone, and any
+    /// call of a run without limits, always gets its hold. Next to calls in flight it gets one only once a call of the
+    /// run was charged (an estimate before the call misses what a model bills
+    /// for an image, so the first call runs alone and tells), and when what
+    /// they hold and `estimate` (at least the dearest call of the run so far)
+    /// fit in what is left. `None`: wait for a call to end
+    /// ([`RunBudget::released`]) and fit the call again.
+    #[cfg(feature = "parallel-budget")]
+    pub fn try_hold(&self, estimate: CallEstimate) -> Option<BudgetHold<'_>> {
+        let mut holds = self.lock_holds();
+        let estimate = estimate.max(holds.dearest);
+        let fits =
+            |held: u64, wanted: u64, left: Option<u64>| left.is_none_or(|left| held.saturating_add(wanted) <= left);
+        let known = holds.dearest != CallEstimate::default();
+        let room = holds.calls == 0
+            || !self.is_limited()
+            || (known
+                && fits(holds.held.tokens, estimate.tokens, self.remaining_tokens())
+                && fits(holds.held.cost_micros, estimate.cost_micros, self.remaining_cost_micros()));
+        if !room {
+            return None;
+        }
+        holds.held.tokens = holds.held.tokens.saturating_add(estimate.tokens);
+        holds.held.cost_micros = holds.held.cost_micros.saturating_add(estimate.cost_micros);
+        holds.calls += 1;
+        Some(BudgetHold { budget: self, estimate })
+    }
+
+    /// How many model calls hold part of the budget now.
+    #[cfg(feature = "parallel-budget")]
+    pub fn calls_in_flight(&self) -> u64 {
+        self.lock_holds().calls
+    }
+
+    /// The version [`RunBudget::released`] waits to change.
+    #[cfg(feature = "parallel-budget")]
+    pub fn holds_version(&self) -> u64 {
+        self.lock_holds().version
+    }
+
+    /// Wait until a call that held part of the budget ends after `seen`
+    /// ([`RunBudget::holds_version`]).
+    ///
+    /// @throws NodeError - `limit_exceeded` (fatal) when the budget stops the
+    ///   run meanwhile.
+    #[cfg(feature = "parallel-budget")]
+    pub fn released(&self, seen: u64) -> impl std::future::Future<Output = Result<(), NodeError>> + '_ {
+        std::future::poll_fn(move |cx| {
+            if self.exceeded.load(Ordering::Acquire) {
+                let why = "the run's token or cost budget is spent";
+                return std::task::Poll::Ready(Err(NodeError::fatal("limit_exceeded", why)));
+            }
+            let mut holds = self.lock_holds();
+            if holds.version != seen || holds.calls == 0 {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            if !holds.wakers.iter().any(|waker| waker.will_wake(cx.waker())) {
+                holds.wakers.push(cx.waker().clone());
+            }
+            std::task::Poll::Pending
+        })
+    }
+
+    /// Note what a model call cost: later calls are held at least that much.
+    #[cfg(feature = "parallel-budget")]
+    pub fn note_call(&self, tokens: u64, cost_micros: u64) {
+        let mut holds = self.lock_holds();
+        holds.dearest = holds.dearest.max(CallEstimate { tokens, cost_micros });
+    }
+
+    #[cfg(feature = "parallel-budget")]
+    fn release(&self, estimate: CallEstimate) {
+        let wakers = {
+            let mut holds = self.lock_holds();
+            holds.held.tokens = holds.held.tokens.saturating_sub(estimate.tokens);
+            holds.held.cost_micros = holds.held.cost_micros.saturating_sub(estimate.cost_micros);
+            holds.calls = holds.calls.saturating_sub(1);
+            holds.version = holds.version.wrapping_add(1);
+            std::mem::take(&mut holds.wakers)
+        };
+        wakers.into_iter().for_each(std::task::Waker::wake);
     }
 
     /// Tokens left, `None` without a token limit.
@@ -208,6 +346,30 @@ impl RunBudget {
             max_total_tokens: self.max_tokens,
             max_cost_micros: self.max_cost_micros,
         }
+    }
+}
+
+/// The part of a run's budget a model call holds while it runs
+/// ([`RunBudget::try_hold`]), given back when it is dropped.
+#[cfg(feature = "parallel-budget")]
+#[derive(Debug)]
+pub struct BudgetHold<'a> {
+    budget: &'a RunBudget,
+    estimate: CallEstimate,
+}
+
+#[cfg(feature = "parallel-budget")]
+impl BudgetHold<'_> {
+    /// What the call holds.
+    pub fn estimate(&self) -> CallEstimate {
+        self.estimate
+    }
+}
+
+#[cfg(feature = "parallel-budget")]
+impl Drop for BudgetHold<'_> {
+    fn drop(&mut self) {
+        self.budget.release(self.estimate);
     }
 }
 
@@ -307,6 +469,57 @@ mod tests {
         let open = RunBudget::unlimited();
         open.charge(&usage(1_000_000), 1_000_000).unwrap();
         assert_eq!((open.remaining_tokens(), open.is_limited()), (None, false));
+    }
+
+    #[cfg(feature = "parallel-budget")]
+    fn call(cost_micros: u64) -> CallEstimate {
+        CallEstimate { tokens: 0, cost_micros }
+    }
+
+    #[cfg(feature = "parallel-budget")]
+    #[test]
+    fn calls_in_parallel_hold_what_they_may_cost() {
+        let budget = RunBudget::limited(None, Some(10_000));
+        // Before a call was charged, a second call waits for the first.
+        let first = budget.try_hold(call(100)).unwrap();
+        assert!(budget.try_hold(call(100)).is_none());
+        budget.charge(&usage(0), 3_000).unwrap();
+        budget.note_call(0, 3_000);
+        drop(first);
+        // Then each holds at least the dearest call: 7 000 left affords two.
+        let second = budget.try_hold(call(100)).unwrap();
+        assert_eq!(second.estimate(), call(3_000));
+        let third = budget.try_hold(call(100)).unwrap();
+        assert!(budget.try_hold(call(100)).is_none(), "a third would pass what is left");
+        assert_eq!(budget.calls_in_flight(), 2);
+        drop((second, third));
+        assert_eq!(budget.calls_in_flight(), 0);
+        // A call alone always runs, even past what is left.
+        let alone = budget.try_hold(call(50_000)).unwrap();
+        assert_eq!(alone.estimate(), call(50_000));
+        // Without a limit nothing is refused.
+        let open = RunBudget::unlimited();
+        let _held: Vec<_> = (0..3).map(|_| open.try_hold(call(1)).unwrap()).collect();
+    }
+
+    #[cfg(feature = "parallel-budget")]
+    #[test]
+    fn a_waiting_call_wakes_when_a_call_ends_or_the_budget_stops_the_run() {
+        use std::future::Future;
+        let budget = RunBudget::limited(None, Some(10_000));
+        let held = budget.try_hold(call(100)).unwrap();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut wait = std::pin::pin!(budget.released(budget.holds_version()));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert!(matches!(wait.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(()))));
+        let _held = budget.try_hold(call(100)).unwrap();
+        let mut stopped = std::pin::pin!(budget.released(budget.holds_version()));
+        assert!(stopped.as_mut().poll(&mut cx).is_pending());
+        let _refused = budget.refuse("spent".to_owned());
+        let std::task::Poll::Ready(Err(error)) = stopped.as_mut().poll(&mut cx) else { panic!("still waiting") };
+        assert_eq!(error.kind, "limit_exceeded");
+        assert!(budget.is_spent());
     }
 
     #[test]

@@ -165,6 +165,11 @@ prints a JSON Schema for editors. The format is in
   it (HEIC photos in builds with `image-heic`). Attach local files to a run
   with `graphrt run --file photo.jpg`. See
   [docs/files-and-images.md](docs/files-and-images.md).
+- **Budgets**: a token and a cost limit per run (`--max-cost-per-run`),
+  checked before every model call. Parallel calls hold what they may cost, so
+  a run passes its limit by at most one call, and the items an iteration
+  finished are kept when the budget runs out (not in the slim builds). See
+  [docs/workflow-format.md](docs/workflow-format.md).
 - **Durable runs**: a run can pause anywhere (human input, tool approval) as a
   JSON snapshot and resume later, also inside loops.
 - **Serving**: `graphrt serve` streams runs over SSE, reconnects with
@@ -176,10 +181,6 @@ prints a JSON Schema for editors. The format is in
   sites, REST APIs, Google Drive, Notion and SharePoint. See
   [docs/serving.md](docs/serving.md#knowledge-base-api) and
   [docs/knowledge-connectors.md](docs/knowledge-connectors.md).
-- **Files and images**: an agent workspace with file tools, vision input
-  that is checked, stripped of metadata and resized, and `image` tools that
-  read a photo's capture time, orientation and compass heading (GPS only when
-  the host allows it). See [docs/files-and-images.md](docs/files-and-images.md).
 - **Evaluation**: `graphrt eval` runs test cases with assertions, agent
   trajectories and LLM judges, and gates CI on the pass rate. See
   [docs/evals.md](docs/evals.md).
