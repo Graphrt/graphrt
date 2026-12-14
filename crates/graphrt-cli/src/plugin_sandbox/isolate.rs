@@ -441,4 +441,53 @@ mod tests {
             .expect("bwrap");
         assert!(!closed.status.success(), "a process in the namespace reached the host's server");
     }
+
+    #[test]
+    fn a_network_namespace_has_none_of_the_hosts_abstract_sockets_and_the_control_has() {
+        use std::os::linux::net::SocketAddrExt;
+        let Some(python) = ["/usr/bin/python3", "/bin/python3"].into_iter().map(PathBuf::from).find(|p| p.is_file())
+        else {
+            eprintln!("skipping: no python3 to connect with");
+            return;
+        };
+        let bwrap = match detect() {
+            Ok(bwrap) => bwrap,
+            Err(why) => {
+                assert!(std::env::var_os("CI").is_none(), "bubblewrap does not work on this CI runner: {why}");
+                eprintln!("skipping: {why}");
+                return;
+            }
+        };
+        let name = format!("graphrt-test-netns-{}", std::process::id());
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).expect("address");
+        let listener = std::os::unix::net::UnixListener::bind_addr(&address).expect("bind");
+        std::thread::spawn(move || for _connection in listener.incoming() {});
+        let script = format!("import socket; s = socket.socket(socket.AF_UNIX); s.connect('\\0{name}')");
+        let control = std::process::Command::new(&python).args(["-c", &script]).output().expect("python3");
+        assert!(
+            control.status.success(),
+            "the control could not connect: {}",
+            String::from_utf8_lossy(&control.stderr)
+        );
+        // `args_for(true)` is the namespace of a plugin with `display` and no network.
+        let closed = std::process::Command::new(bwrap.program())
+            .args(bwrap.args_for(true))
+            .arg(&python)
+            .args(["-c", &script])
+            .output()
+            .expect("bwrap");
+        assert!(!closed.status.success(), "a process in the namespace reached the host's abstract socket");
+        // The same, with the network left to the host (`network: true`): the socket is reachable, which the listing warns of.
+        let shared = std::process::Command::new(bwrap.program())
+            .args(bwrap.args_for(false))
+            .arg(&python)
+            .args(["-c", &script])
+            .output()
+            .expect("bwrap");
+        assert!(
+            shared.status.success(),
+            "without a network namespace the abstract socket is shared: {}",
+            String::from_utf8_lossy(&shared.stderr)
+        );
+    }
 }

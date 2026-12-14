@@ -642,37 +642,91 @@ fn validate_permissions(plugin: &str, permissions: &Permissions, runtime: &Runti
                 return Err(format!("`permissions.fs` path `{}` must not be blank or use `..`", path.escape_debug()));
             }
             if let Some(variable) = fs_path_variable(path)? {
-                // The variable is this plugin's: `GRAPHRT_PLUGIN_ACME_FILES__UPLOAD_DIR` for `acme-files`.
-                let Some(mapped) = fs_variable_prefix(plugin) else {
-                    return Err(format!(
-                        "`permissions.fs` path `{}` names a folder variable, which a plugin whose name has a `_` or two `-` in a \
-                         row cannot have: its name would not map to one prefix",
-                        path.escape_debug()
-                    ));
-                };
-                if fs_variable_owner(variable).as_deref() != Some(plugin) || !variable.starts_with(&mapped) {
-                    return Err(format!(
-                        "`permissions.fs` path `{}` names `${{{variable}}}`, which must start with `{mapped}`: a folder \
-                         variable belongs to the plugin that is named in it",
-                        path.escape_debug()
-                    ));
-                }
-            }
-            if let Some(variable) = fs_path_variable(path)?
-                && !permissions.env.iter().any(|name| name == variable)
-            {
-                return Err(format!(
-                    "`permissions.fs` path `{}` names `${{{variable}}}`, which must be listed in `permissions.env` \
-                     (the plugin is told the folder it may use the same way)",
-                    path.escape_debug()
-                ));
+                check_folder_variable(plugin, permissions, path, variable, "`permissions.fs` path")?;
             }
         }
     }
-    if let Some(ExecPermission::Programs(programs)) = &permissions.exec
-        && let Some(blank) = programs.iter().find(|p| p.trim().is_empty() || p.contains('\0'))
-    {
-        return Err(format!("`permissions.exec` entry `{}` must not be blank", blank.escape_debug()));
+    if let Some(ExecPermission::Programs(programs)) = &permissions.exec {
+        for program in programs {
+            if program.trim().is_empty() || program.contains('\0') {
+                return Err(format!("`permissions.exec` entry `{}` must not be blank", program.escape_debug()));
+            }
+            check_exec_entry(plugin, permissions, program)?;
+        }
+    }
+    Ok(())
+}
+
+/// The checks of a folder variable (`${GRAPHRT_PLUGIN_ACME__UPLOAD_DIR}`) in a `permissions.fs` path or a
+/// `permissions.exec` entry (`what` names which): it is this plugin's own, and listed in `permissions.env`.
+#[cfg(feature = "sandbox")]
+fn check_folder_variable(
+    plugin: &str,
+    permissions: &Permissions,
+    path: &str,
+    variable: &str,
+    what: &str,
+) -> Result<(), String> {
+    // The variable is this plugin's: `GRAPHRT_PLUGIN_ACME_FILES__UPLOAD_DIR` for `acme-files`.
+    let Some(mapped) = fs_variable_prefix(plugin) else {
+        return Err(format!(
+            "{what} `{}` names a folder variable, which a plugin whose name has a `_` or two `-` in a \
+             row cannot have: its name would not map to one prefix",
+            path.escape_debug()
+        ));
+    };
+    if fs_variable_owner(variable).as_deref() != Some(plugin) || !variable.starts_with(&mapped) {
+        return Err(format!(
+            "{what} `{}` names `${{{variable}}}`, which must start with `{mapped}`: a folder \
+             variable belongs to the plugin that is named in it",
+            path.escape_debug()
+        ));
+    }
+    if !permissions.env.iter().any(|name| name == variable) {
+        return Err(format!(
+            "{what} `{}` names `${{{variable}}}`, which must be listed in `permissions.env` \
+             (the plugin is told the folder it may use the same way)",
+            path.escape_debug()
+        ));
+    }
+    Ok(())
+}
+
+/// One entry of `permissions.exec`: a program name (looked up on `PATH`), an absolute path, a path inside the plugin
+/// folder (`node_modules/x/browsers`), or a folder variable (`${NAME}`, `${NAME}/sub`) as `permissions.fs` has. A folder
+/// entry, of the plugin or of a variable, may have a `*` in a segment (`${NAME}/chromium-*/chrome`), which graphrt
+/// expands when it starts the plugin, in that one folder.
+#[cfg(feature = "sandbox")]
+fn check_exec_entry(plugin: &str, permissions: &Permissions, entry: &str) -> Result<(), String> {
+    const WHAT: &str = "`permissions.exec` entry";
+    let relabel = |error: String| error.replace("`permissions.fs` path", WHAT);
+    let variable = fs_path_variable(entry).map_err(relabel)?;
+    if let Some(variable) = variable {
+        check_folder_variable(plugin, permissions, entry, variable, WHAT)?;
+    }
+    let inside_plugin = variable.is_none() && !entry.starts_with('/') && entry.contains('/');
+    let in_folder = variable.is_some() || inside_plugin;
+    if in_folder && entry.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(format!("{WHAT} `{}` must not use `..`", entry.escape_debug()));
+    }
+    let pattern = entry.strip_prefix("${").and_then(|rest| rest.split_once('}')).map_or(entry, |(_, after)| after);
+    if pattern.contains(['?', '[', ']', '{', '}']) && in_folder {
+        return Err(format!("{WHAT} `{}` can use `*` and no other pattern character", entry.escape_debug()));
+    }
+    if pattern.contains('*') {
+        if !in_folder {
+            return Err(format!(
+                "{WHAT} `{}` has a `*`, which is allowed only after a folder variable (`${{NAME}}/chromium-*`) or in a \
+                 path inside the plugin folder",
+                entry.escape_debug()
+            ));
+        }
+        if pattern.contains("**") {
+            return Err(format!(
+                "{WHAT} `{}` has `**`: a `*` stands for part of one folder name",
+                entry.escape_debug()
+            ));
+        }
     }
     Ok(())
 }
@@ -1780,6 +1834,40 @@ mod tests {
         assert!(PluginManifest::from_json(&v.to_string()).unwrap_err().to_string().contains("process"));
         v["permissions"] = serde_json::json!({"secret_names": ["K"]});
         assert!(PluginManifest::from_json(&v.to_string()).is_ok());
+    }
+
+    #[cfg(feature = "sandbox")]
+    #[test]
+    fn exec_entries_take_a_folder_variable_a_plugin_path_and_a_one_segment_star() {
+        let var = "GRAPHRT_PLUGIN_ACME__BROWSERS_DIR";
+        let with =
+            |exec: serde_json::Value, env: &[&str]| with_permissions(serde_json::json!({"exec": exec, "env": env}));
+        for ok in [
+            "git",
+            "/usr/bin/git",
+            "node_modules/browsers/chrome",
+            "browsers/chromium-*/chrome",
+            "${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}",
+            "${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}/chromium-*/chrome-linux",
+        ] {
+            assert!(with(serde_json::json!([ok]), &[var]).is_ok(), "{ok}");
+        }
+        for (bad, why) in [
+            ("${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}/../x", "`..`"),
+            ("browsers/../../x", "`..`"),
+            ("${GRAPHRT_PLUGIN_OTHER__X_DIR}", "must start with"),
+            ("${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}/c-**/x", "`**`"),
+            ("${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}/c-?/x", "no other pattern character"),
+            ("${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}/c-[0-9]/x", "no other pattern character"),
+            ("g*t", "allowed only after a folder variable"),
+            ("/usr/bin/g*", "allowed only after a folder variable"),
+        ] {
+            let error = with(serde_json::json!([bad]), &[var]).unwrap_err().to_string();
+            assert!(error.contains(why), "{bad}: {error}");
+        }
+        // The variable is listed in `env`, as `fs` needs it to be.
+        let error = with(serde_json::json!(["${GRAPHRT_PLUGIN_ACME__BROWSERS_DIR}/x"]), &[]).unwrap_err().to_string();
+        assert!(error.contains("permissions.env"), "{error}");
     }
 
     #[cfg(feature = "sandbox")]

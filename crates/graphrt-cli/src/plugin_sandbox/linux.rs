@@ -32,6 +32,8 @@ const UNIX_ABI: ABI = ABI::V9;
 pub const UNIX_SOCKET_ABI: u8 = UNIX_ABI as u8;
 /// Scopes (no signals or abstract sockets outside the sandbox) need Landlock 6 (Linux 6.12).
 const SCOPE_ABI: ABI = ABI::V6;
+/// The same version as a number, for messages and the decision whether a scope can be set.
+pub const SCOPE_SOCKET_ABI: u8 = SCOPE_ABI as u8;
 
 /// What this machine's kernel can enforce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,5 +392,69 @@ mod tests {
         // No Landlock at all is a no in both.
         let none = Support { landlock: 0, seccomp: true };
         assert!(check_support(&plan(true), &none).is_err());
+    }
+
+    /// A listener on an abstract Unix socket, named by the process and a counter, that accepts and drops connections.
+    fn abstract_listener(tag: &str) -> (std::os::unix::net::UnixListener, String) {
+        use std::os::linux::net::SocketAddrExt;
+        let name = format!("graphrt-test-{tag}-{}", std::process::id());
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).expect("address");
+        let listener = std::os::unix::net::UnixListener::bind_addr(&address).expect("bind");
+        (listener, name)
+    }
+
+    /// The child half of [`landlock_scope_closes_the_hosts_abstract_sockets_only_with_a_namespace`]: confines this
+    /// thread as the plan says, then tries the abstract socket and checks the outcome. It does nothing in a normal
+    /// test run (no `GRAPHRT_TEST_SCOPE_CHILD`).
+    #[test]
+    fn scope_child() {
+        use std::os::linux::net::SocketAddrExt;
+        let Ok(expect) = std::env::var("GRAPHRT_TEST_SCOPE_CHILD") else { return };
+        let name = std::env::var("GRAPHRT_TEST_SCOPE_NAME").expect("socket name");
+        let mut plan = plan(false);
+        plan.net = Net::Open;
+        plan.forward = None;
+        plan.unix = true;
+        plan.netns = expect == "closed";
+        apply(&plan).expect("apply");
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).expect("address");
+        let result = std::os::unix::net::UnixStream::connect_addr(&address);
+        match expect.as_str() {
+            "open" => assert!(result.is_ok(), "a display outside a namespace needs the abstract socket: {result:?}"),
+            _ => assert!(
+                matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+                "the host's abstract socket was reachable inside a namespace: {result:?}"
+            ),
+        }
+    }
+
+    /// The scope on abstract sockets, enforced by the kernel: a plugin that is in a network namespace (or has the
+    /// forwarder's) cannot connect to the host's abstract socket, and one with `display` outside it can. Each case runs in
+    /// a child process, since confinement cannot be undone.
+    #[test]
+    fn landlock_scope_closes_the_hosts_abstract_sockets_only_with_a_namespace() {
+        let support = Support::detect();
+        if support.landlock < SCOPE_ABI as u8 || !support.seccomp {
+            assert!(std::env::var_os("GRAPHRT_REQUIRE_LANDLOCK_SCOPE").is_none(), "this kernel has no Landlock scopes");
+            eprintln!("skipping: Landlock {} has no scopes (needs {})", support.landlock, SCOPE_ABI as u8);
+            return;
+        }
+        let (listener, name) = abstract_listener("scope");
+        std::thread::spawn(move || for _connection in listener.incoming() {});
+        let exe = std::env::current_exe().expect("test binary");
+        for expect in ["open", "closed"] {
+            let output = std::process::Command::new(&exe)
+                .args(["--exact", "plugin_sandbox::linux::tests::scope_child", "--nocapture", "--test-threads=1"])
+                .env("GRAPHRT_TEST_SCOPE_CHILD", expect)
+                .env("GRAPHRT_TEST_SCOPE_NAME", &name)
+                .output()
+                .expect("child");
+            assert!(
+                output.status.success(),
+                "{expect}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

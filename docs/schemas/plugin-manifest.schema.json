@@ -330,7 +330,7 @@
           }
         },
         "exec": {
-          "description": "Process plugins: `false` no other program, a list of program names or absolute paths, or `true` any program. A guard rail with a sandbox, not a security boundary against a hostile plugin.",
+          "description": "Process plugins: `false` no other program, a list of program names, absolute paths, paths inside the plugin folder or `${NAME}` folders (as `fs`), where a `*` may stand for part of one folder name (`${NAME}/chromium-*`), or `true` any program. A guard rail with a sandbox, not a security boundary against a hostile plugin.",
           "oneOf": [
             { "type": "boolean" },
             { "type": "array", "items": { "type": "string", "minLength": 1 } }

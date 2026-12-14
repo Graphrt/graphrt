@@ -165,9 +165,9 @@ pub fn build(
         Some(ExecPermission::Any(true)) => exec.extend(SYSTEM_EXEC.iter().map(PathBuf::from)),
         Some(ExecPermission::Programs(names)) => {
             for name in names {
-                let found = locate(Path::new(name), path)
-                    .ok_or_else(|| format!("`permissions.exec` lists `{name}`, which is not on PATH"))?;
-                add_program(&found, path, &mut read, &mut exec, 0)?;
+                for found in exec_targets(name, &dir, path, host_env)? {
+                    add_program(&found, path, &mut read, &mut exec, 0)?;
+                }
             }
         }
         Some(ExecPermission::Any(false)) | None => {}
@@ -191,6 +191,151 @@ pub fn build(
         netns: false,
         optional,
     })
+}
+
+/// The most files or folders one `*` entry of `permissions.exec` may match.
+const MAX_GLOB_MATCHES: usize = 32;
+
+/// What an entry of `permissions.exec` grants: a program name is looked up on `PATH`, an absolute path is that file,
+/// and an entry with a folder variable (`${NAME}/sub`) or a relative path (inside the plugin folder, as `fs` has it)
+/// is the folder the person set, or the plugin's own, where a `*` stands for part of one folder name. A folder is
+/// granted whole (what is under it can be started). A variable that is not set grants nothing, and a pattern
+/// that matches nothing grants nothing and says so, so a browser that is not installed does not stop the plugin.
+///
+/// @throws String - A program that is not on `PATH` or not there, or a folder variable that names a wide folder.
+fn exec_targets(
+    entry: &str,
+    dir: &Path,
+    path: Option<&OsStr>,
+    host_env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<PathBuf>, String> {
+    let folder_entry = graphrt_plugin::fs_path_variable(entry).ok().flatten().is_some()
+        || (!Path::new(entry).is_absolute() && entry.contains('/'));
+    if !folder_entry {
+        let found = locate(Path::new(entry), path)
+            .ok_or_else(|| format!("`permissions.exec` lists `{entry}`, which is not on PATH"))?;
+        return Ok(vec![found]);
+    }
+    let Some(base) = resolve(entry, dir, host_env)? else { return Ok(Vec::new()) };
+    let root = if entry.contains('*') { Some(glob_root(entry, &base, dir, host_env)?) } else { None };
+    let candidates = expand_glob(&base);
+    let mut found = Vec::new();
+    for candidate in candidates {
+        match std::fs::canonicalize(&candidate) {
+            Ok(real) => {
+                // A star must not lead out of the folder it is in, through a symlink the folder holds.
+                if let Some(root) = &root
+                    && !real.starts_with(root)
+                {
+                    return Err(format!(
+                        "`permissions.exec` entry `{entry}` matches `{}`, which leads to `{}`, outside `{}`",
+                        candidate.display(),
+                        real.display(),
+                        root.display()
+                    ));
+                }
+                found.push(real);
+            }
+            Err(_) => {
+                eprintln!("graphrt sandbox: `permissions.exec` entry `{entry}`: {} does not exist", candidate.display())
+            }
+        }
+    }
+    if found.is_empty() {
+        eprintln!("graphrt sandbox: `permissions.exec` entry `{entry}` matches nothing, so it is not granted");
+    }
+    Ok(found)
+}
+
+/// The real folder a `*` entry must stay inside, after checking where it starts. The part before the first `*` is
+/// the base: for a folder variable it must not be the root, the person's home or a folder above it (`${VAR}/*` with
+/// `VAR=/` would grant everything under `/`), and for a path in the plugin folder it must be inside that folder
+/// (a symlink there would lead out of it, as `resolve` refuses for an entry without a `*`).
+///
+/// @throws String - The base is wide, or is a symlink out of the plugin folder.
+fn glob_root(
+    entry: &str,
+    base: &Path,
+    dir: &Path,
+    host_env: &dyn Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    let fixed: PathBuf =
+        base.components().take_while(|component| !component.as_os_str().to_string_lossy().contains('*')).collect();
+    let variable = graphrt_plugin::fs_path_variable(entry).ok().flatten();
+    if let Some(name) = variable {
+        if let Some(value) = host_env(name) {
+            refuse_wide_folder(name, Path::new(&value), host_env)?;
+        }
+        refuse_wide_folder(name, &fixed, host_env)?;
+    }
+    let real = std::fs::canonicalize(&fixed).unwrap_or_else(|_| fixed.clone());
+    if variable.is_none() {
+        let home = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !real.starts_with(&home) {
+            return Err(format!(
+                "`permissions.exec` entry `{entry}` starts at `{}`, which leads to `{}`, outside the plugin's folder",
+                fixed.display(),
+                real.display()
+            ));
+        }
+        return Ok(home);
+    }
+    // A symlink between the variable's folder and the `*` must not lead out of it. The folder itself may be a symlink:
+    // that is the operator's choice.
+    let name = variable.unwrap_or_default();
+    let value = host_env(name).map(PathBuf::from).unwrap_or_default();
+    let value_real = std::fs::canonicalize(&value).unwrap_or(value);
+    if !real.starts_with(&value_real) {
+        return Err(format!(
+            "`permissions.exec` entry `{entry}` starts at `{}`, which leads to `{}`, outside `${{{name}}}` (`{}`)",
+            fixed.display(),
+            real.display(),
+            value_real.display()
+        ));
+    }
+    refuse_wide_folder(name, &real, host_env)?;
+    Ok(real)
+}
+
+/// `path` with each `*` of a segment expanded to the entries of its folder that match, at most [`MAX_GLOB_MATCHES`],
+/// sorted. A path without `*` is returned as it is.
+fn expand_glob(path: &Path) -> Vec<PathBuf> {
+    let mut current = vec![PathBuf::new()];
+    for component in path.components() {
+        let segment = component.as_os_str().to_string_lossy().into_owned();
+        let mut next = Vec::new();
+        if !segment.contains('*') || matches!(component, std::path::Component::RootDir) {
+            next.extend(current.iter().map(|base| base.join(component.as_os_str())));
+        } else {
+            for base in &current {
+                let Ok(entries) = std::fs::read_dir(base) else { continue };
+                let mut names: Vec<String> = entries
+                    .flatten()
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .filter(|name| wildcard_matches(&segment, name))
+                    .collect();
+                names.sort();
+                next.extend(names.into_iter().map(|name| base.join(name)));
+            }
+        }
+        next.truncate(MAX_GLOB_MATCHES);
+        current = next;
+    }
+    current
+}
+
+/// Whether `name` matches `pattern`, where `*` stands for any run of characters (none too) and nothing else is special.
+fn wildcard_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(first) = parts.next() else { return false };
+    let Some(mut rest) = name.strip_prefix(first) else { return false };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else { return rest.is_empty() };
+    for part in middle {
+        let Some(at) = rest.find(part) else { return false };
+        rest = rest.get(at + part.len()..).unwrap_or_default();
+    }
+    rest.ends_with(last)
 }
 
 /// `path` as an absolute path: the real folder when it exists, else the working directory joined to it.
@@ -574,6 +719,183 @@ mod tests {
         let relative = |_: &str| Some("uploads".to_owned());
         let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &relative).unwrap();
         assert!(!plan.read.contains(&PathBuf::from("uploads")));
+    }
+
+    #[test]
+    fn a_star_stands_for_part_of_one_folder_name() {
+        assert!(wildcard_matches("chromium-*", "chromium-1255"));
+        assert!(wildcard_matches("chromium-*", "chromium-"));
+        assert!(wildcard_matches("*", "anything"));
+        assert!(wildcard_matches("a*b*c", "aXbYc"));
+        assert!(wildcard_matches("a*b*c", "abc"));
+        assert!(!wildcard_matches("chromium-*", "chromium_headless-1255"));
+        assert!(!wildcard_matches("chromium-*", "xchromium-1"));
+        assert!(!wildcard_matches("a*b*c", "acb"));
+        assert!(!wildcard_matches("a*b", "ab-extra"));
+        // Nothing but `*` is special.
+        assert!(!wildcard_matches("c?", "cd"));
+        assert!(wildcard_matches("c?", "c?"));
+    }
+
+    #[test]
+    fn exec_takes_a_folder_variable_a_glob_and_a_plugin_path() {
+        let tmp = tempfile_dir("plan-exec-glob");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let browsers = tmp.join("browsers");
+        for name in ["chromium-1255", "chromium-1300", "firefox-9", "chromium_headless_shell-1255"] {
+            std::fs::create_dir_all(browsers.join(name).join("chrome-linux")).unwrap();
+        }
+        let browsers = std::fs::canonicalize(&browsers).unwrap();
+        let variable = "GRAPHRT_PLUGIN_P__BROWSERS_DIR";
+        let permissions = Permissions {
+            env: vec![variable.into()],
+            exec: Some(ExecPermission::Programs(vec![format!("${{{variable}}}/chromium-*/chrome-linux")])),
+            ..Permissions::default()
+        };
+        let base = browsers.display().to_string();
+        let env = |name: &str| (name == variable).then(|| base.clone());
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap();
+        for version in ["chromium-1255", "chromium-1300"] {
+            assert!(plan.exec.contains(&browsers.join(version).join("chrome-linux")), "{version}");
+        }
+        assert!(!plan.exec.iter().any(|p| p.starts_with(browsers.join("firefox-9"))), "not matched by the star");
+        assert!(!plan.exec.iter().any(|p| p.starts_with(browsers.join("chromium_headless_shell-1255"))));
+        // The variable is not set: nothing is granted, and the plugin still starts.
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
+        assert!(!plan.exec.iter().any(|p| p.starts_with(&browsers)));
+        // A pattern that matches nothing grants nothing and does not stop the plugin.
+        let empty = |name: &str| (name == variable).then(|| tmp.join("nothing-here").display().to_string());
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &empty).unwrap();
+        assert!(!plan.exec.iter().any(|p| p.starts_with(tmp.join("nothing-here"))));
+        // A path inside the plugin folder, with a star.
+        let inside = Permissions {
+            exec: Some(ExecPermission::Programs(vec!["browsers/chromium-*".into()])),
+            ..Permissions::default()
+        };
+        let plan = build(&request(&tmp, &program, &inside), &tmp.join("s"), Net::Closed, None, &no_env).unwrap();
+        assert!(plan.exec.contains(&browsers.join("chromium-1255")));
+        assert!(plan.exec.contains(&browsers.join("chromium-1300")));
+        // The root, the home and the folders above it are refused as a variable's value, as for `fs`.
+        let wide = |name: &str| match name {
+            "GRAPHRT_PLUGIN_P__BROWSERS_DIR" | "HOME" => Some("/home/someone".to_owned()),
+            _ => None,
+        };
+        let whole = Permissions {
+            env: vec![variable.into()],
+            exec: Some(ExecPermission::Programs(vec![format!("${{{variable}}}")])),
+            ..Permissions::default()
+        };
+        let error = build(&request(&tmp, &program, &whole), &tmp.join("s"), Net::Closed, None, &wide).unwrap_err();
+        assert!(error.contains("your home"), "{error}");
+    }
+
+    #[test]
+    fn a_star_does_not_follow_a_symlink_out_of_the_plugin_folder() {
+        let tmp = tempfile_dir("plan-exec-symlink");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        std::fs::create_dir_all(tmp.join("browsers")).unwrap();
+        std::os::unix::fs::symlink("/usr", tmp.join("browsers").join("chromium-1")).unwrap();
+        let star = Permissions {
+            exec: Some(ExecPermission::Programs(vec!["browsers/chromium-*".into()])),
+            ..Permissions::default()
+        };
+        let error = build(&request(&tmp, &program, &star), &tmp.join("s"), Net::Closed, None, &no_env).unwrap_err();
+        assert!(error.contains("outside"), "{error}");
+        // The entry without a star was refused already, and still is.
+        let plain = Permissions {
+            exec: Some(ExecPermission::Programs(vec!["browsers/chromium-1".into()])),
+            ..Permissions::default()
+        };
+        assert!(build(&request(&tmp, &program, &plain), &tmp.join("s"), Net::Closed, None, &no_env).is_err());
+        // A symlink in the part before the star leads out as well.
+        std::os::unix::fs::symlink("/usr/lib", tmp.join("linked")).unwrap();
+        let before =
+            Permissions { exec: Some(ExecPermission::Programs(vec!["linked/*".into()])), ..Permissions::default() };
+        let error = build(&request(&tmp, &program, &before), &tmp.join("s"), Net::Closed, None, &no_env).unwrap_err();
+        assert!(error.contains("outside"), "{error}");
+    }
+
+    #[test]
+    fn a_star_after_a_variable_that_names_a_wide_folder_grants_nothing() {
+        let tmp = tempfile_dir("plan-exec-wide");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let variable = "GRAPHRT_PLUGIN_P__BROWSERS_DIR";
+        for entry in ["*", "chromium-*", "*/bin"] {
+            let permissions = Permissions {
+                env: vec![variable.into()],
+                exec: Some(ExecPermission::Programs(vec![format!("${{{variable}}}/{entry}")])),
+                ..Permissions::default()
+            };
+            for wide in ["/", "/home", "/home/someone"] {
+                let env = |name: &str| match name {
+                    "GRAPHRT_PLUGIN_P__BROWSERS_DIR" => Some(wide.to_owned()),
+                    "HOME" => Some("/home/someone".to_owned()),
+                    _ => None,
+                };
+                let error =
+                    build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
+                assert!(error.contains("your home"), "{wide} {entry}: {error}");
+            }
+        }
+        // A symlink inside the variable's folder leads out of it: refused, not followed.
+        let folder = tmp.join("browsers");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink("/usr", folder.join("chromium-9")).unwrap();
+        let permissions = Permissions {
+            env: vec![variable.into()],
+            exec: Some(ExecPermission::Programs(vec![format!("${{{variable}}}/chromium-*")])),
+            ..Permissions::default()
+        };
+        let base = folder.display().to_string();
+        let env = |name: &str| (name == variable).then(|| base.clone());
+        let error = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
+        assert!(error.contains("outside"), "{error}");
+    }
+
+    #[test]
+    fn a_symlink_between_a_variables_folder_and_the_star_leads_nowhere_but_the_folder_itself_may_be_one() {
+        let tmp = tempfile_dir("plan-exec-mid");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let variable = "GRAPHRT_PLUGIN_P__BROWSERS_DIR";
+        let real_folder = tmp.join("real-browsers");
+        std::fs::create_dir_all(real_folder.join("mid").join("chromium-1")).unwrap();
+        let permissions = Permissions {
+            env: vec![variable.into()],
+            exec: Some(ExecPermission::Programs(vec![format!("${{{variable}}}/mid/*")])),
+            ..Permissions::default()
+        };
+        // `VAR/mid` is a symlink to `/usr`: the star would list `/usr`.
+        let folder = tmp.join("browsers");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink("/usr", folder.join("mid")).unwrap();
+        let base = folder.display().to_string();
+        let env = |name: &str| (name == variable).then(|| base.clone());
+        let error = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap_err();
+        assert!(error.contains("outside"), "{error}");
+        // The variable's own value is a symlink to a folder made for the plugin: the operator's choice, and it works.
+        let link = tmp.join("link-to-browsers");
+        std::os::unix::fs::symlink(&real_folder, &link).unwrap();
+        let base = link.display().to_string();
+        let env = |name: &str| (name == variable).then(|| base.clone());
+        let plan = build(&request(&tmp, &program, &permissions), &tmp.join("s"), Net::Closed, None, &env).unwrap();
+        assert!(plan.exec.contains(&real_folder.join("mid").join("chromium-1")), "{:?}", plan.exec);
+    }
+
+    #[test]
+    fn a_star_never_matches_more_than_the_cap_or_leaves_its_folder() {
+        let tmp = tempfile_dir("plan-exec-cap");
+        let many = tmp.join("many");
+        for index in 0..(MAX_GLOB_MATCHES + 8) {
+            std::fs::create_dir_all(many.join(format!("v-{index:03}"))).unwrap();
+        }
+        let found = expand_glob(&many.join("v-*"));
+        assert_eq!(found.len(), MAX_GLOB_MATCHES);
+        assert!(found.iter().all(|p| p.parent() == Some(many.as_path())));
+        // A star in a middle segment is one folder level, not a recursive search.
+        std::fs::create_dir_all(many.join("v-000").join("deep").join("bin")).unwrap();
+        let real = |paths: Vec<PathBuf>| paths.into_iter().filter(|p| p.exists()).count();
+        assert_eq!(real(expand_glob(&many.join("v-*").join("bin"))), 0);
+        assert_eq!(expand_glob(&many.join("v-000").join("*").join("bin")).len(), 1);
     }
 
     fn tempfile_dir(tag: &str) -> PathBuf {

@@ -169,7 +169,7 @@ impl PluginSandbox for ProcessSandbox {
         }
         #[cfg(target_os = "linux")]
         if permissions.display {
-            limits.extend(display_limits());
+            limits.extend(display_limits(self, permissions));
         }
         // The folders the person's own variables name, as they are on this machine: what is granted, not `${X_DIR}`.
         if let Some(fs) = &permissions.fs {
@@ -200,9 +200,28 @@ impl PluginSandbox for ProcessSandbox {
     }
 }
 
+/// Whether a plugin that declares `display` can connect to the abstract Unix sockets of the host (D-Bus has one, so
+/// has X11, some desktops have more). Landlock's scope closes them from version 6, but a plugin with `display` keeps
+/// them open unless it is in a network namespace of its own: X11 clients try the server's abstract socket first and
+/// give up on any refusal but "not there". A namespace is there when bubblewrap works and the plugin has no network
+/// at all (`display_namespace`), or has `domains` and is run in the isolated tier (the forwarder's namespace).
+/// `landlock` is the kernel's Landlock version, `bwrap` whether bubblewrap works here, `isolated` whether the plugin's
+/// `domains` are confined by a namespace.
+#[cfg(target_os = "linux")]
+fn display_leaves_abstract_sockets_open(permissions: &Permissions, landlock: u8, bwrap: bool, isolated: bool) -> bool {
+    if !permissions.display {
+        return false;
+    }
+    if landlock < linux::SCOPE_SOCKET_ABI {
+        return true;
+    }
+    let in_namespace = if permissions.domains.is_empty() { bwrap && !permissions.network } else { isolated };
+    !in_namespace
+}
+
 /// What `permissions.display` costs on this machine, for the warnings next to the plugin.
 #[cfg(target_os = "linux")]
-fn display_limits() -> Vec<String> {
+fn display_limits(sandbox: &ProcessSandbox, permissions: &Permissions) -> Vec<String> {
     let host = display::resolve(&|name| std::env::var(name).ok(), &|path| path.exists());
     let mut limits = vec![
         "`display` lets the plugin use the display server of your session: it can see every window of that server and \
@@ -219,7 +238,17 @@ fn display_limits() -> Vec<String> {
             linux::UNIX_SOCKET_ABI
         ));
     }
-    if isolate::detect().is_err() {
+    let bwrap = isolate::detect().is_ok();
+    let isolated = matches!(sandbox.tier(), Tier::Isolated(_));
+    if display_leaves_abstract_sockets_open(permissions, landlock, bwrap, isolated) {
+        limits.push(
+            "`display` leaves the abstract Unix sockets of this machine open to the plugin here (it is not in a network \
+             namespace of its own), so it can connect to the ones of the D-Bus bus or of any service that listens on \
+             one. A plugin without `network`, run with bubblewrap installed, does not have this"
+                .to_owned(),
+        );
+    }
+    if !bwrap {
         limits.push(
             "bubblewrap (`bwrap`) is not installed or does not work here: without it the programs the plugin starts \
              (a browser's renderers) cannot read their own `/proc` entry, and a browser may not start. Install \
@@ -593,4 +622,80 @@ fn confine_and_exec(program: &[OsString]) -> Result<std::convert::Infallible, St
 #[cfg(not(target_os = "linux"))]
 fn confine_and_exec(_program: &[OsString]) -> Result<std::convert::Infallible, String> {
     Err("plugin sandboxes exist for Linux only so far".to_owned())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn support(landlock: u8) -> linux::Support {
+        linux::Support { landlock, seccomp: true }
+    }
+
+    fn sandbox(mode: SandboxMode, level: SandboxLevel) -> ProcessSandbox {
+        ProcessSandbox::with_helper("/nonexistent/graphrt").with_policy(mode, level)
+    }
+
+    fn display(domains: &[&str], network: bool) -> Permissions {
+        Permissions {
+            display: true,
+            network,
+            domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            ..Permissions::default()
+        }
+    }
+
+    #[test]
+    fn enforce_refuses_a_display_on_a_kernel_that_cannot_pin_the_socket() {
+        // Landlock 6 has the scopes and not the right to connect to one socket by path: the same on every kernel.
+        let enforce = sandbox(SandboxMode::Enforce, SandboxLevel::Auto);
+        for landlock in [0, 1, 4, 6, 8] {
+            let error = enforce.display_check(&support(landlock)).unwrap_err();
+            assert!(error.contains("needs Landlock 9"), "{landlock}: {error}");
+            assert!(error.contains(&format!("this kernel has {landlock}")), "{landlock}: {error}");
+            assert!(error.contains("--plugin-sandbox-level guard"), "{landlock}: {error}");
+        }
+        assert!(enforce.display_check(&support(9)).is_ok());
+    }
+
+    #[test]
+    fn warn_and_the_guard_level_accept_a_display_on_an_older_kernel() {
+        assert!(sandbox(SandboxMode::Warn, SandboxLevel::Auto).display_check(&support(6)).is_ok());
+        assert!(sandbox(SandboxMode::Enforce, SandboxLevel::Guard).display_check(&support(6)).is_ok());
+        assert!(sandbox(SandboxMode::Warn, SandboxLevel::Guard).display_check(&support(0)).is_ok());
+    }
+
+    #[test]
+    fn abstract_sockets_are_closed_only_inside_a_network_namespace() {
+        let open = display_leaves_abstract_sockets_open;
+        // No network at all, bubblewrap works: the plugin is in a namespace of its own.
+        assert!(!open(&display(&[], false), 9, true, true));
+        assert!(!open(&display(&[], false), 6, true, false), "the isolated tier is for `domains` only");
+        // The same plugin without bubblewrap, or with a network of the host's: the host's sockets are reachable.
+        assert!(open(&display(&[], false), 9, false, false));
+        assert!(open(&display(&[], true), 9, true, true));
+        assert!(open(&display(&[], true), 6, true, false));
+        // With `domains` the namespace is the isolated tier's, and the guard tier has none.
+        assert!(!open(&display(&["a.example.com"], false), 9, true, true));
+        assert!(open(&display(&["a.example.com"], false), 9, true, false), "guard level, bubblewrap not used");
+        assert!(open(&display(&["a.example.com"], false), 9, false, false));
+        // A kernel older than Landlock 6 has no scope to close them with, namespace or not.
+        assert!(open(&display(&[], false), 5, true, true));
+        // Without `display` the question does not arise: nothing is opened for the plugin.
+        assert!(!open(&Permissions::default(), 9, false, false));
+    }
+
+    #[test]
+    fn the_listing_warns_when_a_display_keeps_the_hosts_abstract_sockets_open() {
+        let sandbox = sandbox(SandboxMode::Warn, SandboxLevel::Guard);
+        // The guard level never uses a namespace for `domains`, so this plugin's abstract sockets are open on any host.
+        let limits = sandbox.limits(&display(&["a.example.com"], false));
+        assert!(limits.iter().any(|limit| limit.contains("abstract Unix sockets")), "{limits:?}");
+        // A plugin that has the host's network is open on any host, with or without bubblewrap.
+        let limits = sandbox.limits(&display(&[], true));
+        assert!(limits.iter().any(|limit| limit.contains("abstract Unix sockets")), "{limits:?}");
+        // A plugin that does not declare `display` has nothing to say about them.
+        let limits = sandbox.limits(&Permissions::default());
+        assert!(!limits.iter().any(|limit| limit.contains("abstract Unix sockets")), "{limits:?}");
+    }
 }
