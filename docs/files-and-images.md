@@ -128,6 +128,30 @@ directory.
 The model never sees file values or references. It sees the text the tool
 returned.
 
+## Downloads from `http-request`
+
+An `http-request` node that downloads a binary file (a phone photo, a PDF)
+returns it in its `files` output. Up to 1 MiB the file is inline, a `data:`
+URL. Past 1 MiB, with a workspace, it is written under `outputs/` like the
+files plugins return, and the node passes on the file value with its
+reference:
+
+```json
+{ "$file": true, "name": "photo.jpg", "kind": "image", "transfer": "tool_file",
+  "reference": "workspace:outputs/photo.jpg", "mime_type": "image/jpeg", "size": 3418112, "extension": "jpg" }
+```
+
+A name that is taken gets a number (`photo-2.jpg`). The next nodes read it
+through the workspace resolver like any other workspace file: `vision`, the
+`image` tools, a `document-extractor`, or an `http-request` that uploads it
+again. Without a workspace (and with `--workspace-per-user`, where a node has
+no user directory to write in) the file stays inline.
+
+The size of a download is limited by the node's `max_response_bytes`, never
+above the host's limit (10 MiB by default), and by the workspace's limit on
+one file (32 MiB). The workspace's quota and its refusal of programs apply as
+to any other file: a refused download fails the node with `file_store`.
+
 ## The workspace over HTTP
 
 `graphrt serve --workspace DIR --workspace-api key` serves the workspace under

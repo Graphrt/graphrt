@@ -150,7 +150,8 @@ prints a JSON Schema for editors. The format is in
 
 - **Nodes**: start, end and answer, if/else, templates, loops and iterations,
   human input, `llm`, `agent` (tool calling loop with parallel calls and
-  approvals), classifier, parameter extractor, HTTP request, code (JavaScript
+  approvals), classifier, parameter extractor, HTTP request (binary downloads
+  kept in the workspace and passed on by reference), code (JavaScript
   in QuickJS, Python), document extractor, knowledge retrieval, text checks.
   See [docs/workflow-format.md](docs/workflow-format.md).
 - **Models**: any OpenAI compatible API (OpenAI, Azure OpenAI, Ollama, vLLM
