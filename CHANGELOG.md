@@ -9,6 +9,126 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-14
+
+A release for the gateway and plugins: the gateway and its local, Kubernetes, Cloud Run, ECS Fargate, Lambda and Fly providers are now listed as stable for 1.0 after runs on real accounts, and the bugs those runs found are fixed (drained runs continue, Cloud Run retirement drops the tag). A new `assert` node stops a run with your message, `iteration` gets `max_failed_ratio`, Anthropic models take native structured output and `effort`, and sandboxed plugins can open windows with `permissions.display`. A minor, since features went in and `vision` now fails on a selector that holds no file.
+
+### Added
+
+- Anthropic: an `llm` node's structured output schema is sent as native
+  structured output (`output_config.format`) to the Claude models that take it
+  (Fable, Mythos, Opus 4.5+, Sonnet 4.6+, Haiku 4.5+, generation 5), adapted to
+  the API's schema rules; older models and schemas the API refuses get the
+  schema in the system prompt as before, with a warning saying why.
+- `completion_params.effort` (`ChatRequest::effort`) is a first-class
+  parameter: Anthropic sends it as `output_config.effort` (`low` to `max`,
+  checked before the call), OpenAI as `reasoning_effort`; Gemini and Bedrock
+  refuse it, and their fallbacks get the request without it.
+- New `assert` node: a gate with checks (an expression each, `that`) that must
+  be true. When one is not, the run stops with the message you wrote and the
+  value the check saw (error kind `assertion_failed`, `graphrt run` exits with
+  a code other than 0). When they hold, `results` and `notes` say what was
+  verified. In the default CLI and with the `assert` feature of
+  `graphrt-core`, left out of the slim builds.
+- `graphrt eval`: `transform` paths support `length`, the number of items of
+  an array (`outputs.rows.length`), as workflow selectors do. The error for an
+  unsupported path names `["key"]` access (`outputs.rows[0]["Auto ID"]`).
+- `graphrt gateway`: `GRAPHRT_GATEWAY_VERSION_RETENTION_SECS` shortens the 7 days a
+  superseded version keeps its pool and retires it every minute, to test
+  retirement on a real platform.
+- `image/info` returns a photo's capture time, orientation and compass heading
+  with `metadata: true`, as a separate output read before the metadata is
+  stripped, and its GPS position with `gps: true` only when the host allows it
+  (`--image-gps`). `graphrt_image::read_metadata` reads the same fields from
+  Rust. The EXIF reader has no dependency.
+- `iteration`: `max_failed_ratio` (0 to 1) fails the node with error type
+  `failed_ratio_exceeded` once the share of failed items is above it, so a
+  `continue-on-error` iteration whose items all fail no longer succeeds. It
+  stops as soon as the limit is out of reach and cancels the items still
+  running.
+- Plugin manifests: `permissions.exec` takes folders as `permissions.fs` has them (`${NAME}`,
+  `${NAME}/sub`, a path inside the plugin folder) and a `*` for part of one folder name
+  (`${NAME}/chromium*-*`), so a browser in a versioned folder (`chromium-1255`) can be named.
+  A variable that is not set, or a pattern that matches nothing, grants nothing.
+- `graphrt plugin list` warns when a plugin with `display` can reach the abstract Unix sockets
+  of the machine (no network namespace: `network: true`, no bubblewrap or the guard level).
+- Plugin manifests: `permissions.display: true` lets a sandboxed process plugin
+  talk to the display server of the session graphrt runs in (the X11 socket
+  `$DISPLAY` names, its authority file, or the Wayland socket), so a headed
+  browser can open its window. With bubblewrap the plugin also gets a `/proc`
+  of its own (the programs it starts can read their own entry) and no host
+  abstract sockets. On kernels without Landlock 9 it is a guard, `--plugin-sandbox
+  enforce` refuses it unless `--plugin-sandbox-level guard`, and `plugin list`
+  says what it costs. A version that adds `display` asks for approval like any new
+  permission. See `docs/plugin-sandbox.md#windows-display`.
+- `graphrt run --file PATH` (repeatable) attaches local files to the run as
+  `sys.files`, typed from their content, for `vision` and
+  `document-extractor`. The run reads those files and no other path through
+  them, and the file values carry no local path.
+
+### Changed
+
+- Docs: the gateway on Cloud Run, ECS Fargate, Lambda and Fly ran again on real
+  accounts with graphrt 0.17.0 (deploy, runs with a real model, idle release,
+  versions). Each provider page records the measurements and lists what is still
+  not measured. Azure Container Apps has not run on a real account yet.
+- Stability: the gateway (client API, `gateway.yaml`, `graphrt deploy --target`,
+  the `/internal/v1` protocol) and its local, Kubernetes, Cloud Run, ECS
+  Fargate, Lambda and Fly providers are listed as stable for 1.0, after runs on
+  real accounts with 50 or more samples, drain with an active run, retirement,
+  long streams and platform timeouts. Azure Container Apps, active/passive HA
+  and direct deploys stay preview. `docs/stability.md` says what is covered.
+- `graphrt plugin install` of a marketplace plugin that only has pre-releases
+  now says `has no stable version in the marketplace, only the pre-release X`
+  and names `--channel beta` and `name@X`, and `graphrt plugin search` notes the
+  names it did not list for that reason.
+- Model nodes with `vision.enabled: true`: a selector that holds a value which
+  is not a file (text, a number, JSON that only looks like a file value) fails
+  the node with `invalid_input` instead of being ignored. Breaking for a
+  workflow that pointed `vision` at such a value: it ran without an image
+  before. A selector with no image at all calls the model as before and emits
+  a `warning` progress event (`code: vision_no_images`), which `graphrt run`
+  prints to stderr.
+
+### Fixed
+
+- Cloud Run: retiring an old version drops its traffic tag. The update mask was
+  glued to another query parameter, so Cloud Run ignored it and the gateway
+  logged a retirement that had not happened. Found on a real project.
+- `graphrt deploy` to a remote target (Cloud Run, ECS, Lambda, Container Apps,
+  Kubernetes) sets `GRAPHRT_DEPLOYMENT` and `GRAPHRT_DEPLOYMENT_VERSION` for the
+  agents, as the Fly driver always did. Before, an agent started with
+  `--trust-gateway` and without `--deployment` in the container command exited
+  with status 2. A value given with `--env` still wins.
+- `graphrt gateway`: the `answer` of a run record no longer repeats the text of an
+  answer node that ran again after a drain or a preemption. The text an
+  interrupted execution had streamed for nodes it did not finish is dropped when the
+  next execution starts. Found on ECS Fargate and Fly.
+- `graphrt gateway`: a run drained by SIGTERM (the agent pauses it at a node
+  boundary with the reason `drained`) is re-dispatched to another replica. It
+  stayed `paused` for good before, because only `external` and
+  `gateway_disconnected` pauses were continued. Found on ECS Fargate and Fly.
+- `http-request`: a binary response is no longer refused past 1 MiB
+  (`response_too_large ... inline file limit`). Its size is limited by
+  `max_response_bytes` (at most the host's limit, 10 MiB by default), like
+  text. Past 1 MiB, a run with `--workspace` writes the file under `outputs/`
+  and passes it on by reference instead of as a `data:` URL; without a
+  workspace it stays inline. A workspace that refuses the file fails the node
+  with `file_store`.
+- `iteration`: a run no longer hides why items failed in `continue-on-error`
+  and `remove-abnormal-output` mode. Each entry of the `errors` output now
+  carries the item's `error_type` next to `index` and `error`, and
+  `graphrt run -o json` lists the failures of a run that succeeded under
+  `errors` (`node_id`, `frame`, `error_type`, `error`, `handled`); `-o text`
+  prints them as warnings.
+- Files: a HEIC, HEIF or AVIF file is recognised as an image from its first
+  bytes (`image/heic`, `image/heif`, `image/avif`) in every build, so a phone
+  photo uploaded to the workspace (`PUT /v1/files/content`) is recorded as an
+  image instead of `application/octet-stream`. A build with `image-heic` sends
+  it to the model as a JPEG; any other build fails the vision node with a
+  message that says to convert it, instead of calling the model without the
+  photo.
+
 ## [0.17.0] - 2026-12-12
 
 A release for personal data and plugin permissions: `pii_guard` now covers the `agent`, `question-classifier` and `parameter-extractor` nodes, a plugin changed after its install to ask for more permissions is not loaded until approved, and permissions are approved line by line. `graphrt eval` tests files a run writes, `graphrt savings --apply` writes the cheaper models into the workflow file, and `graphrt heal --max-cost-idr` limits a healing in rupiah. A minor, since features went in and `pii_guard: block` changes behavior for those nodes.
