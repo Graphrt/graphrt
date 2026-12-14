@@ -60,6 +60,12 @@ subagents = []
 # turns it on). Without it limits of tokens and cost are not enforced, and a
 # snapshot's budget passes through unchanged.
 budgets = []
+# The items an `iteration` finished, reported (`iteration_partial` progress) when
+# the run's budget stops the run. Left out of the slim builds.
+iteration-partial = ["budgets"]
+# Model calls in parallel hold what they may cost of the run's budget while they run
+# (`RunBudget::try_hold`): graphrt-llm turns it on with its own `parallel-budget`.
+parallel-budget = ["budgets"]
 # Prompt messages that read their text from a file (`graphrt_core::prompt_files`),
 # read by `validate::validate_text_with`: builds with model nodes (graphrt-llm
 # turns it on). Without it a `file` is left for the node to refuse.

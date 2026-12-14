@@ -211,10 +211,6 @@ impl LlmNode {
             if ctx.captures_content() {
                 report_request_messages(&ctx, &request.messages);
             }
-            capped.store(
-                crate::nodes::common::fit_budget(&ctx, &cfg.model, &mut request, false)?,
-                std::sync::atomic::Ordering::Relaxed,
-            );
             Ok(request)
         };
 
@@ -232,9 +228,15 @@ impl LlmNode {
         #[cfg(feature = "revise")]
         let conversation = self.revise.as_ref().map(|_| messages.clone());
         #[cfg(not(feature = "context"))]
-        let response = invoke(&ctx, model.as_ref(), request(messages)?, mode).await?;
+        let (response, held) = {
+            // Fitted to the run's budget, holding what it may cost until it is charged.
+            let mut built = request(messages)?;
+            let (was_capped, held) = crate::nodes::common::fit_and_hold!(&ctx, &cfg.model, &mut built, false)?;
+            capped.store(was_capped, std::sync::atomic::Ordering::Relaxed);
+            (invoke(&ctx, model.as_ref(), built, mode).await?, held)
+        };
         #[cfg(feature = "context")]
-        let (response, trimmed) = {
+        let (response, trimmed, held) = {
             let mut messages = messages;
             // Only the history may be removed: the messages of the prompt
             // template are the owner's, wherever they stand.
@@ -251,14 +253,25 @@ impl LlmNode {
             let mut state = crate::context::ContextState::default();
             // Tokens of a summary the guard asked a model for.
             let mut spent = graphrt_core::event::Usage::default();
+            // What the call holds of the run's budget (a trimmed retry holds again).
+            let mut held = crate::nodes::common::CallHold::default();
             let outcome: Result<ChatResponse, NodeError> = 'call: loop {
                 if let Err(error) = guard.fit(&mut state, &mut messages, &[], &mut spent).await {
                     break 'call Err(error);
                 }
-                let built = match request(state.request_messages(&messages)) {
+                held = crate::nodes::common::CallHold::default();
+                let mut built = match request(state.request_messages(&messages)) {
                     Ok(built) => built,
                     Err(error) => break 'call Err(error),
                 };
+                // Fitted to the run's budget, holding what it may cost until it is charged.
+                match crate::nodes::common::fit_and_hold!(&ctx, &cfg.model, &mut built, false) {
+                    Ok((was_capped, hold)) => {
+                        capped.store(was_capped, std::sync::atomic::Ordering::Relaxed);
+                        held = hold;
+                    }
+                    Err(error) => break 'call Err(error),
+                }
                 match invoke(&ctx, model.as_ref(), built, mode).await {
                     Ok(response) => break 'call Ok(response),
                     // A request the provider refused for its size is trimmed and sent
@@ -282,12 +295,13 @@ impl LlmNode {
                 }
             };
             response.usage.add(&spent);
-            (response, state.report())
+            (response, state.report(), held)
         };
         // The model that answered: a fallback when the call failed over. Paid for whatever
         // comes next, a broken answer too.
         let answered = crate::nodes::common::answered_by(&cfg.model, &response);
         crate::nodes::common::charge_model(&ctx, &answered, &response.usage)?;
+        crate::nodes::common::release(held);
         let (model_name, provider) = match &answered {
             std::borrow::Cow::Owned(fallback) => {
                 (Value::from(fallback.name.as_str()), Value::from(fallback.provider.as_str()))
@@ -463,12 +477,15 @@ impl LlmNode {
             );
             conversation.push(answer.turn.clone());
             conversation.push(crate::types::Message::user(revise.message(&ctx.pool, &issues)));
-            let response = invoke(ctx, model, request(conversation.clone())?, StreamMode::Off).await?;
+            let mut built = request(conversation.clone())?;
+            let (_capped, held) = crate::nodes::common::fit_and_hold!(ctx, &cfg.model, &mut built, false)?;
+            let response = invoke(ctx, model, built, StreamMode::Off).await?;
             crate::nodes::common::charge_model(
                 ctx,
                 &crate::nodes::common::answered_by(&cfg.model, &response),
                 &response.usage,
             )?;
+            crate::nodes::common::release(held);
             check_finish(&response)?;
             let finish_reason = finish_reason_value(response.finish_reason.as_ref());
             let turn = response.to_message();

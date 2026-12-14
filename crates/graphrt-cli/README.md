@@ -45,7 +45,8 @@ The other features group by what they switch on:
 - Nodes and tools: `llm`, `http`, `code`, `python`, `doc`, `mcp`, `rag`,
   `connectors`, `local-embed`, `files`, `image`, `documents`, `text-check`, `delay`,
   `assert`, `rule-check`, `fact-set`, `compare-numbers`, `pii-guard`, `provenance`,
-  `grounding-attribution`, `context`, `memory`, `memory-graph`, `subagents`.
+  `grounding-attribution`, `context`, `memory`, `memory-graph`, `subagents`,
+  `parallel-budget`.
 - Plugins: `plugins`, `wasm`, `bundle`, `mcp-presets`, `plugin-env`,
   `plugin-sandbox`, `plugin-yank`, `plugin-check`, `plugin-run`,
   `plugin-publish`.

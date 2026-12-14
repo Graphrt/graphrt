@@ -8,6 +8,8 @@ use futures::StreamExt;
 use graphrt_core::engine::{ResumeFrom, RunInput};
 use graphrt_core::event::PauseReason;
 use graphrt_core::node::TokioClock;
+#[cfg(feature = "parallel-budget")]
+use graphrt_core::nodes::ITERATION_PARTIAL_PROGRESS;
 use graphrt_core::response::ResponseAssembler;
 use graphrt_core::{Engine, Event, Selector, Snapshot, Value};
 use indexmap::IndexMap;
@@ -60,8 +62,6 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
             image_tools: args.image_tools,
             #[cfg(feature = "image")]
             image_model: args.image_model.clone(),
-            #[cfg(feature = "image")]
-            image_gps: args.image_gps,
             #[cfg(feature = "documents")]
             document_tools: args.document_tools,
         }),
@@ -579,6 +579,10 @@ struct Printer {
     /// a container body that went on (an iteration item in continue-on-error
     /// mode). Reported with the result so a succeeded run does not hide them.
     node_errors: Vec<ReportedNodeError>,
+    /// The finished items each `iteration` reported when the run's budget
+    /// stopped it, by node id: printed with the failure.
+    #[cfg(feature = "parallel-budget")]
+    partial: serde_json::Map<String, serde_json::Value>,
 }
 
 /// One entry of the `errors` list of `-o json`.
@@ -594,7 +598,14 @@ struct ReportedNodeError {
 
 impl Printer {
     fn new(mode: OutputMode) -> Self {
-        Self { mode, printed_text: false, run_id: String::new(), node_errors: Vec::new() }
+        Self {
+            mode,
+            printed_text: false,
+            run_id: String::new(),
+            node_errors: Vec::new(),
+            #[cfg(feature = "parallel-budget")]
+            partial: serde_json::Map::new(),
+        }
     }
 
     /// Nothing is printed (`graphrt heal` runs workflows this way).
@@ -615,6 +626,18 @@ impl Printer {
         self.printed_text = true;
         let mut out = std::io::stdout().lock();
         out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(io_error)
+    }
+
+    /// The items each `iteration` finished before the budget stopped the run,
+    /// by node id, when there are any.
+    #[cfg(feature = "parallel-budget")]
+    fn partial(&self) -> Option<serde_json::Value> {
+        (!self.partial.is_empty()).then(|| serde_json::Value::Object(self.partial.clone()))
+    }
+
+    #[cfg(not(feature = "parallel-budget"))]
+    fn partial(&self) -> Option<serde_json::Value> {
+        None
     }
 
     fn line(&self, line: &str) -> Result<(), CliError> {
@@ -638,6 +661,11 @@ impl Printer {
                 let json = data.to_json();
                 let message = json.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                 eprintln!("warning: node `{node_id}`: {message}");
+                Ok(None)
+            }
+            #[cfg(feature = "parallel-budget")]
+            Event::NodeProgress { node_id, name, data, .. } if name == ITERATION_PARTIAL_PROGRESS => {
+                self.partial.insert(node_id.to_string(), data.to_json());
                 Ok(None)
             }
             Event::NodeFailed { frame, node_id, error, error_type, handled, .. } => {
@@ -701,10 +729,15 @@ impl Printer {
             Event::RunFailed { error, error_type, usage, elapsed_ms } => {
                 match self.mode {
                     OutputMode::Json => {
-                        let result = serde_json::json!({
+                        let mut result = serde_json::json!({
                             "run_id": self.run_id, "status": "failed", "error": error, "error_type": error_type,
                             "usage": usage, "elapsed_ms": elapsed_ms,
                         });
+                        if let Some(partial) = self.partial()
+                            && let Some(fields) = result.as_object_mut()
+                        {
+                            fields.insert("partial".into(), partial);
+                        }
                         self.line(&pretty(&result)?)?;
                     }
                     #[cfg(feature = "heal")]
@@ -712,6 +745,10 @@ impl Printer {
                     _ => {
                         if self.printed_text {
                             self.line("")?;
+                        }
+                        if let Some(partial) = self.partial() {
+                            eprintln!("partial output, the items finished before the budget ran out:");
+                            self.line(&pretty(&partial)?)?;
                         }
                         eprintln!("error: run failed: {error}");
                     }

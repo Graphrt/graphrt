@@ -4,6 +4,8 @@ use std::sync::{Arc, LazyLock};
 
 #[cfg(feature = "vision-preparer")]
 use futures::future::BoxFuture;
+#[cfg(feature = "parallel-budget")]
+use graphrt_core::budget::{BudgetHold, CallEstimate, RunBudget};
 use graphrt_core::event::Usage;
 #[cfg(feature = "vision-preparer")]
 use graphrt_core::file::{FileError, ImagePreparer};
@@ -838,7 +840,7 @@ pub(crate) const MIN_TOOL_CALL_OUTPUT_TOKENS: u64 = 128;
 /// answer passes the budget by at most its excess over what is left.
 pub(crate) const MAX_BUDGET_OUTPUT_CAP: u64 = 4096;
 
-/// The error kind [`fit_budget`] gives an agent turn that offers tools when
+/// The error kind [`hold_budget`] gives an agent turn that offers tools when
 /// the budget affords an answer but not a tool call: the agent answers
 /// without tools instead (it never reaches the run).
 pub(crate) const BUDGET_ANSWER_ONLY: &str = "budget_answer_only";
@@ -889,31 +891,165 @@ pub(crate) fn final_turn_request_for_tests() -> ChatRequest {
         .with_tool_choice(crate::types::ToolChoice::None)
 }
 
-/// Fit `request` to what the run's budget leaves, before the call: its input
-/// is estimated (about four characters a token), and its output is limited
+/// Fit `request` to the run's budget and hold what it may cost while it runs
+/// ([`graphrt_core::budget::RunBudget::try_hold`]): next to model calls in flight (the items of a
+/// parallel `iteration`), a call that does not fit in what they leave waits
+/// for them to end and is fitted again, so the run passes its limit by at most
+/// one call. Keep the returned hold until the response is charged. Returns
+/// whether the budget's limit is below the node's own (an answer cut at its
+/// length was cut by the budget).
+///
+/// @throws NodeError - `limit_exceeded`: the budget does not afford the call
+///   and no other call is in flight; the run stops. [`BUDGET_ANSWER_ONLY`]
+///   with `answer_without_tools` when only the tool call does not fit.
+#[cfg(feature = "parallel-budget")]
+pub(crate) async fn hold_budget<'a>(
+    ctx: &'a NodeContext,
+    model: &ModelConfig,
+    request: &mut ChatRequest,
+    answer_without_tools: bool,
+) -> Result<(bool, CallHold<'a>), NodeError> {
+    loop {
+        match try_hold_budget(ctx, model, request, answer_without_tools)? {
+            Attempt::Held(capped, hold) => return Ok((capped, hold)),
+            Attempt::Wait(budget, seen) => budget.released(seen).await?,
+        }
+    }
+}
+
+#[cfg(feature = "parallel-budget")]
+/// One try of [`hold_budget`]: kept out of the future, so each caller's state
+/// machine only carries the wait.
+enum Attempt<'a> {
+    /// Fitted, and held when the run has a limit.
+    Held(bool, Option<BudgetHold<'a>>),
+    /// Wait for a call in flight to end after this version, then try again.
+    Wait(&'a RunBudget, u64),
+}
+
+#[cfg(feature = "parallel-budget")]
+#[inline(never)]
+fn try_hold_budget<'a>(
+    ctx: &'a NodeContext,
+    model: &ModelConfig,
+    request: &mut ChatRequest,
+    answer_without_tools: bool,
+) -> Result<Attempt<'a>, NodeError> {
+    let Some(budget) = ctx.budget().filter(|budget| budget.is_limited()) else {
+        return Ok(Attempt::Held(false, None));
+    };
+    let seen = budget.holds_version();
+    // Only the budget sets this limit: a try after a wait fits the request afresh.
+    request.budget_max_tokens = None;
+    match fit_request(ctx, model, request, answer_without_tools) {
+        Ok(fitted) => {
+            if let Some(hold) = budget.try_hold(fitted.estimate) {
+                return Ok(Attempt::Held(fitted.capped, Some(hold)));
+            }
+        }
+        Err(error) if error.kind != UNAFFORDABLE => return Err(error),
+        // What is left now may be spent by the calls in flight; they end first.
+        Err(error) if budget.calls_in_flight() == 0 => return Err(budget.refuse(error.message)),
+        Err(_) => {}
+    }
+    Ok(Attempt::Wait(budget, seen))
+}
+
+/// Without cargo feature `parallel-budget` a call is fitted to what the
+/// budget leaves and holds nothing: calls in parallel are not held back. Called
+/// through [`fit_and_hold`], which awaits it only with the feature.
+#[cfg(not(feature = "parallel-budget"))]
+pub(crate) fn hold_budget<'a>(
+    ctx: &'a NodeContext,
+    model: &ModelConfig,
+    request: &mut ChatRequest,
+    answer_without_tools: bool,
+) -> Result<(bool, CallHold<'a>), NodeError> {
+    fit_request(ctx, model, request, answer_without_tools).map(|fitted| (fitted.capped, CallHold::default()))
+}
+
+/// [`hold_budget`]`(ctx, model, request, answer_without_tools)`, awaited when
+/// it waits for room (cargo feature `parallel-budget`): builds without it fit a
+/// call synchronously, so the callers' futures carry no wait.
+#[cfg(feature = "parallel-budget")]
+macro_rules! fit_and_hold {
+    ($($argument:expr),+ $(,)?) => {
+        $crate::nodes::common::hold_budget($($argument),+).await
+    };
+}
+#[cfg(not(feature = "parallel-budget"))]
+macro_rules! fit_and_hold {
+    ($($argument:expr),+ $(,)?) => {
+        $crate::nodes::common::hold_budget($($argument),+)
+    };
+}
+pub(crate) use fit_and_hold;
+
+/// What a model call holds of the run's budget until its response is
+/// charged ([`hold_budget`]): nothing in builds without `parallel-budget`.
+#[cfg(feature = "parallel-budget")]
+pub(crate) type CallHold<'a> = Option<BudgetHold<'a>>;
+#[cfg(not(feature = "parallel-budget"))]
+pub(crate) type CallHold<'a> = std::marker::PhantomData<&'a ()>;
+
+/// Give back what a call held, once its response is charged.
+pub(crate) fn release(held: CallHold<'_>) {
+    let _released = held;
+}
+
+/// The error kind [`fit_request`] gives a call the budget does not afford
+/// when [`hold_budget`] decides whether the run stops (cargo feature
+/// `parallel-budget`): the run's own `limit_exceeded`, not yet reported.
+#[cfg(feature = "parallel-budget")]
+const UNAFFORDABLE: &str = "limit_exceeded";
+
+/// The error of a call the budget does not afford: the run stops there, or
+/// with cargo feature `parallel-budget` once no other call is in flight
+/// ([`hold_budget`]: what is left may be spent by the calls in flight).
+#[inline]
+fn unaffordable(budget: &graphrt_core::budget::RunBudget, why: String) -> NodeError {
+    #[cfg(not(feature = "parallel-budget"))]
+    return budget.refuse(why);
+    #[cfg(feature = "parallel-budget")]
+    {
+        let _ = budget;
+        NodeError::fatal(UNAFFORDABLE, why)
+    }
+}
+
+/// A request fitted to the run's budget.
+struct Fitted {
+    /// The budget's output limit is below the node's own.
+    capped: bool,
+    /// What the call may cost at most, held while it runs.
+    #[cfg(feature = "parallel-budget")]
+    estimate: CallEstimate,
+}
+
+/// Fit `request` to what the run's budget leaves: its input is estimated
+/// (about four characters a token), and its output is limited
 /// (`budget_max_tokens`: providers send the lower of it and the node's or the
 /// provider's own limit) to the tokens left and to what the cost left buys at
 /// `model`'s output price, once the input is paid. A call whose estimated
 /// input leaves less than [`MIN_CALL_OUTPUT_TOKENS`] (or
 /// [`MIN_TOOL_CALL_OUTPUT_TOKENS`] when it offers tools to call), or no more
-/// than its extended thinking needs, is not made. Returns whether the
-/// budget's limit is below the node's own (an answer cut at its length was
-/// cut by the budget).
-///
-/// @throws NodeError - `limit_exceeded`: the budget does not afford the call;
-///   the run stops. [`BUDGET_ANSWER_ONLY`] with `answer_without_tools` when
-///   only the tool call does not fit.
-pub(crate) fn fit_budget(
+/// than its extended thinking needs, is not afforded.
+fn fit_request(
     ctx: &NodeContext,
     model: &ModelConfig,
     request: &mut ChatRequest,
     answer_without_tools: bool,
-) -> Result<bool, NodeError> {
-    let Some(budget) = ctx.budget() else { return Ok(false) };
+) -> Result<Fitted, NodeError> {
+    let unlimited = Fitted {
+        capped: false,
+        #[cfg(feature = "parallel-budget")]
+        estimate: CallEstimate::default(),
+    };
+    let Some(budget) = ctx.budget() else { return Ok(unlimited) };
     let tokens_left = budget.remaining_tokens();
     let cost_left = budget.remaining_cost_micros();
     if tokens_left.is_none() && cost_left.is_none() {
-        return Ok(false);
+        return Ok(unlimited);
     }
     let input = estimate_input_tokens(request);
     let mut output: Option<u64> = tokens_left.map(|left| left.saturating_sub(input));
@@ -921,8 +1057,9 @@ pub(crate) fn fit_budget(
     let registry = ctx.service::<ModelRegistry>();
     let models = std::iter::once((model.provider.as_str(), model.name.as_str()))
         .chain(model.fallbacks.iter().map(|f| (f.provider.as_str(), f.name.as_str())));
-    let prices = models.filter_map(|(provider, name)| registry.and_then(|registry| registry.price(provider, name)));
-    for price in prices {
+    let prices =
+        || models.clone().filter_map(|(provider, name)| registry.and_then(|registry| registry.price(provider, name)));
+    for price in prices() {
         let Some(left) = cost_left else { break };
         #[allow(clippy::cast_precision_loss)]
         let rest = left as f64 - input as f64 * price.input_per_million;
@@ -937,7 +1074,7 @@ pub(crate) fn fit_budget(
         };
         output = Some(output.map_or(affordable, |tokens| tokens.min(affordable)));
     }
-    let Some(output) = output else { return Ok(false) };
+    let Some(output) = output else { return Ok(unlimited) };
     let named = || format!("{}/{}", model.provider, model.name);
     let calls_tools = !request.tools.is_empty() && !matches!(request.tool_choice, Some(ToolChoice::None));
     if calls_tools && (MIN_CALL_OUTPUT_TOKENS..MIN_TOOL_CALL_OUTPUT_TOKENS).contains(&output) && answer_without_tools {
@@ -945,34 +1082,71 @@ pub(crate) fn fit_budget(
     }
     let least = if calls_tools { MIN_TOOL_CALL_OUTPUT_TOKENS } else { MIN_CALL_OUTPUT_TOKENS };
     if output < least {
-        return Err(budget.refuse(format!(
-            "the run's budget does not afford another call to `{}`: its input is about {input} tokens, and what \
+        return Err(unaffordable(
+            budget,
+            format!(
+                "the run's budget does not afford another call to `{}`: its input is about {input} tokens, and what \
              is left buys {output} output tokens ({least} needed{})",
-            named(),
-            if calls_tools { " for a call that offers tools" } else { "" }
-        )));
+                named(),
+                if calls_tools { " for a call that offers tools" } else { "" }
+            ),
+        ));
     }
     if let Some(thinking) = thinking_budget(request)
         && output <= thinking
     {
-        return Err(budget.refuse(format!(
-            "the run's budget does not afford another call to `{}`: what is left buys {output} output tokens, \
+        return Err(unaffordable(
+            budget,
+            format!(
+                "the run's budget does not afford another call to `{}`: what is left buys {output} output tokens, \
              and its extended thinking alone takes {thinking}",
-            named()
-        )));
+                named()
+            ),
+        ));
     }
+    // The most the call may answer: its own limit, else about the largest answer a budget caps.
+    #[cfg(feature = "parallel-budget")]
+    let estimate = {
+        let answer = output.min(own_limit(ctx, model, request).unwrap_or(MAX_BUDGET_OUTPUT_CAP));
+        call_estimate(prices(), input, answer)
+    };
     if output > MAX_BUDGET_OUTPUT_CAP {
-        return Ok(false);
+        return Ok(Fitted {
+            capped: false,
+            #[cfg(feature = "parallel-budget")]
+            estimate,
+        });
     }
     let cap = u32::try_from(output).unwrap_or(u32::MAX);
     request.budget_max_tokens = Some(cap);
-    // The limit the provider would send without the budget: the node's, else the providers file's default.
-    let own = request.max_tokens.or_else(|| {
+    let own = own_limit(ctx, model, request);
+    Ok(Fitted {
+        capped: own.is_none_or(|asked| asked > u64::from(cap)),
+        #[cfg(feature = "parallel-budget")]
+        estimate,
+    })
+}
+
+/// The limit the provider would send without the budget: the node's, else the
+/// providers file's default.
+fn own_limit(ctx: &NodeContext, model: &ModelConfig, request: &ChatRequest) -> Option<u64> {
+    request.max_tokens.map(u64::from).or_else(|| {
         ctx.service::<ModelRegistry>()
             .and_then(|registry| registry.get(&model.provider).ok())
             .and_then(|chat| chat.default_max_tokens())
-    });
-    Ok(own.is_none_or(|asked| asked > cap))
+            .map(u64::from)
+    })
+}
+
+/// What a call of `input` tokens that answers `output` tokens costs at most,
+/// at the dearest of `prices`.
+#[cfg(feature = "parallel-budget")]
+fn call_estimate(prices: impl Iterator<Item = crate::registry::Price>, input: u64, output: u64) -> CallEstimate {
+    let usage = Usage { prompt_tokens: input, completion_tokens: output, ..Usage::default() };
+    CallEstimate {
+        tokens: input.saturating_add(output),
+        cost_micros: prices.map(|price| price.cost_micros(&usage)).max().unwrap_or(0),
+    }
 }
 
 /// The extended thinking budget a request asks for (Anthropic `thinking`, or
@@ -998,13 +1172,22 @@ pub(crate) fn cut_by_budget(ctx: &NodeContext, model: &ModelConfig) -> NodeError
     }
 }
 
+/// What one input image is assumed to cost in tokens before the call: about
+/// a 1024 by 1024 image at most providers. The run's later calls are held at
+/// least at what its calls really cost ([`graphrt_core::budget::RunBudget::note_call`]).
+const IMAGE_INPUT_TOKENS: u64 = 1_000;
+
 /// About how many tokens `request` sends: its text, tool calls and tool
-/// specs at four characters a token, plus a few for each message, with a
-/// margin (a tenth and 8 tokens) so a call usually ends within the budget.
+/// specs at four characters a token, [`IMAGE_INPUT_TOKENS`] an image, plus a
+/// few for each message, with a margin (a tenth and 8 tokens) so a call
+/// usually ends within the budget.
 fn estimate_input_tokens(request: &ChatRequest) -> u64 {
     let mut chars: usize = 0;
+    let mut images: u64 = 0;
     for message in &request.messages {
         chars = chars.saturating_add(message.text().chars().count());
+        let pictures = message.content.iter().filter(|part| matches!(part, ContentPart::Image { .. })).count();
+        images = images.saturating_add(u64::try_from(pictures).unwrap_or(u64::MAX));
         for call in &message.tool_calls {
             chars = chars.saturating_add(call.name.len()).saturating_add(call.arguments.len());
         }
@@ -1013,7 +1196,10 @@ fn estimate_input_tokens(request: &ChatRequest) -> u64 {
         chars = chars.saturating_add(serde_json::to_string(&request.tools).map_or(0, |text| text.len()));
     }
     let messages = u64::try_from(request.messages.len()).unwrap_or(u64::MAX);
-    let estimate = u64::try_from(chars.div_ceil(4)).unwrap_or(u64::MAX).saturating_add(messages.saturating_mul(4));
+    let estimate = u64::try_from(chars.div_ceil(4))
+        .unwrap_or(u64::MAX)
+        .saturating_add(messages.saturating_mul(4))
+        .saturating_add(images.saturating_mul(IMAGE_INPUT_TOKENS));
     estimate.saturating_add(estimate / 10).saturating_add(8)
 }
 
@@ -1021,7 +1207,12 @@ fn estimate_input_tokens(request: &ChatRequest) -> u64 {
 ///
 /// @throws NodeError - `limit_exceeded` when the run's budget is passed.
 pub(crate) fn charge_model(ctx: &NodeContext, model: &ModelConfig, usage: &Usage) -> Result<(), NodeError> {
-    ctx.charge(usage, cost_of(ctx, model, usage))
+    let cost = cost_of(ctx, model, usage);
+    #[cfg(feature = "parallel-budget")]
+    if let Some(budget) = ctx.budget() {
+        budget.note_call(usage.billable_tokens(), cost);
+    }
+    ctx.charge(usage, cost)
 }
 
 /// Finish reasons that mean the model produced a broken turn (worth a retry).

@@ -1,6 +1,5 @@
 //! Dotted JSON paths (`output.items[0].name`) and `{{ var }}` substitution in
-//! assertion values. No JavaScript: a path is identifiers, `.`, `[index]`,
-//! `["key"]` and `length` (the number of items of an array).
+//! assertion values. No JavaScript: a path is identifiers, `.` and `[index]`.
 
 use serde_json::Value as Json;
 
@@ -26,8 +25,7 @@ impl JsonPath {
     pub fn parse(text: &str) -> Result<Self, EvalError> {
         let bad = |why: &str| {
             EvalError::invalid(format!(
-                "`{text}` is not a supported path ({why}); use identifiers, `.`, `[n]`, `[\"key\"]` and `length`, \
-                 e.g. `output.items[0].name`, `outputs.rows[0][\"Auto ID\"]` or `outputs.rows.length` \
+                "`{text}` is not a supported path ({why}); use identifiers, `.` and `[n]`, e.g. `output.items[0].name` \
                  (JavaScript transforms are not supported)"
             ))
         };
@@ -97,9 +95,7 @@ impl JsonPath {
     }
 
     /// Look the path up in `root`. A string holding JSON is parsed on the way,
-    /// so `output.field` works when the output is a JSON text. `length` on an
-    /// array is its number of items, as in workflow selectors; on an object it
-    /// is the key `length`.
+    /// so `output.field` works when the output is a JSON text.
     pub fn get(&self, root: &Json) -> Option<Json> {
         let mut current = root.clone();
         for step in &self.steps {
@@ -112,7 +108,6 @@ impl JsonPath {
             current = match (step, current) {
                 (Step::Key(k), Json::Object(mut map)) => map.remove(k)?,
                 (Step::Index(i), Json::Array(items)) => items.into_iter().nth(*i)?,
-                (Step::Key(k), Json::Array(items)) if k == "length" => Json::from(items.len()),
                 _ => return None,
             };
         }
@@ -189,31 +184,6 @@ mod tests {
         assert_eq!(get("output.missing"), None);
         for bad in ["output.map(x => x)", "a..b", "a[", "a[x]", "", "a."] {
             assert!(JsonPath::parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn length_counts_array_items() {
-        let root = json!({
-            "outputs": {"rows": [{"Auto ID": 7}, {"Auto ID": 8}], "empty": [], "obj": {"length": "key"}, "n": 3},
-            "text": "[1, 2, 3]",
-        });
-        let get = |p: &str| JsonPath::parse(p).unwrap().get(&root);
-        assert_eq!(get("outputs.rows.length"), Some(json!(2)));
-        assert_eq!(get("outputs.empty.length"), Some(json!(0)));
-        assert_eq!(get("outputs.rows[\"length\"]"), Some(json!(2)));
-        assert_eq!(get("text.length"), Some(json!(3)), "JSON text holding an array");
-        assert_eq!(get("outputs.obj.length"), Some(json!("key")), "an object key wins");
-        assert_eq!(get("outputs.n.length"), None);
-        assert_eq!(get("outputs.rows.length.x"), None);
-        assert_eq!(get("outputs.rows[1][\"Auto ID\"]"), Some(json!(8)));
-    }
-
-    #[test]
-    fn error_names_every_form() {
-        let message = JsonPath::parse("outputs.rows[0].Auto ID").unwrap_err().to_string();
-        for form in ["`[n]`", "`[\"key\"]`", "`length`", "rows[0][\"Auto ID\"]"] {
-            assert!(message.contains(form), "{form} missing in: {message}");
         }
     }
 

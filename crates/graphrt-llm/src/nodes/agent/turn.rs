@@ -230,11 +230,6 @@ impl AgentNode {
                 request.tools = tools;
                 request.tool_choice = Some(if offer.callable() { ToolChoice::Auto } else { ToolChoice::None });
             }
-            // A turn that offers tools falls back to an answer when only the tool call does not fit.
-            capped.store(
-                crate::nodes::common::fit_budget(ctx, &cfg.model, &mut request, offer.callable())?,
-                std::sync::atomic::Ordering::Relaxed,
-            );
             Ok(request)
         };
         ctx.progress(
@@ -247,7 +242,17 @@ impl AgentNode {
             separate: !state.answer.is_empty(),
         };
         #[cfg(not(feature = "context"))]
-        let (response, streamed) = stream_turn(ctx, model, request(state.messages.clone(), specs)?, plan).await?;
+        let ((response, streamed), held) = {
+            // Fitted to the run's budget, holding what it may cost until it is charged. A turn
+            // that offers tools falls back to an answer when only the tool call does not fit.
+            let mut turn = request(state.messages.clone(), specs)?;
+            let (was_capped, held) = crate::nodes::common::fit_and_hold!(ctx, &cfg.model, &mut turn, offer.callable())?;
+            capped.store(was_capped, std::sync::atomic::Ordering::Relaxed);
+            (stream_turn(ctx, model, turn, plan).await?, held)
+        };
+        // What the turn holds of the run's budget (a trimmed retry holds again).
+        #[cfg(feature = "context")]
+        let mut held = crate::nodes::common::CallHold::default();
         #[cfg(feature = "context")]
         let outcome: Result<(ChatResponse, usize), NodeError> = 'turn: {
             // The fields of the state the guard reads and changes, borrowed apart.
@@ -261,10 +266,20 @@ impl AgentNode {
                     Ok(estimate) => estimate,
                     Err(error) => break 'turn Err(error),
                 };
-                let turn = match request(context.request_messages(messages), specs.clone()) {
+                held = crate::nodes::common::CallHold::default();
+                let mut turn = match request(context.request_messages(messages), specs.clone()) {
                     Ok(turn) => turn,
                     Err(error) => break 'turn Err(error),
                 };
+                // Fitted to the run's budget, holding what it may cost until it is charged. A turn
+                // that offers tools falls back to an answer when only the tool call does not fit.
+                match crate::nodes::common::fit_and_hold!(ctx, &cfg.model, &mut turn, offer.callable()) {
+                    Ok((was_capped, hold)) => {
+                        capped.store(was_capped, std::sync::atomic::Ordering::Relaxed);
+                        held = hold;
+                    }
+                    Err(error) => break 'turn Err(error),
+                }
                 match stream_turn(ctx, model, turn, plan).await {
                     Ok(done) => {
                         guard.observe(context, estimate, &done.0.usage);
@@ -299,12 +314,17 @@ impl AgentNode {
         let cost = self.cost_at(ctx, state, &crate::nodes::common::answered_by(&cfg.model, &response), &spent);
         state.last_turn_tokens = spent.billable_tokens();
         state.last_turn_cost = cost;
+        #[cfg(feature = "parallel-budget")]
+        if let Some(budget) = ctx.budget() {
+            budget.note_call(spent.billable_tokens(), cost);
+        }
         if offer.answer_for_budget {
             // The answer the budget asked for is kept, even when it passes the limit.
             ctx.charge_final(&spent, cost);
         } else {
             ctx.charge(&spent, cost)?;
         }
+        crate::nodes::common::release(held);
         // A content-filtered or malformed turn is an error, never an empty "completed" answer.
         let finish = check_finish(&response)?;
         Ok(Turn {

@@ -2,7 +2,7 @@
 //!
 //! | Tool | What it does |
 //! | --- | --- |
-//! | `info` | Format, pixel size and file size of an image; with `metadata`, its orientation, capture time and compass heading (and its GPS position with `gps`, when the host allows it). |
+//! | `info` | Format, pixel size and file size of an image. |
 //! | `view` | Shows an image to the model (checked, stripped of metadata, downscaled). |
 //! | `resize` | Writes a smaller copy that fits a width and a height. |
 //! | `convert` | Writes a copy in another format (PNG, JPEG, WebP, GIF). |
@@ -25,11 +25,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::{ImageError, ImageLimits};
-use crate::exif::{ImageMetadata, MetadataOptions, read_metadata};
 use crate::generate::{GenerateRequest, ImageGenerator, ReferenceImage};
 use crate::metadata::strip_metadata;
 use crate::prepare::prepare_for_model;
-use crate::probe::{ImageFormat, ImageInfo, probe};
+use crate::probe::{ImageFormat, probe};
 use crate::process::{Processed, Transform, transform};
 
 /// Name hosts register the provider under: tools are `image/info`, `image/view`...
@@ -45,15 +44,11 @@ pub struct ImageToolsConfig {
     /// Take the workspace scope from the agent's `tool_context` (key `scope`)
     /// and refuse calls without one, like `graphrt_files::FileTools::scoped_by_context`.
     pub require_scope: bool,
-    /// Let `info` read the GPS position of a photo when a call asks for it
-    /// (`gps: true`). Off by default: the position often says where someone
-    /// lives, and a prompt injected into a document could ask for it.
-    pub allow_gps: bool,
 }
 
 impl Default for ImageToolsConfig {
     fn default() -> Self {
-        Self { default_thumbnail_edge: 256, require_scope: false, allow_gps: false }
+        Self { default_thumbnail_edge: 256, require_scope: false }
     }
 }
 
@@ -137,13 +132,6 @@ impl ImageTools {
         self
     }
 
-    /// Let `info` read the GPS position of a photo when a call asks for it
-    /// with `gps: true` (see [`ImageToolsConfig::allow_gps`]).
-    pub fn with_gps(mut self) -> Self {
-        self.config.allow_gps = true;
-        self
-    }
-
     fn view_for(&self, context: &ToolCallContext) -> Result<Workspace, String> {
         if !self.config.require_scope {
             return Ok(self.workspace.clone());
@@ -172,7 +160,7 @@ impl ImageTools {
             spec(
                 "info",
                 "Format, width, height and file size of an image in the workspace.",
-                self.info_parameters(&path),
+                json!({ "type": "object", "additionalProperties": false, "required": ["path"], "properties": { "path": path } }),
             ),
             spec(
                 "view",
@@ -241,26 +229,6 @@ impl ImageTools {
         specs
     }
 
-    /// `path`, `metadata`, and `gps` when the host allows it.
-    fn info_parameters(&self, path: &serde_json::Value) -> serde_json::Value {
-        let mut properties = json!({
-            "path": path,
-            "metadata": {
-                "type": "boolean",
-                "description": "Also return what the camera recorded: orientation, capture time and compass heading (default false)."
-            }
-        });
-        if self.config.allow_gps
-            && let Some(properties) = properties.as_object_mut()
-        {
-            properties.insert(
-                "gps".to_owned(),
-                json!({ "type": "boolean", "description": "Also return where the photo was taken (latitude, longitude, altitude). Implies `metadata`. Default false." }),
-            );
-        }
-        json!({ "type": "object", "additionalProperties": false, "required": ["path"], "properties": properties })
-    }
-
     async fn dispatch(
         &self,
         name: &str,
@@ -284,26 +252,32 @@ impl ImageTools {
         workspace.read_all(path, self.limits.max_input_bytes).await.map_err(|e| e.to_string())
     }
 
-    async fn info(&self, workspace: &Workspace, args: InfoArgs) -> Result<ToolOutput, String> {
-        if args.gps && !self.config.allow_gps {
-            return Err("this host does not read the GPS position of images (it must allow it, for example with \
-                        `--image-gps`)"
-                .to_owned());
-        }
+    async fn info(&self, workspace: &Workspace, args: PathArgs) -> Result<ToolOutput, String> {
         let path = parse_path(&args.path)?;
         let entry = workspace.stat(&path).await.map_err(|e| e.to_string())?;
         let entry = entry.ok_or_else(|| format!("`{path}` does not exist"))?;
-        let (info, metadata) = if args.metadata || args.gps {
-            // EXIF can sit at the end of a WebP: read the whole file (within the input limit).
-            let bytes = self.load(workspace, &path).await?;
-            let info = probe(&bytes).map_err(explain(&path))?;
-            let metadata = read_metadata(&bytes, MetadataOptions { gps: args.gps }).map_err(explain(&path))?;
-            (info, Some(metadata))
-        } else {
-            (self.probe_header(workspace, &path).await?, None)
+        // The header is enough: a 20 MiB photo is not read to learn its size.
+        let head = workspace.read(&path, 0, 256 * 1024).await.map_err(|e| e.to_string())?;
+        let info = match probe(&head) {
+            Ok(info) => info,
+            // A JPEG whose header is longer than the window (large EXIF): read all of it.
+            Err(ImageError::Malformed { .. }) => probe(&self.load(workspace, &path).await?).map_err(explain(&path))?,
+            Err(e) => return Err(explain(&path)(e)),
         };
-        let mut text = describe_info(&path, &info, entry.size);
-        let mut fields = vec![
+        let mut text = format!(
+            "{path}: {} image, {}x{} pixels, {} bytes",
+            info.format.mime(),
+            info.width,
+            info.height,
+            entry.size
+        );
+        if info.animated {
+            text.push_str(", animated");
+        }
+        if info.has_metadata {
+            text.push_str(", carries metadata (removed when the image is viewed or converted)");
+        }
+        let data = Value::object([
             ("path", Value::from(path.as_str())),
             ("mime_type", Value::from(info.format.mime())),
             ("width", Value::Int(i64::from(info.width))),
@@ -311,24 +285,8 @@ impl ImageTools {
             ("size", Value::Int(i64::try_from(entry.size).unwrap_or(i64::MAX))),
             ("has_metadata", Value::Bool(info.has_metadata)),
             ("animated", Value::Bool(info.animated)),
-        ];
-        if let Some(metadata) = &metadata {
-            text.push_str(&describe_metadata(metadata, args.gps));
-            fields.push(("metadata", metadata_value(metadata, args.gps)));
-        }
-        Ok(ToolOutput { text, data: Value::object(fields), ..ToolOutput::default() })
-    }
-
-    /// What the header of a workspace image says. The header is enough: a
-    /// 20 MiB photo is not read to learn its size.
-    async fn probe_header(&self, workspace: &Workspace, path: &WorkspacePath) -> Result<ImageInfo, String> {
-        let head = workspace.read(path, 0, 256 * 1024).await.map_err(|e| e.to_string())?;
-        match probe(&head) {
-            Ok(info) => Ok(info),
-            // A JPEG whose header is longer than the window (large EXIF): read all of it.
-            Err(ImageError::Malformed { .. }) => probe(&self.load(workspace, path).await?).map_err(explain(path)),
-            Err(e) => Err(explain(path)(e)),
-        }
+        ]);
+        Ok(ToolOutput { text, data, ..ToolOutput::default() })
     }
 
     async fn view(&self, workspace: &Workspace, args: PathArgs) -> Result<ToolOutput, String> {
@@ -581,16 +539,6 @@ struct PathArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InfoArgs {
-    path: String,
-    #[serde(default)]
-    metadata: bool,
-    #[serde(default)]
-    gps: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ResizeArgs {
     path: String,
     #[serde(default)]
@@ -687,71 +635,6 @@ async fn free_generated_name(workspace: &Workspace, format: ImageFormat) -> Resu
         }
     }
     Err("no free file name under `generated/`: give `output`".to_owned())
-}
-
-/// The first sentence of `info`: format, pixel size and file size.
-fn describe_info(path: &WorkspacePath, info: &ImageInfo, size: u64) -> String {
-    let mut text = format!("{path}: {} image, {}x{} pixels, {size} bytes", info.format.mime(), info.width, info.height);
-    if info.animated {
-        text.push_str(", animated");
-    }
-    if info.has_metadata {
-        text.push_str(", carries metadata (removed when the image is viewed or converted)");
-    }
-    text
-}
-
-/// The metadata fields of `info`, for the text the model reads. Only values
-/// that passed the checks of [`read_metadata`] appear, never raw EXIF text.
-fn describe_metadata(metadata: &ImageMetadata, gps_requested: bool) -> String {
-    let mut parts = Vec::new();
-    if let Some(taken_at) = &metadata.taken_at {
-        parts.push(format!("taken {taken_at}"));
-    }
-    if let Some(orientation) = metadata.orientation {
-        parts.push(format!("EXIF orientation {orientation}"));
-    }
-    if let Some(heading) = metadata.heading {
-        let reference = heading.reference.map(|reference| format!(" ({} north)", reference.name())).unwrap_or_default();
-        parts.push(format!("camera facing {} degrees{reference}", heading.degrees));
-    }
-    if let Some(gps) = metadata.gps {
-        parts.push(format!("taken at latitude {}, longitude {}", gps.latitude, gps.longitude));
-    } else if gps_requested {
-        parts.push("no GPS position".to_owned());
-    }
-    if parts.is_empty() {
-        return ". No capture time, orientation or heading recorded".to_owned();
-    }
-    format!(". {}", parts.join(", "))
-}
-
-/// `{orientation, taken_at, heading, heading_reference}`, each `null` when
-/// absent, plus `gps: {latitude, longitude, altitude}` (or `null`) when it was asked for.
-fn metadata_value(metadata: &ImageMetadata, gps_requested: bool) -> Value {
-    let optional = |value: Option<Value>| value.unwrap_or(Value::Null);
-    let mut fields = vec![
-        ("orientation", optional(metadata.orientation.map(|orientation| Value::Int(i64::from(orientation))))),
-        ("taken_at", optional(metadata.taken_at.as_deref().map(Value::from))),
-        ("heading", optional(metadata.heading.map(|heading| Value::Float(heading.degrees)))),
-        (
-            "heading_reference",
-            optional(
-                metadata.heading.and_then(|heading| heading.reference).map(|reference| Value::from(reference.name())),
-            ),
-        ),
-    ];
-    if gps_requested {
-        let gps = metadata.gps.map(|gps| {
-            Value::object([
-                ("latitude", Value::Float(gps.latitude)),
-                ("longitude", Value::Float(gps.longitude)),
-                ("altitude", optional(gps.altitude.map(Value::Float))),
-            ])
-        });
-        fields.push(("gps", optional(gps)));
-    }
-    Value::object(fields)
 }
 
 /// Structured result naming a stored image: `{path, size, mime_type, width, height, file}`.

@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "assert", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "assert", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex", "parallel-budget"]
 # Feature groups (see the README of this crate): named sets of the features below, so that
 # a build, a script or a document names one word instead of a list. Listing the members of
 # a group is the same as naming the group.
@@ -50,6 +50,11 @@ grounding-attribution = ["graphrt-llm?/grounding-attribution"]
 text-check = ["graphrt-core/text-check", "graphrt-llm?/revise"]
 # The `delay` node: a fixed or random wait between steps. Left out of the slim builds.
 delay = ["graphrt-core/delay"]
+# Model calls in parallel hold what they may cost under a token or cost budget, so a run
+# passes it by at most one call, and the items an `iteration` finished when the budget
+# stopped the run are reported (`iteration_partial` progress) and printed with the failure
+# (`partial` in `run -o json`). Left out of the slim builds.
+parallel-budget = ["llm", "graphrt-llm/parallel-budget", "graphrt-core/iteration-partial"]
 # The `rule-check` node (declarative checks of values: expression, severity and
 # message per rule, such as the quality checks of a report).
 rule-check = ["graphrt-core/rule-check"]

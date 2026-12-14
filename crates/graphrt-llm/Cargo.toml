@@ -13,7 +13,13 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution", "revise", "provenance", "pii-guard"]
+default = ["openai", "anthropic", "typesafe", "mock", "replay", "tool-files", "vision-preparer", "grounding-attribution", "revise", "provenance", "pii-guard", "parallel-budget"]
+# Model calls in parallel under a token or cost budget hold what they may cost while
+# they run, and a call that does not fit next to the calls in flight waits for them, so
+# a run passes its budget by at most one call. Without it each call is only fitted to
+# what is left when it starts (calls at once can pass the budget together). The slim
+# builds leave it out.
+parallel-budget = ["graphrt-core/parallel-budget"]
 # The `files` output of the `agent` node: files that native tools return in their
 # structured result (for example what the `files` tools of graphrt-files wrote).
 # Plugins and MCP servers cannot return file values, so builds that have no native
@@ -105,7 +111,7 @@ sha2 = { version = "0.11", optional = true, default-features = false }
 tokio = { workspace = true, optional = true, features = ["time", "rt"] }
 
 [dev-dependencies]
-graphrt-core = { workspace = true, features = ["tokio", "jinja", "yaml", "budgets"] }
+graphrt-core = { workspace = true, features = ["tokio", "jinja", "yaml", "budgets", "iteration-partial", "parallel-budget"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
 graphrt-skill = { workspace = true }
 graphrt-learn = { workspace = true }

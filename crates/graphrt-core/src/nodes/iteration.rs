@@ -17,6 +17,10 @@
 //! When an item pauses (e.g. waiting for human input), no new items are
 //! started; in-flight items finish, then the node pauses with its progress and
 //! the paused item snapshots as resume state.
+//!
+//! When the run's token or cost budget stops the run, the items that finished
+//! are not lost: the node reports them in an [`ITERATION_PARTIAL_PROGRESS`]
+//! progress event before it ends (cargo feature `iteration-partial`).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -34,6 +38,10 @@ use crate::node::{
 use crate::pool::{Selector, VariablePool};
 use crate::snapshot::FrameSnapshot;
 use crate::value::Value;
+
+/// Progress an `iteration` reports when the run's budget stopped it: the
+/// items that finished, `{total, items: [{index, output}]}` in input order.
+pub const ITERATION_PARTIAL_PROGRESS: &str = "iteration_partial";
 
 /// Default number of concurrently running items in parallel mode.
 pub const DEFAULT_PARALLELISM: usize = 10;
@@ -257,6 +265,7 @@ impl IterationNode {
         let mut running = FuturesUnordered::new();
         let mut pause_reasons: Vec<PauseReason> = Vec::new();
         let concurrency = self.concurrency();
+        let mut partial = PartialOnBudgetStop::new(&ctx, items.len());
 
         // Base pool: the parent's variables plus every write completed items made
         // outside the body. Each item starts from the base as it is when the item
@@ -294,6 +303,7 @@ impl IterationNode {
                         Some(sel) => pool.get_or_null(sel),
                         None => Value::Null,
                     };
+                    partial.record(index, &value);
                     state.results.insert(index, ItemOutcome::Done { value });
                     for (sel, value) in &writes {
                         apply_write(&mut base, sel, value.clone())?;
@@ -340,6 +350,7 @@ impl IterationNode {
             }
         }
 
+        partial.disarm();
         if !pause_reasons.is_empty() {
             return Ok(NodeOutcome::Paused(pause_request(&pause_reasons, &state.to_persisted())?));
         }
@@ -367,6 +378,79 @@ impl IterationNode {
         }
         Ok(out.into())
     }
+}
+
+/// The outputs of the items that finished, kept while a run with a token or
+/// cost budget iterates: when the budget stops the run, the node is dropped
+/// (or fails) before it completes, and reports them as
+/// [`ITERATION_PARTIAL_PROGRESS`] then. A run without such a budget, and a
+/// build without cargo feature `iteration-partial`, keeps nothing here.
+#[cfg(feature = "iteration-partial")]
+struct PartialOnBudgetStop<'a> {
+    ctx: &'a NodeContext,
+    total: usize,
+    /// The output of each item that finished, at its index; `None` without a
+    /// budget, or once the node ended on its own.
+    finished: Option<Vec<Option<Value>>>,
+}
+
+#[cfg(feature = "iteration-partial")]
+impl<'a> PartialOnBudgetStop<'a> {
+    fn new(ctx: &'a NodeContext, total: usize) -> Self {
+        let limited = ctx.budget().is_some_and(crate::budget::RunBudget::is_limited);
+        Self { ctx, total, finished: limited.then(|| vec![None; total]) }
+    }
+
+    fn record(&mut self, index: usize, output: &Value) {
+        if let Some(slot) = self.finished.as_mut().and_then(|finished| finished.get_mut(index)) {
+            *slot = Some(output.clone());
+        }
+    }
+
+    /// The node completed or paused: its own outcome carries every item.
+    fn disarm(&mut self) {
+        self.finished = None;
+    }
+}
+
+#[cfg(feature = "iteration-partial")]
+impl Drop for PartialOnBudgetStop<'_> {
+    fn drop(&mut self) {
+        if let Some(finished) = self.finished.take() {
+            report_partial(self.ctx, self.total, finished);
+        }
+    }
+}
+
+/// Report `finished` as [`ITERATION_PARTIAL_PROGRESS`] when the run's budget
+/// is spent (the node ends because the budget stopped the run).
+#[cfg(feature = "iteration-partial")]
+#[cold]
+#[inline(never)]
+fn report_partial(ctx: &NodeContext, total: usize, finished: Vec<Option<Value>>) {
+    if finished.iter().all(Option::is_none) || !ctx.budget().is_some_and(crate::budget::RunBudget::is_spent) {
+        return;
+    }
+    let index = |i: usize| Value::Int(i64::try_from(i).unwrap_or(i64::MAX));
+    let items = finished.into_iter().enumerate().filter_map(|(i, output)| {
+        output.map(|output| Value::object([("index", index(i)), ("output", output.to_snapshot_value())]))
+    });
+    ctx.progress(ITERATION_PARTIAL_PROGRESS, Value::object([("total", index(total)), ("items", Value::array(items))]));
+}
+
+/// Without cargo feature `iteration-partial` nothing is kept.
+#[cfg(not(feature = "iteration-partial"))]
+struct PartialOnBudgetStop;
+
+#[cfg(not(feature = "iteration-partial"))]
+impl PartialOnBudgetStop {
+    fn new(_: &NodeContext, _: usize) -> Self {
+        Self
+    }
+
+    fn record(&mut self, _: usize, _: &Value) {}
+
+    fn disarm(&mut self) {}
 }
 
 /// Build the pause request a container returns when a body run paused.
