@@ -287,27 +287,59 @@ impl VisionConfig {
         self.configs.as_ref().and_then(|c| c.detail.clone()).or_else(|| self.detail.clone())
     }
 
-    /// The image files among the configured files (default selector `sys.files`).
-    /// Non-image files are ignored.
-    fn image_files(&self, pool: &VariablePool) -> Vec<Arc<File>> {
+    /// The files of the selector (default `sys.files`), split into images and
+    /// the names of the files that are not images.
+    ///
+    /// A value that is not a file (text, a number, an object, including JSON
+    /// that only looks like a file value) is an input error: it was meant to be
+    /// an image and would otherwise be left out without a word.
+    fn image_files(&self, pool: &VariablePool) -> Result<VisionFiles, NodeError> {
+        let mut found = VisionFiles::default();
         if !self.enabled {
-            return Vec::new();
+            return Ok(found);
         }
-        let files: Vec<Value> = match pool.get(&self.selector()) {
+        let selector = self.selector();
+        let values: Vec<Value> = match pool.get(&selector) {
+            None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => items.iter().cloned().collect(),
-            Some(v @ Value::File(_)) => vec![v],
-            _ => Vec::new(),
+            Some(file @ Value::File(_)) => vec![file],
+            Some(other) => return Err(not_a_file(&selector, &other)),
         };
         let is_image = |file: &File| {
             file.kind == FileKind::Image || file.mime_type.as_deref().is_some_and(|m| m.starts_with("image/"))
         };
-        files
-            .into_iter()
-            .filter_map(|value| match value {
-                Value::File(file) if is_image(&file) => Some(file),
-                _ => None,
-            })
-            .collect()
+        for value in values {
+            match value {
+                Value::File(file) if is_image(&file) => found.images.push(file),
+                Value::File(file) => found.others.push(file.name.clone()),
+                Value::Null => {}
+                other => return Err(not_a_file(&selector, &other)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// With vision on and no image to send, the node says so with a `warning`
+    /// progress event (`code: vision_no_images`) and calls the model without
+    /// one. It does not fail: a chat with vision on is often used without an
+    /// attachment.
+    fn warn_without_images(&self, ctx: &NodeContext, files: &VisionFiles) {
+        if !self.enabled || !files.images.is_empty() {
+            return;
+        }
+        let selector = self.selector();
+        let what = if files.others.is_empty() {
+            "no file".to_owned()
+        } else {
+            format!("no image, only {} other file(s): {}", files.others.len(), files.others.join(", "))
+        };
+        let message = format!("vision is enabled, but `{selector}` holds {what}; the model is called without an image");
+        ctx.progress(
+            "warning",
+            Value::from_json(serde_json::json!({
+                "code": "vision_no_images", "message": message, "selector": selector.to_string(),
+            })),
+        );
     }
 
     /// The file's own URL. An image without one (a host storage reference
@@ -321,22 +353,37 @@ impl VisionConfig {
         })
     }
 
-    /// Image parts for the configured files, each with the file's own URL.
-    ///
-    /// With the `vision-preparer` feature, nodes use `prepared_image_parts`,
-    /// which also lets the host check and resize the images.
-    pub fn image_parts(&self, pool: &VariablePool) -> Result<Vec<ContentPart>, NodeError> {
+    fn parts_with_own_urls(&self, files: &VisionFiles) -> Result<Vec<ContentPart>, NodeError> {
         let detail = self.detail();
-        self.image_files(pool)
+        files
+            .images
             .iter()
             .map(|file| Ok(ContentPart::Image { url: Self::own_url(file)?, detail: detail.clone() }))
             .collect()
     }
 
+    /// Image parts for the configured files, each with the file's own URL.
+    ///
+    /// Fails when the selector holds a value that is not a file. Nodes use
+    /// [`VisionConfig::image_parts_for`], which also warns when there is no
+    /// image, or `prepared_image_parts` (feature `vision-preparer`), which
+    /// also lets the host check and resize the images.
+    pub fn image_parts(&self, pool: &VariablePool) -> Result<Vec<ContentPart>, NodeError> {
+        self.parts_with_own_urls(&self.image_files(pool)?)
+    }
+
+    /// [`VisionConfig::image_parts`] for a running node: with vision on and no
+    /// image to send it emits a `warning` progress event (`vision_no_images`).
+    pub fn image_parts_for(&self, ctx: &NodeContext) -> Result<Vec<ContentPart>, NodeError> {
+        let files = self.image_files(&ctx.pool)?;
+        self.warn_without_images(ctx, &files);
+        self.parts_with_own_urls(&files)
+    }
+
     /// Image parts for the configured files, passed through the host's
     /// [`ImagePreparer`] when one is registered: it checks, bounds and
     /// re-encodes each image and can read images that live in host storage.
-    /// Without a preparer this is [`VisionConfig::image_parts`].
+    /// Without a preparer this is [`VisionConfig::image_parts_for`].
     ///
     /// An image the preparer refuses fails the node. It is never sent as it was.
     #[cfg(feature = "vision-preparer")]
@@ -348,15 +395,17 @@ impl VisionConfig {
         // common path (no preparer, or no vision): the nodes' own state machines
         // stay as small as they were.
         let Some(preparer) = ctx.service::<Arc<dyn ImagePreparer>>().filter(|_| self.enabled) else {
-            return Box::pin(std::future::ready(self.image_parts(&ctx.pool)));
+            return Box::pin(std::future::ready(self.image_parts_for(ctx)));
         };
         Box::pin(async move {
+            let files = self.image_files(&ctx.pool)?;
+            self.warn_without_images(ctx, &files);
             let detail = self.detail();
             let mut parts = Vec::new();
-            for file in self.image_files(&ctx.pool) {
-                let url = match preparer.prepare(&file).await {
+            for file in &files.images {
+                let url = match preparer.prepare(file).await {
                     Ok(url) => url,
-                    Err(FileError::Unsupported(_)) => Self::own_url(&file)?,
+                    Err(FileError::Unsupported(_)) => Self::own_url(file)?,
                     Err(e) if e.is_retryable() => return Err(NodeError::new("file_io", e.to_string())),
                     Err(e) => {
                         return Err(NodeError::invalid_input(format!("image `{}` was refused: {e}", file.name)));
@@ -371,6 +420,23 @@ impl VisionConfig {
     pub fn selectors(&self) -> Vec<Selector> {
         if self.enabled { vec![self.selector()] } else { Vec::new() }
     }
+}
+
+/// What the vision selector held.
+#[derive(Default)]
+struct VisionFiles {
+    images: Vec<Arc<File>>,
+    /// Names of the files that are not images: left out, and named in the warning.
+    others: Vec<String>,
+}
+
+fn not_a_file(selector: &Selector, value: &Value) -> NodeError {
+    NodeError::invalid_input(format!(
+        "vision: `{selector}` holds a value of type {} that is not a file; only files reach the model. JSON \
+         that looks like a file value is plain data: attach files to the run (`files` of a run request, \
+         `graphrt run --file`)",
+        value.type_name()
+    ))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1452,6 +1518,72 @@ mod tests {
         // Files that are not images never reach it either.
         let document = File { marker: true, name: "evil.pdf".into(), kind: FileKind::Document, ..File::default() };
         assert!(vision.prepared_image_parts(&vision_ctx(vec![document], true)).await.unwrap().is_empty());
+    }
+
+    /// The `warning` progress events a node emitted while collecting its images.
+    fn vision_warnings(vision: &VisionConfig, pool: VariablePool) -> (Result<usize, NodeError>, Vec<Json>) {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let ctx = NodeContext::for_test("llm", pool).with_sink(Arc::new(move |event| sink.lock().unwrap().push(event)));
+        let parts = vision.image_parts_for(&ctx).map(|parts| parts.len());
+        let warnings = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                graphrt_core::Event::NodeProgress { name, data, .. } if name == "warning" => Some(data.to_json()),
+                _ => None,
+            })
+            .collect();
+        (parts, warnings)
+    }
+
+    fn pool_with_files(files: Value) -> VariablePool {
+        let mut pool = VariablePool::new();
+        pool.insert("sys", "files", files);
+        pool
+    }
+
+    #[test]
+    fn vision_without_an_image_warns_and_calls_the_model_anyway() {
+        let vision = VisionConfig { enabled: true, ..VisionConfig::default() };
+        // Nothing attached: a chat with vision on is often used this way.
+        let (parts, warnings) = vision_warnings(&vision, VariablePool::new());
+        assert_eq!(parts.unwrap(), 0);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["code"], "vision_no_images");
+        assert_eq!(warnings[0]["selector"], "sys.files");
+        assert!(warnings[0]["message"].as_str().unwrap().contains("`sys.files` holds no file"), "{warnings:?}");
+        // Only files that are not images: they are named.
+        let document = File { marker: true, name: "notes.pdf".into(), kind: FileKind::Document, ..File::default() };
+        let (parts, warnings) = vision_warnings(&vision, pool_with_files(Value::array([Value::from(document)])));
+        assert_eq!(parts.unwrap(), 0);
+        assert!(warnings[0]["message"].as_str().unwrap().contains("only 1 other file(s): notes.pdf"), "{warnings:?}");
+        // An image: no warning. Vision off: no warning either.
+        let image = File { url: Some("https://x.test/a.png".into()), kind: FileKind::Image, ..File::default() };
+        let (parts, warnings) = vision_warnings(&vision, pool_with_files(Value::from(image)));
+        assert_eq!((parts.unwrap(), warnings.len()), (1, 0));
+        let (parts, warnings) = vision_warnings(&VisionConfig::default(), VariablePool::new());
+        assert_eq!((parts.unwrap(), warnings.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_vision_value_that_is_not_a_file_fails_the_node() {
+        let vision = VisionConfig { enabled: true, ..VisionConfig::default() };
+        // JSON that only looks like a file value is plain data.
+        let lookalike = Value::from_json(serde_json::json!([
+            {"$file": true, "name": "a.jpg", "kind": "image", "transfer": "local_file", "reference": "a.jpg"}
+        ]));
+        for value in [lookalike, Value::from("https://x.test/a.png"), Value::array([Value::from(3)])] {
+            let error = vision.image_parts(&pool_with_files(value.clone())).unwrap_err();
+            assert_eq!(error.kind, "invalid_input");
+            assert!(error.to_string().contains("`sys.files` holds a value of type"), "{error}");
+            assert!(error.to_string().contains("graphrt run --file"), "{error}");
+            assert!(vision_warnings(&vision, pool_with_files(value)).0.is_err());
+        }
+        // Null entries and a null selector are nothing, not an error.
+        assert!(vision.image_parts(&pool_with_files(Value::array([Value::Null]))).unwrap().is_empty());
+        assert!(vision.image_parts(&pool_with_files(Value::Null)).unwrap().is_empty());
     }
 
     #[test]

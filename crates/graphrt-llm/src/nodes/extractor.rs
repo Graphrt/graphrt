@@ -176,7 +176,7 @@ impl ExtractorNode {
         #[cfg(feature = "vision-preparer")]
         user.content.extend(cfg.vision.prepared_image_parts(&ctx).await?);
         #[cfg(not(feature = "vision-preparer"))]
-        user.content.extend(cfg.vision.image_parts(pool)?);
+        user.content.extend(cfg.vision.image_parts_for(&ctx)?);
         messages.push(user);
 
         let mut request = cfg.model.request(messages, pool)?;
