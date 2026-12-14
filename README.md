@@ -152,8 +152,9 @@ prints a JSON Schema for editors. The format is in
   (per item errors and a `max_failed_ratio` limit), human input, `llm`,
   `agent` (tool calling loop with parallel calls and approvals), classifier,
   parameter extractor, HTTP request (binary downloads kept in the workspace
-  and passed on by reference), code (JavaScript
-  in QuickJS, Python), document extractor, knowledge retrieval, text checks.
+  and passed on by reference), code (JavaScript in QuickJS, Python; inline
+  or from a `.js`/`.py` file), document extractor, knowledge retrieval, text
+  checks.
   See [docs/workflow-format.md](docs/workflow-format.md).
 - **Models**: any OpenAI compatible API (OpenAI, Azure OpenAI, Ollama, vLLM
   and others), Anthropic, Google Gemini, AWS Bedrock and TypeSafe, with each

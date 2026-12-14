@@ -33,18 +33,7 @@ const FILE_KEYS: [&str; 3] = ["file", "required", "strip_comments"];
 /// left as it is.
 pub fn inline(raw: &mut serde_json::Value, read: Option<ReadFile<'_>>) -> Vec<Diagnostic> {
     let mut found = Vec::new();
-    let Some(nodes) = raw.get_mut("graph").and_then(|graph| graph.get_mut("nodes")).and_then(|n| n.as_array_mut())
-    else {
-        return found;
-    };
-    for (index, node) in nodes.iter_mut().enumerate() {
-        let node_path = DocPath::root().key("graph").key("nodes").index(index);
-        // A node writes its config next to `id` and `type`, or under `data`.
-        let (config, path) = match node.get("data").is_some_and(serde_json::Value::is_object) {
-            true => (node.get_mut("data"), node_path.key("data")),
-            false => (Some(node), node_path),
-        };
-        let Some(config) = config else { continue };
+    for (path, config) in node_configs_mut(raw) {
         // The revision message of an `llm` node's `revise` is a prompt message too.
         #[cfg(feature = "text-check")]
         if let Some(message) = config.get_mut("revise").and_then(|revise| revise.get_mut("message")) {
@@ -63,6 +52,19 @@ pub fn inline(raw: &mut serde_json::Value, read: Option<ReadFile<'_>>) -> Vec<Di
         }
     }
     found
+}
+
+/// The config of every node of `raw` (a workflow document) with its path: a
+/// node writes its config next to `id` and `type`, or under `data`.
+pub(crate) fn node_configs_mut(raw: &mut serde_json::Value) -> impl Iterator<Item = (DocPath, &mut serde_json::Value)> {
+    let nodes = raw.get_mut("graph").and_then(|graph| graph.get_mut("nodes")).and_then(|n| n.as_array_mut());
+    nodes.into_iter().flatten().enumerate().filter_map(|(index, node)| {
+        let node_path = DocPath::root().key("graph").key("nodes").index(index);
+        match node.get("data").is_some_and(serde_json::Value::is_object) {
+            true => node.get_mut("data").map(|data| (node_path.key("data"), data)),
+            false => Some((node_path, node)),
+        }
+    })
 }
 
 fn inline_message(

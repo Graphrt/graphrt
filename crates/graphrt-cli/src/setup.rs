@@ -195,9 +195,10 @@ pub fn builtin_registry() -> Registry {
 pub fn read_workflow(path: &Path) -> Result<Workflow, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CliError::usage(format!("cannot read workflow `{}`: {e}", path.display())))?;
-    // With its prompt files read, as `run` and `validate` load it (builds with model nodes).
-    #[cfg(feature = "llm")]
-    let (text, _) = crate::diagnostics::with_prompt_files(path, text)?;
+    // With its prompt and code files read, as `run` and `validate` load it
+    // (builds with model nodes or the code node).
+    #[cfg(any(feature = "llm", feature = "code"))]
+    let (text, _) = crate::diagnostics::with_workflow_files(path, text)?;
     Workflow::parse(&text).map_err(|e| CliError::invalid(format!("{}: {e}", path.display())))
 }
 

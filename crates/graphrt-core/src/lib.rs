@@ -18,6 +18,8 @@ pub mod budget;
 pub mod bundle_env;
 pub mod catalog;
 pub mod child_env;
+#[cfg(feature = "code-files")]
+pub mod code_files;
 pub mod condition;
 pub mod coordination;
 #[cfg(feature = "cron")]

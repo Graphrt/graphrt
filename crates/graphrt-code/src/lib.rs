@@ -162,7 +162,9 @@ struct OutputDecl {
 struct CodeConfig {
     #[serde(default = "default_language")]
     code_language: String,
-    code: String,
+    /// The source, or `{file}` when the host did not read the file
+    /// (`graphrt_core::code_files`): refused by [`code_text`].
+    code: serde_json::Value,
     #[serde(default)]
     variables: Vec<InputVar>,
     #[serde(default)]
@@ -171,6 +173,21 @@ struct CodeConfig {
     limits: Option<CodeLimits>,
     #[serde(default)]
     sandbox: SandboxChoice,
+}
+
+/// The source of a `code` value. A `{file}` reaches the node only when the
+/// workflow was not loaded from a file, so there is no folder to read it from.
+fn code_text(code: serde_json::Value) -> Result<String, String> {
+    match code {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Object(fields) => match fields.get("file") {
+            Some(serde_json::Value::String(file)) => {
+                Err(format!("code file `{file}`: code files are read when the workflow is loaded from a file"))
+            }
+            _ => Err("`code` is the source as text, or `{file: <path>}`".to_owned()),
+        },
+        _ => Err("`code` is the source as text, or `{file: <path>}`".to_owned()),
+    }
 }
 
 fn default_language() -> String {
@@ -201,7 +218,8 @@ impl CodeNode {
     /// Build from a node document.
     pub fn from_doc(doc: &NodeDoc) -> Result<Self, ConfigError> {
         let cfg: CodeConfig = parse_config(doc)?;
-        if cfg.code.trim().is_empty() {
+        let code = code_text(cfg.code).map_err(|why| ConfigError::new(doc, why))?;
+        if code.trim().is_empty() {
             return Err(ConfigError::new(doc, "`code` must not be empty"));
         }
         let language = normalize_language(&cfg.code_language);
@@ -210,7 +228,7 @@ impl CodeNode {
         }
         Ok(Self {
             language,
-            code: Arc::from(cfg.code),
+            code: Arc::from(code),
             variables: cfg.variables,
             outputs: cfg.outputs,
             limits: cfg.limits,
@@ -453,7 +471,23 @@ pub fn descriptor() -> graphrt_core::catalog::NodeDescriptor {
                     "enum": ["javascript", "js", "nodejs", "node", "python3", "python", "py"],
                     "default": "javascript"
                 },
-                "code": { "type": "string", "minLength": 1 },
+                "code": {
+                    "oneOf": [
+                        { "type": "string", "minLength": 1 },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "file": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "description": "Source file read when the workflow is loaded, relative to the workflow file"
+                                }
+                            },
+                            "required": ["file"],
+                            "additionalProperties": false
+                        }
+                    ]
+                },
                 "variables": variable_bindings(),
                 "outputs": { "type": "object", "additionalProperties": nested(json!({ "type": value_type() }), &["type"]) },
                 "limits": nested(json!({

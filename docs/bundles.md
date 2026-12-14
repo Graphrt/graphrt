@@ -58,8 +58,9 @@ carries, and no other served workflow starts those. Each runs on the bundle's
 services, with its own memory scope (its name).
 
 Prompt messages that read their text from a file (`prompt_template[].file`)
-are read when the bundle is built: the bundle stores the document with the
-text in it (as JSON), since the host has no folder to read the files from.
+and `code` nodes that read their source from one (`code: {file}`) are read
+when the bundle is built: the bundle stores the document with the text in it
+(as JSON), since the host has no folder to read the files from.
 
 The budgets of every run of the bundle, child runs included, go in the
 manifest's `limits`:

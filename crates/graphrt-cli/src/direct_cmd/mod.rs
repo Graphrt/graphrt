@@ -392,7 +392,10 @@ pub(crate) fn read_agent(path: &Path) -> Result<(AgentFile, AgentNeeds), Failure
         "yaml" | "yml" | "json" => {
             let text = std::str::from_utf8(&contents)
                 .map_err(|_| Failure::invalid(format!("{}: not UTF-8 text", path.display())))?;
-            let workflow = graphrt_core::Workflow::parse(text)
+            // Prompt and code files travel in the document: the server has no folder to read them from.
+            let (text, as_json) = crate::diagnostics::with_workflow_files(path, text.to_owned())
+                .map_err(|error| Failure::invalid(error.message))?;
+            let workflow = graphrt_core::Workflow::parse(&text)
                 .map_err(|error| Failure::invalid(format!("{}: {error}", path.display())))?;
             if let Some(listed) = crate::setup::listed_in(&workflow).first() {
                 return Err(Failure::invalid(format!(
@@ -404,7 +407,14 @@ pub(crate) fn read_agent(path: &Path) -> Result<(AgentFile, AgentNeeds), Failure
             }
             let mut needs = AgentNeeds::default();
             needs.add(&workflow);
-            Ok((AgentFile::new(file_name, contents), needs))
+            let file = match as_json {
+                Some(extension) => {
+                    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("workflow");
+                    AgentFile::new(format!("{stem}.{extension}"), text.into_bytes())
+                }
+                None => AgentFile::new(file_name, contents),
+            };
+            Ok((file, needs))
         }
         "grt" => {
             let (unpacked, needs) = check_bundle(path, &contents)?;
@@ -545,6 +555,25 @@ mod tests {
             .unwrap();
         let refused = read_agent(&lead).unwrap_err();
         assert!(refused.message.contains("subagent `research`") && refused.message.contains("graphrt bundle build"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "code")]
+    #[test]
+    fn a_workflow_file_is_deployed_with_its_code_files_read_into_it() {
+        let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-direct-code-file").unwrap();
+        let workflow = dir.join("merge.yaml");
+        std::fs::write(
+            &workflow,
+            "graph:\n  nodes:\n    - { id: start, type: start }\n    - { id: merge, type: code, code: { file: merge.js } }\n",
+        )
+        .unwrap();
+        assert!(read_agent(&workflow).unwrap_err().message.contains("cannot read code file `merge.js`"));
+        std::fs::write(dir.join("merge.js"), "function main() { return { n: 1 }; }").unwrap();
+        let (agent, _) = read_agent(&workflow).unwrap();
+        assert_eq!(agent.file_name, "merge.json");
+        let sent = String::from_utf8(agent.contents).unwrap();
+        assert!(sent.contains("return { n: 1 }") && !sent.contains("merge.js"), "{sent}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
