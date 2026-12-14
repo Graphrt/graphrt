@@ -279,6 +279,20 @@ impl Marketplace {
         Ok(entries.into_values().collect())
     }
 
+    /// The names of `kind` that match `query` (a part of the name, any case; all of them without a query) and have
+    /// no stable version, only a pre-release that was not yanked, with that version, sorted by name. A search of the
+    /// stable channel does not list them, so the person is told where they are.
+    pub fn prerelease_only(&self, kind: ReleaseKind, query: Option<&str>) -> Vec<(String, String)> {
+        let needle = query.map(|query| query.trim().to_lowercase()).filter(|query| !query.is_empty());
+        self.head
+            .head
+            .section(kind)
+            .iter()
+            .filter(|(name, _)| needle.as_ref().is_none_or(|needle| name.to_lowercase().contains(needle)))
+            .filter_map(|(name, entry)| entry.prerelease_only().map(|version| (name.clone(), version.to_owned())))
+            .collect()
+    }
+
     fn verified<T: DeserializeOwned>(&self, kind: ReleaseKind, item: StatementItem) -> Result<Listed<T>, String> {
         let signed = SignedStatement { statement: item.statement, signature: item.signature };
         let verified = verify_statement(&self.keys, &self.head.head, &signed).map_err(|error| error.to_string())?;
@@ -883,6 +897,63 @@ mod tests {
                 public_key: pair.pk.to_base64(),
             },
         }
+    }
+
+    /// A marketplace with `early`, that has only a pre-release, `broken`, whose only pre-release was yanked, and
+    /// `steady`, which has a stable version.
+    fn marketplace_with_prereleases() -> Marketplace {
+        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let head = serde_json::json!({
+            "schema": "graphrt.head/1", "seq": 9, "generated_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+            "plugins": {
+                "early": {"stable": null, "beta": "0.3.0-beta.1", "statements": {"0.3.0-beta.1": "aa"}, "yanked": {}, "deprecated": null},
+                "broken": {"stable": null, "beta": "0.1.0-beta.1", "statements": {"0.1.0-beta.1": "bb"},
+                           "yanked": {"0.1.0-beta.1": "crashes"}, "deprecated": null},
+                "steady": {"stable": "1.0.0", "beta": "1.1.0-beta.1", "statements": {"1.0.0": "cc", "1.1.0-beta.1": "dd"},
+                           "yanked": {}, "deprecated": null}
+            },
+            "skills": {}
+        });
+        Marketplace {
+            base_url: "https://m.invalid".to_owned(),
+            keys: CatalogKeys::from_public_keys(&[pair.pk.to_base64()]).unwrap(),
+            head: VerifiedHead {
+                head: serde_json::from_value(head).unwrap(),
+                sha256: "0".repeat(64),
+                public_key: pair.pk.to_base64(),
+            },
+        }
+    }
+
+    #[test]
+    fn installing_a_plugin_that_has_only_a_pre_release_says_so_and_names_the_way() {
+        let marketplace = marketplace_with_prereleases();
+        let ask = |name: &'static str| Request {
+            name,
+            version: None,
+            channel: Channel::Stable,
+            allow_yanked: false,
+            allow_malware: None,
+        };
+        let error = marketplace.entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("early")).unwrap_err();
+        assert_eq!(error.code, crate::error::EXIT_INVALID);
+        let text = error.to_string();
+        assert!(text.contains("has no stable version in the marketplace, only the pre-release 0.3.0-beta.1"), "{text}");
+        assert!(text.contains("--channel beta") && text.contains("early@0.3.0-beta.1"), "{text}");
+        // A yanked pre-release is not suggested.
+        let text = marketplace.entry::<serde_json::Value>(ReleaseKind::Plugin, &ask("broken")).unwrap_err().to_string();
+        assert!(text.contains("has no stable version") && !text.contains("pre-release"), "{text}");
+    }
+
+    #[test]
+    fn a_search_of_the_stable_channel_finds_the_names_that_only_have_pre_releases() {
+        let marketplace = marketplace_with_prereleases();
+        let early = vec![("early".to_owned(), "0.3.0-beta.1".to_owned())];
+        assert_eq!(marketplace.prerelease_only(ReleaseKind::Plugin, None), early);
+        assert_eq!(marketplace.prerelease_only(ReleaseKind::Plugin, Some(" EARL ")), early);
+        assert!(marketplace.prerelease_only(ReleaseKind::Plugin, Some("steady")).is_empty());
+        assert!(marketplace.prerelease_only(ReleaseKind::Plugin, Some("nothing")).is_empty());
+        assert!(marketplace.prerelease_only(ReleaseKind::Skill, None).is_empty());
     }
 
     fn ask<'a>(version: &'a str, allow_yanked: bool, allow_malware: Option<&'a str>) -> Request<'a> {

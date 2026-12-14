@@ -388,7 +388,9 @@ They honour standard proxy environment variables, except the OTel exporter and
   otherwise (`--plugin-sandbox enforce` then refuses the plugin, unless
   `--plugin-sandbox-level guard` accepts that). `exec` only keeps an honest plugin to what
   it declared: it is not a boundary against a hostile one, so use a container or a virtual
-  machine for plugins you do not trust. An update that asks for more permissions than the
+  machine for plugins you do not trust. `permissions.display` gives a plugin the display
+  server of the session, and an X11 server does not isolate its clients, so point `DISPLAY`
+  at a dedicated one (Xvfb) for a browser plugin (`docs/plugin-sandbox.md#windows-display`). An update that asks for more permissions than the
   installed version was approved for stops until `--approve-permissions` (all lines, or
   each line by name), and a plugin folder changed after its install to ask for more is not
   loaded until `graphrt plugin approve`. Elsewhere, and for a plugin

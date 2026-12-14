@@ -96,10 +96,11 @@ jobs:
           tool: cargo-nextest@0.9.152
       # The isolated level of the plugin sandbox (crates/graphrt-cli/tests/plugin_sandbox.rs) runs plugins in a network
       # namespace made by bubblewrap, which needs unprivileged user namespaces. Ubuntu 24.04 restricts them with
-      # AppArmor, so the runner allows them. The tests fail on CI when bubblewrap does not work, they never skip.
-      - name: Bubblewrap for the plugin sandbox tests
+      # AppArmor, so the runner allows them. The tests fail on CI when bubblewrap does not work, they never skip. Xvfb is the display
+      # server of the `display` tests.
+      - name: Bubblewrap and Xvfb for the plugin sandbox tests
         run: |
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends bubblewrap xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-net --unshare-pid --bind / / --proc /proc --dev /dev true
       # nextest runs every test binary and does not run doctests: the second step does.

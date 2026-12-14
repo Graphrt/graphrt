@@ -22,7 +22,8 @@ fields are in the [manifest reference](plugin-manifest.md#permissions).
     "secret_names": ["acme_token"],
     "domains": ["api.acme.com", "*.cdn.acme.com", "db.acme.com:5432"],
     "fs": { "read": ["data"], "write": ["/var/lib/acme"] },
-    "exec": ["git"]
+    "exec": ["git"],
+    "display": false
   }
 }
 ```
@@ -33,6 +34,7 @@ fields are in the [manifest reference](plugin-manifest.md#permissions).
 | `fs.read` | Read these folders or files. Absolute, relative to the plugin directory, or `${NAME}` (see below). |
 | `fs.write` | Read and write these folders. Same forms. |
 | `exec` | `false`: no other program. A list of names (looked up on `PATH`) or absolute paths: those programs. `true`: any program. |
+| `display` | `true`: talk to the display server of the session graphrt runs in, so a headed browser can open its window. See [Windows: `display`](#windows-display). |
 | `env` | The host variables the process receives (as before). |
 | `secrets` / `secret_names` | The plaintext secrets the plugin receives, for a trusted plugin: `true` all of them, or the listed names only. Others stay `******`. A name is the last part of the selector (`user_jwt` for `{{#start.user_jwt#}}`) and the key of a tool call `context`. |
 
@@ -69,7 +71,8 @@ when the process ends), the files graphrt exchanges with it
 (`permissions.files`), and the right to start its own `command` and the
 interpreter of its script.
 
-A manifest **declares** a sandbox when it has `domains`, `fs` or `exec`.
+A manifest **declares** a sandbox when it has `domains`, `fs` or `exec`. `display` only loosens a sandbox, so
+alone it declares nothing.
 `"exec": false` is the shortest way to opt in with nothing extra: no network, no
 other programs, only the plugin's own directory. `network: true` and `env` alone
 declare nothing a sandbox can use.
@@ -114,7 +117,8 @@ warning next to the plugin.
 - `auto` uses the isolated level whenever bubblewrap works on this machine, in `warn` and in
   `enforce`. If it does not, `warn` runs the plugin at the guard level and says what to install.
   **`enforce` refuses the plugin** with the same message, because `enforce` promises a boundary.
-- `guard` never uses bubblewrap. It is the explicit way to say "I accept that `domains` only
+- `guard` never uses bubblewrap for the network of `domains` (a plugin with `display` still gets its own pid
+  namespace when bubblewrap works, see below). It is the explicit way to say "I accept that `domains` only
   keeps an honest plugin to its hosts", for `enforce` on a machine without bubblewrap.
 
 A plugin without `domains` needs no bubblewrap: its network is closed by seccomp, which holds
@@ -134,6 +138,64 @@ same probe. A `bwrap` in a home directory or a project is not accepted, whoever 
 put it where root owns it, or use `--plugin-sandbox-level guard`.
 `bwrap` runs with `--die-with-parent`: the plugin, its forwarder and the namespace end with graphrt, also when
 graphrt is killed or a timeout ends the call.
+
+## Windows: `display`
+
+A plugin that opens windows, such as a headed browser, has to talk to the display server of the session. Under the
+rules above it cannot: it has no Unix sockets (X11 is one), no way to read the server's authority file, and the
+programs it starts cannot read their own `/proc` entry, which a browser needs.
+
+```json
+{
+  "permissions": {
+    "display": true,
+    "fs": { "read": ["${GRAPHRT_PLUGIN_BROWSER__INSTALL_DIR}"] },
+    "exec": ["/opt/browser/chrome", "/opt/browser/chrome_crashpad_handler"]
+  }
+}
+```
+
+`display: true` is one line, and graphrt works out the rest **from its own environment**, never from the manifest:
+
+| What | From | Granted |
+| --- | --- | --- |
+| The X11 socket | `$DISPLAY` (`:99`, `:0.1`, `unix:3`), at `/tmp/.X11-unix/X<n>` | Connecting to that one socket. A remote server (`host:0`) is not allowed: X over TCP does not go through the proxy. |
+| The Wayland socket | `$WAYLAND_DISPLAY` in `$XDG_RUNTIME_DIR`, or an absolute path | Connecting to that one socket. |
+| The authority file | `$XAUTHORITY`, else `~/.Xauthority` when it exists | Reading that one file, and the plugin is given `XAUTHORITY` for it. |
+| Variables | `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` | The plugin starts with the ones that apply, without listing them in `env`. |
+
+The window of the plugin is not a way to the rest of your files, programs or network: those stay what `fs`, `exec`,
+`domains` and `network` say. A browser also needs the folder it lives in under `fs.read` and its programs under
+`exec` (a browser starts its crash handler and, with a sandbox of its own, itself again).
+
+**What it costs.** X11 has no isolation between its clients: whoever can connect can read every window of that
+server and send keys and clicks to them, whatever the sandbox says. So `display` is as strong as the server you
+point it at. Start graphrt with `DISPLAY` set to a dedicated server (`Xvfb :99`, Xephyr, or a VNC server) and the
+plugin sees only what runs there. `graphrt plugin list` says this next to the plugin, and the install review shows
+`display` as a grant (a version that adds it stops until approved, like a new domain).
+
+**Kernels and the guard level.** The kernel can say which Unix sockets a process may connect to from Landlock 9
+(`graphrt plugin list` prints the version it found). With it, `display` is a boundary: the plugin reaches the display
+socket and the ones under its writable folders, nothing else. Without it, a plugin that may use one Unix socket may
+use every one it can open (Docker, the D-Bus bus, `ssh-agent`), so `display` is a **guard** there, and:
+
+- `warn` (the default) runs the plugin and says so next to it.
+- `enforce` refuses it, with the message to use `--plugin-sandbox-level guard` if you accept that.
+
+**Bubblewrap.** With [bubblewrap](#two-levels-isolated-and-guard) installed a plugin with `display` runs in a pid
+namespace of its own, and in a network namespace too when it has no network at all. That gives it two things it needs:
+
+- a `/proc` that holds only its own processes, which graphrt can then let it read whole. Without it the rules name
+  the `/proc/<pid>` of the plugin's first process and the programs it starts (a browser's renderers and crash
+  handler) cannot read their own, and Chromium does not start.
+- no host abstract sockets. X11 clients (libxcb) try the server's abstract socket first and give up on any error but
+  "not there", and Landlock's scope on abstract sockets answers "not allowed". In a namespace the socket is simply not
+  there and they use the one by path. Without a network namespace (a plugin with `network: true` or no bubblewrap)
+  that scope is left off for a plugin with `display`, so it can also reach the abstract sockets of this machine.
+
+Without bubblewrap `plugin list` says what is missing. It was measured with Chromium (Playwright's) headed on Xvfb:
+with the manifest above and bubblewrap the window opens, without `display` it does not, and without bubblewrap the
+browser exits at once on its `/proc` entry.
 
 ## Modes
 
@@ -158,6 +220,7 @@ start. The plugin never runs unconfined when it was loaded to run confined.
 | --- | --- |
 | Linux, kernel 5.13 or newer with Landlock | Files, secrets, the environment, no sockets without a declaration. `exec` as a guard. |
 | Linux, with bubblewrap | Also `domains` as a boundary (the isolated level). Works from kernel 5.13, it does not need Landlock's port rules. |
+| Linux, kernel with Landlock 9 | Also `display` as a boundary (the display's socket and no other Unix socket by path). |
 | Linux, kernel 6.7 or newer, without bubblewrap | `domains` as a guard (Landlock can limit TCP ports from that version). `enforce` refuses unless `--plugin-sandbox-level guard`. |
 | macOS, Windows | No sandbox yet. A plugin that declares permissions loads with a warning that they are **not enforced**, and `enforce` refuses it. See [macOS and Windows](#macos-and-windows). |
 | Builds without the `plugin-sandbox` feature (the slim images) | They do not know the keys: a manifest with `domains`, `fs`, `exec` or `secret_names` is refused as an unknown field, like on an old graphrt. Run those plugins with a full build, or in a container. |
@@ -333,7 +396,8 @@ Python plugin that tries to read a key, reach the network around the proxy with
 sockets other than plain TCP, start programs and read the host's environment, with
 the manifest of each case, and the same for the isolated level (a network namespace that
 shows `lo` only, the tunnel through the forwarder, `enforce` without bubblewrap). Its
-isolated tests need bubblewrap and fail on CI when it does not work. It does not try
+isolated tests need bubblewrap and fail on CI when it does not work. The `display` tests start an Xvfb server (a
+raw X11 handshake, and a headed Chromium from the Playwright cache when there is one) and skip without it. It does not try
 to reach another address on the proxy's port at the guard level, which is the known gap there:
 `bwrap` itself is shown to hide a server of the host in `plugin_sandbox/isolate.rs`, with a control that
 reaches it without the namespace.

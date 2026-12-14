@@ -82,6 +82,17 @@ pub struct Plan {
     /// the helper starts a forwarder first that carries `Net::Proxy`'s port to the host's proxy through this socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward: Option<Forward>,
+    /// Unix sockets the process may connect to (the display server), where the kernel can pin sockets to paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect: Vec<PathBuf>,
+    /// The process may create Unix sockets whatever the kernel can pin (`permissions.display`). On a kernel whose
+    /// Landlock cannot say which sockets by path (before version 9) this lets it reach any it can open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unix: bool,
+    /// The process is in a network namespace of its own (bubblewrap's `--unshare-net`), so the host's abstract Unix
+    /// sockets are not there to reach. Without it, `permissions.display` has to leave abstract sockets open (below).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netns: bool,
     /// Paths of the lists above that need not exist (the system's own: not every system has `/lib32`),
     /// so that only a missing path the manifest asked for is reported.
     #[serde(default)]
@@ -161,8 +172,25 @@ pub fn build(
         }
         Some(ExecPermission::Any(false)) | None => {}
     }
+    let (mut connect, mut unix) = (Vec::new(), false);
+    if permissions.display {
+        let display = super::display::resolve(host_env, &|path| path.exists());
+        read.extend(display.read);
+        connect = display.sockets;
+        unix = true;
+    }
     let optional = SYSTEM_READ.iter().chain(SYSTEM_WRITE).chain(SYSTEM_EXEC).map(PathBuf::from).collect();
-    Ok(Plan { read: unique(read), write: unique(write), exec: unique(exec), net, forward: None, optional })
+    Ok(Plan {
+        read: unique(read),
+        write: unique(write),
+        exec: unique(exec),
+        net,
+        forward: None,
+        connect,
+        unix,
+        netns: false,
+        optional,
+    })
 }
 
 /// `path` as an absolute path: the real folder when it exists, else the working directory joined to it.
@@ -443,6 +471,34 @@ mod tests {
         let script = script(&tmp, "run.sh", "#!/bin/sh\n");
         assert_eq!(elf_interpreter(&script), None);
         assert_eq!(elf_interpreter(&tmp.join("missing")), None);
+    }
+
+    #[test]
+    fn the_display_adds_its_socket_its_authority_file_and_the_right_to_make_unix_sockets() {
+        let tmp = tempfile_dir("plan-display");
+        let program = script(&tmp, "run.sh", "#!/bin/sh\n");
+        let authority = tmp.join("Xauthority");
+        std::fs::write(&authority, "cookie").unwrap();
+        let host = {
+            let authority = authority.display().to_string();
+            move |name: &str| match name {
+                "DISPLAY" => Some(":7".to_owned()),
+                "XAUTHORITY" => Some(authority.clone()),
+                _ => None,
+            }
+        };
+        let without = Permissions { exec: Some(ExecPermission::Any(false)), ..Permissions::default() };
+        let plan = build(&request(&tmp, &program, &without), &tmp.join("scratch"), Net::Closed, None, &host).unwrap();
+        assert!(plan.connect.is_empty() && !plan.unix && !plan.read.contains(&authority));
+
+        let with = Permissions { display: true, ..without };
+        let plan = build(&request(&tmp, &program, &with), &tmp.join("scratch"), Net::Closed, None, &host).unwrap();
+        assert_eq!(plan.connect, [PathBuf::from("/tmp/.X11-unix/X7")]);
+        assert!(plan.unix);
+        assert!(plan.read.contains(&authority), "{:?}", plan.read);
+        assert!(!plan.write.contains(&PathBuf::from("/tmp/.X11-unix")), "a display is not write access to the folder");
+        // Not a way to the network: that is still decided by `domains` and `network`.
+        assert_eq!(plan.net, Net::Closed);
     }
 
     #[test]
