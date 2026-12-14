@@ -48,6 +48,9 @@ pub struct ServiceOptions {
     pub knowledge: Option<std::path::PathBuf>,
     /// Root directory for `local_file` references.
     pub files_dir: Option<std::path::PathBuf>,
+    /// The local files of `graphrt run --file`.
+    #[cfg(feature = "files")]
+    pub attached_files: crate::files::AttachedFiles,
     /// File workspace of the agents (`--workspace`).
     #[cfg(feature = "files")]
     pub workspace: Option<WorkspaceOptions>,
@@ -427,6 +430,10 @@ pub async fn services(
         }
         // `graphrt serve --workspace-api` serves the same workspace, so the quota counts once.
         services.insert(served);
+    }
+    #[cfg(feature = "files")]
+    if !options.attached_files.is_empty() {
+        files = files.then(Arc::new(options.attached_files.clone()));
     }
     if let Some(dir) = &options.files_dir {
         if !dir.is_dir() {

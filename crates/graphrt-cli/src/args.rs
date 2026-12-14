@@ -1423,6 +1423,11 @@ pub struct RunArgs {
     /// System variable (`sys.*`) as `key=value` or `key:=json`. Repeatable.
     #[arg(long = "sys", value_name = "KEY=VALUE")]
     pub sys: Vec<String>,
+    /// Attach a local file to the run as `sys.files` (what `vision` and
+    /// `document-extractor` take). Its type comes from its content. Repeatable.
+    #[cfg(feature = "files")]
+    #[arg(long = "file", value_name = "PATH")]
+    pub files: Vec<PathBuf>,
     /// Output format.
     #[arg(short, long, value_enum, default_value_t = OutputMode::Text)]
     pub output: OutputMode,

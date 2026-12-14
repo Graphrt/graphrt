@@ -50,6 +50,8 @@ pub fn service_options(args: &ServiceArgs) -> Result<ServiceOptions, CliError> {
         knowledge: args.knowledge.clone(),
         files_dir: args.files_dir.clone(),
         #[cfg(feature = "files")]
+        attached_files: crate::files::AttachedFiles::default(),
+        #[cfg(feature = "files")]
         workspace: args.workspace.clone().map(|dir| setup::WorkspaceOptions {
             dir,
             read_only: args.workspace_read_only,
@@ -221,6 +223,8 @@ pub async fn run(
         let (k, v) = setup::parse_assignment(raw)?;
         input.sys.insert(k, v);
     }
+    #[cfg(feature = "files")]
+    attach_files(&args, &mut input, &mut options)?;
     // Where the workflow file is and where the run was started, for paths a
     // workflow or a plugin reads relative to them (`--sys` wins).
     for (name, dir) in run_dirs(&args.workflow) {
@@ -521,6 +525,25 @@ fn collect_inputs(args: &RunArgs) -> Result<IndexMap<String, Value>, CliError> {
     Ok(inputs)
 }
 
+/// `--file`: the local files become `sys.files`, served to the run's nodes
+/// (vision, document extraction) by the references given here.
+#[cfg(feature = "files")]
+fn attach_files(args: &RunArgs, input: &mut RunInput, options: &mut ServiceOptions) -> Result<(), CliError> {
+    if args.files.is_empty() {
+        return Ok(());
+    }
+    if args.resume.is_some() {
+        return Err(CliError::usage("`--file` starts a run; a resumed run keeps the files it started with"));
+    }
+    if input.sys.contains_key("files") {
+        return Err(CliError::usage("give the run's files with `--file` or `--sys files=...`, not both"));
+    }
+    let (files, attached) = crate::files::attach(&args.files)?;
+    input.sys.insert("files".to_owned(), Value::array(files.into_iter().map(Value::from)));
+    options.attached_files = attached;
+    Ok(())
+}
+
 fn load_resume(path: &Path, raw_inputs: &[String]) -> Result<ResumeFrom, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| CliError::usage(format!("cannot read snapshot `{}`: {e}", path.display())))?;
@@ -594,6 +617,12 @@ impl Printer {
             self.line(&serde_json::to_string(event).map_err(json_error)?)?;
         }
         match event {
+            Event::NodeProgress { node_id, name, data, .. } if name == "warning" && self.mode == OutputMode::Text => {
+                let json = data.to_json();
+                let message = json.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
+                eprintln!("warning: node `{node_id}`: {message}");
+                Ok(None)
+            }
             Event::NodeFailed { node_id, error, handled: true, .. } if self.mode == OutputMode::Text => {
                 eprintln!("warning: node `{node_id}` failed and was handled: {error}");
                 Ok(None)
