@@ -181,7 +181,7 @@ impl LlmNode {
         #[cfg(feature = "vision-preparer")]
         let images = cfg.vision.prepared_image_parts(&ctx).await?;
         #[cfg(not(feature = "vision-preparer"))]
-        let images = cfg.vision.image_parts(pool)?;
+        let images = cfg.vision.image_parts_for(&ctx)?;
         let messages = build_messages(&cfg.prompt_template, pool, context.as_deref(), cfg.memory.as_ref(), images)?;
         if messages.is_empty() {
             return Err(NodeError::invalid_input("prompt rendered to no messages"));

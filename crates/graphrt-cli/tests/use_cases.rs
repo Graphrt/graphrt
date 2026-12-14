@@ -866,6 +866,93 @@ fn vision_agent_sees_the_image_without_its_metadata_and_resizes_it() {
     assert!(!images[0].is_empty());
 }
 
+/// A workflow whose `llm` node looks at `sys.files`, written to the scratch directory.
+#[cfg(feature = "image")]
+fn describe_photo_workflow(scratch: &Scratch) -> PathBuf {
+    let path = scratch.path("describe-photo.yaml");
+    std::fs::write(
+        &path,
+        r#"version: "1"
+name: describe-photo
+graph:
+  nodes:
+    - { id: start, type: start, variables: [] }
+    - id: describe
+      type: llm
+      model: { provider: anthropic, name: claude-sonnet-4-5 }
+      prompt_template:
+        - { role: user, text: "What is on the photo?" }
+      vision: { enabled: true, variable_selector: [sys, files] }
+    - id: end
+      type: end
+      outputs:
+        - { variable: answer, value_selector: [describe, text] }
+  edges:
+    - { source: start, target: describe }
+    - { source: describe, target: end }
+"#,
+    )
+    .unwrap();
+    path
+}
+
+/// `graphrt run --file` attaches a local photo as `sys.files`: the model gets
+/// it, checked and without its metadata, and no path of the machine.
+#[cfg(feature = "image")]
+#[test]
+fn run_file_sends_a_local_photo_to_a_vision_node() {
+    let scratch = Scratch::new("run-file");
+    let workflow = describe_photo_workflow(&scratch);
+    let photo = scratch.path("receipt.png");
+    std::fs::write(&photo, photo_with_metadata()).unwrap();
+    let model = FakeModel::anthropic(vec![Reply::text("The Graphrt logo.")]);
+    let args = ["--file", photo.to_str().unwrap()];
+    let outputs = succeeded(&scratch, workflow.to_str().unwrap(), &args, &model.env());
+    assert_eq!(outputs["answer"], "The Graphrt logo.");
+    let bodies = model.bodies();
+    let messages = bodies[0]["messages"].to_string();
+    let images: Vec<Vec<u8>> =
+        messages.split(r#""data":""#).skip(1).map(|rest| base64_decode(rest.split('"').next().unwrap())).collect();
+    assert_eq!(images.len(), 1, "one image reached the model: {messages}");
+    assert!(!holds(&images[0], b"GPS"), "the metadata never leaves the machine");
+    let scratch_dir = scratch.0.to_string_lossy();
+    assert!(!bodies[0].to_string().contains(scratch_dir.as_ref()), "a local path reached the model");
+
+    // A file that is not there is a usage error before anything runs.
+    let missing = scratch.path("missing.png");
+    let (code, _) = run_text(&scratch, &workflow, &["--file", missing.to_str().unwrap()], &model.env());
+    assert_eq!(code, Some(2));
+}
+
+/// `graphrt run <workflow> <args>` in text mode: the exit code and stderr.
+#[cfg(feature = "image")]
+fn run_text(scratch: &Scratch, workflow: &Path, args: &[&str], env: &[(String, String)]) -> (Option<i32>, String) {
+    let mut all = vec!["run", workflow.to_str().unwrap(), "--no-default-plugins"];
+    all.extend_from_slice(args);
+    let out = graphrt(scratch, &all, env);
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// Vision with no image says so, and a value that only looks like a file
+/// fails the node instead of being left out without a word.
+#[cfg(feature = "image")]
+#[test]
+fn vision_without_an_image_warns_and_a_lookalike_file_fails_the_run() {
+    let scratch = Scratch::new("vision-warn");
+    let workflow = describe_photo_workflow(&scratch);
+    let model = FakeModel::anthropic(vec![Reply::text("I see no photo.")]);
+    let (code, stderr) = run_text(&scratch, &workflow, &[], &model.env());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("warning: node `describe`: vision is enabled, but `sys.files` holds no file"), "{stderr}");
+
+    let lookalike =
+        r#"files:=[{"$file":true,"name":"a.jpg","kind":"image","transfer":"local_file","reference":"a.jpg"}]"#;
+    let (code, stderr) = run_text(&scratch, &workflow, &["--sys", lookalike], &model.env());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("holds a value of type object that is not a file"), "{stderr}");
+    assert_eq!(model.bodies().len(), 1, "the model was called for the lookalike");
+}
+
 // ---------------------------------------------------------------- research-agent
 
 /// One tool of a fake MCP server: name, description and the text it answers.

@@ -254,7 +254,7 @@ impl AgentNode {
                 #[cfg(feature = "vision-preparer")]
                 let images = self.config.vision.prepared_image_parts(&ctx).await?;
                 #[cfg(not(feature = "vision-preparer"))]
-                let images = self.config.vision.image_parts(&ctx.pool)?;
+                let images = self.config.vision.image_parts_for(&ctx)?;
                 #[allow(unused_mut)]
                 let mut state = self.initial_state(&ctx, &[&skill_catalog, &notes], images)?;
                 if restarted {

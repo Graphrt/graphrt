@@ -582,7 +582,29 @@ goes through the gate:
 - Images given as `https` URLs are left to the model provider to fetch, as
   before. The runtime makes no request for them.
 - An image that is refused fails the node with the reason. It is never sent
-  as it was.
+  as it was. A HEIC photo in a build without [HEIC decoding](#heic-and-avif)
+  is refused this way too, with a message that says to convert it.
+
+What the selector holds decides what happens:
+
+| The selector holds | The node |
+| --- | --- |
+| Images (files whose type is an image) | Sends them |
+| Nothing (no variable, `null`, an empty list) | Calls the model without an image and emits a `warning` progress event (`code: vision_no_images`), which `graphrt run` prints to stderr |
+| Only files that are not images (a PDF, a CSV) | The same warning, naming the files. Next to images, such files are left out quietly. |
+| A value that is not a file: text, a number, an object, JSON that only looks like a file value | Fails with `invalid_input` |
+
+A chat with vision on is often used without an attachment, so no image is a
+warning and not an error.
+
+From the command line, `--file` attaches local files as `sys.files`:
+
+```sh
+graphrt run describe-photo.yaml --file receipt.jpg --file IMG_0001.HEIC
+```
+
+Each file's type comes from its first bytes, and the node reads it through the
+same gate as any other image.
 
 The media type sent to the provider is the detected one, whatever the file
 claimed.
@@ -798,6 +820,10 @@ of the CLI (`heic` in `graphrt-image`) accepts them:
 cargo install graphrt-cli --features image-heic
 ```
 
+- Every build knows a HEIC, HEIF or AVIF file for an image by its first
+  bytes (`image/heic`, `image/heif`, `image/avif`), so an upload or a
+  `--file` named `photo.HEIC` is recorded as an image, never as an unknown
+  binary. Whether it can be sent is the gate's decision.
 - A HEIC photo goes through the same gate: type from its first bytes, size
   from its header before any decoder runs, then decoding with the same pixel
   limit.

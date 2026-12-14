@@ -120,6 +120,38 @@ async fn a_spoofed_vision_input_stops_the_node_before_the_model_is_called() {
     assert!(model.requests().is_empty(), "the model was called with a refused image");
 }
 
+/// Without the `heic` feature a phone photo is still an image (its type comes
+/// from its first bytes), so vision does not leave it out without a word: the
+/// node fails and says to convert it.
+#[cfg(not(feature = "heic"))]
+#[tokio::test]
+async fn a_heic_photo_fails_the_node_in_a_build_that_does_not_decode_it() {
+    let workspace = Workspace::in_memory(WorkspaceLimits::default());
+    let header = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec();
+    let stored = workspace.write(&path("uploads/photo.HEIC"), header, false).await.unwrap();
+    let file = workspace.file_value(&stored);
+    assert_eq!(file.mime_type.as_deref(), Some("image/heic"));
+    let model = Arc::new(MockModel::new(vec![MockModel::text("never asked")]));
+    let mut pool = VariablePool::new();
+    pool.insert("sys", "query", Value::from("describe"));
+    pool.insert("sys", "files", Value::array([Value::from(file)]));
+    let ctx = NodeContext::for_test("llm", pool).with_services(Arc::new(services(&model, &workspace)));
+    let node = LlmNode::from_doc(&NodeDoc::new(
+        "llm",
+        "llm",
+        json!({
+            "model": {"provider": "mock", "name": "vision"},
+            "prompt_template": [{"role": "user", "text": "{{#sys.query#}}"}],
+            "vision": {"enabled": true},
+        }),
+    ))
+    .unwrap();
+    let error = node.run(ctx).await.unwrap_err();
+    assert!(error.to_string().contains("image `photo.HEIC` was refused"), "{error}");
+    assert!(error.to_string().contains("convert it to JPEG"), "{error}");
+    assert!(model.requests().is_empty());
+}
+
 /// An agent looks at an image with `image/view` and makes a smaller copy.
 #[tokio::test]
 async fn an_agent_views_and_resizes_an_image() {

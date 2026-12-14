@@ -183,3 +183,69 @@ async fn the_image_tools_take_heic_and_write_jpeg() {
     let refused = call("convert", json!({"path": "photos/IMG_0001.jpg", "format": "heic"})).await;
     assert!(refused.is_error, "{}", refused.text);
 }
+
+/// A phone photo uploaded to the workspace under its own name is an image
+/// (`image/heic` from its first bytes), and an `llm` node with vision sends it
+/// to the model as a JPEG.
+#[tokio::test]
+async fn an_uploaded_heic_photo_reaches_the_model_as_a_jpeg() {
+    use graphrt_core::dsl::NodeDoc;
+    use graphrt_core::file::{ChainResolver, FileResolver, ImagePreparer};
+    use graphrt_core::node::{NodeOutcome, Services};
+    use graphrt_core::value::{FileKind, Value};
+    use graphrt_core::{Node, NodeContext, VariablePool};
+    use graphrt_files::WorkspaceResolver;
+    use graphrt_image::VisionPreparer;
+    use graphrt_llm::mock::MockModel;
+    use graphrt_llm::nodes::llm::LlmNode;
+    use graphrt_llm::{ChatModel, ContentPart, ModelRegistry, Role};
+
+    let workspace = Workspace::in_memory(WorkspaceLimits::default());
+    let stored = workspace
+        .write(&WorkspacePath::parse("uploads/photo.HEIC").unwrap(), heic_with_metadata(320, 240), false)
+        .await
+        .unwrap();
+    let file = workspace.file_value(&stored);
+    assert_eq!((file.kind, file.mime_type.as_deref()), (FileKind::Image, Some("image/heic")));
+
+    let files: Arc<dyn FileResolver> =
+        Arc::new(ChainResolver::with_data_urls().then(Arc::new(WorkspaceResolver::new(workspace.clone()))));
+    let preparer: Arc<dyn ImagePreparer> = Arc::new(VisionPreparer::new(Arc::clone(&files), ImageLimits::default()));
+    let model = Arc::new(MockModel::new(vec![MockModel::text("A gradient.")]));
+    let services = Services::new()
+        .with(ModelRegistry::new().with("mock", Arc::clone(&model) as Arc<dyn ChatModel>))
+        .with(files)
+        .with(preparer);
+    let mut pool = VariablePool::new();
+    pool.insert("sys", "query", Value::from("What is on the photo?"));
+    pool.insert("sys", "files", Value::array([Value::from(file)]));
+    let node = LlmNode::from_doc(&NodeDoc::new(
+        "llm",
+        "llm",
+        json!({
+            "model": {"provider": "mock", "name": "vision"},
+            "prompt_template": [{"role": "user", "text": "{{#sys.query#}}"}],
+            "vision": {"enabled": true, "variable_selector": ["sys", "files"]},
+        }),
+    ))
+    .unwrap();
+    let ctx = NodeContext::for_test("llm", pool).with_services(Arc::new(services));
+    let NodeOutcome::Completed(out) = node.run(ctx).await.unwrap() else { panic!("paused") };
+    assert_eq!(out.outputs["text"], Value::from("A gradient."));
+
+    let requests = model.requests();
+    let user = requests[0].messages.iter().find(|m| m.role == Role::User).unwrap();
+    let urls: Vec<&str> = user
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Image { url, .. } => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(urls.len(), 1, "the photo was not sent");
+    assert!(urls[0].starts_with("data:image/jpeg;base64,"), "{}", &urls[0][..40]);
+    let jpeg = graphrt_core::file::decode_data_url("image", urls[0], u64::MAX).unwrap().bytes;
+    assert_eq!(probe(&jpeg).unwrap().format, ImageFormat::Jpeg);
+    assert!(!contains(&jpeg, SECRET.as_bytes()));
+}

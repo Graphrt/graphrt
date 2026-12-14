@@ -158,6 +158,11 @@ prints a JSON Schema for editors. The format is in
   and others), Anthropic, Google Gemini, AWS Bedrock and TypeSafe. See
   [docs/providers.md](docs/providers.md) and, for keys on user devices,
   [docs/credentials.md](docs/credentials.md).
+- **Files and images**: a sandboxed file workspace for agents, and vision
+  input that is checked, stripped of metadata and resized before a model sees
+  it (HEIC photos in builds with `image-heic`). Attach local files to a run
+  with `graphrt run --file photo.jpg`. See
+  [docs/files-and-images.md](docs/files-and-images.md).
 - **Durable runs**: a run can pause anywhere (human input, tool approval) as a
   JSON snapshot and resume later, also inside loops.
 - **Serving**: `graphrt serve` streams runs over SSE, reconnects with
