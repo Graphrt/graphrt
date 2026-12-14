@@ -35,6 +35,7 @@ explains each one.
 | `text-check` | `text`, `forbid`, `require`, `paragraphs`, `on_fail` | `passed`, `issues`, `notes`, `fixed` |
 | `fact-set` | `facts: [{id, label, value, unit, source: {query, file, row, column}}]`, `on_missing` | `facts`, `count`, `skipped`, `listing` |
 | `rule-check` | `values`, `rules: [{id, when, for_each, severity, message}]`, `on_fail` | `passed`, `flags`, `errors`, `warnings`, `notes` |
+| `assert` | `values`, `checks: [{id, that, message, actual}]` (each `that` must be true or the run fails) | `passed`, `checked`, `results`, `notes` |
 
 ## Models
 

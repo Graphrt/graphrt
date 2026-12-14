@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "assert", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex"]
 # Feature groups (see the README of this crate): named sets of the features below, so that
 # a build, a script or a document names one word instead of a list. Listing the members of
 # a group is the same as naming the group.
@@ -53,6 +53,9 @@ delay = ["graphrt-core/delay"]
 # The `rule-check` node (declarative checks of values: expression, severity and
 # message per rule, such as the quality checks of a report).
 rule-check = ["graphrt-core/rule-check"]
+# The `assert` node (checks that must hold, or the run stops with a message and the
+# value seen). Left out of the slim builds.
+assert = ["graphrt-core/assert"]
 # The `fact-set` node: the figures of a report with an id, a value and where each came from.
 fact-set = ["graphrt-core/fact-set"]
 # `pii_guard` of the `llm` node (and of the document): personal data in what a model is sent.

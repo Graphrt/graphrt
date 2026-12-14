@@ -85,7 +85,7 @@ graphrt run hello.yaml --input name=Ada
    an answer).
 2. Pick nodes from `graphrt nodes`. Prefer a built-in over a `code` node:
    `if-else`, `list-operator`, `template-transform`, `text-check`,
-   `rule-check`, `http-request`. See [references/nodes.md](references/nodes.md).
+   `rule-check`, `assert`, `delay`, `http-request`. See [references/nodes.md](references/nodes.md).
 3. Write the file, then `graphrt validate <file>` until it is clean.
 4. Run it with inputs (`--input`, `--inputs-json`), see
    [references/running.md](references/running.md).

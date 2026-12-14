@@ -358,3 +358,9 @@ words, required facts, paragraph counts) and `rule-check` checks values
 against business rules. Run `graphrt nodes --kind text-check` and
 `graphrt nodes --kind rule-check` for their fields. Prefer them to a `code`
 node.
+
+To stop the run when something that must hold does not (an export with no
+rows), use `assert`: each `check` has an expression `that` that must be true,
+a `message` and the value it saw goes into the error, and `graphrt run` exits
+with a code other than 0. `rule-check` is the other way round (its `when` is
+the problem, and flags have severities). `delay` pauses between steps.

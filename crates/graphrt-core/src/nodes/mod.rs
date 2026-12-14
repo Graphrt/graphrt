@@ -17,6 +17,7 @@
 //! | `workflow` | executable (feature `subagents`) |
 //! | `text-check` | executable (feature `text-check`) |
 //! | `delay` | executable (feature `delay`) |
+//! | `assert` | executable (feature `assert`) |
 //!
 //! Node implementations are internal; they are built from workflow documents
 //! through [`register_builtins`] / [`crate::node::Registry::with_builtins`].
@@ -33,6 +34,8 @@ use crate::node::{ConfigError, Node, Registry, parse_config};
 
 mod aggregator;
 mod answer;
+#[cfg(feature = "assert")]
+pub mod assert_node;
 mod assigner;
 #[cfg(feature = "delay")]
 pub mod delay;
@@ -109,6 +112,10 @@ pub fn register_builtins(registry: &mut Registry) {
     #[cfg(feature = "delay")]
     registry.register_lazily_described("delay", descriptors::delay, |doc| {
         Ok(Arc::new(delay::DelayNode::new(doc, parse_config(doc)?)?))
+    });
+    #[cfg(feature = "assert")]
+    registry.register_lazily_described("assert", descriptors::assert, |doc| {
+        Ok(Arc::new(assert_node::AssertNode::new(doc, parse_config(doc)?)?))
     });
     #[cfg(feature = "jinja")]
     registry.register_lazily_described("template-transform", descriptors::template_transform, |doc| {

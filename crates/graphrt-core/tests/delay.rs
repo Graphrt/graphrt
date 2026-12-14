@@ -91,3 +91,23 @@ fn a_written_wait_that_cannot_work_is_refused_with_the_document() {
     let error = Graph::build(workflow, &Registry::with_builtins()).expect_err("refused");
     assert!(format!("{error:?}").contains("zero or more seconds"), "{error:?}");
 }
+
+#[tokio::test]
+async fn cancelling_the_run_ends_the_wait_at_once() {
+    let workflow =
+        Workflow::from_yaml(&TOO_LONG.replace("timeout_ms: 50", "timeout_ms: 3600000")).expect("valid document");
+    let graph = Arc::new(Graph::build(workflow, &Registry::with_builtins()).expect("valid graph"));
+    let mut stream = Engine::new(graph).run(RunInput::new());
+    let handle = stream.handle();
+    let started = Instant::now();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        if matches!(&event, Event::NodeStarted { node_id, .. } if node_id.as_ref() == "pause") {
+            handle.abort("user cancelled");
+        }
+        events.push(event);
+    }
+    assert!(started.elapsed().as_secs() < 5, "the 30 s wait was not cut short");
+    assert!(matches!(events.last(), Some(Event::RunAborted { reason, .. }) if reason == "user cancelled"));
+    assert!(!events.iter().any(|e| matches!(e, Event::NodeSucceeded { node_id, .. } if node_id.as_ref() == "pause")));
+}

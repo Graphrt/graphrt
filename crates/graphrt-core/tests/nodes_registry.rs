@@ -107,6 +107,7 @@ fn all_kinds_registered() {
     assert_eq!(r.contains("text-check"), cfg!(feature = "text-check"));
     assert_eq!(r.contains("rule-check"), cfg!(feature = "rule-check"));
     assert_eq!(r.contains("delay"), cfg!(feature = "delay"));
+    assert_eq!(r.contains("assert"), cfg!(feature = "assert"));
 }
 
 #[test]

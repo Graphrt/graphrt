@@ -122,6 +122,42 @@ pub(crate) fn delay() -> NodeDescriptor {
         .output(OutputDescriptor::new("waited_seconds", ValueType::Number).describe("The same wait in seconds"))
 }
 
+#[cfg(feature = "assert")]
+pub(crate) fn assert() -> NodeDescriptor {
+    let check = nested(
+        json!({
+            "id": { "type": "string", "minLength": 1, "description": "Name of the check in the error and in `results` (default `check N`)" },
+            "that": { "type": "string", "minLength": 1, "description": "Expression (Jinja2 syntax) that must be true" },
+            "message": { "type": "string", "description": "What went wrong when it is not, a template that can read the values (default: the expression)" },
+            "actual": { "type": "string", "description": "Expression for the value shown in the error (default: the values `that` reads)" }
+        }),
+        &["that"],
+    );
+    base("assert", "Assert", NodeCategory::Logic, "shield-check")
+        .describe(
+            "A gate: every check is an expression that must be true. When one is not, the run stops with the \
+             message you wrote and the value the check saw. When all hold, the outputs say what was verified.",
+        )
+        .schema(object(
+            json!({
+                "values": {
+                    "type": "object",
+                    "additionalProperties": selector(),
+                    "description": "The values the checks read, by name: {facts: [extract, facts]}"
+                },
+                "checks": { "type": "array", "items": check, "minItems": 1 }
+            }),
+            &["values", "checks"],
+        ))
+        .output(
+            OutputDescriptor::new("passed", ValueType::Boolean)
+                .describe("Always true: a failed assertion stops the run"),
+        )
+        .output(OutputDescriptor::new("checked", ValueType::Integer).describe("The number of checks"))
+        .output(OutputDescriptor::new("results", ValueType::ArrayObject).describe("[{id, that, passed}]"))
+        .output(OutputDescriptor::new("notes", ValueType::String).describe("The checks, one per line"))
+}
+
 #[cfg(feature = "text-check")]
 pub(crate) fn text_check() -> NodeDescriptor {
     let mut properties = crate::text_check::rules_schema();
