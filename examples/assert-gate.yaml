@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Graphrt/graphrt/main/schema/workflow-v1.schema.json
+# A gate between an export and a report: the run stops when the export is empty
+# or the total is not positive, and says why.
+#
+#   graphrt run examples/assert-gate.yaml --inputs-json '{"facts": {"month": "May", "rows": [1, 2], "total": 9}}'
+#   graphrt run examples/assert-gate.yaml --inputs-json '{"facts": {"month": "May", "rows": [], "total": 9}}'   # exits with 1
+version: '1'
+graph:
+  nodes:
+    - id: start
+      type: start
+      variables:
+        - { variable: facts, type: json }
+    - id: gate
+      type: assert
+      values: { facts: [start, facts] }
+      checks:
+        - id: has_rows
+          that: facts.rows | length > 0
+          message: "analytics returned no rows for {{ facts.month }}"
+          actual: facts.rows | length
+        - id: positive_total
+          that: facts.total is number and facts.total > 0
+          message: "the total must be positive"
+    - id: pause
+      type: delay
+      seconds: 1
+    - id: end
+      type: end
+      outputs:
+        - { variable: checked, value_selector: [gate, checked] }
+        - { variable: notes, value_selector: [gate, notes] }
+  edges:
+    - { source: start, target: gate }
+    - { source: gate, target: pause }
+    - { source: pause, target: end }

@@ -606,6 +606,62 @@ node, so the quality checks of a report are one file a business reader edits.
 `rule-check` is in the default CLI and in builds of `graphrt-core` with the
 `rule-check` feature. The slim agent builds leave it out.
 
+### `assert`
+
+A gate in the middle of a workflow. Each check is an expression that must be
+true; when one is not, the run stops with the message you wrote and the value
+the check saw. Use it for what must hold for the rest of the run to make sense:
+an export that returned rows, a total that is not zero.
+
+```yaml
+- id: gate
+  type: assert
+  values: { facts: [extract, facts] }     # the names the checks read
+  checks:
+    - id: has_rows                        # optional, defaults to `check N`
+      that: facts.rows | length > 0       # an expression that must be true
+      message: "analytics returned no rows for {{ facts.month }}"   # optional, a template
+      actual: facts.rows | length         # optional, what the error shows
+    - that: facts.total > 0
+      message: "the total must be positive"
+```
+
+`that` and `actual` are expressions and `message` is a template, in the
+sandboxed Jinja2 of [`template-transform`](#template-transform) (the same as
+[`rule-check`](#rule-check)): attributes, comparisons, `and`/`or`/`not`, tests
+(`is number`, `is none`) and filters (`| length`, `| abs`, `| round(2)`). A key
+the data does not have is undefined and a value whose selector has nothing is
+none: both are false in a condition, so a check on a value that is missing
+fails instead of passing by accident.
+
+Every check is evaluated, so one failed run names every failed check (the first
+10). The error has kind `assertion_failed` and reads like this, the run ends
+as failed and `graphrt run` exits with a code other than 0:
+
+```text
+assertion failed, 1 of 2 check(s): [has_rows] analytics returned no rows for May (actual: facts.rows | length = 0)
+```
+
+After `(actual: ...)` come the values the `that` expression reads (`facts = {...}`,
+cut at 200 characters) or, with `actual`, the value of that expression. Without
+`message` the error says the expression is not true.
+
+Outputs, when every check holds: `passed` (always `true`, a failed assertion
+has no outputs), `checked` (the number of checks), `results` (`[{id, that,
+passed}]`) and `notes` (one check per line), so a later node can say what was
+verified. A check whose expression cannot be evaluated (adding a text to a
+number) fails the node with kind `invalid_input`, and an expression or template
+that does not parse is a validation error of the workflow.
+
+`assert` and `rule-check` differ in what an expression means. In `rule-check`,
+`when` is the problem and a flag has a severity (warnings and infos let the run
+go on, and a failure needs `on_fail: error`). In `assert`, `that` is what must
+be true and a failed check always stops the run. To pause between steps use
+[`delay`](#delay).
+
+`assert` is in the default CLI and in builds of `graphrt-core` with the
+`assert` feature. The slim agent builds leave it out.
+
 ### `fact-set`
 
 The figures of a report, each with an id, its value and where it came from. A narrative

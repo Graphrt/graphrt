@@ -990,6 +990,148 @@
       },
       "additionalProperties": false
     },
+    "node:assert": {
+      "title": "Assert",
+      "description": "A gate: every check is an expression that must be true. When one is not, the run stops with the message you wrote and the value the check saw. When all hold, the outputs say what was verified.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique node id; also the namespace of the node's outputs",
+          "pattern": "^[^.\\s]+$",
+          "not": {
+            "enum": [
+              "sys",
+              "env",
+              "conversation"
+            ]
+          }
+        },
+        "type": {
+          "const": "assert"
+        },
+        "title": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string",
+          "description": "Owning iteration / loop node for nodes in a container body"
+        },
+        "retry": {
+          "$ref": "#/$defs/retry"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-attempt timeout"
+        },
+        "on_error": {
+          "$ref": "#/$defs/on_error"
+        },
+        "parentId": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "container_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "iteration_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "loop_id": {
+          "type": "string",
+          "deprecated": true,
+          "description": "Deprecated alias of `parent`"
+        },
+        "error_strategy": {
+          "enum": [
+            "none",
+            "fail",
+            "fail-branch",
+            "default-value"
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "default_value": {
+          "deprecated": true,
+          "description": "Deprecated alias of `on_error`"
+        },
+        "retry_config": {
+          "type": "object",
+          "deprecated": true,
+          "description": "Deprecated alias of `retry`"
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "description": "Variable selector: [namespace, name, path...] or \"namespace.name\"",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 2
+              },
+              {
+                "type": "string",
+                "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$"
+              }
+            ]
+          },
+          "description": "The values the checks read, by name: {facts: [extract, facts]}"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Name of the check in the error and in `results` (default `check N`)"
+              },
+              "that": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Expression (Jinja2 syntax) that must be true"
+              },
+              "message": {
+                "type": "string",
+                "description": "What went wrong when it is not, a template that can read the values (default: the expression)"
+              },
+              "actual": {
+                "type": "string",
+                "description": "Expression for the value shown in the error (default: the values `that` reads)"
+              }
+            },
+            "required": [
+              "that"
+            ]
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "values",
+        "checks"
+      ],
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools; ignored by the runtime"
+        }
+      },
+      "additionalProperties": false
+    },
     "node:assigner": {
       "title": "Variable Assigner",
       "description": "Writes conversation, loop or other variables. All items are validated before any write is committed; writes to `sys` and `env` are rejected.",
@@ -7951,6 +8093,7 @@
           "enum": [
             "agent",
             "answer",
+            "assert",
             "assigner",
             "code",
             "delay",
@@ -7990,6 +8133,9 @@
         },
         {
           "$ref": "#/$defs/node:answer"
+        },
+        {
+          "$ref": "#/$defs/node:assert"
         },
         {
           "$ref": "#/$defs/node:assigner"
