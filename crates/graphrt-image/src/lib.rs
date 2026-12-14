@@ -8,6 +8,8 @@
 //!    too many pixels is refused before any decoder runs.
 //! 2. [`strip_metadata`] cuts EXIF (GPS position, device, time), XMP, IPTC,
 //!    text chunks and comments out of the container. No decoding, no loss.
+//!    [`read_metadata`] reads the few fields a workflow may need first
+//!    (orientation, capture time, compass heading, and GPS only on request).
 //! 3. When an image is too large for a model, it is decoded with hard limits,
 //!    rotated upright, downscaled and encoded again (feature `process`).
 //!
@@ -21,6 +23,7 @@
 //! Nothing is on unless a host registers it.
 
 mod error;
+mod exif;
 mod generate;
 #[cfg(feature = "heic")]
 mod heic;
@@ -33,6 +36,7 @@ mod process;
 mod tools;
 
 pub use error::{ImageError, ImageLimits};
+pub use exif::{GpsPosition, Heading, HeadingReference, ImageMetadata, MetadataOptions, read_metadata};
 #[cfg(feature = "generate-openai")]
 pub use generate::OpenAiImages;
 #[cfg(feature = "generate-gemini")]

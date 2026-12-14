@@ -598,7 +598,7 @@ graphrt run examples/vision-agent.yaml --workspace ./workspace --image-tools \
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `info` | `path` | Format, width, height, size, whether it carries metadata. Reads the header only. |
+| `info` | `path`, `metadata?`, `gps?` | Format, width, height, size, whether it carries metadata. Reads the header only. With `metadata: true`, also the capture time, orientation and compass heading ([photo metadata](#photo-metadata)). |
 | `view` | `path` | The model sees the image (prepared as above), as a tool result image |
 | `resize` | `path`, `max_width?`, `max_height?`, `format?`, `output?`, `overwrite?` | A smaller copy. The shape is kept, an image is never enlarged. |
 | `convert` | `path`, `format`, `output?`, `overwrite?` | A copy as `png`, `jpeg`, `webp` or `gif` |
@@ -614,6 +614,59 @@ the node like any other file. `--workspace-read-only` leaves `info` and
 
 Try it without a model: `examples/images.yaml` reads the header of an image
 and writes a thumbnail.
+
+### Photo metadata
+
+Everything an image carries besides its pixels is removed before it reaches
+a model or a file the tools write. A workflow that needs what the camera
+recorded asks `image/info` for it first, as a separate output:
+
+```yaml
+- id: photo
+  type: tool
+  provider_id: image
+  tool_name: info
+  tool_parameters:
+    path: { type: variable, value: [start, path] }
+    metadata: { type: constant, value: true }
+```
+
+`[photo, json, metadata]` is then:
+
+```json
+{
+  "orientation": 6,
+  "taken_at": "2026-05-01T08:30:00+07:00",
+  "heading": 123.45,
+  "heading_reference": "true"
+}
+```
+
+| Field | From EXIF | Value |
+| --- | --- | --- |
+| `orientation` | `Orientation` | 1 to 8. 1 is upright, 6 means the stored pixels are turned 90 degrees (`view`, `resize` and the vision gate turn them upright). |
+| `taken_at` | `DateTimeOriginal`, else `DateTimeDigitized`, else `DateTime`, with the matching `OffsetTime*` | ISO 8601 local time, with the UTC offset when the camera recorded one |
+| `heading` | `GPSImgDirection` | Degrees clockwise from north the camera faced, 0 up to 360 |
+| `heading_reference` | `GPSImgDirectionRef` | `true` or `magnetic` north |
+| `gps` | `GPSLatitude`, `GPSLongitude`, `GPSAltitude` and their references | `{latitude, longitude, altitude}` in decimal degrees and metres. Only with `gps: true`, see below. |
+
+A field the photo does not record, or records with a value out of range, is
+`null`. Only these fields come out: no device, no free text such as a
+description or a comment, no thumbnail, so nothing the photo's author wrote
+can reach the model through them. EXIF is read from JPEG, PNG and WebP
+(HEIC photos are not read yet and give `null` fields); GIF has none. The
+reader is part of the crate, with no dependency, and checks every offset, so
+a damaged block gives `null` fields rather than an error.
+
+The GPS position takes two steps. The host allows it (`--image-gps`, or
+`ImageTools::with_gps` in Rust), which adds a `gps` parameter to `info`, and
+the call asks for it with `gps: true`. Without the first step a call with
+`gps: true` is refused. The position often says where someone lives, and an
+instruction hidden in a document an agent reads could ask the agent for it:
+allow it only for workflows that need it.
+
+From Rust, `graphrt_image::read_metadata(&bytes, MetadataOptions { gps: false })`
+returns the same fields.
 
 ### Generating images
 

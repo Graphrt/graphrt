@@ -153,6 +153,59 @@ fn image_tools_inspect_and_thumbnail_a_workspace_image() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `image/info` with `gps: true` is refused unless the host passes `--image-gps`.
+#[cfg(feature = "image")]
+#[test]
+fn image_gps_needs_the_host_flag() {
+    const PNG_1X1: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir = temp_dir("image-gps");
+    std::fs::write(dir.join("dot.png"), graphrt_core::file::base64_decode(PNG_1X1).unwrap()).unwrap();
+    let workflow = dir.join("gps.yaml");
+    std::fs::write(
+        &workflow,
+        r#"version: "1"
+name: gps
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: info
+      type: tool
+      provider_id: image
+      tool_name: info
+      tool_parameters:
+        path: { type: constant, value: dot.png }
+        gps: { type: constant, value: true }
+    - id: end
+      type: end
+      outputs:
+        - { variable: info, value_selector: [info, json] }
+  edges:
+    - { source: start, target: info }
+    - { source: info, target: end }
+"#,
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["run", workflow.to_str().unwrap(), "-o", "json", "--workspace", dir.to_str().unwrap()];
+        args.push("--image-tools");
+        args.extend(extra);
+        Command::new(env!("CARGO_BIN_EXE_graphrt")).args(args).output().unwrap()
+    };
+
+    let out = run(&[]);
+    assert!(!out.status.success());
+    let report = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(report.contains("does not read the GPS position"), "{report}");
+
+    let out = run(&["--image-gps"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["outputs"]["info"]["metadata"]["gps"], serde_json::Value::Null);
+    assert_eq!(json["outputs"]["info"]["metadata"]["orientation"], serde_json::Value::Null);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--workspace s3://...` is a build option, and a bad location is a usage error
 /// before any request is made.
 #[test]

@@ -119,6 +119,9 @@ pub struct WorkspaceOptions {
     /// `--image-model`.
     #[cfg(feature = "image")]
     pub image_model: Option<String>,
+    /// `--image-gps`.
+    #[cfg(feature = "image")]
+    pub image_gps: bool,
     /// `--document-tools`.
     #[cfg(feature = "documents")]
     pub document_tools: bool,
@@ -654,6 +657,9 @@ fn install_image_tools(
     }
     if options.per_user {
         image_tools = image_tools.scoped_by_context();
+    }
+    if options.image_gps {
+        image_tools = image_tools.with_gps();
     }
     tools.add(PROVIDER, Arc::new(image_tools));
     Ok(())
