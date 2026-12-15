@@ -402,7 +402,7 @@ graphrt-gcp = { workspace = true, features = ["fake"] }
 # The abstract store conformance suite runs against the memory and directory stores.
 graphrt-core = { workspace = true, features = ["yaml", "jinja", "tokio", "store-conformance"] }
 # Signs the test plugin catalogs with throwaway keys (tests/plugin_catalog.rs).
-minisign = "0.10"
+minisign = "0.11"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 http-body-util = "0.1"
 jsonschema = { version = "0.63", default-features = false }
