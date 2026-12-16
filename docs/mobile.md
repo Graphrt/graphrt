@@ -33,7 +33,7 @@ yet. What is in place, and what is missing before it can be called stable:
 | Android sample in an emulator (API 34, x86_64) | Run on every pull request, and passes on `main` |
 | iOS sample in a simulator | Runs on `main`, every night and on pull requests with the `macos` label. Its macOS jobs did not start on `main` after 2026-12-12 (they are cancelled before their first step), so the last proven run is older |
 | Real devices | Not tested by anyone yet, see [Testing on devices](#testing-on-devices) |
-| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed. Releases publish it by themselves (the upload is `AUTOMATIC`). Versions 0.9 to 0.18 were uploaded while it still waited for **Publish** in the Portal, and are published with the `maven-publish.yml` workflow (see [Publishing](#publishing)). The Swift package has no git URL to add |
+| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed. Releases publish it by themselves (the upload is `AUTOMATIC`). On Maven Central: 0.6.3 to 0.8.0 and 0.13.0 to 0.18.0 (checked 2026-12-16). 0.9.0 to 0.12.0 were never uploaded: their release runs failed before the Maven job, and a version is only published by a release. The Swift package has no git URL to add |
 
 ## Install
 
