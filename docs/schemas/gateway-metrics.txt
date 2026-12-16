@@ -1,0 +1,33 @@
+# The Prometheus metrics of `GET /metrics` of `graphrt gateway`: name, type, label names.
+# Stable from 1.0: a release only adds lines. Locked by
+# crates/graphrt-gateway/tests/metrics_contract.rs. See docs/gateway.md#metrics.
+graphrt_gateway_activation_failures_total counter
+graphrt_gateway_active_runs gauge deployment,version
+graphrt_gateway_auth_failures_total counter
+graphrt_gateway_callbacks_delivered_total counter
+graphrt_gateway_callbacks_failed_total counter
+graphrt_gateway_client_streams gauge
+graphrt_gateway_cron_fires_total counter
+graphrt_gateway_cron_skipped_total counter
+graphrt_gateway_frozen_agents gauge
+graphrt_gateway_frozen_agents_limit gauge
+graphrt_gateway_frozen_replicas gauge deployment,version
+graphrt_gateway_live_runs gauge
+graphrt_gateway_lost_executions_total counter
+graphrt_gateway_prewarm_hits_total counter deployment,source,version
+graphrt_gateway_prewarm_misses_total counter deployment,source,version
+graphrt_gateway_prewarm_started_total counter deployment,source,version
+graphrt_gateway_queued gauge deployment,version
+graphrt_gateway_rate_limited_total counter
+graphrt_gateway_redispatches_total counter
+graphrt_gateway_replicas gauge deployment,version
+graphrt_gateway_runs_finished_total counter
+graphrt_gateway_runs_paused_total counter
+graphrt_gateway_runs_started_total counter
+graphrt_gateway_store_write_errors_total counter
+graphrt_gateway_wakes_gated_total counter
+graphrt_gateway_wakes_in_flight gauge
+graphrt_gateway_warm_budget_replica_seconds gauge deployment
+graphrt_gateway_warm_replica_seconds gauge deployment
+graphrt_gateway_webhooks_accepted_total counter
+graphrt_gateway_webhooks_duplicate_total counter
