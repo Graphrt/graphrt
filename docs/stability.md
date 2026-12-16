@@ -30,6 +30,9 @@ crate that is not listed under [Rust crates](#rust-crates).
 | Gateway: client API | `POST /v1/deployments/{d}/runs` (blocking, `stream`, `async`), `GET` of a run and its events, `resume`, `abort`, `feedback`, webhook ingress, `warm`, their bodies, SSE events, status codes and error types (for example `401`, `429` with `Retry-After`, `410 version_retired`) | [gateway.md](gateway.md) |
 | Gateway: configuration and deploy | The documented keys of `gateway.yaml` (`listen`, `store`, `deployments`, `pool`, `quotas`, `warm`, `crons`, `hooks`, `providers`), `graphrt gateway` and `graphrt deploy --target local\|k8s\|cloud-run\|ecs\|lambda\|fly` with their flags, exit codes and provider settings (`--set`), and the immutable versions with their 7 days of retention | [gateway.md](gateway.md), [cli.md](cli.md) |
 | Gateway: agent protocol, `Graphrt-Protocol: 1` | The signed `/internal/v1` API between the gateway and `graphrt serve --trust-gateway`, epochs, drain and re-dispatch | [gateway-protocol.md](gateway-protocol.md) |
+| Gateway: active/passive (HA) | `ha:` of `gateway.yaml` (`node_id`, `lease_dir`, `takeover`, `heartbeat_ms`, `stale_after_ms`, `poll_ms`, `kill_stale_holder`, `verify_store`, `shutdown_grace_ms`), `graphrt gateway --ha-node`, `graphrt gateway ha status` and `ha promote`, their JSON, and what a failover does (one active, the old one can never write again, runs are re-dispatched, cron and webhook run ids stay unique). The files in the lease directory and the audit lines are not part of it | [gateway-ha.md](gateway-ha.md) |
+| Gateway: Prometheus metrics | The names, types and label names of `GET /metrics`, listed in a file that a test compares with the rendered text. A release only adds metrics. Values and help texts are not part of it | [gateway.md](gateway.md#metrics), [schemas/gateway-metrics.txt](schemas/gateway-metrics.txt) |
+| Direct deploys: Fly, Cloud Run, Lambda | `graphrt deploy --direct` with `--target fly\|cloud-run\|lambda`: `deploy`, `status`, `list-versions`, `rollback`, `pause`, `resume`, `remove` (and the API key commands of Lambda), their flags, exit codes, and the JSON Lines (`step`, `result`, `error`, `api_key`) with their error codes, checked against the JSON Schemas. Not included, still preview: `--schedule`, `--channel`, `--push`, Python plugins, bundles that carry a knowledge store of many MB | [deploy-direct.md](deploy-direct.md), [deploy-cloud-run.md](deploy-cloud-run.md), [deploy-direct-aws.md](deploy-direct-aws.md), [schemas](schemas/deploy-direct.schema.json) |
 | Gateway providers: local processes, Kubernetes, Cloud Run, ECS Fargate, Lambda, Fly Machines | What each provider page documents: its entry under `providers:`, its deploy settings, its credentials and IAM roles, and how it wakes, releases, drains and retires versions. Measured latencies on those pages are measurements and targets, not guarantees | [kubernetes-provider.md](kubernetes-provider.md), [gateway-cloud-run.md](gateway-cloud-run.md), [gateway-aws.md](gateway-aws.md), [gateway-fly.md](gateway-fly.md) |
 | Rust crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle`, `graphrt-cli` (binary) | Public items of these crates, checked by `cargo semver-checks` before each release | [Rust crates](#rust-crates) |
 
@@ -44,18 +47,16 @@ These may change in a minor release:
 
 | Surface | Reference |
 | --- | --- |
-| Gateway active/passive (HA) | [gateway-ha.md](gateway-ha.md) |
-| Azure Container Apps provider of the gateway (`kind: aca`, `--target aca`): not yet run on a real Azure account | [deploy-azure.md](deploy-azure.md) |
-| Direct deploys (`graphrt deploy --direct`) and their JSON Lines | [deploy-direct.md](deploy-direct.md), [deploy-cloud-run.md](deploy-cloud-run.md), [deploy-direct-aws.md](deploy-direct-aws.md) |
+| Azure Container Apps provider of the gateway (`kind: aca`, `--target aca`): not yet run on a real Azure account, so it stays preview until it is | [deploy-azure.md](deploy-azure.md) |
+| Direct deploys with `--schedule`, `--channel`, `--push`, Python plugins, large bundles with knowledge | [deploy-direct.md](deploy-direct.md), [deploy-direct-aws.md](deploy-direct-aws.md) |
 | Channels (`/v1/channels*`, Telegram, WhatsApp, Slack, Teams): no real account of any provider was used to test them, the tests use fake providers | [channels.md](channels.md), [slack-teams.md](slack-teams.md) |
 | The admin console (`--console`, `/console`): the sign in with OpenID Connect was not tried against a real identity provider, and three tests are all that locks its routes | [console.md](console.md) |
 | The monitoring page, the chat page and widget and their config (`/monitor*`, `/chat*`, `/v1/monitor/config`, `/v1/chat/*`): pages and a widget, not a contract of data | [monitoring.md](monitoring.md), [web.md](web.md) |
 | Web Push (`/v1/push*`): needs a browser push service | [monitoring.md](monitoring.md) |
 | Knowledge sources (`/v1/knowledge/sources`, `graphrt kb sync`): web, API, Google Drive, Notion and SharePoint were not tried against real accounts | [knowledge-connectors.md](knowledge-connectors.md) |
-| CLI commands not listed as stable: `estimate`, `savings` (they need a `graphrt-router`), `heal`, `trace`, `recording`, `telemetry`, `plugin approve`, `plugin prepare`, `plugin publish`, `gateway ha`, `deploy --direct`, `collab` | [cli.md](cli.md) |
+| CLI commands not listed as stable: `estimate`, `savings` (they need a `graphrt-router`), `heal`, `trace`, `recording`, `telemetry`, `plugin approve`, `plugin prepare`, `plugin publish`, `collab` | [cli.md](cli.md) |
 | The collaboration server, the mobile and WebAssembly SDKs | [collab.md](collab.md), [mobile.md](mobile.md) |
 | On disk formats of the run store, gateway store, memory, skill and lesson stores | read them through the CLI or the APIs |
-| The Prometheus metric names of the gateway | [gateway.md](gateway.md) |
 
 ## Rust crates
 
@@ -84,3 +85,10 @@ exact version (`=1.2.3`).
 - `docs/schemas/serve-v1.openapi.json` is checked against the router
   (`serve_openapi` test) and against real answers (`serve_stable_routes` test).
 - `docs/cli.md` is checked against `--help` of the stable commands (`cli_docs` test).
+- `docs/schemas/gateway-metrics.txt` is checked against what `GET /metrics`
+  renders, and against `docs/gateway.md` (`metrics_contract` test).
+- The JSON Lines of direct deploys are checked against
+  `docs/schemas/deploy-direct*.schema.json` (`deploy_direct*` tests).
+- The failover of active/passive gateways runs as real processes
+  (`gateway_failover` test) and as a simulation of 1,000 seeds on every pull
+  request (`failover_simulation` test).

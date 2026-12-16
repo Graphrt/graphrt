@@ -1,7 +1,8 @@
 # Direct deploys to Google Cloud Run
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)): the
-> flags and the JSON Lines contract of direct deploys.
+> Status: stable ([stability.md](stability.md)): the commands, flags, exit codes and
+> JSON Lines of direct deploys. `--schedule`, `--channel`, `--push`, Python
+> plugins and large bundles with knowledge are still preview.
 
 > Tested on real Google Cloud: see [Tested on real Cloud Run](#tested-on-real-cloud-run).
 
@@ -271,6 +272,25 @@ Every message says what to do. Codes:
   layers in the remote repository.
 
 ## Tested on real Cloud Run
+
+### Again on 2026-12-16
+
+Run on 2026-12-16 with the CLI of 0.18.0 (the published image `ghcr.io/graphrt/graphrt:0.18.0`),
+`examples/hello.yaml` (no model call, so no model cost), the project `graphrt` (billing with Graphrt's credit), region `asia-southeast2`, a Google access token. Every line the CLI printed
+validated against [deploy-direct-cloud-run.schema.json](schemas/deploy-direct-cloud-run.schema.json) (0 violations), no token or key appeared in stdout or stderr.
+
+| Step | Result |
+| --- | --- |
+| first deploy, redeploy (v2), `--rotate-api-key` (v3) | 28 s, 19 s, 22 s. Same key after v2, the old key `401` and the new key `200` after the rotation |
+| no key, wrong key, `GET /readyz` | `401`, `401`, `200` |
+| `status`, `list-versions`, `rollback v1`, `pause`, `pause` again, `resume` | 0.3 s, 0.3 s, 5 s, 5 s (`404` from outside), `changed: false`, 8 s (`200` again) |
+| a file that does not exist, an image tag that does not exist | `invalid_input` (exit 2), `not_found` with the fix. The serving version kept serving |
+| `--chat --conversations --monitor --devices` | 25 s, bucket created, `/chat/`, `/monitor/` and `GET /v1/runs` answered, `status` reported the store `in_use` |
+| a deploy without the store features, then `--drop-store` | bucket kept (`in_use: false`), then deleted (`store: null`) |
+| `remove`, `remove` again, `status` | 8 s `removed: true`, `removed: false`, `not_found` |
+
+
+### First checks, 2026-11-28
 
 Run on 2026-11-28 in a project of a new organization (service account keys
 forbidden), with a person's Google sign in (application default credentials,

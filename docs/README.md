@@ -42,11 +42,11 @@ format version of every store, and how stores of 0.6 move to 1.0.
 - [Deploying Graphrt](deploy.md): container, Fly.io, Cloud Run, systemd
 - [One agent on Cloud Run or ECS Fargate](deploy-cloud-run-ecs.md): `graphrt serve` without the gateway, secrets, a volume for the store, zero-downtime redeploys, verified on real GCP and AWS
 - [Direct deploys to Google Cloud Run](deploy-cloud-run.md): `graphrt deploy --target cloud-run --direct`, no gateway and no image build, a Google sign in instead of keys, the same JSON Lines as Fly
-- [Direct deploys to Fly.io](deploy-direct.md) (preview): `graphrt deploy --target fly --direct`, no gateway; JSON Lines contract for apps (status, versions, rollback, pause/resume, remove), API key, least-privilege tokens
+- [Direct deploys to Fly.io](deploy-direct.md) (stable): `graphrt deploy --target fly --direct`, no gateway; JSON Lines contract for apps (status, versions, rollback, pause/resume, remove), API key, least-privilege tokens
 - [Direct deploys to AWS Lambda](deploy-direct-aws.md): `graphrt deploy --target lambda --direct`, a public Function URL that costs nothing while idle, no gateway, no Docker, the store in an S3 bucket (conversations, monitoring, push, channels). Same JSON Lines contract, AWS profiles, the smallest IAM policy
 - [What each direct target supports](deploy-capabilities.md): `graphrt deploy capabilities --json` for apps
 - [Gateway](gateway.md): always-on front of scale-to-zero agents, SQLite store, auth, limits, webhooks, cron, `graphrt deploy --target local|k8s|cloud-run|aca|ecs|lambda|fly`, measured cold starts, stable except Azure Container Apps
-- [Gateway active/passive](gateway-ha.md) (preview): on-prem HA on a shared volume, fenced lease, systemd units, volumes not to use
+- [Gateway active/passive](gateway-ha.md) (stable): on-prem HA on a shared volume, fenced lease, systemd units, volumes not to use
 - [Gateway protocol](gateway-protocol.md): `serve --trust-gateway`, signed `/internal/v1` API, run store contract (epochs, idempotent appends, coordination store), SSE ids and `Last-Event-ID`
 - [Kubernetes provider (gateway)](kubernetes-provider.md): scale-to-zero of agent Deployments, RBAC, cluster auth (in-cluster, kubeconfig, exec plugins), optional KEDA
 - [Gateway on Cloud Run](gateway-cloud-run.md): GCP auth, the Cloud Run provider and deploy driver, IAM roles, billing caveats

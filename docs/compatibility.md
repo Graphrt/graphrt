@@ -64,9 +64,10 @@ v1, the commands `run`, `serve`, `validate`, `bundle`, `eval`, `nodes`, `schema`
 `inspect`, `plugin`, `skill`, `learn`, `memory` and `kb`, the HTTP API of
 `graphrt serve` that the [OpenAPI file](schemas/serve-v1.openapi.json) lists
 (runs, knowledge base, workspace files, conversations, devices, approvals,
-webhooks, memory, skills and self learning), the gateway, its providers and the
+webhooks, memory, skills and self learning), the gateway (with its active/passive HA and Prometheus metrics), its providers, direct deploys to Fly, Cloud Run and
+Lambda (`graphrt deploy --direct` and its JSON Lines) and the
 crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle` and
-`graphrt-cli`. Preview: gateway HA, direct deploys, channels, the console, the
+`graphrt-cli`. Preview: direct deploys with `--schedule`, `--channel`, `--push` or Python plugins, channels, the console, the
 monitoring and chat pages, Web Push, knowledge sources, the Azure provider, the
 collaboration server and the SDKs, and everything else not listed as stable.
 

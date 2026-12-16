@@ -1,7 +1,8 @@
 # Direct deploys to Fly.io
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)): the
-> flags and the JSON Lines contract of direct deploys.
+> Status: stable ([stability.md](stability.md)): the commands, flags, exit codes and
+> JSON Lines of direct deploys. `--schedule`, `--channel`, `--push`, Python
+> plugins and large bundles with knowledge are still preview.
 
 > Tested on real Fly.io: see [Tested on real Fly](#tested-on-real-fly).
 
@@ -606,6 +607,26 @@ is never printed; `FlyV1 fm2_…` macaroons are sent with the `FlyV1` scheme.
 - Only Fly.io is a direct target so far.
 
 ## Tested on real Fly
+
+### Again on 2026-12-16
+
+Run on 2026-12-16 with the CLI of 0.18.0 (the published image `ghcr.io/graphrt/graphrt:0.18.0`),
+`examples/hello.yaml` (no model call, so no model cost), an organization token of the Graphrt Fly account, region `sin`. Every line the CLI printed
+validated against [deploy-direct.schema.json](schemas/deploy-direct.schema.json) (0 violations), no token or key appeared in stdout or stderr.
+
+| Step | Result |
+| --- | --- |
+| first deploy, redeploy (v2), `--rotate-api-key` (v3) | 16 s, 16 s, 15 s. The key of the first deploy kept working after v2, the old key `401` and the new key `200` after the rotation |
+| no key, wrong key | `401`, `401`, and `GET /readyz` answers 200 |
+| `status`, `list-versions`, `rollback v1`, `pause`, `pause` again, `resume` | 0.3 s, 0.3 s, 13 s, 6 s, `changed: false`, 9 s. A paused deployment refuses connections, a resumed one answers `200` |
+| a file that does not exist, an image tag that does not exist | `invalid_input` (exit 2), `fly_api` with Fly's `MANIFEST_UNKNOWN`. The serving version kept serving |
+| a fourth version on the Free plan (3 Machines) | the oldest standby versions were removed and named in the `starting` step. **This found a bug**: Fly now words the refusal `The Free plan is limited to 3 Machines`, and graphrt only knew `machine limit`, so the deploy failed with `fly_api` instead of freeing a standby version. Fixed in this release, and the test double now uses the real wording |
+| `--chat --conversations --monitor --devices` | 19 s, the volume `graphrt_store` (1 GB, `sin`) created, `/chat/`, `/monitor/` and `GET /v1/runs` answered, `status` reported the store `in_use` |
+| a deploy without the store features, then `--drop-store` | the volume kept and reported `in_use: false`, then deleted (`store: null`), and `/chat/` answers `404`. The first of two runs of this step still listed the volume right after its deletion, so the result now reports no store after a drop |
+| `remove`, `remove` again, `status` | 0.5 s `removed: true`, `removed: false`, `not_found` |
+
+
+### First checks, 2026-11-27
 
 Checked on 2026-11-27 against the real Machines API with an organization
 token, from a CLI and image built from `main` (the fixes it found are in

@@ -1,7 +1,8 @@
 # Direct deploys to AWS Lambda
 
-> Status: preview, may change in a minor release ([stability.md](stability.md)): the
-> flags and the JSON Lines contract of direct deploys.
+> Status: stable ([stability.md](stability.md)): the commands, flags, exit codes and
+> JSON Lines of direct deploys. `--schedule`, `--channel`, `--push`, Python
+> plugins and large bundles with knowledge are still preview.
 
 > Tested on real AWS: see [Tested on real AWS](#tested-on-real-aws).
 
@@ -503,6 +504,26 @@ in it. Running it again cleans up what
 is left and answers `removed: false`.
 
 ## Tested on real AWS
+
+### Again on 2026-12-16
+
+Run on 2026-12-16 with the CLI of 0.18.0 (the published image `ghcr.io/graphrt/graphrt:0.18.0`),
+`examples/hello.yaml` (no model call, so no model cost), the AWS account of Graphrt, `ap-southeast-1`, the default (multi platform) image. Every line the CLI printed
+validated against [deploy-direct-aws.schema.json](schemas/deploy-direct-aws.schema.json) (0 violations), no token or key appeared in stdout or stderr.
+
+| Step | Result |
+| --- | --- |
+| first deploy, redeploy (v2), `--rotate-api-key` (v3) | 29 s, 20 s, 20 s. Same key after v2, the old key `401` and the new key `200` after the rotation |
+| no key, wrong key, `GET /readyz` | `401`, `401`, `200` |
+| `status`, `list-versions`, `rollback v1`, `pause`, `pause` again, `resume` | 1.2 s, 1.3 s, 0.5 s, 1.4 s (`429`), `changed: false`, 1.4 s (`200` again) |
+| a file that does not exist, an image tag that does not exist | `invalid_input` (exit 2), `image_unavailable`. The serving version kept serving |
+| `--chat --conversations --monitor --devices` | 35 s, bucket created, `/chat/`, `/monitor/` and `GET /v1/runs` answered, `status` reported the store `in_use` |
+| a deploy without the store features, then `--drop-store` | bucket kept (`in_use: false`), then deleted (`store: null`) |
+| `add-api-key`, `list-api-keys`, `revoke-api-key` | 15 s, 1 s, 15 s |
+| `remove`, `remove` again, `status` | 3 s `removed: true`, `removed: false`, `not_found` |
+
+
+### First checks, 2026-11-28
 
 Account in `ap-southeast-1`, 2026-11-28, `examples/chatbot.yaml` with an
 OpenAI key as `--secret`, an amd64 image built from this branch (the published
