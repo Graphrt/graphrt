@@ -59,12 +59,16 @@ independent: both speak plugin manifest v1, so any 1.x runtime loads what any
 
 From 1.0, a stable surface changes in a backward compatible way only, and a
 breaking change needs a major release. A preview surface may change in a minor
-release. Stable in 1.0: the workflow format v1, the bundle format, the plugin
-manifest v1, `graphrt run`, `serve`, `validate` and `bundle`, the runs API of
-`graphrt serve` ([OpenAPI](schemas/serve-v1.openapi.json)) and the crates
-`graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`.
-Preview: the gateway, gateway HA, the cloud providers, direct deploys, skills
-and learning, and everything else not listed as stable.
+release. Stable: the workflow format v1, the bundle format, the plugin manifest
+v1, the commands `run`, `serve`, `validate`, `bundle`, `eval`, `nodes`, `schema`,
+`inspect`, `plugin`, `skill`, `learn`, `memory` and `kb`, the HTTP API of
+`graphrt serve` that the [OpenAPI file](schemas/serve-v1.openapi.json) lists
+(runs, knowledge base, workspace files, conversations, devices, approvals,
+webhooks, memory, skills and self learning), the gateway, its providers and the
+crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle` and
+`graphrt-cli`. Preview: gateway HA, direct deploys, channels, the console, the
+monitoring and chat pages, Web Push, knowledge sources, the Azure provider, the
+collaboration server and the SDKs, and everything else not listed as stable.
 
 The full list, what each guarantee covers and how releases check it are in
 [stability.md](stability.md).

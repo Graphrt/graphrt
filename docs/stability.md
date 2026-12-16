@@ -23,14 +23,20 @@ crate that is not listed under [Rust crates](#rust-crates).
 | Plugin manifest, `protocol_version` 1 | `graphrt-plugin.json` / `.yaml` and the plugin JSON-RPC protocol | [plugin-manifest.md](plugin-manifest.md), [plugin-manifest.schema.json](schemas/plugin-manifest.schema.json), [plugins.md](plugins.md) |
 | CLI: `graphrt run`, `serve`, `validate`, `bundle` | The commands, their flags, environment variables, exit codes and JSON outputs | [cli.md](cli.md), [bundles.md](bundles.md) |
 | HTTP API of `graphrt serve`: runs | `/healthz`, `/readyz`, `GET /v1/workflows`, `POST /v1/workflows/{name}/runs` and `/v1/runs*` (list, get, delete, events, abort, resume, feedback, scores), their bodies, SSE events and status codes | [serving.md](serving.md), [schemas/serve-v1.openapi.json](schemas/serve-v1.openapi.json) |
+| HTTP API of `graphrt serve`: knowledge base | `GET`, `POST` `/v1/knowledge/datasets`, `DELETE` of one, `GET /v1/knowledge/resources`, the documents of a dataset (list, add from text, add from a file, get, disable and enable, delete) and `POST /v1/knowledge/retrieve`, with their bodies and status codes. Not the sources (`/v1/knowledge/sources`), see Preview | [serving.md](serving.md#knowledge-base-api), [schemas/serve-v1.openapi.json](schemas/serve-v1.openapi.json) |
+| HTTP API of `graphrt serve`: workspace files, conversations, devices, approvals, webhooks | `/v1/files*` (with `--workspace-api`), `/v1/conversations*` (with `--conversations`), `/v1/devices*` (with `--devices`), `/v1/approvals*` (with `--approvals`), `GET /v1/hooks` and `POST /v1/hooks/{hook}` (with `--webhooks`), `GET /v1/nodes` and `POST /v1/validate`, their bodies and status codes. Not Web Push (`/v1/push*`), see Preview | [serving.md](serving.md), [files-and-images.md](files-and-images.md#the-workspace-over-http), [web.md](web.md), [monitoring.md](monitoring.md), [schemas/serve-v1.openapi.json](schemas/serve-v1.openapi.json) |
+| HTTP API of `graphrt serve`: memory, skills, self learning | `/v1/memory/{agent}/*` and `/v1/me/memory/*`, `/v1/skills*` and `/v1/learning/{agent}/*`, who may call them (the API key, `403` on an open server) and their bodies and status codes. Routes that ask a model (`drafts/model`, `distill` with `model`, `skill-draft`) are stable in their request and answer, not in what the model writes | [memory.md](memory.md#for-the-owner-v1memory-and-graphrt-memory), [skills.md](skills.md#http-api), [learning.md](learning.md#http-api), [schemas/serve-v1.openapi.json](schemas/serve-v1.openapi.json) |
+| CLI: `eval`, `nodes`, `schema`, `inspect`, `plugin` (`list`, `install`, `search`, `remove`, `info`, `run`, `check`, `new`), `skill`, `learn`, `memory`, `kb` | The commands, their flags, environment variables, exit codes and JSON outputs. `cli_docs` checks that every flag of these commands is in the reference | [cli.md](cli.md), [evals.md](evals.md), [skills.md](skills.md), [learning.md](learning.md), [memory.md](memory.md) |
 | Gateway: client API | `POST /v1/deployments/{d}/runs` (blocking, `stream`, `async`), `GET` of a run and its events, `resume`, `abort`, `feedback`, webhook ingress, `warm`, their bodies, SSE events, status codes and error types (for example `401`, `429` with `Retry-After`, `410 version_retired`) | [gateway.md](gateway.md) |
 | Gateway: configuration and deploy | The documented keys of `gateway.yaml` (`listen`, `store`, `deployments`, `pool`, `quotas`, `warm`, `crons`, `hooks`, `providers`), `graphrt gateway` and `graphrt deploy --target local\|k8s\|cloud-run\|ecs\|lambda\|fly` with their flags, exit codes and provider settings (`--set`), and the immutable versions with their 7 days of retention | [gateway.md](gateway.md), [cli.md](cli.md) |
 | Gateway: agent protocol, `Graphrt-Protocol: 1` | The signed `/internal/v1` API between the gateway and `graphrt serve --trust-gateway`, epochs, drain and re-dispatch | [gateway-protocol.md](gateway-protocol.md) |
 | Gateway providers: local processes, Kubernetes, Cloud Run, ECS Fargate, Lambda, Fly Machines | What each provider page documents: its entry under `providers:`, its deploy settings, its credentials and IAM roles, and how it wakes, releases, drains and retires versions. Measured latencies on those pages are measurements and targets, not guarantees | [kubernetes-provider.md](kubernetes-provider.md), [gateway-cloud-run.md](gateway-cloud-run.md), [gateway-aws.md](gateway-aws.md), [gateway-fly.md](gateway-fly.md) |
 | Rust crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle`, `graphrt-cli` (binary) | Public items of these crates, checked by `cargo semver-checks` before each release | [Rust crates](#rust-crates) |
 
-The OpenAPI file covers exactly the stable HTTP routes, and a test compares
-it with the router of `graphrt serve` (`crates/graphrt-cli/tests/serve_openapi.rs`).
+The OpenAPI file covers exactly the stable HTTP routes. A test compares it with the
+router of `graphrt serve` (`crates/graphrt-cli/tests/serve_openapi.rs`), and another
+calls every operation of the routes beyond the runs API and checks each status and
+body against the spec (`serve_stable_routes.rs`).
 
 ## Preview in 1.0
 
@@ -41,10 +47,12 @@ These may change in a minor release:
 | Gateway active/passive (HA) | [gateway-ha.md](gateway-ha.md) |
 | Azure Container Apps provider of the gateway (`kind: aca`, `--target aca`): not yet run on a real Azure account | [deploy-azure.md](deploy-azure.md) |
 | Direct deploys (`graphrt deploy --direct`) and their JSON Lines | [deploy-direct.md](deploy-direct.md), [deploy-cloud-run.md](deploy-cloud-run.md), [deploy-direct-aws.md](deploy-direct-aws.md) |
-| Skills (`graphrt skill`, `/v1/skills`) | [skills.md](skills.md) |
-| Self learning (`graphrt learn`, `/v1/learning`) | [learning.md](learning.md) |
-| Every other HTTP route of `graphrt serve` (knowledge, files, chat, conversations, channels, devices, approvals, monitor, console, memory, webhooks) | [serving.md](serving.md), [web.md](web.md), [monitoring.md](monitoring.md) |
-| Every other CLI command (`eval`, `plugin`, `nodes`, `schema`, `gateway ha`, `deploy --direct`, `collab`, ...) | [cli.md](cli.md) |
+| Channels (`/v1/channels*`, Telegram, WhatsApp, Slack, Teams): no real account of any provider was used to test them, the tests use fake providers | [channels.md](channels.md), [slack-teams.md](slack-teams.md) |
+| The admin console (`--console`, `/console`): the sign in with OpenID Connect was not tried against a real identity provider, and three tests are all that locks its routes | [console.md](console.md) |
+| The monitoring page, the chat page and widget and their config (`/monitor*`, `/chat*`, `/v1/monitor/config`, `/v1/chat/*`): pages and a widget, not a contract of data | [monitoring.md](monitoring.md), [web.md](web.md) |
+| Web Push (`/v1/push*`): needs a browser push service | [monitoring.md](monitoring.md) |
+| Knowledge sources (`/v1/knowledge/sources`, `graphrt kb sync`): web, API, Google Drive, Notion and SharePoint were not tried against real accounts | [knowledge-connectors.md](knowledge-connectors.md) |
+| CLI commands not listed as stable: `estimate`, `savings` (they need a `graphrt-router`), `heal`, `trace`, `recording`, `telemetry`, `plugin approve`, `plugin prepare`, `plugin publish`, `gateway ha`, `deploy --direct`, `collab` | [cli.md](cli.md) |
 | The collaboration server, the mobile and WebAssembly SDKs | [collab.md](collab.md), [mobile.md](mobile.md) |
 | On disk formats of the run store, gateway store, memory, skill and lesson stores | read them through the CLI or the APIs |
 | The Prometheus metric names of the gateway | [gateway.md](gateway.md) |
@@ -74,4 +82,5 @@ exact version (`=1.2.3`).
 - `schema/workflow-v1.schema.json` and `docs/schemas/plugin-manifest.schema.json`
   are checked against the parsers (`schema` and `manifest_schema` tests).
 - `docs/schemas/serve-v1.openapi.json` is checked against the router
-  (`serve_openapi` test).
+  (`serve_openapi` test) and against real answers (`serve_stable_routes` test).
+- `docs/cli.md` is checked against `--help` of the stable commands (`cli_docs` test).
