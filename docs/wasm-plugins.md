@@ -348,7 +348,7 @@ not the host's async workers.
 crate-type = ["cdylib"]
 
 [dependencies]
-graphrt-wasm-guest = { path = "sdk/wasm/rust/graphrt-wasm-guest" }
+graphrt-wasm-guest = "0.1"
 
 [profile.release]
 opt-level = "z"
@@ -383,9 +383,10 @@ cargo build --release --target wasm32-unknown-unknown
 See [`sdk/wasm/examples/text-tools`](../sdk/wasm/examples/text-tools) for a
 complete plugin with a streaming node and a branching node (≈150 KB `.wasm`).
 
-The Rust guest SDK (`graphrt-wasm-guest`) is not published to crates.io yet, so
-it is still **preview**: add it by path. CI builds the example below and runs it
-in the host on every change to the SDK.
+The Rust guest SDK (`graphrt-wasm-guest`) is on crates.io with its own version
+number (0.1.0 went out with graphrt 1.0.0-rc.0). CI builds the example below
+against the SDK in this repository and runs it in the host on every change to
+the SDK.
 
 Tools: list them with `Manifest::tool(name, description, parameters)`
 (`Manifest::tool_with_effects(.., &[Effect::Send])` when a call sends or pays,

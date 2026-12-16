@@ -388,14 +388,34 @@ jobs:
         with:
           toolchain: stable
       - run: cargo install cargo-semver-checks --version 0.51.0 --locked
-      - name: Check the public crates against crates.io
+      # cargo semver-checks runs no check at all when the version change is a
+      # major one, and 0.x to 1.0.0 is one. 1.0.0 and its candidates promise
+      # what 0.18 had, so they are checked as a minor release. Later versions
+      # are checked as what their number says.
+      - name: Release type
+        id: kind
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
-          cargo semver-checks check-release \
+          case "${TAG#v}" in
+            1.0.0 | 1.0.0-*) echo "args=--release-type minor" >> "$GITHUB_OUTPUT" ;;
+            *) echo "args=" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Check the public crates against crates.io
+        env:
+          RELEASE_TYPE_ARGS: ${{ steps.kind.outputs.args }}
+        run: |
+          # shellcheck disable=SC2086 # the variable is empty or two words
+          cargo semver-checks check-release $RELEASE_TYPE_ARGS \
             -p graphrt-core -p graphrt-llm -p graphrt-plugin-sdk -p graphrt-bundle
       # The public items of graphrt-ffi are what the Kotlin and Swift bindings export:
       # a break here is a break of the mobile SDK.
       - name: Check the mobile SDK's Rust side against crates.io
-        run: cargo semver-checks check-release -p graphrt-ffi
+        env:
+          RELEASE_TYPE_ARGS: ${{ steps.kind.outputs.args }}
+        run: |
+          # shellcheck disable=SC2086 # the variable is empty or two words
+          cargo semver-checks check-release $RELEASE_TYPE_ARGS -p graphrt-ffi
 
   release:
     name: GitHub Release

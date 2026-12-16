@@ -96,14 +96,28 @@ major release after it:
 
 - workflow format v1 ([schema/workflow-v1.schema.json](schema/workflow-v1.schema.json)),
 - bundle format v1 (`.grt`),
-- plugin manifest v1 (`protocol_version: 1`),
-- the CLI commands `run`, `serve`, `validate` and `bundle`,
-- the HTTP API of `graphrt serve` under `/v1/runs`.
+- plugin manifest v1 (`protocol_version: 1`) and the WebAssembly plugin ABI
+  version 1,
+- the CLI commands `run`, `serve`, `validate`, `bundle`, `eval`, `nodes`,
+  `schema`, `inspect`, `plugin`, `skill`, `learn`, `memory` and `kb`,
+- the HTTP API of `graphrt serve` that its OpenAPI file lists (runs, knowledge
+  base, workspace files, conversations, devices, approvals, webhooks, memory,
+  skills and self learning),
+- the gateway with its active/passive HA, its metric names and its providers
+  for local processes, Kubernetes, Cloud Run, ECS Fargate, Lambda and Fly,
+- direct deploys to Fly, Cloud Run and Lambda,
+- the formats on disk and the collaboration server's HTTP API and sync
+  protocol,
+- the crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`,
+  `graphrt-bundle` and `graphrt-cli`.
 
 Preview in 1.0, and allowed to change in a minor release (listed in
-[CHANGELOG.md](CHANGELOG.md)): `graphrt gateway`, gateway HA, the cloud
-providers, direct deploys, skills and learning. Versions of every piece and
-how they fit together are in [docs/compatibility.md](docs/compatibility.md).
+[CHANGELOG.md](CHANGELOG.md)): the Azure Container Apps provider, channels,
+the admin console, the monitoring and chat pages, Web Push, knowledge sources,
+the mobile SDK and what else [docs/stability.md](docs/stability.md) lists
+under Preview. That page is the contract, this list is a summary of it.
+Versions of every piece and how they fit together are in
+[docs/compatibility.md](docs/compatibility.md).
 
 1.0.0 is tagged when all of these hold:
 

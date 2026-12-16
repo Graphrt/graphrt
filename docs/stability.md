@@ -61,7 +61,7 @@ These may change in a minor release:
 | CLI commands not listed as stable: `estimate`, `savings` (they need a `graphrt-router`), `heal`, `trace`, `recording`, `telemetry`, `plugin approve`, `plugin prepare`, `plugin publish`, `collab` | [cli.md](cli.md) |
 | The collaboration server: the invite page and sign in with an identity provider (`/join`, `/v1/auth/login`, `/v1/auth/callback`: no real identity provider was tried by the tests), the plugin services (`/v1/workspaces/{ws}/services*`), and the `graphrt collab` command with `collab.yaml` (the command is not in the release binaries, and the config has no test that locks its keys) | [collab.md](collab.md) |
 | The mobile SDK (Android AAR, Swift package) | [mobile.md](mobile.md) |
-| The Rust guest SDK for WebAssembly plugins (`sdk/wasm/rust/graphrt-wasm-guest`): the release workflow publishes it to crates.io when its version is new, and the first version goes out with the next release. It becomes stable once that version is on crates.io | [wasm-plugins.md](wasm-plugins.md#writing-a-plugin-in-rust) |
+| The Rust guest SDK for WebAssembly plugins (`sdk/wasm/rust/graphrt-wasm-guest`): it is on crates.io with its own version number (0.1.0 went out with graphrt 1.0.0-rc.0), and the release workflow publishes a new version when there is one. While that number is 0.x its Rust API may change in a minor release of the SDK. The ABI it speaks (version 1) is stable | [wasm-plugins.md](wasm-plugins.md#writing-a-plugin-in-rust) |
 | On disk formats not listed as stable: run store on S3 and the knowledge base (SQLite vector store) | [disk-formats.md](disk-formats.md#stores-that-are-not-covered-yet) |
 
 ## Rust crates
