@@ -104,10 +104,10 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=${{ inputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
-            type=raw,value=latest,enable=${{ inputs.flavor == 'agent' }}
-            type=raw,value=gateway,suffix=,enable=${{ inputs.flavor == 'gateway' }}
-            type=raw,value=collab,suffix=,enable=${{ inputs.flavor == 'collab' }}
-            type=raw,value=python,suffix=,enable=${{ inputs.flavor == 'python' }}
+            type=raw,value=latest,enable=${{ inputs.flavor == 'agent' && !contains(inputs.tag, '-') }}
+            type=raw,value=gateway,suffix=,enable=${{ inputs.flavor == 'gateway' && !contains(inputs.tag, '-') }}
+            type=raw,value=collab,suffix=,enable=${{ inputs.flavor == 'collab' && !contains(inputs.tag, '-') }}
+            type=raw,value=python,suffix=,enable=${{ inputs.flavor == 'python' && !contains(inputs.tag, '-') }}
           # The labels name the tag's commit, not this branch's.
           labels: |
             org.opencontainers.image.revision=${{ steps.settings.outputs.revision }}

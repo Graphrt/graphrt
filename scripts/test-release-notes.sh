@@ -20,6 +20,13 @@ cat > "$work/CHANGELOG.md" <<'MD'
 
 ## [Unreleased]
 
+## [2.0.0-rc.1] - 2027-02-01
+
+Candidate for 2.0.0.
+
+### Changed
+- A break.
+
 ## [1.2.0] - 2027-01-02
 
 Summary of 1.2.0.
@@ -56,6 +63,19 @@ printf '%s\n' "$out" | tail -n 1 | grep -qF 'CHANGELOG.md#120---2027-01-02) · [
 
 # A version without "v" works, and the oldest version gets no compare link.
 "$script" 0.9.0 "$work/CHANGELOG.md" | tail -n 1 | grep -q 'compare' && fail "oldest version has a compare link"
+
+# A release candidate names its version in every install command, has no brew line
+# and links its own heading.
+rc=$("$script" v2.0.0-rc.1 "$work/CHANGELOG.md")
+printf '%s\n' "$rc" | head -n 1 | grep -qx 'Candidate for 2.0.0.' || fail "candidate section does not start with the summary"
+printf '%s\n' "$rc" | grep -q 'install.sh | sh -s -- --version v2.0.0-rc.1' || fail "candidate install.sh line does not name the version"
+printf '%s\n' "$rc" | grep -q 'install.sh | sh -s -- --gateway --version v2.0.0-rc.1' || fail "candidate gateway line does not name the version"
+printf '%s\n' "$rc" | grep -q 'cargo install graphrt-cli --version 2.0.0-rc.1' || fail "candidate cargo line does not name the version"
+printf '%s\n' "$rc" | grep -q 'ghcr.io/graphrt/graphrt:2.0.0-rc.1' || fail "candidate image wrong"
+printf '%s\n' "$rc" | grep -q '^brew install' && fail "candidate notes offer brew, which stays on the last full release"
+printf '%s\n' "$rc" | grep -q '{{' && fail "placeholder left in candidate output"
+printf '%s\n' "$rc" | tail -n 1 | grep -qF 'CHANGELOG.md#200-rc1---2027-02-01) · [v1.2.0...v2.0.0-rc.1](https://github.com/Graphrt/graphrt/compare/v1.2.0...v2.0.0-rc.1)' \
+    || fail "full changelog line of the candidate wrong"
 
 # Missing and empty sections are errors.
 if "$script" v3.0.0 "$work/CHANGELOG.md" > /dev/null 2>&1; then fail "missing section accepted"; fi

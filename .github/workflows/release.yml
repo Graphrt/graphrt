@@ -445,6 +445,11 @@ jobs:
           tag_name: ${{ needs.tag.outputs.tag }}
           name: Graphrt ${{ steps.notes.outputs.version }}
           body_path: release-notes.md
+          # A release candidate (`v1.0.0-rc.0`) is a GitHub pre-release and never
+          # "Latest": `releases/latest`, install.sh without `--version` and the
+          # Homebrew tap keep pointing at the last full release.
+          prerelease: ${{ contains(needs.tag.outputs.tag, '-') }}
+          make_latest: ${{ contains(needs.tag.outputs.tag, '-') && 'false' || 'legacy' }}
           files: |
             dist/*
             install.sh
@@ -515,6 +520,9 @@ jobs:
         # `python`: the agent build on distroless/cc with zlib and libcrypt (RUNTIME=python), for
         # Python plugins with an `environment`, `-python` suffix, plus `python`. `graphrt deploy
         # --direct` picks it for a bundle with such plugins.
+        # A release candidate (`v1.0.0-rc.0`) gets its version tag only (`1.0.0-rc.0`,
+        # `1.0.0-rc.0-gateway`, ...): `latest`, `gateway`, `collab`, `python` and
+        # `<major.minor>` stay on the last full release.
         flavor: [agent, gateway, collab, python]
     permissions:
       contents: read
@@ -541,10 +549,10 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=${{ needs.tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.tag.outputs.tag }}
-            type=raw,value=latest,enable=${{ matrix.flavor == 'agent' }}
-            type=raw,value=gateway,suffix=,enable=${{ matrix.flavor == 'gateway' }}
-            type=raw,value=collab,suffix=,enable=${{ matrix.flavor == 'collab' }}
-            type=raw,value=python,suffix=,enable=${{ matrix.flavor == 'python' }}
+            type=raw,value=latest,enable=${{ matrix.flavor == 'agent' && !contains(needs.tag.outputs.tag, '-') }}
+            type=raw,value=gateway,suffix=,enable=${{ matrix.flavor == 'gateway' && !contains(needs.tag.outputs.tag, '-') }}
+            type=raw,value=collab,suffix=,enable=${{ matrix.flavor == 'collab' && !contains(needs.tag.outputs.tag, '-') }}
+            type=raw,value=python,suffix=,enable=${{ matrix.flavor == 'python' && !contains(needs.tag.outputs.tag, '-') }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # No build record artifact: the release job downloads every artifact

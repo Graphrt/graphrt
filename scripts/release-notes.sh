@@ -1,7 +1,8 @@
 #!/bin/sh
 # Print the GitHub Release body for one version: its CHANGELOG.md section (summary
 # paragraph, then ### Added / ### Changed / ...), the install block from
-# .github/release-notes/install.md and a "Full changelog" line.
+# .github/release-notes/install.md (install-prerelease.md for a version like
+# 1.0.0-rc.0) and a "Full changelog" line.
 #
 # Usage: scripts/release-notes.sh <vX.Y.Z> [changelog-path]
 #   RELEASE_REPO overrides the repository the links point at (default Graphrt/graphrt).
@@ -18,7 +19,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tag="v${1#v}"
 version="${tag#v}"
 changelog="${2:-$root/CHANGELOG.md}"
-template="$root/.github/release-notes/install.md"
+# A release candidate (`1.0.0-rc.0`) gets its own install block: every command
+# there names the version, because the defaults stay on the last full release.
+case "$version" in
+    *-*) template="$root/.github/release-notes/install-prerelease.md" ;;
+    *) template="$root/.github/release-notes/install.md" ;;
+esac
 repo="${RELEASE_REPO:-Graphrt/graphrt}"
 owner=$(printf '%s' "${repo%%/*}" | tr '[:upper:]' '[:lower:]')
 
