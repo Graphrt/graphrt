@@ -587,6 +587,21 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: scripts/publish.sh --execute --delay 30
+      # The WebAssembly guest SDK is a standalone crate outside the workspace (its own version),
+      # so publish.sh does not see it. It is published when its version is not on crates.io yet:
+      # bump `version` in sdk/wasm/rust/graphrt-wasm-guest/Cargo.toml and release.
+      - name: Publish the WebAssembly guest SDK when its version is new
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          manifest=sdk/wasm/rust/graphrt-wasm-guest/Cargo.toml
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -n1)"
+          status="$(curl -s -o /dev/null -w '%{http_code}' -A 'graphrt-release' "https://crates.io/api/v1/crates/graphrt-wasm-guest/$version")"
+          if [ "$status" = 200 ]; then
+            echo "graphrt-wasm-guest $version is on crates.io already"
+          else
+            cargo publish --manifest-path "$manifest"
+          fi
 
   # Opt-in: repository variable PUBLISH_NPM=true. npm-publish.yml builds the
   # package from the tag and publishes it, with trusted publishing (this
