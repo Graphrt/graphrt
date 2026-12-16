@@ -9,6 +9,145 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [1.0.0-rc.0] - 2026-12-16
+
+The first release candidate of 1.0. It exists to run the release from start to
+end (binaries, images, crates.io, npm, Maven Central, the Swift package and the
+hosted collaboration server) and to be tried before 1.0.0, so it is a pre-release:
+installers and floating tags keep pointing at 0.18.0 until you name this version.
+Since 0.18.0 it freezes more of what 1.0 promises: every error of `graphrt serve`
+and of the collaboration server is JSON, the formats on disk, the collaboration
+server's API, the gateway's HA mode and metrics and direct deploys are stable, and
+tests lock each of them. A candidate is older than its release, so it refuses a
+plugin that needs graphrt `1.0.0`.
+
+### Added
+
+- `code` node: `code: {file: ../merge.js}` reads the source from a file
+  relative to the workflow, like `prompt_template[].file`. It is read when the
+  workflow is loaded, so `graphrt validate` reports a missing or empty file,
+  the fingerprint of a paused run covers the source and `graphrt bundle build`
+  carries it.
+- `graphrt collab`: the data directory has a `format` file (1). A server of
+  0.18 and older wrote none, and the directory still opens: the file is written
+  the first time. A directory of a newer format is refused and left untouched.
+- Collaboration server: the HTTP API has an OpenAPI file
+  (`docs/schemas/collab-v1.openapi.json`) and a test that calls every route on a
+  real server and checks each status and body against it. It is stable from 1.0,
+  with the sync protocol `graphrt-collab.v1` and the data directory. The invite
+  page, the sign in with an identity provider and the plugin services stay
+  preview.
+- Release: after the new image is deployed to collab.graphrt.com, the release
+  runs the smoke test of the live server (`deploy/collab/hosted/smoke.sh`) and
+  puts the previous image back when it fails. The smoke test deletes the
+  workspaces it makes.
+- `graphrt gateway`: `docs/schemas/gateway-metrics.txt` lists every metric of
+  `/metrics` with its type and label names, and the `metrics_contract` test
+  fails when a metric is removed, renamed, retyped or added without a line
+  there and in `docs/gateway.md` (which now names `lost_executions_total` too).
+- Release candidates (`v1.0.0-rc.0`): the release workflow publishes one as a GitHub pre-release
+  that never becomes "Latest", and leaves the image tags `latest`, `gateway`, `collab`, `python`
+  and `<major.minor>`, the Homebrew formula and the npm dist-tag `latest` on the last full
+  release. Its release notes name the version in every install command.
+- Stability: the formats on disk (run store, gateway store, snapshots, memory,
+  lessons, skills) and the WebAssembly plugin ABI version 1 are stable from
+  1.0, and every crate that is not public says why it is Internal
+  (`scripts/check-crate-readmes.py` checks the banners in CI).
+- `graphrt-wasm-guest`, the Rust guest SDK for WebAssembly plugins, is published to
+  crates.io by the release workflow whenever its `version` (in
+  `sdk/wasm/rust/graphrt-wasm-guest/Cargo.toml`, its own number) is not there yet. CI
+  checks that the package builds as crates.io would build it.
+
+### Changed
+
+- Collaboration server: every error is the JSON `{"error": {"code",
+  "message"}}`. Until now an unknown route, a wrong method, a body or query the
+  server could not read and a WebSocket route called without an upgrade
+  answered with plain text or an empty body. A version number in the path that
+  is not a number is `404` (it was `400` in plain text).
+- Formats on disk: [disk-formats.md](docs/disk-formats.md) lists the stores
+  (run store, gateway store, snapshots, memory, lessons, skills) with their
+  format versions and what 1.x guarantees. The skill store and the collaboration
+  server's data directory are now covered by upgrade tests with stores written
+  by the released 0.6.5, 0.12.1 and 0.18.0 binaries
+  (`scripts/make-store-fixtures.sh`).
+- Release: the Android SDK upload to Maven Central is `AUTOMATIC` (it was `USER_MANAGED`): Central
+  publishes a validated bundle by itself and the job waits for `PUBLISHED`. The workflow
+  `maven-publish.yml` publishes deployments that still wait as `VALIDATED` in the Central Portal.
+- `graphrt serve`: every error answer (400 and above) is JSON with one envelope,
+  `{"error", "type", "status"}`, also the ones that were plain text or empty: a body
+  that is not JSON (`400`), a missing JSON content type (`415`), a field of the wrong
+  type (`422`), an unknown path (`404`), a wrong method (`405`) and a body over the
+  limit (`413`). `error` is unchanged and `type` and `status` are added, so clients
+  that read the status code or `error` keep working. `/healthz` and `/readyz` keep
+  their plain words. The cargo feature `json-errors` (default builds, not the slim ones) turns it on. See [serving.md](docs/serving.md#errors).
+- Stability: gateway active/passive (HA), the Prometheus metric names of the
+  gateway and direct deploys to Fly, Cloud Run and Lambda (`graphrt deploy
+  --direct` and its JSON Lines) are now listed as stable for 1.0, after runs
+  with real failures (`kill -9`, `SIGSTOP` and `SIGTERM` of the active under
+  load, no lost or repeated run) and on real accounts of all three clouds. The
+  metric names, types and labels are in `docs/schemas/gateway-metrics.txt` and a
+  test compares them with `/metrics`. `--schedule`, `--channel`, `--push`,
+  Python plugins and large bundles of direct deploys, and the Azure Container
+  Apps provider, stay preview. `docs/compatibility.md` lists the same surfaces
+  as `docs/stability.md`.
+- Stable from now on, with the guarantees of [stability.md](docs/stability.md):
+  the knowledge base routes (without `/v1/knowledge/sources`), `/v1/files*`,
+  `/v1/conversations*`, `/v1/devices*`, `/v1/approvals*`, `GET /v1/hooks`,
+  `POST /v1/hooks/{hook}`, `GET /v1/nodes`, `POST /v1/validate`, `/v1/memory/*`,
+  `/v1/me/memory/*`, `/v1/skills*` and `/v1/learning/*` of `graphrt serve`, and the
+  commands `eval`, `nodes`, `schema`, `inspect`, `plugin` (`list`, `install`,
+  `search`, `remove`, `info`, `run`, `check`, `new`), `skill`, `learn`, `memory`
+  and `kb`. `docs/schemas/serve-v1.openapi.json` lists the routes, and the tests
+  `serve_openapi`, `serve_stable_routes` and `cli_docs` lock them. Channels, the
+  console, the monitoring and chat pages, Web Push, knowledge sources and the
+  other commands stay preview.
+
+### Fixed
+
+- Bundles and a pre-release of graphrt (`1.0.0-rc.0`): `graphrt bundle build` wrote `>=1.0` as the
+  runtime a bundle needs, which the pre-release itself is older than, so it refused every bundle
+  it built. A pre-release now writes its whole version (`>=1.0.0-rc.0`), and a pre-release runtime
+  is compared in version order: it runs a bundle of an older release and refuses one that needs
+  its own release.
+- `docs/cli.md`: sections for `graphrt inspect`, `graphrt kb` and `graphrt memory`,
+  and the flags that were missing for `eval`, `nodes`, `schema`, `plugin install`,
+  `plugin search`, `skill draft`, `learn feedback` and `memory audit`.
+  `docs/skills.md` says what `grants` look like (`{tool, mode}`).
+- Cost and token budgets with model calls in parallel: each call holds what it
+  may cost while it runs, and a call that does not fit in what the calls in
+  flight leave waits for them instead of being made, so a parallel `iteration`
+  passes `--max-cost-per-run` by at most one call (it passed it by every call
+  in flight). The run's first call runs alone until its real cost is known,
+  and an image now counts as about 1 000 tokens in the estimate before a call.
+  Cargo feature `parallel-budget`, in the default builds and left out of the
+  slim ones.
+- When the budget stops a run, the items an `iteration` finished are reported
+  in an `iteration_partial` progress event and printed with the failure
+  (`partial` in `graphrt run -o json`) instead of being lost (also feature
+  `parallel-budget`).
+- `graphrt deploy` of a single workflow file reads its prompt files
+  (`prompt_template[].file`) and code files into the document it sends: the
+  server has no folder to read them from.
+- `graphrt deploy --target fly --direct`: a deploy on Fly's Free plan frees the
+  oldest standby version again when the organization is at its 3 Machines.
+  Fly now words that refusal `The Free plan is limited to 3 Machines`, which
+  graphrt did not recognise, so the fourth version failed with `fly_api`.
+  After `--drop-store` the result reports no store, also when Fly still lists the
+  deleted volume for a moment.
+- `graphrt kb ingest`: ingesting a file again now replaces its earlier version,
+  as `POST /v1/knowledge/datasets/{dataset}/documents` does. Before, without
+  `--replace` the chunks the new text no longer has stayed in the dataset and a
+  search returned both the old and the new wording. `--keep-old` keeps the
+  earlier chunks, `--replace` is still accepted. `graphrt kb query` with an
+  unknown dataset now exits with 2, like `ingest`.
+- `docs/mobile.md`: says what Maven Central has (`com.graphrt:graphrt-android` up to 0.8.0,
+  later versions wait for **Publish** in the Central Portal) instead of "not published".
+- WebAssembly guest SDK (`sdk/wasm/rust/graphrt-wasm-guest`): the crate did not
+  compile since 0.7.0, because the tool effects change gave a field to a struct
+  that has none. `ToolSpec` has `effects` now, `Manifest::tool_with_effects`
+  declares them, and CI builds the example and runs it in the host.
+
 ## [0.18.0] - 2026-12-14
 
 A release for the gateway and plugins: the gateway and its local, Kubernetes, Cloud Run, ECS Fargate, Lambda and Fly providers are now listed as stable for 1.0 after runs on real accounts, and the bugs those runs found are fixed (drained runs continue, Cloud Run retirement drops the tag). A new `assert` node stops a run with your message, `iteration` gets `max_failed_ratio`, Anthropic models take native structured output and `effort`, and sandboxed plugins can open windows with `permissions.display`. A minor, since features went in and `vision` now fails on a selector that holds no file.
