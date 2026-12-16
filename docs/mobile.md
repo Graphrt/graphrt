@@ -33,7 +33,7 @@ yet. What is in place, and what is missing before it can be called stable:
 | Android sample in an emulator (API 34, x86_64) | Run on every pull request, and passes on `main` |
 | iOS sample in a simulator | Runs on `main`, every night and on pull requests with the `macos` label. Its macOS jobs did not start on `main` after 2026-12-12 (they are cancelled before their first step), so the last proven run is older |
 | Real devices | Not tested by anyone yet, see [Testing on devices](#testing-on-devices) |
-| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed, up to 0.8.0 (published 2026-12-01). The release workflow has uploaded every later version to the Central Portal, where each waits in `VALIDATED` until an owner presses **Publish** (see [Publishing](#publishing)). The Swift package has no git URL to add |
+| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed. Releases publish it by themselves (the upload is `AUTOMATIC`). Versions 0.9 to 0.18 were uploaded while it still waited for **Publish** in the Portal, and are published with the `maven-publish.yml` workflow (see [Publishing](#publishing)). The Swift package has no git URL to add |
 
 ## Install
 
@@ -681,7 +681,7 @@ attaches `graphrt-android-<version>.aar`, `GraphrtFFI.xcframework.zip` and
 
 The `maven-central` job is on (`PUBLISH_MAVEN=true`) and the four steps below are done: the namespace
 `com.graphrt` is verified, the signing key and the Portal token are secrets of the `maven-central`
-environment. What each version still needs is that someone presses **Publish**. A new setup needs:
+environment. A new setup needs:
 
 1. A Central Portal account at <https://central.sonatype.com> and the
    namespace `com.graphrt`, verified with the DNS TXT record the portal shows,
@@ -694,9 +694,11 @@ environment. What each version still needs is that someone presses **Publish**. 
    and `SIGNING_PASSWORD`, in a `maven-central` environment.
 4. The repository variable `PUBLISH_MAVEN=true`.
 
-The upload is user managed: it waits in the Central Portal until someone
-presses **Publish**, and the job ends green once Central has validated the bundle. To publish a version
-by the release alone, change `publishingType=USER_MANAGED` to `AUTOMATIC` in the workflow (then a
-validated bundle is published and cannot be taken back). A Swift package registry or a separate `graphrt-swift`
+The upload is `AUTOMATIC`: Central publishes a bundle once it has validated it, and the job ends green when
+the version is `PUBLISHED` (a bundle Central refuses fails the job with its reasons). Publishing cannot be
+undone, Maven Central never removes a version. Uploads of earlier releases that wait as `VALIDATED` in the
+Portal are published by running the workflow `maven-publish.yml` with their deployment ids (the line
+`Central Portal deployment: <id>` of the `maven-central` job of the release run), first with `dry_run`
+to see each one's version. A Swift package registry or a separate `graphrt-swift`
 repository (so apps can add the package by git URL) are possible later steps
 and need no change to the artifacts.

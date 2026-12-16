@@ -667,8 +667,8 @@ jobs:
   # MAVEN_CENTRAL_PASSWORD (a Central Portal user token), SIGNING_KEY (an
   # ASCII-armored PGP private key whose public key is on a key server) and
   # SIGNING_PASSWORD, and the namespace com.graphrt verified on the Central
-  # Portal (a DNS TXT record on graphrt.com). The upload is USER_MANAGED: it
-  # waits in the Central Portal until someone presses Publish.
+  # Portal (a DNS TXT record on graphrt.com). The upload is AUTOMATIC: once
+  # Central has validated the bundle it publishes it, nobody presses Publish.
   maven-central:
     name: Publish the Android SDK to Maven Central
     needs: [tag, release]
@@ -711,20 +711,20 @@ jobs:
           token="$(printf '%s:%s' "$MAVEN_CENTRAL_USERNAME" "$MAVEN_CENTRAL_PASSWORD" | base64 -w0)"
           id="$(curl --fail-with-body -sS -H "Authorization: Bearer $token" \
             -F "bundle=@bundle.zip" \
-            "https://central.sonatype.com/api/v1/publisher/upload?name=graphrt-android-$version&publishingType=USER_MANAGED")"
+            "https://central.sonatype.com/api/v1/publisher/upload?name=graphrt-android-$version&publishingType=AUTOMATIC")"
           echo "Central Portal deployment: $id"
-          # USER_MANAGED: an owner presses Publish in the Portal. Wait here for
-          # Central's checks (POM, signatures, checksums) so a bundle it refuses
-          # fails the job with its reasons instead of looking published.
-          for _ in $(seq 1 60); do
+          # AUTOMATIC: Central publishes the bundle once it validates. Wait here for
+          # its checks (POM, signatures, checksums) and the publication, so a bundle it
+          # refuses fails the job with its reasons instead of looking published.
+          for _ in $(seq 1 120); do
             status="$(curl --fail-with-body -sS -X POST -H "Authorization: Bearer $token" \
               "https://central.sonatype.com/api/v1/publisher/status?id=$id")"
             state="$(echo "$status" | jq -r .deploymentState)"
             case "$state" in
-              VALIDATED|PUBLISHING|PUBLISHED) echo "Central Portal: $state, waiting for Publish in the Portal"; exit 0 ;;
+              PUBLISHED) echo "Central Portal: PUBLISHED"; exit 0 ;;
               FAILED) echo "$status" | jq .errors; echo "::error::Central Portal refused the bundle (deployment $id)"; exit 1 ;;
             esac
             sleep 10
           done
-          echo "::error::Central Portal had not validated deployment $id after 10 minutes"
+          echo "::error::Central Portal had not published deployment $id after 20 minutes (state: $state), check it in the Portal"
           exit 1
