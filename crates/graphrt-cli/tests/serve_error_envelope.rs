@@ -1,7 +1,7 @@
 //! Every error of `graphrt serve` is JSON with one envelope, `{"error", "type", "status"}`,
 //! whichever layer refused the request: a handler, an extractor (bad body, wrong content type),
 //! the router (unknown path, wrong method) or the body limit. One test per status code.
-#![cfg(all(feature = "rag", feature = "devices", feature = "memory"))]
+#![cfg(all(feature = "json-errors", feature = "rag", feature = "devices", feature = "memory"))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 mod common;

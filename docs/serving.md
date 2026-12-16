@@ -835,6 +835,10 @@ field that is missing or of the wrong type, `404` for a path that does not exist
 method a route does not have. Clients may keep reading only the status code, and a client that read
 `error` keeps working. `/healthz` and `/readyz` keep their plain words (`ok`, `ready`, `draining`).
 
+The cargo feature is `json-errors`, on in the default and release builds. The slim builds
+(`--no-default-features --features slim`) leave it out to stay within their size budget and answer
+those errors as before: `{"error"}` only, and plain text or empty for the parser and the router.
+
 ## Skills and self learning
 
 The release binaries, and builds with the cargo features `skills` and

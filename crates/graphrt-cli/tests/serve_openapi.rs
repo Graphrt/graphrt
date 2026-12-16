@@ -262,6 +262,7 @@ async fn every_operation_in_the_spec_is_served() {
 
 /// Every error response of the spec is the one JSON envelope: `{error, type, status}`.
 #[test]
+#[cfg(feature = "json-errors")]
 fn every_error_response_is_the_json_envelope() {
     let spec = spec();
     let error = &spec["components"]["schemas"]["Error"];

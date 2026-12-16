@@ -7,6 +7,9 @@ use graphrt_core::store::StoreError;
 
 /// `{"error": message, "type": kind, "status": code}` with `status`.
 pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
+    #[cfg(not(feature = "json-errors"))]
+    let body = serde_json::json!({ "error": message });
+    #[cfg(feature = "json-errors")]
     let body = serde_json::json!({ "error": message, "type": error_type(status, None), "status": status.as_u16() });
     (status, Json(body)).into_response()
 }
@@ -25,6 +28,7 @@ pub(crate) fn store_error(e: &StoreError) -> Response {
     error_response(status, &e.to_string())
 }
 
+#[cfg(feature = "json-errors")]
 /// The `type` of an error answer: the kind a handler named in `x-graphrt-error-kind`, else one word per status.
 fn error_type(status: StatusCode, kind: Option<&str>) -> String {
     if let Some(kind) = kind.filter(|kind| !kind.is_empty()) {
@@ -52,6 +56,7 @@ fn error_type(status: StatusCode, kind: Option<&str>) -> String {
     .to_owned()
 }
 
+#[cfg(feature = "json-errors")]
 /// Outermost layer of the API: every answer with a status of 400 or more is JSON with one
 /// envelope, `{"error": message, "type": kind, "status": code}`. Handlers that already answer
 /// `{"error": ...}` get `type` and `status` added; answers that are not JSON (the plain text of
