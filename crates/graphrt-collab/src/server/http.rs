@@ -67,6 +67,43 @@ impl IntoResponse for ApiError {
 
 type ApiResult = Result<Response, ApiError>;
 
+/// A JSON request body. A body that is too large or not valid for the route is `400` with the
+/// usual JSON error, not the plain text answer of the framework.
+struct ApiJson<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> axum::extract::FromRequest<S> for ApiJson<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, _state: &S) -> Result<Self, ApiError> {
+        Json::<T>::from_request_body(request).await.map(|Json(value)| Self(value))
+    }
+}
+
+/// A query string that is checked like the rest: a missing or malformed parameter is `400` JSON.
+struct ApiQuery<T>(T);
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> axum::extract::FromRequestParts<S> for ApiQuery<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> Result<Self, ApiError> {
+        Query::<T>::try_from_uri(&parts.uri)
+            .map(|Query(value)| Self(value))
+            .map_err(|error| ServerError::BadRequest(format!("the query is not valid: {error}")).into())
+    }
+}
+
+/// An address that matches no route.
+async fn no_such_route() -> ApiError {
+    ServerError::NotFound("no such route".into()).into()
+}
+
+/// A route that exists, with a method it does not serve.
+async fn wrong_method() -> Response {
+    let mut response = ApiError(ServerError::BadRequest("this route does not take this method".into())).into_response();
+    *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    response
+}
+
 /// Set `key` of a JSON object (a no op on other values).
 fn set(value: &mut Value, key: &str, new: Value) {
     if let Some(object) = value.as_object_mut() {
@@ -178,6 +215,8 @@ pub fn router(server: &Arc<Server>) -> Router {
         .route("/v1/workspaces/{ws}/services", get(list_services))
         .route("/v1/workspaces/{ws}/services/{plugin}/{service}", put(grant_service))
         .route("/v1/workspaces/{ws}/services/{plugin}/{service}/call", post(call_service))
+        .fallback(no_such_route)
+        .method_not_allowed_fallback(wrong_method)
         .layer(middleware::from_fn_with_state(Arc::clone(server), limit))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(Arc::clone(server));
@@ -319,7 +358,7 @@ async fn info(State(server): State<Arc<Server>>) -> ApiResult {
 /// stays in the URL fragment, which the browser never sends to a server.
 /// `?return_to=` must be one of the `return_urls` of a web client exactly:
 /// the page offers it as the way back to the app once joined.
-async fn join_page(State(server): State<Arc<Server>>, Query(query): Query<JoinQuery>) -> Response {
+async fn join_page(State(server): State<Arc<Server>>, ApiQuery(query): ApiQuery<JoinQuery>) -> Response {
     let return_to = query.return_to.unwrap_or_default();
     if !return_to.is_empty() && !server.is_return_url(&return_to) {
         let body = JOIN_NOTICE.replace("{style}", JOIN_STYLE).replace("{logo}", JOIN_LOGO).replace(
@@ -416,7 +455,7 @@ struct LoginQuery {
 
 /// Start a sign in with an identity provider, for an app listening on a
 /// loopback address or a web app registered in `auth.web_clients`.
-async fn login(State(server): State<Arc<Server>>, Query(query): Query<LoginQuery>) -> ApiResult {
+async fn login(State(server): State<Arc<Server>>, ApiQuery(query): ApiQuery<LoginQuery>) -> ApiResult {
     if server.providers.is_empty() {
         return Err(
             ServerError::NotFound("this server has no identity provider: join with an invite code".into()).into()
@@ -486,7 +525,7 @@ struct CallbackQuery {
 }
 
 /// The identity provider sends the browser back here.
-async fn callback(State(server): State<Arc<Server>>, Query(query): Query<CallbackQuery>) -> ApiResult {
+async fn callback(State(server): State<Arc<Server>>, ApiQuery(query): ApiQuery<CallbackQuery>) -> ApiResult {
     let state = query.state.unwrap_or_default();
     let pending = server.logins.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&state);
     let Some(pending) = pending.filter(|p| p.expires_ms > now_ms()) else {
@@ -702,7 +741,11 @@ struct ScopedRequest {
 }
 
 /// An access token for one workspace (sync sessions need one).
-async fn scoped(State(server): State<Arc<Server>>, headers: HeaderMap, Json(body): Json<ScopedRequest>) -> ApiResult {
+async fn scoped(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<ScopedRequest>,
+) -> ApiResult {
     let caller = server.caller(&headers)?;
     if caller.claims.ws.is_some() {
         return Err(ServerError::Forbidden("use an account access token to get a workspace token".into()).into());
@@ -718,7 +761,7 @@ struct LogoutRequest {
     refresh_token: String,
 }
 
-async fn logout(State(server): State<Arc<Server>>, Json(body): Json<LogoutRequest>) -> ApiResult {
+async fn logout(State(server): State<Arc<Server>>, ApiJson(body): ApiJson<LogoutRequest>) -> ApiResult {
     let ended = server.accounts.sign_out(&body.refresh_token)?;
     ok(json!({ "signed_out": ended }))
 }
@@ -897,7 +940,7 @@ struct NameRequest {
 async fn create_workspace(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
-    Json(body): Json<NameRequest>,
+    ApiJson(body): ApiJson<NameRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     if !server.may_create(&caller.account) {
@@ -970,7 +1013,7 @@ async fn rename_workspace(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path(ws): Path<String>,
-    Json(body): Json<NameRequest>,
+    ApiJson(body): ApiJson<NameRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "workspace.rename")?;
@@ -1109,7 +1152,7 @@ async fn set_member(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, account)): Path<(String, String)>,
-    Json(body): Json<RoleRequest>,
+    ApiJson(body): ApiJson<RoleRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "member.role")?;
@@ -1167,7 +1210,7 @@ async fn create_invite(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path(ws): Path<String>,
-    Json(body): Json<InviteRequest>,
+    ApiJson(body): ApiJson<InviteRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "invite.create")?;
@@ -1223,7 +1266,7 @@ async fn create_project(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path(ws): Path<String>,
-    Json(body): Json<NewProject>,
+    ApiJson(body): ApiJson<NewProject>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Operator, "project.create")?;
@@ -1244,6 +1287,10 @@ async fn create_project(
     let mut response = Json(json!({ "id": project, "name": body.name.trim() })).into_response();
     *response.status_mut() = StatusCode::CREATED;
     Ok(response)
+}
+
+fn version_number(text: &str) -> ServerResult<u64> {
+    text.parse().map_err(|_| ServerError::NotFound("no such version".into()))
 }
 
 fn check_project(member: &Member, project: &str) -> ServerResult<()> {
@@ -1282,7 +1329,7 @@ async fn rename_project(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, project)): Path<(String, String)>,
-    Json(body): Json<NameRequest>,
+    ApiJson(body): ApiJson<NameRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Operator, "project.rename")?;
@@ -1334,7 +1381,7 @@ async fn save_version(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, project)): Path<(String, String)>,
-    Json(body): Json<LabelRequest>,
+    ApiJson(body): ApiJson<LabelRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Operator, "version.save")?;
@@ -1366,11 +1413,12 @@ async fn save_version(
 async fn get_version(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
-    Path((ws, project, version)): Path<(String, String, u64)>,
+    Path((ws, project, version)): Path<(String, String, String)>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Viewer, "version.read")?;
     check_project(&member, &project)?;
+    let version = version_number(&version)?;
     let doc = room::version_doc(&member.files.project_dir(&project), version)?;
     ok(json!({ "version": version, "content": doc.to_json() }))
 }
@@ -1381,11 +1429,12 @@ async fn get_version(
 async fn restore_version(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
-    Path((ws, project, version)): Path<(String, String, u64)>,
+    Path((ws, project, version)): Path<(String, String, String)>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Operator, "version.restore")?;
     check_project(&member, &project)?;
+    let version = version_number(&version)?;
     let dir = member.files.project_dir(&project);
     let content = room::version_doc(&dir, version)?.to_json();
     let Value::Object(content) = content else {
@@ -1414,7 +1463,7 @@ async fn audit(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path(ws): Path<String>,
-    Query(query): Query<graphrt_console::audit::Query>,
+    ApiQuery(query): ApiQuery<graphrt_console::audit::Query>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "audit.read")?;
@@ -1443,7 +1492,7 @@ async fn set_secret(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, name)): Path<(String, String)>,
-    Json(body): Json<SecretRequest>,
+    ApiJson(body): ApiJson<SecretRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "secret.set")?;
@@ -1490,7 +1539,7 @@ async fn grant_service(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, plugin, service)): Path<(String, String, String)>,
-    Json(body): Json<GrantRequest>,
+    ApiJson(body): ApiJson<GrantRequest>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "service.grant")?;
@@ -1523,7 +1572,7 @@ async fn call_service(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, plugin, service)): Path<(String, String, String)>,
-    Json(input): Json<Value>,
+    ApiJson(input): ApiJson<Value>,
 ) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Viewer, "service.call")?;
@@ -1563,7 +1612,7 @@ async fn sync_session(
     State(server): State<Arc<Server>>,
     headers: HeaderMap,
     Path((ws, project)): Path<(String, String)>,
-    upgrade: WebSocketUpgrade,
+    upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> ApiResult {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         let allowed = origin == server.public.origin || server.config.allowed_origins.iter().any(|o| o == origin);
@@ -1589,6 +1638,11 @@ async fn sync_session(
         }
     };
     check_project(&member, &project)?;
+    let upgrade = upgrade.map_err(|_| {
+        ServerError::BadRequest(
+            "this route opens a WebSocket: send an upgrade request (protocol graphrt-collab.v1)".into(),
+        )
+    })?;
     server.begin_session(&caller.account.id)?;
     let room = match server.rooms.get_or_open(&ws, &project, member.files.project_dir(&project)) {
         Ok(room) => room,

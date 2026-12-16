@@ -32,6 +32,11 @@ on:
         type: string
         required: false
         default: ""
+      smoke:
+        description: "Run the smoke test against the live server after the deploy, and roll back when it fails (releases)"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -41,6 +46,11 @@ on:
         description: "Optional: deploy ghcr.io/graphrt/graphrt:<image_tag>-collab (sha-<short sha>) instead, version is what /v1/info must report"
         required: false
         default: ""
+      smoke:
+        description: "Run the smoke test against the live server after the deploy, and roll back when it fails"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -142,11 +152,29 @@ jobs:
           echo "::error::$INFO_URL does not report version $VERSION with Google sign in: ${info:-no answer}"
           exit 1
 
+      # What a release must keep true of the hosted server: two clients co-edit a project, an outsider is
+      # refused, the free plan's quotas hold (crates/graphrt-collab/tests/live_smoke.rs). It makes accounts
+      # and deletes its workspaces again. The data_dir was backed up before the deploy.
+      - name: Rust toolchain for the smoke test
+        if: inputs.smoke
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: Smoke test the live server
+        id: smoke
+        if: inputs.smoke
+        env:
+          COLLAB_CONFIG: /etc/graphrt/collab.yaml
+        run: |
+          set -euo pipefail
+          deploy/collab/hosted/smoke.sh "https://collab.graphrt.com" 2>&1 | grep -E '^\[(ok|info)\]|test result|panicked|error' | tee -a "$GITHUB_STEP_SUMMARY"
+          test "${PIPESTATUS[0]}" -eq 0
+
       # Only after deploy.sh swapped files: the host's rollback.sh restores the
       # previous image, collab.yaml, compose file and Caddy site together, and does
       # nothing when deploy.sh stopped before the swap (e.g. the config check).
       - name: Roll back to what ran before
-        if: failure() && (steps.deploy.outcome == 'failure' || steps.check.outcome == 'failure')
+        if: failure() && (steps.deploy.outcome == 'failure' || steps.check.outcome == 'failure' || steps.smoke.outcome == 'failure')
         run: |
           set -euo pipefail
           echo "::warning::deploy failed, putting back what ran before"

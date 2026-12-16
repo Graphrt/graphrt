@@ -268,4 +268,12 @@ async fn live_smoke() {
     assert!(refusal.is_some_and(|r| r.0 <= 6));
     a.close();
     b.close();
+
+    // Leave nothing behind but the accounts (a server has no API to delete one): the smoke test
+    // runs against the hosted server at every release.
+    for id in made.iter().chain([&ws]) {
+        ana.api.delete(&ana.access, &format!("/v1/workspaces/{id}")).await.unwrap();
+    }
+    eve.api.delete(&eve.access, &format!("/v1/workspaces/{eve_ws_id}")).await.unwrap();
+    println!("[ok] the workspaces of this run are deleted");
 }

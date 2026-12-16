@@ -1782,6 +1782,8 @@ dependencies = [
  "graphrt-core",
  "graphrt-plugin",
  "graphrt-util",
+ "http-body-util",
+ "jsonschema",
  "reqwest",
  "ring",
  "rustls",
@@ -1792,6 +1794,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tower",
  "yrs",
 ]
 
