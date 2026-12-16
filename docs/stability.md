@@ -36,7 +36,7 @@ crate that is not listed under [Rust crates](#rust-crates).
 | Gateway providers: local processes, Kubernetes, Cloud Run, ECS Fargate, Lambda, Fly Machines | What each provider page documents: its entry under `providers:`, its deploy settings, its credentials and IAM roles, and how it wakes, releases, drains and retires versions. Measured latencies on those pages are measurements and targets, not guarantees | [kubernetes-provider.md](kubernetes-provider.md), [gateway-cloud-run.md](gateway-cloud-run.md), [gateway-aws.md](gateway-aws.md), [gateway-fly.md](gateway-fly.md) |
 | Rust crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle`, `graphrt-cli` (binary) | Public items of these crates, checked by `cargo semver-checks` before each release | [Rust crates](#rust-crates) |
 
-The OpenAPI file covers exactly the stable HTTP routes. A test compares it with the
+The OpenAPI file covers exactly the stable HTTP routes. Every error of those routes is the JSON envelope `{error, type, status}` ([serving.md](serving.md#errors)), also the `400`, `415`, `422`, `404` and `405` that the parser and the router answer; `serve_error_envelope` has a test per status code. A new `type` may appear in a minor release, `status` is the contract. A test compares it with the
 router of `graphrt serve` (`crates/graphrt-cli/tests/serve_openapi.rs`), and another
 calls every operation of the routes beyond the runs API and checks each status and
 body against the spec (`serve_stable_routes.rs`).

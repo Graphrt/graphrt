@@ -815,6 +815,26 @@ timeouts, `408`, `429` and `5xx` are retried with exponential backoff
 final. Each request times out after `timeout_ms` (default 10000). Callbacks are
 held in memory: a restart drops pending retries.
 
+## Errors
+
+Every error answer of the API (status 400 and above) is JSON with one envelope, whichever
+layer refuses the request: a handler, the body parser, the router or the body limit.
+
+```json
+{"error": "unknown run `run-1`", "type": "not_found", "status": 404}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `error` | What went wrong, for a person. |
+| `type` | A stable word for the kind: `invalid_request` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404), `method_not_allowed` (405), `conflict` (409), `gone` (410), `payload_too_large` (413), `unsupported_media_type` (415), `unprocessable_entity` (422), `rate_limited` (429), `internal_error` (500), `bad_gateway` (502), `unavailable` (503), `timeout` (504). A handler may name a finer kind (the knowledge base does, as `x-graphrt-error-kind` too). Read `status` first and treat an unknown `type` as its status. |
+| `status` | The HTTP status code again. |
+
+This includes `400` for a body that is not JSON, `415` for a missing JSON content type, `422` for a
+field that is missing or of the wrong type, `404` for a path that does not exist and `405` for a
+method a route does not have. Clients may keep reading only the status code, and a client that read
+`error` keeps working. `/healthz` and `/readyz` keep their plain words (`ok`, `ready`, `draining`).
+
 ## Skills and self learning
 
 The release binaries, and builds with the cargo features `skills` and
