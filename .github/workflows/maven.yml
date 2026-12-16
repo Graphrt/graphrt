@@ -5,8 +5,8 @@ name: Android SDK to Maven Central from a release tag
 # Maven Central was set up after the release). The native libraries are taken
 # from the release's own `graphrt-android-<version>.aar`, checked against its
 # SHA256SUMS, so Maven Central gets the same binaries as the GitHub Release.
-# The release assets are not touched. The upload is USER_MANAGED: an owner
-# presses Publish in the Portal once it is validated.
+# The release assets are not touched. The upload is AUTOMATIC: Central publishes it once validated, no owner
+# has to press Publish.
 on:
   workflow_dispatch:
     inputs:
@@ -84,17 +84,17 @@ jobs:
           token="$(printf '%s:%s' "$MAVEN_CENTRAL_USERNAME" "$MAVEN_CENTRAL_PASSWORD" | base64 -w0)"
           id="$(curl --fail-with-body -sS -H "Authorization: Bearer $token" \
             -F "bundle=@bundle.zip" \
-            "https://central.sonatype.com/api/v1/publisher/upload?name=graphrt-android-$version&publishingType=USER_MANAGED")"
+            "https://central.sonatype.com/api/v1/publisher/upload?name=graphrt-android-$version&publishingType=AUTOMATIC")"
           echo "Central Portal deployment: $id"
-          for _ in $(seq 1 60); do
+          for _ in $(seq 1 120); do
             status="$(curl --fail-with-body -sS -X POST -H "Authorization: Bearer $token" \
               "https://central.sonatype.com/api/v1/publisher/status?id=$id")"
             state="$(echo "$status" | jq -r .deploymentState)"
             case "$state" in
-              VALIDATED|PUBLISHING|PUBLISHED) echo "Central Portal: $state, waiting for Publish in the Portal"; exit 0 ;;
+              PUBLISHED) echo "Central Portal: PUBLISHED"; exit 0 ;;
               FAILED) echo "$status" | jq .errors; echo "::error::Central Portal refused the bundle (deployment $id)"; exit 1 ;;
             esac
             sleep 10
           done
-          echo "::error::Central Portal had not validated deployment $id after 10 minutes"
+          echo "::error::Central Portal had not published deployment $id after 20 minutes (state: $state), check it in the Portal"
           exit 1
