@@ -20,7 +20,7 @@ pub async fn kb(args: KbArgs) -> Result<u8, CliError> {
     let io = |e: std::io::Error| CliError::failed(e.to_string());
 
     match args.command {
-        KbCommand::Ingest { dataset, replace, files } => {
+        KbCommand::Ingest { dataset, replace: _, keep_old, files } => {
             let ingestor = kb
                 .ingestor(&dataset)
                 .ok_or_else(|| {
@@ -28,7 +28,7 @@ pub async fn kb(args: KbArgs) -> Result<u8, CliError> {
                         "dataset `{dataset}` is unknown, not store-backed or per user (`scope: user`)"
                     ))
                 })?
-                .replace_existing(replace);
+                .replace_existing(!keep_old);
             let extractor = graphrt_rag::DocExtractor::new();
             let (mut stored, mut skipped) = (0usize, 0usize);
             for path in &files {
@@ -50,7 +50,11 @@ pub async fn kb(args: KbArgs) -> Result<u8, CliError> {
         KbCommand::Query { dataset, query, top_k } => {
             let mut request = graphrt_rag::RetrievalRequest::new(query, dataset);
             request.top_k = top_k;
-            let hits = kb.retrieve(&request).await.map_err(|e| CliError::failed(e.to_string()))?;
+            let hits = kb.retrieve(&request).await.map_err(|e| match e {
+                // An unknown dataset is a mistake of the command line, as it is for `ingest`.
+                graphrt_rag::RagError::NotFound(_) | graphrt_rag::RagError::Input(_) => CliError::usage(e.to_string()),
+                other => CliError::failed(other.to_string()),
+            })?;
             let json = serde_json::to_string_pretty(&hits).map_err(|e| CliError::failed(e.to_string()))?;
             writeln!(out, "{json}").map_err(io)?;
         }
