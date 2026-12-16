@@ -9,6 +9,25 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-17
+
+Graphrt 1.0. From this release the stable surfaces follow semantic versioning: the
+workflow, bundle and plugin manifest formats, the documented CLI commands, the HTTP
+API of `graphrt serve`, the gateway and direct deploys, the formats on disk and five
+Rust crates change only in a backward compatible way until 2.0
+([docs/stability.md](docs/stability.md) lists them, and what stays preview). It is
+1.0.0-rc.0 plus the fixes below, so the section of 1.0.0-rc.0 lists what is new since
+0.18.0. Coming from 0.x, read [docs/upgrading.md](docs/upgrading.md): stores written
+by 0.6.5 and later open as they are.
+
+### Fixed
+
+- Docs: `SECURITY.md` names 1.0.x and 0.18.x as the supported lines (it still said 0.12.x), and it
+  and `ROADMAP.md` list the stable and preview surfaces as `docs/stability.md` does. The WebAssembly
+  guest SDK page says the crate is on crates.io (`graphrt-wasm-guest = "0.1"`).
+- Release: the `cargo semver-checks` job checks 1.0.0 and its candidates as a minor release. A change
+  from 0.x to 1.0.0 is a major one for the tool, which then ran none of its checks.
+
 ## [1.0.0-rc.0] - 2026-12-16
 
 The first release candidate of 1.0. It exists to run the release from start to
