@@ -207,11 +207,19 @@ fn a_plugin_for_a_newer_graphrt_is_refused_with_the_version_it_needs() {
     assert!(error.contains(&format!("this is graphrt {}", env!("CARGO_PKG_VERSION"))), "{error}");
     assert!(!home.join(".graphrt/plugins/sentiment").exists(), "nothing is installed");
 
-    // The current version itself is accepted.
-    manifest["min_graphrt_version"] = env!("CARGO_PKG_VERSION").into();
+    // The numbers of the current version are accepted by a release, and refused by a
+    // pre-release (`1.0.0-rc.0`), which is older than them.
+    let (release, pre_release) = match env!("CARGO_PKG_VERSION").split_once('-') {
+        Some((release, _)) => (release, true),
+        None => (env!("CARGO_PKG_VERSION"), false),
+    };
+    manifest["min_graphrt_version"] = release.into();
     std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
     let out = graphrt(&home, &["plugin", "install", source.to_str().unwrap()]);
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.status.success(), !pre_release, "{}", stderr(&out));
+    if pre_release {
+        assert!(stderr(&out).contains(&format!("needs graphrt {release} or newer")), "{}", stderr(&out));
+    }
 }
 
 /// Copy a plugin example into `dst` (files only; the examples are flat).

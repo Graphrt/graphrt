@@ -1574,8 +1574,18 @@ mod tests {
             v["min_graphrt_version"] = minimum.into();
             PluginManifest::from_json(&v.to_string())
         };
-        let manifest = with(GRAPHRT_VERSION).unwrap();
-        assert_eq!(manifest.min_graphrt_version.as_deref(), Some(GRAPHRT_VERSION));
+        // The numbers of this build: accepted by a release, and refused by a
+        // pre-release (`1.0.0-rc.0`), which is older than them.
+        match GRAPHRT_VERSION.split_once('-') {
+            None => {
+                let manifest = with(GRAPHRT_VERSION).unwrap();
+                assert_eq!(manifest.min_graphrt_version.as_deref(), Some(GRAPHRT_VERSION));
+            }
+            Some((release, _)) => {
+                let error = with(release).unwrap_err().to_string();
+                assert!(error.contains(&format!("needs graphrt {release} or newer")), "{error}");
+            }
+        }
         assert!(with("0.1.0").is_ok());
         let error = with("999.0.0").unwrap_err().to_string();
         assert!(error.contains("needs graphrt 999.0.0 or newer"), "{error}");
