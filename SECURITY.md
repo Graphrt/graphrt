@@ -7,18 +7,19 @@ plugins, often with access to secrets. We take security reports seriously.
 
 From 1.0, the latest 1.x minor release receives fixes, and the minor release
 before it receives security fixes. When 1.1.0 is released, 1.0.x moves to
-security fixes only and 0.12.x is no longer supported. Fixes ship as patch
+security fixes only and 0.18.x is no longer supported. Fixes ship as patch
 releases of each supported line.
 
 | Version | Supported |
 | --- | --- |
 | 1.0.x | yes |
-| 0.12.x | security fixes only, until 1.1.0 is released |
-| < 0.12 | no |
+| 0.18.x | security fixes only, until 1.1.0 is released |
+| < 0.18 | no |
 
-Until 1.0.0 is released, 0.12.x is the supported line. Surfaces marked
-preview (the gateway and its HA mode, the cloud providers, direct deploys,
-skills and learning, see [docs/compatibility.md](docs/compatibility.md)) get
+A release candidate (`1.0.0-rc.N`) is not a supported line: move to the
+release it led to. Surfaces marked preview (listed in
+[docs/stability.md](docs/stability.md#preview-in-10), for example the Azure
+Container Apps provider, channels, the admin console and the mobile SDK) get
 security fixes like the rest, but a fix may change their behaviour in a minor
 release.
 
