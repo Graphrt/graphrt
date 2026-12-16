@@ -5,6 +5,12 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/Graphrt/graphrt"
+homepage = "https://github.com/Graphrt/graphrt"
+documentation = "https://docs.rs/graphrt-wasm-guest"
+readme = "README.md"
+keywords = ["wasm", "plugin", "graphrt", "workflow", "sdk"]
+categories = ["wasm", "development-tools"]
+rust-version = "1.89"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

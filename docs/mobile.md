@@ -33,7 +33,7 @@ yet. What is in place, and what is missing before it can be called stable:
 | Android sample in an emulator (API 34, x86_64) | Run on every pull request, and passes on `main` |
 | iOS sample in a simulator | Runs on `main`, every night and on pull requests with the `macos` label. Its macOS jobs did not start on `main` after 2026-12-12 (they are cancelled before their first step), so the last proven run is older |
 | Real devices | Not tested by anyone yet, see [Testing on devices](#testing-on-devices) |
-| Distribution | The AAR and the Swift package are files of each GitHub release. The Maven Central artifact is not published (the owner has to set it up, see [Publishing](#publishing)), and the Swift package has no git URL to add |
+| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed, up to 0.8.0 (published 2026-12-01). The release workflow has uploaded every later version to the Central Portal, where each waits in `VALIDATED` until an owner presses **Publish** (see [Publishing](#publishing)). The Swift package has no git URL to add |
 
 ## Install
 
@@ -54,8 +54,9 @@ dependencies {
 ```
 
 The AAR carries R8 rules for JNA and the binding, so minified release builds
-keep working. A Maven Central artifact (`com.graphrt:graphrt-android`) is
-prepared but not published yet (see [Publishing](#publishing)).
+keep working. The AAR is also on Maven Central as
+`com.graphrt:graphrt-android`, up to the version the owner published last
+(see [Publishing](#publishing)).
 
 ### iOS
 
@@ -678,7 +679,9 @@ The release workflow ([`release.yml`](../.github/workflows/release.yml))
 attaches `graphrt-android-<version>.aar`, `GraphrtFFI.xcframework.zip` and
 `graphrt-swift-<version>.zip` to every GitHub release, with SHA256SUMS.
 
-The `maven-central` job is off until the owner sets it up:
+The `maven-central` job is on (`PUBLISH_MAVEN=true`) and the four steps below are done: the namespace
+`com.graphrt` is verified, the signing key and the Portal token are secrets of the `maven-central`
+environment. What each version still needs is that someone presses **Publish**. A new setup needs:
 
 1. A Central Portal account at <https://central.sonatype.com> and the
    namespace `com.graphrt`, verified with the DNS TXT record the portal shows,
@@ -692,6 +695,8 @@ The `maven-central` job is off until the owner sets it up:
 4. The repository variable `PUBLISH_MAVEN=true`.
 
 The upload is user managed: it waits in the Central Portal until someone
-presses **Publish**. A Swift package registry or a separate `graphrt-swift`
+presses **Publish**, and the job ends green once Central has validated the bundle. To publish a version
+by the release alone, change `publishingType=USER_MANAGED` to `AUTOMATIC` in the workflow (then a
+validated bundle is published and cannot be taken back). A Swift package registry or a separate `graphrt-swift`
 repository (so apps can add the package by git URL) are possible later steps
 and need no change to the artifacts.

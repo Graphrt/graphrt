@@ -262,6 +262,9 @@ jobs:
         run: cargo build --release --target wasm32-unknown-unknown --manifest-path sdk/wasm/examples/text-tools/Cargo.toml
       - name: Run it in the host
         run: GRAPHRT_GUEST_WASM="$PWD/sdk/wasm/examples/text-tools/target/wasm32-unknown-unknown/release/text_tools.wasm" cargo test -p graphrt-wasm --test guest_sdk
+      # What the release publishes: the package must build from its own files alone.
+      - name: The crate packages and builds as crates.io would build it
+        run: cargo publish --dry-run --manifest-path sdk/wasm/rust/graphrt-wasm-guest/Cargo.toml
 
   size:
     name: binary size
