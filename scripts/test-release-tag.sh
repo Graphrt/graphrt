@@ -54,4 +54,14 @@ expect "bump outside a release PR" skip "fix: bump the version by accident (#6)"
 cargo 1.3.0 1.3.0; git add -A; git commit -qm "chore(release): 1.3.0 (#7)"
 expect "no CHANGELOG section" skip "chore(release): 1.3.0 (#7)"
 
+# A release candidate is tagged like a release, and so is the release after it.
+cargo 2.0.0-rc.0 2.0.0-rc.0; changelog $'## [2.0.0-rc.0] - 2026-04-01\n\n## [1.1.0] - 2026-02-01\n'
+git add -A; git commit -qm "chore(release): 2.0.0-rc.0 (#8)"
+expect "release candidate" create "chore(release): 2.0.0-rc.0 (#8)"
+[[ "$("$script" "$work/repo" | sed -n 's/^tag=//p')" == "v2.0.0-rc.0" ]] || fail "release candidate: wrong tag"
+git tag v2.0.0-rc.0
+cargo 2.0.0 2.0.0; changelog $'## [2.0.0] - 2026-04-08\n\n## [2.0.0-rc.0] - 2026-04-01\n'
+git add -A; git commit -qm "chore(release): 2.0.0 (#9)"
+expect "release after its candidate" create "chore(release): 2.0.0 (#9)"
+
 echo "all release-tag checks passed"

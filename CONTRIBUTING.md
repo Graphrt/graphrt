@@ -169,3 +169,18 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
    The aarch64 macOS binary is then cross compiled and not smoke tested.
    Consumers that need the darwin archives (the Homebrew tap, the Desktop CLI
    pin) wait for them instead of failing.
+6. A release candidate is the same PR with a version like `1.0.0-rc.0`
+   (`scripts/changelog.py release 1.0.0-rc.0`, PR `chore(release): 1.0.0-rc.0`,
+   tag `v1.0.0-rc.0`). The release workflow runs every job, and what differs
+   follows from the `-` in the tag: the GitHub Release is a pre-release and not
+   "Latest" (so `install.sh` without `--version` keeps installing the last full
+   release), the images get their version tag only (`1.0.0-rc.0`,
+   `1.0.0-rc.0-gateway`, ...), npm publishes with the dist-tag `next`, the
+   Homebrew tap stays as it is, and the release notes use
+   `.github/release-notes/install-prerelease.md`. crates.io and Maven Central
+   get the candidate too, and a version there can be yanked but never removed.
+   `cargo install` picks a candidate only when its version is named.
+   collab.graphrt.com is deployed with the candidate's `-collab` image and
+   smoke tested like a release. Put it back with
+   `gh workflow run collab-deploy.yml -f version=<last release>` when the
+   candidate should not stay there.
