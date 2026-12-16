@@ -294,16 +294,30 @@ fn reserved(path: &str) -> Result<(), BundleError> {
 /// of the bundled plugins when that is newer, so a host too old for one of
 /// them refuses the bundle before it loads any plugin.
 fn runtime_requirement(plugin_minimum: Option<[u64; 3]>) -> String {
-    let version = env!("CARGO_PKG_VERSION");
-    let mut parts = version.split('.');
+    requirement_of(env!("CARGO_PKG_VERSION"), plugin_minimum)
+}
+
+/// [`runtime_requirement`] for the builder `version`. A pre-release builder
+/// (`1.0.0-rc.0`) writes its whole version (`>=1.0.0-rc.0`): it is older than
+/// `1.0`, so `>=1.0` would make it refuse the bundles it builds.
+fn requirement_of(version: &str, plugin_minimum: Option<[u64; 3]>) -> String {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let mut parts = core.split('.');
     let (Some(major), Some(minor)) = (parts.next(), parts.next()) else { return String::new() };
-    let builder = [major, minor].map(|part| part.parse::<u64>().ok());
-    match (plugin_minimum, builder) {
-        (Some([pa, pb, pc]), [Some(major), Some(minor)]) if [pa, pb, pc] > [major, minor, 0] => {
-            format!(">={pa}.{pb}.{pc}")
-        }
-        _ => format!(">={major}.{minor}"),
-    }
+    let patch = parts.next().unwrap_or("0");
+    let own = if pre.is_some() { format!(">={version}") } else { format!(">={major}.{minor}") };
+    let ([Some(major), Some(minor), Some(patch)], Some([pa, pb, pc])) =
+        ([major, minor, patch].map(|part| part.parse::<u64>().ok()), plugin_minimum)
+    else {
+        return own;
+    };
+    // A release is newer than its pre-releases: a plugin that needs 1.0.0 raises
+    // the requirement of a bundle built by 1.0.0-rc.0.
+    let newer = if pre.is_some() { [pa, pb, pc] >= [major, minor, patch] } else { [pa, pb, pc] > [major, minor, 0] };
+    if newer { format!(">={pa}.{pb}.{pc}") } else { own }
 }
 
 /// `MAJOR.MINOR.PATCH` as numbers, or `None` when `text` is not of that form
@@ -497,6 +511,13 @@ mod tests {
         assert!(runtime_requirement(None).starts_with(">="));
         assert_eq!(runtime_requirement(Some([0, 0, 1])), runtime_requirement(None), "an older plugin minimum");
         assert_eq!(runtime_requirement(Some([999, 0, 3])), ">=999.0.3");
+        assert_eq!(requirement_of("1.2.3", None), ">=1.2");
+        assert_eq!(requirement_of("1.2.3", Some([1, 2, 0])), ">=1.2");
+        assert_eq!(requirement_of("1.2.3", Some([1, 2, 1])), ">=1.2.1");
+        // A pre-release builder names itself, and its release is newer than it.
+        assert_eq!(requirement_of("1.0.0-rc.0", None), ">=1.0.0-rc.0");
+        assert_eq!(requirement_of("1.0.0-rc.0", Some([0, 18, 0])), ">=1.0.0-rc.0");
+        assert_eq!(requirement_of("1.0.0-rc.0", Some([1, 0, 0])), ">=1.0.0");
     }
 
     #[test]

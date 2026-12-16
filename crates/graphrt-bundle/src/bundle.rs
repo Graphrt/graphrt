@@ -419,15 +419,50 @@ fn version_mismatch(requirement: &str, current: &str) -> Option<String> {
         Err(e) => return Some(format!("invalid runtime requirement `{requirement}`: {e}")),
     };
     match semver::Version::parse(current) {
-        Ok(v) if req.matches(&v) => None,
+        Ok(v) if req.matches(&v) || prerelease_meets(&req, &v) => None,
         Ok(v) => Some(format!("bundle requires graphrt {requirement}, this is {v}")),
         Err(e) => Some(format!("cannot parse runtime version `{current}`: {e}")),
     }
 }
 
+/// Whether the pre-release runtime `current` meets `req` by plain version order.
+/// `semver` matches a pre-release only against a comparator of the same
+/// `major.minor.patch` that names a pre-release too, so `1.1.0-rc.0` would
+/// refuse a bundle that needs `>=1.0`. Here `>=` compares in order: a
+/// pre-release is older than its release (`1.0.0-rc.0` does not meet `>=1.0`)
+/// and newer than every release before it.
+fn prerelease_meets(req: &semver::VersionReq, current: &semver::Version) -> bool {
+    !current.pre.is_empty()
+        && !req.comparators.is_empty()
+        && req.comparators.iter().all(|c| {
+            if c.op != semver::Op::GreaterEq {
+                return c.matches(current);
+            }
+            let mut floor = semver::Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
+            floor.pre = c.pre.clone();
+            *current >= floor
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prerelease_runtimes() {
+        // A candidate runs what it builds, and what an older release built.
+        assert!(version_mismatch(">=1.0.0-rc.0", "1.0.0-rc.0").is_none());
+        assert!(version_mismatch(">=1.0.0-rc.0", "1.0.0-rc.1").is_none());
+        assert!(version_mismatch(">=1.0.0-rc.0", "1.0.0").is_none());
+        assert!(version_mismatch(">=1.0.0-rc.0", "1.1.0").is_none());
+        assert!(version_mismatch(">=0.18", "1.0.0-rc.0").is_none());
+        assert!(version_mismatch(">=1.0", "1.1.0-rc.0").is_none());
+        // It is older than its release, and an older runtime refuses its bundles.
+        assert!(version_mismatch(">=1.0", "1.0.0-rc.0").is_some());
+        assert!(version_mismatch(">=1.0.0", "1.0.0-rc.0").is_some());
+        assert!(version_mismatch(">=1.0.0-rc.1", "1.0.0-rc.0").is_some());
+        assert!(version_mismatch(">=1.0.0-rc.0", "0.18.0").is_some());
+    }
 
     #[test]
     fn version_requirements() {

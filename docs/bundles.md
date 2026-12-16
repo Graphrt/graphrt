@@ -102,7 +102,11 @@ The manifest records what a host must provide:
 - `graphrt` — the runtime version requirement: `>=major.minor` of the graphrt
   that built the bundle, or `>=` the highest `min_graphrt_version` of its
   plugins when that is newer (see
-  [plugin-manifest.md](plugin-manifest.md#minimum-graphrt-version)).
+  [plugin-manifest.md](plugin-manifest.md#minimum-graphrt-version)). A
+  pre-release of graphrt writes its whole version (`>=1.0.0-rc.0`), so it and
+  every later version run the bundle. A pre-release is older than its release:
+  `1.0.0-rc.0` refuses a bundle that needs `>=1.0`, and runs one that needs
+  `>=0.18`.
 
 `graphrt bundle inspect` (or `Bundle::check` in Rust) reports whether this build
 can run the bundle after registering its WebAssembly plugins.
