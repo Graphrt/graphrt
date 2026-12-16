@@ -243,6 +243,9 @@ in-process, `-j` at a time.
 | `--fail-exit-code CODE` | Exit code of a failed gate (default 5). |
 | `--include-events` | Add the run events to the JSON results. |
 | `--timeout-ms`, `--providers`, `--model`, `--knowledge`, `--mcp`, `--plugins`, `--env-file`, ... | As for `run`; `--timeout-ms` applies per test. |
+| `--files-dir DIR`, `--memory-dir DIR`, `--memory-tenant NAME`, `--memory-embedder SPEC` | As for `serve`: the folder of `local_file` references, and the store, tenant and embedder of the long term memory of `agent` nodes. |
+| `--trust-key HEX`, `--bundle-env NAME`, `--bundle-env-allow-credential NAME`, `--no-bundle-prices`, `--bundle-process-plugins` | What a bundle (`.grt`) may be, get and run, as for `serve` (see [bundles](bundles.md)). |
+| `--plugin-sandbox MODE`, `--plugin-sandbox-level LEVEL`, `--otel-stdout` | The plugin sandbox (see [plugin sandbox](plugin-sandbox.md)) and OpenTelemetry spans on stderr, as for `run`. |
 
 See [evals.md](evals.md) for the file format, the assertion types, replay
 cassettes, CI and Promptfoo interop.
@@ -426,11 +429,24 @@ not fail validation.
 position is unknown; `nodes` and `edges` counts are added when the document
 is valid. The exit code is 2 when there are errors.
 
+## `graphrt inspect`
+
+`graphrt inspect <workflow> [--json]` shows what a workflow needs before it
+runs: its nodes, its start inputs, the `env.*` variables it declares (names
+only, never values), the node kinds this binary does not have, which project
+config was read and what that file sets. It does not run anything and calls no
+model. Exit code `0` when the workflow loads (missing node kinds are listed,
+not an error), `2` when the file cannot be read or parsed. It takes the plugin
+flags of `validate` (`--plugins`, `--no-default-plugins`, `--trust-plugin`,
+`--plugin-sandbox MODE`, `--plugin-sandbox-level LEVEL`,
+`--bundle-process-plugins`) and `--config FILE` / `--no-config`.
+
 ## `graphrt schema`
 
 Prints the JSON Schema (draft 2020-12) of workflow documents for the node
 kinds in this binary, including plugins found in the plugin search paths
-(`--plugins`, `--no-default-plugins`). The repository ships the schema of the
+(`--plugins`, `--no-default-plugins`, `--trust-plugin`, `--plugin-sandbox MODE`,
+`--plugin-sandbox-level LEVEL`, `--bundle-process-plugins`). The repository ships the schema of the
 default build as `schema/workflow-v1.schema.json`
 (`graphrt schema --no-default-plugins`); point your editor at a generated
 file to get completion for your plugins' node kinds too. See
@@ -446,6 +462,9 @@ builders use the catalog to render node palettes and config forms.
 
 Plugin kinds are included (their `source` is `plugin:<name>`) for every plugin
 found in the plugin search paths; see [`graphrt plugin`](#graphrt-plugin).
+The plugin flags are those of `schema` (`--plugins`, `--no-default-plugins`,
+`--trust-plugin`, `--plugin-sandbox MODE`, `--plugin-sandbox-level LEVEL`,
+`--bundle-process-plugins`).
 
 ## `graphrt plugin`
 
@@ -458,8 +477,8 @@ one broken plugin never blocks unrelated workflows.
 | --- | --- |
 | `graphrt plugin list [--json]` | Every plugin found: name, version, runtime, node kinds, tools, and load errors. |
 | `graphrt plugin install <dir\|git-url> [--rev R] [--subdir P] [--dir D]` | Copy a plugin into `~/.graphrt/plugins/<name>` (or `D`), verify its checksums and check that it loads. Git sources (`https://…`, `git@…`, `*.git`) are cloned with the `git` executable; `--rev` picks a branch or tag. |
-| `graphrt plugin install <name>[@version] [--index I] [--index-key K] [--yes] [--dir D]` | Install from the plugin catalog: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
-| `graphrt plugin search [query] [--index I] [--index-key K]` | Catalog plugins whose name or description contains `query`: name, latest version, status and a one-line description. |
+| `graphrt plugin install <name>[@version] [--marketplace URL] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`, `off` turns it off; with `--index` the static signed index is used). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
+| `graphrt plugin search [query] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K]` | Catalog plugins whose name or description contains `query`: name, latest version, status and a one-line description. |
 | `graphrt plugin remove <name> [--dir D]` | Delete an installed plugin. |
 | `graphrt plugin info <name> [--json]` | Manifest summary and node descriptors. |
 | `graphrt plugin run <plugin> <operation> [-i key=value] [--inputs-json JSON\|FILE\|-] [--timeout-ms MS]` | Run one operation (a node kind of the plugin, with or without the `<plugin>.` prefix) and print its outputs as one JSON object on stdout. See [Running one operation](#running-one-operation). |
@@ -668,6 +687,45 @@ See [Installing from the plugin catalog](plugins.md#installing-from-the-plugin-c
 Unknown names and versions are usage errors (exit code 2); download, signature,
 rollback, checksum and extraction failures exit with 1.
 
+## `graphrt kb`
+
+`graphrt kb --knowledge FILE <command>` fills, queries and syncs the knowledge base
+that `knowledge-retrieval` nodes and [`/v1/knowledge`](serving.md#knowledge-base-api) use. The
+config file is the one `serve --knowledge` reads (datasets, stores, embedders;
+datasets created over the API are read from the file next to it). `--env-file`
+and `--allow-shared-env-file` work as for `run`.
+
+| Command | Description |
+| --- | --- |
+| `graphrt kb --knowledge F ingest --dataset ID [--keep-old] FILES...` | Extract, chunk, embed and store files (PDF, DOCX, XLSX, HTML, Markdown, ...). The document id is the path as you gave it, and ingesting a path again replaces its earlier version: chunks the new text no longer has are removed, unchanged chunks are not embedded again. `--keep-old` leaves the chunks of the earlier version in place. `--replace` is the default and stays accepted. It prints one line per file and a `done:` line. |
+| `graphrt kb --knowledge F query --dataset ID [--dataset ID]... [--top-k N] "<query>"` | Print the best matching chunks (default 4) as a JSON array of hits: `id`, `dataset_id`, `document_id`, `title`, `content`, `score`, `metadata`. |
+| `graphrt kb --knowledge F sync [--source NAME]...` | Sync the `sources:` of the config now (every source, or the named ones). See [knowledge connectors](knowledge-connectors.md). |
+
+Exit codes: `0` success, `1` a file could not be ingested or a source failed to sync, `2` a command line
+mistake: an unknown dataset, an unreadable file or config, or a config without `sources:` for `sync`.
+
+## `graphrt memory`
+
+In builds with the `memory` cargo feature (the release binaries). What `agent` nodes with
+`long_term_memory` remember about users, for the owner of the server: the same store as
+[`/v1/memory`](memory.md#for-the-owner-v1memory-and-graphrt-memory).
+
+| Command | Description |
+| --- | --- |
+| `graphrt memory list AGENT [--user U] [--pending] [--query WORDS]` | The notes of a user, or of the agent itself without `--user`. `--pending` shows the notes that wait for review, `--query` those that match the words. |
+| `graphrt memory add AGENT "<text>" [--user U]` | Add a note yourself: it is used from the next run on. |
+| `graphrt memory approve\|reject AGENT ID [--user U]` | Use a note that waits, or remove it. |
+| `graphrt memory forget AGENT ID [--user U]` | Remove one note. |
+| `graphrt memory export AGENT USER` | Everything kept about a user, as JSON. |
+| `graphrt memory forget-user AGENT USER` | Erase a user: their notes, and their lessons in the lesson store. |
+| `graphrt memory audit AGENT [--limit N]` | The audit log (no note text is in it), the last 200 entries or `N`. |
+| `graphrt memory graph ...` | Read the notes of a user into the memory graph again, or print the graph (feature `memory-graph`). |
+
+All take `--dir DIR` (default `$GRAPHRT_MEMORY_DIR`, else `~/.graphrt/memory`), `--tenant NAME` (for a
+server started with `--memory-tenant`), `--learning-dir DIR` (the lesson store `forget-user`
+erases too, default `$GRAPHRT_LEARNING_DIR`, else `~/.graphrt/learning`), `--json` and `--actor NAME`.
+See [memory.md](memory.md).
+
 ## `graphrt skill`
 
 In the release binaries and in builds with the `skills` cargo feature. Skills
@@ -679,7 +737,7 @@ are `SKILL.md` packages an `agent` node loads on demand (`skills: [name]`).
 | `graphrt skill inspect <name\|dir>` | A skill before or after installing: tool requests, files, findings. |
 | `graphrt skill install <dir> [--grant T]... [--allow T]... [--accept-findings] [--replace]` | Install a skill directory or the skills of an Agent Plugins package. |
 | `graphrt skill install <name>[@version]`, `graphrt skill search [query]` | Install from, or list, the signed catalog (`--index`, `--index-key`). |
-| `graphrt skill draft --model P/N (--describe TEXT \| --conversation FILE)` | Write a new skill from plain language or an example conversation, as a folder to review and install. |
+| `graphrt skill draft --model P/N (--describe TEXT \| --conversation FILE) [--tool T]... [--out DIR]` | Write a new skill from plain language or an example conversation, as a folder `<name>/SKILL.md` in `--out` (default `.`) to review and install. `--tool provider/tool` names a tool the draft may ask for (asking grants nothing). |
 | `graphrt skill grant <name> [--grant T]... [--allow T]...` | Replace the tools granted to a skill. |
 | `graphrt skill enable\|disable\|remove <name>` | Manage an installed skill. |
 
@@ -699,7 +757,7 @@ earlier feedback.
 | `graphrt learn approve\|reject\|retire\|promote\|delete AGENT ID` | Decide about, widen or remove a lesson. |
 | `graphrt learn edit AGENT ID "<text>"` | Correct a lesson. |
 | `graphrt learn forget AGENT --user U` / `--run R` | Remove everything from a user or a run. |
-| `graphrt learn feedback AGENT --run R --comment "<text>"` then `distill AGENT` | Record feedback, then turn it into proposals. |
+| `graphrt learn feedback AGENT --run R --comment "<text>" [--user U [--authenticated]]` then `distill AGENT` | Record feedback, then turn it into proposals. `--authenticated` says that the user was verified (a signed in user): without it the feedback counts like any other unverified content. |
 | `graphrt learn policy AGENT [--auto-approve BOOL]`, `audit AGENT` | Settings and history. |
 
 All take `--dir <DIR>` (default `$GRAPHRT_LEARNING_DIR`, else

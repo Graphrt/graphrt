@@ -254,6 +254,12 @@ its agents read (`$GRAPHRT_SKILLS_DIR`, else `~/.graphrt/skills`).
 | PATCH | `/v1/skills/{name}` | `{enabled?, grants?}` | The updated skill |
 | DELETE | `/v1/skills/{name}` | | `204` |
 
+A grant is `{tool, mode}`: `tool` is `provider/tool` or `provider/*` exactly as the skill asks for
+it in `requested_tools`, and `mode` is `ask` (each call waits for approval, the default) or `allow`.
+`grants` in a body replaces the grants of the skill, and a tool the skill does not ask for is
+refused with `400`. `drafts` is also a valid skill name: `GET`, `PATCH` and `DELETE` of
+`/v1/skills/drafts` reach that skill, and `POST` is the draft check.
+
 **Who may call them.** These are owner actions: a grant decides which tools a
 skill reaches in every later run.
 

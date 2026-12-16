@@ -255,9 +255,14 @@ pub enum KbCommand {
         /// Target dataset id.
         #[arg(long)]
         dataset: String,
-        /// Replace chunks of documents that were ingested before.
-        #[arg(long)]
+        /// Replace the chunks of a document that was ingested before, so a changed file leaves
+        /// nothing of its old version behind. This is the default, as over HTTP; the flag stays
+        /// so that scripts that pass it keep working.
+        #[arg(long, conflicts_with = "keep_old")]
         replace: bool,
+        /// Keep the chunks of an earlier version that the new version no longer has.
+        #[arg(long)]
+        keep_old: bool,
         /// Files to ingest.
         #[arg(required = true)]
         files: Vec<PathBuf>,
