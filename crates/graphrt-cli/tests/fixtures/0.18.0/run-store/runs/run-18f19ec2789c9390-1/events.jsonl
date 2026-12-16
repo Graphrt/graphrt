@@ -1,0 +1,8 @@
+{"type":"run_started","run_id":"run-18f19ec2789c9390-1","resumed":false}
+{"type":"node_started","frame":"","node_id":"start","exec_id":"1a27cedbade-3b3e44e7-0","kind":"start","title":"start","attempt":1}
+{"type":"node_succeeded","frame":"","node_id":"start","exec_id":"1a27cedbade-3b3e44e7-0","outputs":{"name":"Ada","excited":false},"elapsed_ms":0}
+{"type":"node_started","frame":"","node_id":"greet","exec_id":"1a27cedbade-447438f2-1","kind":"template-transform","title":"greet","attempt":1}
+{"type":"node_succeeded","frame":"","node_id":"greet","exec_id":"1a27cedbade-447438f2-1","outputs":{"output":"Hello, Ada."},"elapsed_ms":0}
+{"type":"node_started","frame":"","node_id":"end","exec_id":"1a27cedbade-c5aabccd-2","kind":"end","title":"end","attempt":1}
+{"type":"node_succeeded","frame":"","node_id":"end","exec_id":"1a27cedbade-c5aabccd-2","outputs":{"greeting":"Hello, Ada."},"elapsed_ms":0}
+{"type":"run_succeeded","outputs":{"greeting":"Hello, Ada."},"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0},"handled_errors":0,"elapsed_ms":0}

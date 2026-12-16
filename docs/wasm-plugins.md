@@ -185,6 +185,17 @@ raise them.
 All buffers are UTF-8 JSON in the guest's exported `memory`. A packed return
 value is `(ptr << 32) | len` as `i64`.
 
+**Stable from 1.0.** ABI version 1 only grows: a later release may add an
+optional export, an optional import, or an optional field to the manifest, the
+request or the response, and a guest has to ignore fields it does not know.
+It never removes or renames one, and never changes what one means. A module
+built for version 1 by any release of the SDK still loads and runs (the tests
+load modules built by the first SDK, by 0.6.5 and by the current one). A
+change that older modules cannot follow becomes ABI version 2 in a major
+release, and a host refuses a module whose `graphrt_abi_version` it does not
+know, with both versions in the error. The default values in the
+[limits reference](#limits-reference) may change.
+
 ### Guest exports
 
 | Export | Signature | Purpose |
@@ -372,7 +383,13 @@ cargo build --release --target wasm32-unknown-unknown
 See [`sdk/wasm/examples/text-tools`](../sdk/wasm/examples/text-tools) for a
 complete plugin with a streaming node and a branching node (≈150 KB `.wasm`).
 
-Tools: list them with `Manifest::tool(name, description, parameters)`,
+The Rust guest SDK (`graphrt-wasm-guest`) is not published to crates.io yet, so
+it is still **preview**: add it by path. CI builds the example below and runs it
+in the host on every change to the SDK.
+
+Tools: list them with `Manifest::tool(name, description, parameters)`
+(`Manifest::tool_with_effects(.., &[Effect::Send])` when a call sends or pays,
+so an agent asks first),
 implement `Plugin::call_tool(ToolCall) -> Result<ToolResult, PluginError>`
 (`call.env("NAME")`, `call.secret("user_jwt")`) and export with
 `export_plugin!(MyPlugin, tools)`. Outbound HTTP:

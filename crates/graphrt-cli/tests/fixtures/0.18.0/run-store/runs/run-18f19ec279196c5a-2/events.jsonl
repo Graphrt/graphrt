@@ -1,0 +1,6 @@
+{"type":"run_started","run_id":"run-18f19ec279196c5a-2","resumed":false}
+{"type":"node_started","frame":"","node_id":"start","exec_id":"1a27cedbae6-46e130d8-3","kind":"start","title":"start","attempt":1}
+{"type":"node_succeeded","frame":"","node_id":"start","exec_id":"1a27cedbae6-46e130d8-3","outputs":{"amount":1200,"reason":"New laptop"},"elapsed_ms":0}
+{"type":"node_started","frame":"","node_id":"review","exec_id":"1a27cedbae6-c617b4b3-4","kind":"human-input","title":"review","attempt":1}
+{"type":"node_paused","frame":"","node_id":"review","exec_id":"1a27cedbae6-c617b4b3-4","reason":{"frame":"","node_id":"review","kind":"human_input","data":{"prompt":"Approve an expense of 1200 for: New laptop?","fields":[{"name":"note","label":"Comment","type":"text","required":false,"default":null}],"actions":[{"id":"approve","title":"Approve"},{"id":"reject","title":"Reject"}],"timeout_ms":null,"on_expire":{"kind":"stop"}}}}
+{"type":"run_paused","reasons":[{"frame":"","node_id":"review","kind":"human_input","data":{"prompt":"Approve an expense of 1200 for: New laptop?","fields":[{"name":"note","label":"Comment","type":"text","required":false,"default":null}],"actions":[{"id":"approve","title":"Approve"},{"id":"reject","title":"Reject"}],"timeout_ms":null,"on_expire":{"kind":"stop"}}}]}

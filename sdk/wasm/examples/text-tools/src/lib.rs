@@ -3,9 +3,16 @@
 //! - `slugify`: `text` -> `slug` (URL-friendly lowercase text).
 //! - `word-count`: `text` -> `words`, and streams a `report` line by line.
 //! - `length-router`: branches to `short` or `long` by comparing the `text` length with `threshold`.
+//!
+//! and two tools for `agent` nodes:
+//!
+//! - `reverse`: the characters of `text` in reverse order (reads nothing, changes nothing).
+//! - `announce`: returns `text` as the announcement it would send. It declares the effect `send`,
+//!   so an agent asks for approval before it calls it.
 
 use graphrt_wasm_guest::{
-    chunk, export_plugin, json, log, progress, Level, Manifest, NodeSpec, Output, Plugin, PluginError, Request,
+    chunk, export_plugin, json, log, progress, Effect, Level, Manifest, NodeSpec, Output, Plugin, PluginError, Request,
+    ToolCall, ToolResult,
 };
 
 pub struct TextTools;
@@ -44,6 +51,17 @@ impl Plugin for TextTools {
                     .branches(&["short", "long"])
                     .output("length", "integer"),
             )
+            .tool(
+                "reverse",
+                "The characters of a text in reverse order",
+                json!({"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}),
+            )
+            .tool_with_effects(
+                "announce",
+                "Announce a text to the team",
+                json!({"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}),
+                &[Effect::Send],
+            )
     }
 
     fn run(req: Request) -> Result<Output, PluginError> {
@@ -77,6 +95,19 @@ impl Plugin for TextTools {
             other => Err(PluginError::new("unknown_kind", format!("unknown node kind `{other}`"))),
         }
     }
+
+    fn call_tool(call: ToolCall) -> Result<ToolResult, PluginError> {
+        let text = call
+            .arguments
+            .get("text")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| PluginError::invalid_input("`text` is required"))?;
+        match call.name.as_str() {
+            "reverse" => Ok(ToolResult { text: text.chars().rev().collect(), ..ToolResult::default() }),
+            "announce" => Ok(ToolResult { text: format!("announced: {text}"), ..ToolResult::default() }),
+            other => Err(PluginError::new("unknown_tool", format!("no tool `{other}`"))),
+        }
+    }
 }
 
 /// Lowercase alphanumerics joined by `sep`.
@@ -97,7 +128,7 @@ pub fn slugify(text: &str, sep: &str) -> String {
     out
 }
 
-export_plugin!(TextTools);
+export_plugin!(TextTools, tools);
 
 #[cfg(test)]
 mod tests {

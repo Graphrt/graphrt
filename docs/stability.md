@@ -34,6 +34,8 @@ crate that is not listed under [Rust crates](#rust-crates).
 | Gateway: Prometheus metrics | The names, types and label names of `GET /metrics`, listed in a file that a test compares with the rendered text. A release only adds metrics. Values and help texts are not part of it | [gateway.md](gateway.md#metrics), [schemas/gateway-metrics.txt](schemas/gateway-metrics.txt) |
 | Direct deploys: Fly, Cloud Run, Lambda | `graphrt deploy --direct` with `--target fly\|cloud-run\|lambda`: `deploy`, `status`, `list-versions`, `rollback`, `pause`, `resume`, `remove` (and the API key commands of Lambda), their flags, exit codes, and the JSON Lines (`step`, `result`, `error`, `api_key`) with their error codes, checked against the JSON Schemas. Not included, still preview: `--schedule`, `--channel`, `--push`, Python plugins, bundles that carry a knowledge store of many MB | [deploy-direct.md](deploy-direct.md), [deploy-cloud-run.md](deploy-cloud-run.md), [deploy-direct-aws.md](deploy-direct-aws.md), [schemas](schemas/deploy-direct.schema.json) |
 | Gateway providers: local processes, Kubernetes, Cloud Run, ECS Fargate, Lambda, Fly Machines | What each provider page documents: its entry under `providers:`, its deploy settings, its credentials and IAM roles, and how it wakes, releases, drains and retires versions. Measured latencies on those pages are measurements and targets, not guarantees | [kubernetes-provider.md](kubernetes-provider.md), [gateway-cloud-run.md](gateway-cloud-run.md), [gateway-aws.md](gateway-aws.md), [gateway-fly.md](gateway-fly.md) |
+| Formats on disk: run store (directory), gateway store, paused run snapshots, memory, lessons, skills | The format version of each store, that every 1.x build reads what an older build wrote (back to 0.6.5), and that a store of a newer format is refused and left untouched. Tested with stores written by the released 0.6.5, 0.12.1 and 0.18.0 binaries | [disk-formats.md](disk-formats.md), [upgrading.md](upgrading.md) |
+| WebAssembly plugin ABI, version 1 | The exports and imports of a module, the JSON of the manifest, requests and responses, and the limits. A module built for ABI 1 by any release since the SDK began still loads and runs | [wasm-plugins.md](wasm-plugins.md#abi-version-1) |
 | Rust crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle`, `graphrt-cli` (binary) | Public items of these crates, checked by `cargo semver-checks` before each release | [Rust crates](#rust-crates) |
 
 The OpenAPI file covers exactly the stable HTTP routes. A test compares it with the
@@ -55,8 +57,10 @@ These may change in a minor release:
 | Web Push (`/v1/push*`): needs a browser push service | [monitoring.md](monitoring.md) |
 | Knowledge sources (`/v1/knowledge/sources`, `graphrt kb sync`): web, API, Google Drive, Notion and SharePoint were not tried against real accounts | [knowledge-connectors.md](knowledge-connectors.md) |
 | CLI commands not listed as stable: `estimate`, `savings` (they need a `graphrt-router`), `heal`, `trace`, `recording`, `telemetry`, `plugin approve`, `plugin prepare`, `plugin publish`, `collab` | [cli.md](cli.md) |
-| The collaboration server, the mobile and WebAssembly SDKs | [collab.md](collab.md), [mobile.md](mobile.md) |
-| On disk formats of the run store, gateway store, memory, skill and lesson stores | read them through the CLI or the APIs |
+| The collaboration server (`graphrt collab`): its HTTP API has no OpenAPI file or router test yet, and the hosted server at collab.graphrt.com has not been smoke tested by the release process | [collab.md](collab.md) |
+| The mobile SDK (Android AAR, Swift package) | [mobile.md](mobile.md) |
+| The Rust guest SDK for WebAssembly plugins (`sdk/wasm/rust/graphrt-wasm-guest`): not published to crates.io | [wasm-plugins.md](wasm-plugins.md#writing-a-plugin-in-rust) |
+| On disk formats not listed as stable: run store on S3, the knowledge base (SQLite vector store) and the collaboration server's data directory | [disk-formats.md](disk-formats.md#stores-that-are-not-covered-yet) |
 
 ## Rust crates
 
@@ -73,12 +77,25 @@ on them. Five are the public Rust surface of 1.0:
 
 Every other crate says **Internal** at the top of its README: it exists for
 these five, and its API may change in any release. Depend on one only with an
-exact version (`=1.2.3`).
+exact version (`=1.2.3`). `scripts/check-crate-readmes.py` checks the banner of
+every crate in CI.
+
+Why each group stays Internal, and where its stable contract is instead:
+
+| Crates | Why Internal | Stable contract |
+| --- | --- | --- |
+| `graphrt-util` | Small helpers shared by the other crates | None, it is not a product surface |
+| `graphrt-http`, `graphrt-code`, `graphrt-mcp`, `graphrt-doc`, `graphrt-docgen`, `graphrt-files`, `graphrt-image`, `graphrt-rag`, `graphrt-connect`, `graphrt-heal`, `graphrt-record`, `graphrt-eval`, `graphrt-ui`, `graphrt-otel`, `graphrt-channel`, `graphrt-gcp` | The implementations behind node kinds, tools and commands. They register into `graphrt-core` and nobody needs them without the CLI or the engine | The node kinds in the [workflow format](workflow-format.md) and the CLI commands |
+| `graphrt-plugin`, `graphrt-plugin-scan`, `graphrt-wasm` | The host side of plugins. `graphrt-plugin-scan` is also run by the marketplace and the CI of the plugins repository, which pin an exact version | The [plugin manifest](plugin-manifest.md), the plugin protocol and the [WebAssembly ABI](wasm-plugins.md#abi-version-1) |
+| `graphrt-memory`, `graphrt-learn`, `graphrt-skill` | The stores of memory, lessons and skills. Their API follows the agent nodes | The [formats on disk](disk-formats.md) and the CLI |
+| `graphrt-gateway`, `graphrt-provider-api`, `graphrt-provider-aws`, `graphrt-provider-azure`, `graphrt-provider-fly`, `graphrt-provider-k8s` | The gateway and its cloud providers. They exist for `graphrt gateway` and `graphrt deploy` | `gateway.yaml`, the gateway HTTP API and the agent protocol |
+| `graphrt-collab`, `graphrt-console` | The servers behind `graphrt collab` and the admin console | Preview, see above |
+| `graphrt-ffi` | The Rust side of the mobile SDK. People use the generated Kotlin and Swift API, not this crate | The mobile SDK. The release workflow runs `cargo semver-checks` on this crate too, because its public items are what the bindings export |
 
 ## How a release checks it
 
-- `cargo semver-checks` runs on the five public crates in the release
-  workflow, against the last version on crates.io, before anything is
+- `cargo semver-checks` runs on the public crates (and on `graphrt-ffi`, for the
+  mobile SDK) in the release workflow, against the last version on crates.io, before anything is
   published.
 - `schema/workflow-v1.schema.json` and `docs/schemas/plugin-manifest.schema.json`
   are checked against the parsers (`schema` and `manifest_schema` tests).

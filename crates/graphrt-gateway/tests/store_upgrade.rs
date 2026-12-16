@@ -69,3 +69,51 @@ fn refuses_a_store_of_a_newer_schema() {
     assert_eq!(user_version(&path), SCHEMA_VERSION + 1, "left as it was");
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// Releases after 0.6.5 whose gateway database is kept as a fixture (`scripts/make-store-fixtures.sh <version>`).
+const LATER_VERSIONS: [&str; 2] = ["0.12.1", "0.18.0"];
+
+fn later_fixture_copy(version: &str, tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("graphrt-gw-upgrade-{version}-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let target = dir.join("gateway.db");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{version}/gateway.db"));
+    std::fs::copy(source, &target).expect("copy fixture");
+    target
+}
+
+#[tokio::test]
+async fn opens_the_stores_of_later_releases() {
+    for version in LATER_VERSIONS {
+        let path = later_fixture_copy(version, "open");
+        assert_eq!(user_version(&path), SCHEMA_VERSION, "{version} stamped its schema version");
+
+        let store = SqliteStore::open(&path).unwrap_or_else(|error| panic!("{version}: {error}"));
+        let page = store.list(RunFilter::default()).await.expect("list");
+        assert_eq!(page.runs.len(), 2, "{version}");
+        let done = page.runs.iter().find(|run| run.status == RunStatus::Succeeded).expect("a succeeded run");
+        assert_eq!(done.outputs.get("greeting").and_then(|value| value.as_str()), Some("Hello, Ada."), "{version}");
+        assert_eq!(store.events(&done.run_id, 0).await.expect("events").len(), 8, "{version}");
+
+        let paused = page.runs.iter().find(|run| run.status == RunStatus::Paused).expect("a paused run");
+        let snapshot = store.load_snapshot(&paused.run_id).await.expect("snapshot").expect("paused run has one");
+        assert_eq!(snapshot.format, graphrt_core::snapshot::SNAPSHOT_FORMAT, "{version}");
+        assert_eq!(snapshot.run_id, paused.run_id, "{version}");
+        drop(store);
+        SqliteStore::open(&path).unwrap_or_else(|error| panic!("{version}: opens again: {error}"));
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+}
+
+#[test]
+fn refuses_a_newer_schema_in_every_release() {
+    for version in LATER_VERSIONS {
+        let path = later_fixture_copy(version, "newer");
+        Connection::open(&path).expect("open").pragma_update(None, "user_version", SCHEMA_VERSION + 1).expect("stamp");
+        let Err(error) = SqliteStore::open(&path) else { panic!("{version}: a newer schema must be refused") };
+        assert!(error.to_string().contains("upgrade graphrt"), "{version}: {error}");
+        assert_eq!(user_version(&path), SCHEMA_VERSION + 1, "{version}: left as it was");
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+}

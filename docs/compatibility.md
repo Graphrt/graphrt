@@ -64,12 +64,22 @@ v1, the commands `run`, `serve`, `validate`, `bundle`, `eval`, `nodes`, `schema`
 `inspect`, `plugin`, `skill`, `learn`, `memory` and `kb`, the HTTP API of
 `graphrt serve` that the [OpenAPI file](schemas/serve-v1.openapi.json) lists
 (runs, knowledge base, workspace files, conversations, devices, approvals,
-webhooks, memory, skills and self learning), the gateway (with its active/passive HA and Prometheus metrics), its providers, direct deploys to Fly, Cloud Run and
+webhooks, memory, skills and self learning), the gateway (with its active/passive HA and Prometheus metrics), its providers, the formats on disk of the run store, gateway store, memory, lessons and skills ([disk-formats.md](disk-formats.md)), the WebAssembly plugin ABI version 1, direct deploys to Fly, Cloud Run and
 Lambda (`graphrt deploy --direct` and its JSON Lines) and the
 crates `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk`, `graphrt-bundle` and
 `graphrt-cli`. Preview: direct deploys with `--schedule`, `--channel`, `--push` or Python plugins, channels, the console, the
 monitoring and chat pages, Web Push, knowledge sources, the Azure provider, the
-collaboration server and the SDKs, and everything else not listed as stable.
+collaboration server, the mobile SDK and the Rust guest SDK for WebAssembly, and
+everything else not listed as stable.
+
+Across versions of the pieces:
+
+- **Stores.** Any 1.x build opens a store written by 0.6.5 or later, and refuses
+  one written by a newer format instead of reading it partly. The collaboration
+  server's data directory follows the same rule from the release after 0.18.
+- **WebAssembly modules.** A module built for ABI 1 by an older SDK loads and
+  runs in any 1.x host, and a module that needs a newer ABI is refused with both
+  versions in the error.
 
 The full list, what each guarantee covers and how releases check it are in
 [stability.md](stability.md).

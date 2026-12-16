@@ -392,6 +392,10 @@ jobs:
         run: |
           cargo semver-checks check-release \
             -p graphrt-core -p graphrt-llm -p graphrt-plugin-sdk -p graphrt-bundle
+      # The public items of graphrt-ffi are what the Kotlin and Swift bindings export:
+      # a break here is a break of the mobile SDK.
+      - name: Check the mobile SDK's Rust side against crates.io
+        run: cargo semver-checks check-release -p graphrt-ffi
 
   release:
     name: GitHub Release

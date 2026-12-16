@@ -77,6 +77,37 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> ServerResult<()> {
     Ok(())
 }
 
+/// The version of the layout of the server's data directory (`data_dir/format`).
+///
+/// Directories of 0.18 and older have no `format` file and are format 1.
+pub const DATA_FORMAT: u32 = 1;
+
+const FORMAT_FILE: &str = "format";
+
+/// Refuses a data directory of a newer format, and writes the format file into one that has none.
+///
+/// @throws ServerError::Config - On a newer format or a `format` file that holds no number.
+/// @throws ServerError::Io - When the file cannot be read or written.
+pub(crate) fn check_data_format(data_dir: &Path) -> ServerResult<()> {
+    let path = data_dir.join(FORMAT_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match text.trim().parse::<u32>() {
+            Ok(found) if found <= DATA_FORMAT => Ok(()),
+            Ok(found) => Err(ServerError::Config(format!(
+                "{} is format {found}, this graphrt reads up to {DATA_FORMAT}: upgrade graphrt to open it",
+                data_dir.display()
+            ))),
+            Err(_) => {
+                Err(ServerError::Config(format!("{} holds `{}`, not a format number", path.display(), text.trim())))
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            replace_file(&path, format!("{DATA_FORMAT}\n").as_bytes())
+        }
+        Err(error) => Err(ServerError::Io(format!("cannot read {}: {error}", path.display()))),
+    }
+}
+
 /// Create `dir` (owner only) when it is missing.
 ///
 /// @throws ServerError::Io - When it cannot be created.

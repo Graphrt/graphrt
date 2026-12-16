@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "skills": {
+    "greeter": {
+      "name": "greeter",
+      "description": "Greets people by name in a friendly way.",
+      "origin": {
+        "kind": "local",
+        "detail": "greeter",
+        "verified": false
+      },
+      "installed_at_ms": 1797392301859,
+      "enabled": true,
+      "digest": "bd79fa2580c6e42d93e9b4877cb0e39d714aafeaeff7ed8e79263d27023c7e7e",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "eecb2c86d0185573ec9d9dc4fd5a85e604b23e2cd8590c40b90e852e17d37b71",
+          "bytes": 170
+        }
+      ],
+      "has_scripts": false,
+      "version": "1.0.0"
+    }
+  }
+}

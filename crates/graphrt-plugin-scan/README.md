@@ -1,5 +1,13 @@
 # graphrt-plugin-scan
 
+> **Internal.** This crate is published because `graphrt-cli` depends on
+> it, and the plugin marketplace and the CI of the plugins repository run
+> the same rules (they pin an exact version). Its API may change in any
+> release: depend on it only with an exact version (`=x.y.z`). The stable
+> Rust surface is `graphrt-core`, `graphrt-llm`, `graphrt-plugin-sdk` and
+> `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Offline security scan of graphrt plugin archives (`.tar.gz`). One rule engine for three places: the scanner of the
 plugin marketplace, `graphrt plugin check` on a publisher's machine and the CI of the first party plugins.
 

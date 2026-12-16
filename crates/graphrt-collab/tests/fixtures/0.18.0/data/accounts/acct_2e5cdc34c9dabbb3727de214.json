@@ -1,0 +1,20 @@
+{
+  "id": "acct_2e5cdc34c9dabbb3727de214",
+  "kind": "invite",
+  "subject": "",
+  "name": "Ana",
+  "groups": [],
+  "created_ms": 1797392959727,
+  "last_seen_ms": 1797392959727,
+  "disabled": false,
+  "refresh": [
+    {
+      "family": "fam_fb511230ac1164af8736bd44",
+      "hash": "96dba8a9a565ccdfa33367850a91507d4a7307afd472afb672fb9953899e217e",
+      "created_ms": 1797392959727,
+      "expires_ms": 1799984959727,
+      "retired": false,
+      "device": "fixture"
+    }
+  ]
+}
