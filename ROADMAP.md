@@ -127,8 +127,6 @@ Versions of every piece and how they fit together are in
 - **A green release.** The release workflow runs end to end on a release
   candidate tag (`v1.0.0-rc.N`): binaries, crates.io, GHCR images, Maven,
   Swift and npm.
-- **Live providers.** The nightly `Live providers` workflow has passed with
-  the repository secrets set, for every provider in its matrix.
 - **Safe by default.** `graphrt serve` refuses to start without an API key on
   an address other than loopback, resume snapshots from clients cannot skip
   approvals or budgets, and workflows read only the env the operator allows.

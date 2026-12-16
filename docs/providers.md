@@ -399,3 +399,7 @@ repository secret is missing is skipped before anything is built; dispatching
 with `require_secrets: true` turns a missing secret into a failure. The secrets
 above are repository secrets; `AWS_REGION`, `TYPESAFE_BASE_URL` and the
 `GRAPHRT_LIVE_<PROVIDER>_MODEL` overrides are repository variables.
+
+The workflow reports on the provider accounts and does not gate a release. A
+red night for one provider (an account out of credits, for example) leaves the
+offline provider tests in CI as the check that a release depends on.
