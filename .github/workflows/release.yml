@@ -630,7 +630,8 @@ jobs:
 
   # The hosted team server https://collab.graphrt.com runs the new `-collab` image
   # (collab-deploy.yml): a backup of data_dir first, then the deploy, then /v1/info
-  # must report the new version with Google sign in, else the previous image is put
+  # must report the new version with Google sign in and the smoke test
+  # (deploy/collab/hosted/smoke.sh) must pass, else the previous image is put
   # back and this job fails (the release itself is out by then). Deploy again or roll
   # back with `gh workflow run collab-deploy.yml -f version=X.Y.Z`.
   collab:
@@ -642,6 +643,8 @@ jobs:
     uses: ./.github/workflows/collab-deploy.yml
     with:
       version: ${{ needs.tag.outputs.tag }}
+      # The smoke test of the live server: a failure puts the previous image back.
+      smoke: true
     secrets: inherit
 
   # Opt-in, and off until the owner has set it up (see docs/mobile.md#publishing):

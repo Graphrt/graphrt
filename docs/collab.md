@@ -370,7 +370,7 @@ person over a quota gets an error that names the limit.
 
 `deploy/collab/hosted/` has the setup of the hosted server (Docker Compose
 on an AWS Lightsail host behind Caddy), its deploy script, daily backups with a
-restore script, and a smoke test of the live server.
+restore script, and a smoke test of the live server that every release runs.
 
 ## Plugin services
 
@@ -426,6 +426,18 @@ a webhook (Slack, Microsoft Teams, any HTTPS endpoint) with an HMAC signature.
 All under `<public_url>`. JSON bodies, `Authorization: Bearer <access token>`
 except the first group.
 
+**Stable from 1.0:** every route below but the invite page, the browser sign in
+with an identity provider (`/join`, `/join.js`, `/v1/auth/login`,
+`/v1/auth/callback`) and the plugin services (`.../services*`), which stay
+preview. The stable routes are in the OpenAPI file
+[schemas/collab-v1.openapi.json](schemas/collab-v1.openapi.json), with their
+bodies, status codes and the error object, and a test calls every one on a real
+server and checks each answer against it (`crates/graphrt-collab/tests/openapi.rs`).
+A release only adds to them: a new route, an optional field, a new value.
+Clients ignore fields they do not know. What is stable is the API and the sync
+protocol. The `graphrt collab` command and the keys of `collab.yaml` are still
+preview.
+
 | Route | Who | What |
 | --- | --- | --- |
 | `GET /healthz`, `GET /readyz` | anyone | probes |
@@ -454,7 +466,10 @@ except the first group.
 | `GET /v1/workspaces/{ws}/services`, `PUT .../services/{plugin}/{service}`, `POST .../call` | viewer, owner, per service | plugin services |
 
 Errors are `{"error": {"code", "message"}}` with codes `unauthorized`,
-`forbidden`, `not_found`, `bad_request`, `conflict`, `rate_limited`, `limit`.
+`forbidden`, `not_found`, `bad_request`, `conflict`, `rate_limited`, `limit`
+(`403` over a quota), `internal` and `service_failed`. Every error is that JSON:
+also an unknown route (`404`), a wrong method (`405`) and a body or query the
+server cannot read (`400`, a body over 256 KiB too).
 
 The sync protocol is the Yjs sync protocol (y-protocols) over a binary
 WebSocket with subprotocol `graphrt-collab.v1`, plus Graphrt control messages

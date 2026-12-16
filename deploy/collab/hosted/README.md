@@ -111,14 +111,22 @@ file somewhere safe, apart from the backups.
 
 `crates/graphrt-collab/tests/live_smoke.rs` checks a deployed server end to
 end: two clients co-edit a project, an outsider is refused, and the free
-plan's quotas hold. It makes accounts and workspaces, so take a backup first
-and restore it after (`restore.sh apply`). Without the variables it does
-nothing (CI).
+plan's quotas hold. It makes accounts and workspaces, and deletes the
+workspaces again at the end (the accounts stay: the server has no API to delete
+one). Without the variables it does nothing (CI).
+
+Every release runs it against https://collab.graphrt.com, right after the deploy
+checked `/v1/info` (`smoke: true` of the `collab` job in `release.yml`,
+`collab-deploy.yml`). When it fails, the run puts the previous image and its
+config back, as it does when `/v1/info` is wrong. `data_dir` was backed up
+before the deploy. By hand, with `ssh` access to the host and a Rust toolchain:
 
 ```sh
-invite() { ssh root@collab.graphrt.com "cd /opt/graphrt-collab && docker compose exec -T collab \
-  graphrt collab invite --config /etc/graphrt/collab.yaml --workspace '$1' --role owner --hours 2" | sed -n 's/^code:[[:space:]]*//p'; }
-GRAPHRT_COLLAB_LIVE_URL=https://collab.graphrt.com \
-GRAPHRT_COLLAB_LIVE_OWNER="$(invite 'Smoke team')" GRAPHRT_COLLAB_LIVE_OUTSIDER="$(invite 'Outsider team')" \
-  cargo test -p graphrt-collab --all-features --test live_smoke -- --nocapture
+DEPLOY_HOST=root@collab.graphrt.com deploy/collab/hosted/smoke.sh https://collab.graphrt.com
 ```
+
+`smoke.sh` takes the two invites from the server itself (owner role, two hours)
+and keeps them out of the log. Against a local container, set
+`COLLAB_CONTAINER=<name>` and `COLLAB_CONFIG=<path of the config in it>` instead.
+The quotas it checks are the free plan's: a server with other limits fails the
+quota steps on purpose.

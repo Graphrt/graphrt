@@ -37,6 +37,7 @@ For the stores in the first table below, from 1.0:
 | Memory | `--memory-dir`, `$GRAPHRT_MEMORY_DIR`, `~/.graphrt/memory` | 1 | `format` of each `agent.json`, `notes.json` and graph file |
 | Lessons | `$GRAPHRT_LEARNING_DIR`, `~/.graphrt/learning` | 1 | `schema` of each `lessons.json` |
 | Skills | `--dir` of `graphrt skill`, `$GRAPHRT_SKILLS_DIR`, `~/.graphrt/skills` | 1 | `schema` of `index.json` |
+| Collaboration server data directory | `data_dir` of `graphrt collab` | 1 | `data_dir/format`, a number. Servers up to 0.18 wrote no file, and opening one writes it |
 
 ### Run store (directory)
 
@@ -75,6 +76,22 @@ DIR/<agent>/lessons.json     lessons, with where each came from
 DIR/<agent>/audit.jsonl      the history of changes to them
 ```
 
+### Collaboration server
+
+```
+data_dir/format                                           1
+data_dir/signing.key                                      the key of access tokens, when none is given
+data_dir/accounts/<account>.json                          accounts and their (hashed) refresh tokens
+data_dir/audit/                                           the server's audit log
+data_dir/workspaces/<ws>/workspace.json                   members, invites (hashed), projects
+data_dir/workspaces/<ws>/audit/, secrets.json             the workspace's audit log, encrypted secrets
+data_dir/workspaces/<ws>/projects/<p>/state.bin          the project, compacted
+data_dir/workspaces/<ws>/projects/<p>/updates.log         updates since
+data_dir/workspaces/<ws>/projects/<p>/versions/           index.json and <n>.bin
+```
+
+The guarantee covers what a server of 0.18 wrote (the fixture is the data of the 0.18.0 image). Copy `data_dir` before you try a new release.
+
 ### Skills
 
 ```
@@ -95,7 +112,6 @@ a released build yet, so they stay **preview** (see [stability.md](stability.md)
 | --- | --- |
 | Run store on S3 | Same layout as the directory, no format object, and no test against a real bucket |
 | Knowledge base (SQLite vector store) | Has `schema_version` in `graphrt_meta` and a test that refuses a newer one, but no database written by a released build |
-| Collaboration server data directory | Has a `format` file from the release after 0.18 and is tested against a directory written by the 0.18.0 server, but the server as a whole is preview, see [collab.md](collab.md) |
 
 ## How the upgrade is tested
 
