@@ -22,7 +22,7 @@ name = "graphrt"
 path = "src/main.rs"
 
 [features]
-default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "assert", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex", "parallel-budget"]
+default = ["llm", "http", "code", "python", "mcp", "doc", "files", "image", "documents", "rag", "connectors", "local-embed", "plugins", "mcp-presets", "wasm", "otel", "bundle", "serve", "trust-gateway", "jwt", "telemetry", "scores", "langfuse", "deploy-fly", "deploy-cloud-run", "deploy-aws", "named-api-keys", "secret-refs", "store-s3", "cors", "run-follow", "conversations", "web-chat", "devices", "approvals", "web-push", "web-monitor", "channel-telegram", "channel-whatsapp", "channel-slack", "channel-teams", "context", "memory", "memory-graph", "subagents", "project", "grounding-attribution", "plugin-env", "plugin-publish", "plugin-sandbox", "plugin-run", "plugin-check", "plugin-yank", "text-check", "delay", "assert", "rule-check", "compare-numbers", "fact-set", "provenance", "replay", "pii-guard", "cost", "vertex", "parallel-budget", "json-errors"]
 # Feature groups (see the README of this crate): named sets of the features below, so that
 # a build, a script or a document names one word instead of a list. Listing the members of
 # a group is the same as naming the group.
@@ -221,6 +221,10 @@ trust-gateway = ["serve"]
 # `--user-rate-limit`): HS256 / ES256 / RS256 with `ring` and a JWKS fetched with
 # `reqwest`, both already linked for TLS, so it adds no new crates.
 jwt = ["serve", "graphrt-util/http", "dep:reqwest", "dep:rustls", "dep:ring", "dep:base64", "dep:thiserror"]
+# Every error of `serve` is JSON with the envelope `{error, type, status}`, also the plain text
+# and empty answers of the body parser and the router (see docs/serving.md#errors). Left out of the
+# slim builds, which answer those as before.
+json-errors = ["serve"]
 # Browsers on other origins may call `serve` (`--cors-origin`, off unless given):
 # an explicit origin allowlist, preflight answers, no credentialed wildcard.
 cors = ["serve"]

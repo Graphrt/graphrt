@@ -3,7 +3,7 @@
   "info": {
     "title": "graphrt serve: stable HTTP API",
     "version": "1",
-    "description": "The stable HTTP surface of `graphrt serve`: health checks, workflows and runs (1.0), and the knowledge base, workspace files, conversations, devices, approvals, webhooks, node catalog, memory, skills and self learning routes. Routes that are not in this file are preview (docs/stability.md). With an API key, every `/v1` route needs `Authorization: Bearer <key>`. A route that is only present with a server option (`--knowledge`, `--workspace-api`, `--conversations`, `--devices`, `--approvals`, `--webhooks`, `--memory-dir`) answers `404` without it. Objects may gain fields in a minor release: clients ignore fields they do not know. A request body the server cannot read is answered `400` or `422` with a plain text reason, not the `Error` object."
+    "description": "The stable HTTP surface of `graphrt serve`: health checks, workflows and runs (1.0), and the knowledge base, workspace files, conversations, devices, approvals, webhooks, node catalog, memory, skills and self learning routes. Routes that are not in this file are preview (docs/stability.md). With an API key, every `/v1` route needs `Authorization: Bearer <key>`. A route that is only present with a server option (`--knowledge`, `--workspace-api`, `--conversations`, `--devices`, `--approvals`, `--webhooks`, `--memory-dir`) answers `404` without it. Objects may gain fields in a minor release: clients ignore fields they do not know. Every error answer is the `Error` object as JSON, also the ones of the body parser (`400`, `415`, `422`), the router (`404` for an unknown path, `405` for a wrong method) and the body limit (`413`)."
   },
   "servers": [
     {
@@ -882,21 +882,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1225,31 +1225,31 @@
             }
           },
           "413": {
-            "description": "Body larger than `--max-body-bytes` (the body is a plain text reason)",
+            "description": "Body larger than `--max-body-bytes`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1419,21 +1419,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1694,21 +1694,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -2301,21 +2301,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -2550,21 +2550,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -2849,21 +2849,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -3135,11 +3135,11 @@
             }
           },
           "400": {
-            "description": "The body is not JSON (the body is a plain text reason)",
+            "description": "The body is not JSON",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -3155,21 +3155,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -3363,21 +3363,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4329,21 +4329,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4514,21 +4514,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4668,21 +4668,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4784,21 +4784,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4913,21 +4913,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5134,21 +5134,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5262,21 +5262,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5432,21 +5432,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5559,21 +5559,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5682,21 +5682,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5867,21 +5867,21 @@
             }
           },
           "415": {
-            "description": "The request has no `Content-Type: application/json` (the body is a plain text reason)",
+            "description": "The request has no `Content-Type: application/json`",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           },
           "422": {
-            "description": "A required field is missing or has the wrong type (the body is a plain text reason)",
+            "description": "A required field is missing or has the wrong type",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5985,11 +5985,25 @@
       "Error": {
         "type": "object",
         "required": [
-          "error"
+          "error",
+          "type",
+          "status"
         ],
+        "description": "The one envelope of every error answer (status 400 or more) of the routes in this file, whichever layer refuses the request: a handler, the body parser, the router (unknown path, wrong method) or the body limit. Always `Content-Type: application/json`. `/healthz` and `/readyz` keep their plain words.",
         "properties": {
           "error": {
-            "type": "string"
+            "type": "string",
+            "description": "What went wrong, for a person."
+          },
+          "type": {
+            "type": "string",
+            "description": "A stable word for the kind of error. Per status: invalid_request (400), unauthorized (401), forbidden (403), not_found (404), method_not_allowed (405), conflict (409), gone (410), payload_too_large (413), unsupported_media_type (415), unprocessable_entity (422), rate_limited (429), internal_error (500), bad_gateway (502), unavailable (503), timeout (504). A handler may name a finer kind of its own (the knowledge base does: `not_found`, `invalid_input`, `unsupported`, ...). New kinds may appear: clients switch on `status` first."
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599,
+            "description": "The HTTP status code again, for clients that only keep the body."
           }
         }
       },

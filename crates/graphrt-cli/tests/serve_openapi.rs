@@ -259,3 +259,28 @@ async fn every_operation_in_the_spec_is_served() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Every error response of the spec is the one JSON envelope: `{error, type, status}`.
+#[test]
+#[cfg(feature = "json-errors")]
+fn every_error_response_is_the_json_envelope() {
+    let spec = spec();
+    let error = &spec["components"]["schemas"]["Error"];
+    assert_eq!(error["required"], serde_json::json!(["error", "type", "status"]));
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            for (status, response) in operation["responses"].as_object().unwrap() {
+                if status.parse::<u16>().unwrap() < 400 || path == "/healthz" || path == "/readyz" {
+                    continue;
+                }
+                let content =
+                    response["content"].as_object().unwrap_or_else(|| panic!("{method} {path} {status}: no body"));
+                assert_eq!(content.keys().collect::<Vec<_>>(), ["application/json"], "{method} {path} {status}");
+                assert_eq!(
+                    content["application/json"]["schema"]["$ref"], "#/components/schemas/Error",
+                    "{method} {path} {status}"
+                );
+            }
+        }
+    }
+}

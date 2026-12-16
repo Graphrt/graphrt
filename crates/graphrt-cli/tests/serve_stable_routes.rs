@@ -7,6 +7,7 @@
 //! operation the scenario does not reach fails the test too, so a new route
 //! cannot be added to the spec without a call that proves it.
 #![cfg(all(
+    feature = "json-errors",
     feature = "rag",
     feature = "files",
     feature = "conversations",
