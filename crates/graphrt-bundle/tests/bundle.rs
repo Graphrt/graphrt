@@ -379,8 +379,13 @@ fn requirement_with(tag: &str, minimums: &[Option<&str>]) -> Result<String, Bund
 
 #[test]
 fn the_runtime_requirement_follows_the_newest_plugin_minimum() {
-    let mut parts = env!("CARGO_PKG_VERSION").split('.');
-    let own = format!(">={}.{}", parts.next().unwrap(), parts.next().unwrap());
+    // `>=major.minor` of a release, the whole version of a pre-release (`>=1.0.0-rc.0`).
+    let version = env!("CARGO_PKG_VERSION");
+    let mut parts = version.split('.');
+    let own = match version.contains('-') {
+        true => format!(">={version}"),
+        false => format!(">={}.{}", parts.next().unwrap(), parts.next().unwrap()),
+    };
 
     assert_eq!(requirement_with("none", &[None]).unwrap(), own, "a plugin without a minimum changes nothing");
     assert_eq!(requirement_with("old", &[Some("0.1.0")]).unwrap(), own, "an older minimum changes nothing");
