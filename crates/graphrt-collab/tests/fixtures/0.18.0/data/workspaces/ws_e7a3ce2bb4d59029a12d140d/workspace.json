@@ -1,0 +1,39 @@
+{
+  "id": "ws_e7a3ce2bb4d59029a12d140d",
+  "name": "Fixture team",
+  "created_ms": 1797392955856,
+  "created_by": "system",
+  "members": {
+    "acct_2e5cdc34c9dabbb3727de214": {
+      "role": "owner",
+      "added_ms": 1797392959727,
+      "added_by": "system"
+    },
+    "acct_c52a9ea72fdb53485b3ac1dd": {
+      "role": "operator",
+      "added_ms": 1797392959729,
+      "added_by": "acct_2e5cdc34c9dabbb3727de214"
+    }
+  },
+  "invites": [
+    {
+      "id": "inv_9d5cc0f415256f46fbb7f5f9",
+      "hash": "8fd9ee9383c155b987190f9499d16ea65db811b7c19f8af15f12a57b4c464f54",
+      "role": "operator",
+      "max_uses": 2,
+      "uses": 1,
+      "expires_ms": 1797997759729,
+      "created_ms": 1797392959729,
+      "created_by": "acct_2e5cdc34c9dabbb3727de214"
+    }
+  ],
+  "projects": {
+    "pr_90973b829edfc9f044a46de0": {
+      "name": "Support bot",
+      "created_ms": 1797392959728,
+      "created_by": "acct_2e5cdc34c9dabbb3727de214",
+      "updated_ms": 1797392959733
+    }
+  },
+  "services": {}
+}

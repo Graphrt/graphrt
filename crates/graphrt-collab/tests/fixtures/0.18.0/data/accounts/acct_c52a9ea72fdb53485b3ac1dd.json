@@ -1,0 +1,20 @@
+{
+  "id": "acct_c52a9ea72fdb53485b3ac1dd",
+  "kind": "invite",
+  "subject": "",
+  "name": "Budi",
+  "groups": [],
+  "created_ms": 1797392959729,
+  "last_seen_ms": 1797392959729,
+  "disabled": false,
+  "refresh": [
+    {
+      "family": "fam_0f7404bbcbe3370bfed11cf7",
+      "hash": "5d9fa48f937b2e7f24ff161f45b8db55bfe0117b8598993673f1f9910bd83922",
+      "created_ms": 1797392959729,
+      "expires_ms": 1799984959729,
+      "retired": false,
+      "device": "fixture"
+    }
+  ]
+}

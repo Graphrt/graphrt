@@ -151,6 +151,17 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/check-doc-snippets.py
 
+  # Every crate says whether its Rust API is stable (docs/stability.md#rust-crates).
+  crate-readmes:
+    name: crate stability banners
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-crate-readmes.py
+
   msrv:
     name: MSRV (1.89, every crate)
     runs-on: ubuntu-latest
@@ -229,6 +240,28 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p graphrt-core --no-default-features --features yaml,jinja --target wasm32-unknown-unknown
+
+  wasm-guest-sdk:
+    name: wasm guest SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The SDK is a standalone crate outside the workspace: build the example module it ships
+      # (nodes and tools) and run that module in the host, next to the modules of older releases.
+      - name: Build the example module
+        run: cargo build --release --target wasm32-unknown-unknown --manifest-path sdk/wasm/examples/text-tools/Cargo.toml
+      - name: Run it in the host
+        run: GRAPHRT_GUEST_WASM="$PWD/sdk/wasm/examples/text-tools/target/wasm32-unknown-unknown/release/text_tools.wasm" cargo test -p graphrt-wasm --test guest_sdk
 
   size:
     name: binary size
@@ -385,7 +418,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, lint, test, release-notes, deny, doc-snippets, msrv, minimal-core, minimal-gateway, wasm, size, budgets, chatbot-e2e, web]
+    needs: [changes, lint, test, release-notes, deny, doc-snippets, crate-readmes, msrv, minimal-core, minimal-gateway, wasm, wasm-guest-sdk, size, budgets, chatbot-e2e, web]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

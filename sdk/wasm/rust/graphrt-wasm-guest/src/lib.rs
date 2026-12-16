@@ -58,6 +58,24 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON Schema of the arguments object.
     pub parameters: Value,
+    /// What a call does outside the run. An `agent` node asks for approval before a tool
+    /// that sends or pays. Empty: nothing declared.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+}
+
+/// One kind of effect a tool call has outside the run (`effects` of a tool in a manifest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Reads data (a search, a lookup).
+    Read,
+    /// Changes data the tool's service keeps.
+    Write,
+    /// Sends something to people or the public (a message, an email, a post).
+    Send,
+    /// Moves money (a payment, a refund, a payout).
+    Pay,
 }
 
 impl Manifest {
@@ -74,6 +92,17 @@ impl Manifest {
     /// Offer a tool (served by [`Plugin::call_tool`]).
     pub fn tool(mut self, name: &str, description: &str, parameters: Value) -> Self {
         self.tools.push(ToolSpec { name: name.into(), description: description.into(), parameters, effects: Vec::new() });
+        self
+    }
+
+    /// Offer a tool that declares what it does outside the run.
+    pub fn tool_with_effects(mut self, name: &str, description: &str, parameters: Value, effects: &[Effect]) -> Self {
+        self.tools.push(ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            parameters,
+            effects: effects.to_vec(),
+        });
         self
     }
 

@@ -19,6 +19,22 @@ Every Kotlin and Swift example in this guide is compiled and run by the SDK's
 tests (`sdk/android/graphrt-jvm` and `sdk/swift/Tests`), so the examples work
 with the release they come from.
 
+## Status: preview
+
+> Status: preview, may change in a minor release ([stability.md](stability.md)).
+
+The SDK works and is tested, but it is not part of the stable surface of 1.0
+yet. What is in place, and what is missing before it can be called stable:
+
+| | State |
+| --- | --- |
+| The API is checked against the last release | The public items of `graphrt-ffi`, which the bindings export, are checked by `cargo semver-checks` in the release workflow. Between 0.12.0 and 0.18.0 they had no breaking change |
+| Kotlin and Swift tests and the guide's snippets | Run on every pull request on Linux (`mobile.yml`, job `sdk`) |
+| Android sample in an emulator (API 34, x86_64) | Run on every pull request, and passes on `main` |
+| iOS sample in a simulator | Runs on `main`, every night and on pull requests with the `macos` label. Its macOS jobs did not start on `main` after 2026-12-12 (they are cancelled before their first step), so the last proven run is older |
+| Real devices | Not tested by anyone yet, see [Testing on devices](#testing-on-devices) |
+| Distribution | The AAR and the Swift package are files of each GitHub release. The Maven Central artifact is not published (the owner has to set it up, see [Publishing](#publishing)), and the Swift package has no git URL to add |
+
 ## Install
 
 ### Android

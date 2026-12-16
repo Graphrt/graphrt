@@ -1,0 +1,26 @@
+{
+  "next": 2,
+  "versions": [
+    {
+      "version": 1,
+      "at_ms": 1797392959728,
+      "label": "",
+      "auto": true,
+      "by": [
+        "Ana"
+      ],
+      "bytes": 645
+    },
+    {
+      "version": 2,
+      "at_ms": 1797392961734,
+      "label": "Before the upgrade",
+      "auto": false,
+      "by": [
+        "Budi",
+        "Ana"
+      ],
+      "bytes": 828
+    }
+  ]
+}

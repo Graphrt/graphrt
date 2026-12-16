@@ -119,3 +119,83 @@ fn refuses_a_store_of_a_newer_format() {
     assert!(FileStore::open(&dir).is_err(), "a format that is not a number is refused");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Releases after 0.6.5 whose run store is kept as a fixture (`scripts/make-store-fixtures.sh <version>`).
+/// Each fixture carries the two workflows of its runs, so the paused run resumes on the graph it paused on.
+const LATER_VERSIONS: [&str; 2] = ["0.12.1", "0.18.0"];
+
+fn later_fixture(version: &str, tag: &str) -> (PathBuf, PathBuf) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{version}"));
+    let store = temp(&format!("{version}-{tag}"));
+    copy_dir(&root.join("run-store"), &store);
+    let flows = temp(&format!("{version}-{tag}-wf"));
+    copy_dir(&root.join("workflows"), &flows);
+    (store, flows)
+}
+
+#[tokio::test]
+async fn serves_and_resumes_the_runs_of_later_releases() {
+    for version in LATER_VERSIONS {
+        let (dir, wf) = later_fixture(version, "serve");
+        let written = std::fs::read_to_string(dir.join("format")).unwrap();
+        assert_eq!(written.trim(), STORE_FORMAT.to_string(), "{version} wrote the format of this build");
+        let store: Arc<dyn RunStore> =
+            Arc::new(FileStore::open(&dir).unwrap_or_else(|error| panic!("{version}: {error}")));
+
+        let options = ServiceOptions {
+            plugins: graphrt_cli::extensions::PluginOptions { no_default: true, ..Default::default() },
+            ..ServiceOptions::default()
+        };
+        let files = discover(&wf).expect("discover");
+        let state = build_state(&files, &options, Limits::default(), None).await.expect("state").with_store(store);
+        let app = router(Arc::new(state), 1 << 20);
+
+        let (status, list) = send(&app, Request::get("/v1/runs").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{version}: {list}");
+        let runs = list["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2, "{version}: {list}");
+        let id_of = |status: &str| {
+            runs.iter()
+                .find(|run| run["status"] == status)
+                .and_then(|run| run["run_id"].as_str())
+                .unwrap_or_else(|| panic!("{version}: a {status} run in {list}"))
+                .to_owned()
+        };
+
+        let succeeded = id_of("succeeded");
+        let (status, done) =
+            send(&app, Request::get(format!("/v1/runs/{succeeded}")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{version}: {done}");
+        assert_eq!(done["outputs"]["greeting"], "Hello, Ada.", "{version}");
+        let (status, _) =
+            send(&app, Request::get(format!("/v1/runs/{succeeded}/events")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK, "{version}: events of the old run are served");
+
+        // The snapshot of the old release resumes here: same graph fingerprint, same snapshot format.
+        let paused = id_of("paused");
+        let resume = json!({ "inputs": { "review": { "action": "approve", "values": { "note": "ok" } } } });
+        let request = Request::post(format!("/v1/runs/{paused}/resume"))
+            .header("content-type", "application/json")
+            .body(Body::from(resume.to_string()))
+            .unwrap();
+        let (status, result) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "{version}: {result}");
+        assert_eq!(result["status"], "succeeded", "{version}: {result}");
+        assert_eq!(result["answer"], "Approved 1200 (ok)", "{version}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&wf);
+    }
+}
+
+#[test]
+fn refuses_a_store_of_a_newer_format_in_every_release() {
+    for version in LATER_VERSIONS {
+        let (dir, wf) = later_fixture(version, "newer");
+        std::fs::write(dir.join("format"), format!("{}\n", STORE_FORMAT + 1)).unwrap();
+        let error = FileStore::open(&dir).expect_err("a newer format is refused");
+        assert!(error.to_string().contains("upgrade graphrt"), "{version}: {error}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&wf);
+    }
+}

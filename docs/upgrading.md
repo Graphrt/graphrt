@@ -247,7 +247,9 @@ added `schedules` and `scheduler_role_arn` (0.14.0). Struct literals of it need
 
 ## Stores and their formats
 
-Every store Graphrt writes says which version of its format it holds. A build
+Every store Graphrt writes says which version of its format it holds. What
+1.x guarantees for each, and how each is tested, is in
+[disk-formats.md](disk-formats.md). A build
 reads every version up to its own and refuses a newer one with a message that
 names both, so an older build never rewrites data it does not understand. A
 store of an older version is brought forward when it is opened.
@@ -260,8 +262,10 @@ store of an older version is brought forward when it is opened.
 | Snapshots of paused runs | in the run store and the gateway database | 1 | `format` of each snapshot | Unchanged |
 | Memory | `--memory-dir` (`$GRAPHRT_MEMORY_DIR`, `~/.graphrt/memory`) | 1 | `format` of each `agent.json`, `notes.json` and graph file | Unchanged |
 | Lessons | `$GRAPHRT_LEARNING_DIR` (`~/.graphrt/learning`) | 1 | `schema` of each `lessons.json` | Unchanged |
+| Skills | `graphrt skill --dir` (`$GRAPHRT_SKILLS_DIR`, `~/.graphrt/skills`) | 1 | `schema` of `index.json` | Unchanged |
 | Knowledge base (SQLite vector store) | `path:` of a `sqlite` store in the knowledge config | 1 | `schema_version` row of `graphrt_meta` | Unchanged |
 | Conversations | `DIR/conversations` of the run store | 1 | Follows the run store | Unchanged |
+| Collaboration server data directory | `data_dir` of `graphrt collab` | 1 | `data_dir/format` (a number) | Not in 0.6. Servers up to 0.18 wrote no `format` file, and the next release writes it when it opens the directory |
 
 ### What happens on the first start of 1.0
 
@@ -293,5 +297,7 @@ to open it`) instead of reading it partly. Keep a backup before you try a new
 release on production data, so you can go back to the version you came from.
 
 The tests in `crates/*/tests/store_upgrade.rs` open stores written by the
-released 0.6.5 binaries (`tests/fixtures/0.6.5`) on every change, so a change
-that would break them fails CI.
+released binaries of 0.6.5, 0.12.1 and 0.18.0 (`tests/fixtures/<version>`) on
+every change, so a change that would break an upgrade from any of them fails
+CI. `scripts/make-store-fixtures.sh <version>` writes those stores with a
+release's own binaries.

@@ -83,3 +83,60 @@ fn refuses_a_lessons_file_of_a_newer_schema() {
     assert!(error.to_string().contains("format 2"), "{error}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Releases after 0.6.5 whose stores are kept as fixtures (`scripts/make-store-fixtures.sh <version>`).
+const LATER_VERSIONS: [&str; 2] = ["0.12.1", "0.18.0"];
+
+fn later_fixture_copy(version: &str, tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("graphrt-learn-upgrade-{version}-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{version}/learning")), &dir);
+    dir
+}
+
+#[test]
+fn reads_and_extends_the_lessons_of_later_releases() {
+    for version in LATER_VERSIONS {
+        let root = later_fixture_copy(version, "read");
+        let store = LessonStore::open(&root);
+
+        let lessons = store.list("support", &LessonFilter::default()).unwrap();
+        assert_eq!(lessons.len(), 2, "{version}");
+        assert!(lessons.iter().all(|lesson| lesson.status == LessonStatus::Approved), "{version}");
+        let notes = store.notes(&LessonScope { agent: "support".into(), user: Some(USER.into()) }).unwrap();
+        assert!(notes.text.contains("Quote the order number in every reply"), "{version}: {}", notes.text);
+        assert!(notes.text.contains("Address the user by first name"), "{version}: {}", notes.text);
+        assert_eq!(store.audit("support").unwrap().len(), 2, "{version}");
+
+        store
+            .add(
+                NewLesson {
+                    agent: "support".into(),
+                    user: None,
+                    kind: LessonKind::Fact,
+                    text: "The shop closes at 17:00".into(),
+                },
+                "owner",
+            )
+            .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("support/lessons.json")).unwrap()).unwrap();
+        assert_eq!(written["schema"], STORE_SCHEMA, "{version}");
+        assert_eq!(LessonStore::open(&root).list("support", &LessonFilter::default()).unwrap().len(), 3, "{version}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn refuses_a_lessons_file_of_a_newer_schema_in_every_release() {
+    for version in LATER_VERSIONS {
+        let root = later_fixture_copy(version, "newer");
+        let path = root.join("support/lessons.json");
+        let text = std::fs::read_to_string(&path).unwrap().replacen("\"schema\": 1", "\"schema\": 2", 1);
+        std::fs::write(&path, &text).unwrap();
+        let error = LessonStore::open(&root).list("support", &LessonFilter::default()).unwrap_err();
+        assert!(error.to_string().contains("format 2"), "{version}: {error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{version}: left as it was");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

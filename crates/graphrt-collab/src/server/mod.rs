@@ -40,6 +40,7 @@ pub use self::error::{ServerError, ServerResult};
 use self::rate::{Limiter, Rule};
 use self::room::{RoomLimits, Rooms};
 use self::token::{AccessClaims, SigningKey};
+pub use self::util::DATA_FORMAT;
 use self::util::{MS_PER_MINUTE, now_ms};
 use self::workspaces::Workspaces;
 
@@ -139,6 +140,7 @@ impl Server {
         config.check()?;
         let public = config.public()?;
         util::ensure_dir(&config.data_dir)?;
+        util::check_data_format(&config.data_dir)?;
         let signing = match signing_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             Some(text) => SigningKey::parse(text)?,
             None => SigningKey::load_or_create(&config.data_dir)?,

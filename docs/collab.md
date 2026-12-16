@@ -486,6 +486,12 @@ client address.
 - **Limits**: see [Config](#config). A full project refuses edits with a
   message in Desktop. A slow connection is dropped and resyncs.
 - **Upgrades**: stop, replace the binary or image, start. Open sessions are
-  told to leave, the apps reconnect and merge.
+  told to leave, the apps reconnect and merge. `data_dir/format` holds the
+  version of the layout (1). A server up to 0.18 wrote no such file and the next
+  release writes it when it opens the directory. A server refuses a directory
+  of a newer format (`upgrade graphrt to open it`) and leaves it as it was, so
+  keep a copy of `data_dir` before you try a new release. The tests open a
+  directory written by the 0.18.0 server and read its accounts, workspaces,
+  projects and versions.
 - **Scale**: one process serves many workspaces. Running several processes
   needs routing by workspace (one workspace on one process).

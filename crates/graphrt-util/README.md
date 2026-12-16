@@ -1,5 +1,11 @@
 # graphrt-util
 
+> **Internal.** This crate is published because every other graphrt crate
+> depends on it. Its API may change in any release: depend on it only with
+> an exact version (`=x.y.z`). The stable Rust surface is `graphrt-core`,
+> `graphrt-llm`, `graphrt-plugin-sdk` and `graphrt-bundle`, see
+> [docs/stability.md](https://github.com/Graphrt/graphrt/blob/main/docs/stability.md).
+
 Small helpers the graphrt crates used to copy between themselves. This crate
 depends on no other graphrt crate, so every layer (core, channel, providers,
 plugin scanner) can use it.
