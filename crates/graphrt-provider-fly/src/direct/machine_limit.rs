@@ -20,8 +20,11 @@ use crate::error::is_name_taken;
 use crate::model::{CreateMachineRequest, Machine};
 
 /// Whether Fly refused a Machine because the organization has as many as it may have.
+/// Fly has worded this two ways: `Your organization has reached its machine limit`, and
+/// (seen on a real Free plan on 2026-12-16) `The Free plan is limited to 3 Machines`.
 pub(super) fn is_machine_limit(error: &ProviderError) -> bool {
-    error.message.to_ascii_lowercase().contains("machine limit")
+    let message = error.message.to_ascii_lowercase();
+    message.contains("machine limit") || (message.contains("plan is limited to") && message.contains("machines"))
 }
 
 /// A Machine created for a version, and the standby versions destroyed to make room for it.
@@ -126,5 +129,9 @@ mod tests {
         assert!(is_machine_limit(&refusal));
         assert!(is_machine_limit(&ProviderError::fatal("Machine Limit reached")));
         assert!(!is_machine_limit(&ProviderError::fatal("HTTP 422: a machine with this name already exists")));
+        // The wording of the real Free plan refusal.
+        assert!(is_machine_limit(&ProviderError::fatal(
+            "Fly POST /v1/apps/x/machines: HTTP 422: {\"error\":\"The Free plan is limited to 3 Machines. Upgrade to Pay As You Go to raise the limit: https://fly.io/change-plan\"}"
+        )));
     }
 }

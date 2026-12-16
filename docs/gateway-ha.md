@@ -6,7 +6,7 @@ other is **passive** (polls the lease, opens nothing, does not listen). When
 the active dies, freezes, loses the volume or shuts down, the passive takes
 over; the old active can never write again.
 
-> Status: preview (phase F3, store tier T1-AP), may change in a minor release ([stability.md](stability.md)). Build with `--features gateway`.
+> Status: stable ([stability.md](stability.md)): the `ha:` keys, `--ha-node`, `graphrt gateway ha status` and `ha promote`, and what a failover guarantees. The lease files and audit lines are details. Build with `--features gateway`.
 > Replication is left to the block layer (one host, or DRBD / a SAN LUN); the
 > gateway never replicates on its own.
 
@@ -234,6 +234,35 @@ reclaimed runs), `ha_killed_stale_holder`, `ha_superseded`, `ha_released`.
   `SIGSTOP` of the active with the lease lock taken (a freeze inside a
   heartbeat, made deterministic) and `SIGTERM`, webhook dedupe across
   failovers, passive RSS.
+
+### Tested on Linux with real failures, 2026-12-16
+
+Two release `graphrt gateway` processes (glibc build on Linux x86_64, one host)
+with one store and one lease directory (`heartbeat_ms: 200`, `stale_after_ms:
+1500`, `poll_ms: 50`), a deployment of local agents calling an upstream that
+answers after 0.4 s, and a client that started a run (`async: true`) every
+50 ms the whole time. Six failures one after the other, the failed process
+restarted as a passive each time, as `Restart=always` does:
+
+| Failure | First `200 /healthz` of the new active | Listeners on the port right after |
+| --- | --- | --- |
+| `kill -9` of the active, twice | 63 ms, 12 ms | 1 |
+| `SIGSTOP` of the active (frozen), twice | 1,401 ms, 1,396 ms (`stale_after_ms` 1,500, the passive killed the frozen holder) | 1 |
+| `SIGTERM` of the active (planned), twice | 171 ms, 170 ms | 1 |
+
+353 runs were accepted across the six failovers: 353 `succeeded`, 0 lost,
+0 repeated run ids, 0 still pending a minute after the last failure. 9 requests
+were refused with a connection error while no process listened (the client
+retries them: the run was never created). 22 runs (those whose upstream call
+was in flight at a kill, a freeze or a termination) called their upstream twice and never more
+than twice, which is the at-least-once of external side effects described
+above. Manual mode: with `takeover: manual` a passive did not take the lease
+from an active frozen for 5 s, `ha promote --node gw-b` killed the frozen
+holder and gw-b served 3 ms later (`ha_promoted` with reason `requested`).
+`crates/graphrt-cli/tests/gateway_failover.rs` also passed on Linux
+(takeover after `kill -9` 31 ms, after `SIGSTOP` 1,593 ms, graceful handover
+201 ms, debug build). Passive RSS of the release build: 14 MiB, active 27 MiB
+under that load.
 
 Limits: a holder frozen inside the lease lock on *another* host (no kill
 possible) may finish its heartbeat write when it resumes and overwrite the

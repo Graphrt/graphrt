@@ -181,7 +181,13 @@ impl FlyDirect {
             message.push_str(if dropped { "; the store volume was deleted" } else { "; there was no store volume" });
         }
         // The volume is in use when the deploy keeps state on it or serves its agent from it.
-        let store = self.store_summary(request.serve.needs_store() || agent_on_volume(&request.agent)).await?;
+        // After a drop there is none to report, even when Fly still lists the volume as `created`
+        // for a moment after the delete (seen on real Fly, 2026-12-16).
+        let store = if request.drop_store {
+            None
+        } else {
+            self.store_summary(request.serve.needs_store() || agent_on_volume(&request.agent)).await?
+        };
         if let Some(kept) = store.as_ref().filter(|store| !store.in_use) {
             message.push_str(&format!(
                 "; store volume {} is kept and still billed (deploy with --drop-store to delete it)",

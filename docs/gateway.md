@@ -6,7 +6,7 @@ nothing and can be stopped at any time. Every run (sync, streaming, async,
 webhook, cron) is a stream the gateway holds, so a run survives the agent being
 drained, preempted or killed, and survives a restart of the gateway itself.
 
-> Status: stable for the local, Kubernetes, Cloud Run, ECS Fargate, Lambda and Fly targets, preview for Azure Container Apps and active/passive HA
+> Status: stable for the local, Kubernetes, Cloud Run, ECS Fargate, Lambda and Fly targets, active/passive HA and the Prometheus metric names, preview for Azure Container Apps
 > ([stability.md](stability.md#stable-in-10)). Build with `--features gateway` (local-process agents) and
 > add the providers you run on: `gateway-k8s`, `gateway-cloud-run`,
 > `gateway-ecs`, `gateway-lambda`, `gateway-fly`, `gateway-aca`, or `gateway-all`
@@ -568,12 +568,21 @@ Not measured yet: Linux gateway RSS, cold start percentiles on real clouds
 
 ## Metrics
 
+The names, types and label names below are a stable contract from 1.0: a
+release only adds metrics (and labels never carry secrets or user ids). The
+complete list is [schemas/gateway-metrics.txt](schemas/gateway-metrics.txt), and
+the test `crates/graphrt-gateway/tests/metrics_contract.rs` compares it with
+what `/metrics` renders. Counters end in `_total`, everything else is a gauge.
+The values and the help texts are not part of the contract.
+
 `graphrt_gateway_runs_started_total`, `…_runs_finished_total`,
 `…_runs_paused_total`, `…_redispatches_total`, `…_auth_failures_total`,
 `…_rate_limited_total`, `…_activation_failures_total`,
 `…_webhooks_accepted_total`, `…_webhooks_duplicate_total`,
 `…_cron_fires_total`, `…_cron_skipped_total`, `…_callbacks_delivered_total`,
 `…_callbacks_failed_total`, `…_store_write_errors_total`,
+`…_lost_executions_total` (executions lost without an outcome and re-dispatched,
+nodes may have run twice),
 `graphrt_gateway_client_streams`, `graphrt_gateway_live_runs`, and per
 deployment version `graphrt_gateway_replicas`, `…_active_runs`, `…_queued`.
 

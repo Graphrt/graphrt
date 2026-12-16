@@ -117,7 +117,7 @@ pub struct FakeFlyState {
     /// Machine ids whose host is full: `start` answers 409 with flyd's phrase.
     pub full_hosts: Vec<String>,
     /// Machines the organization may have, every app counted (Fly's Free plan: 3).
-    /// Creating one more answers 422 with Fly's machine limit message.
+    /// Creating one more answers 422 with the message of Fly's Free plan (3 Machines).
     pub machine_limit: Option<usize>,
     /// Like Fly: after an update with `skip_launch`, the next this many reads of the
     /// Machine (get and list) still show its previous config, in state `replacing`.
@@ -525,7 +525,7 @@ fn create_machine(state: &mut FakeFlyState, body: &Value) -> FakeResponse {
     if state.machine_limit.is_some_and(|limit| state.machines.len() >= limit) {
         return FakeResponse::json(
             422,
-            &json!({"error": "Your organization has reached its machine limit. Please contact billing@fly.io"}),
+            &json!({"error": "The Free plan is limited to 3 Machines. Upgrade to Pay As You Go to raise the limit: https://fly.io/change-plan/org/pay-as-you-go-plan"}),
         );
     }
     let region = body["region"].as_str().unwrap_or_default().to_owned();
