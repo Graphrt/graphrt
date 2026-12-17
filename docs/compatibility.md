@@ -8,10 +8,10 @@ stable.
 
 | Piece | Where | Version | Follows |
 | --- | --- | --- | --- |
-| Runtime: crates, `graphrt` CLI, release binaries | this repository, crates.io, GitHub Releases | 1.0.0 | itself |
-| Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 1.0.0 | the runtime tag |
-| Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 1.0.0 | the runtime tag |
-| Mobile SDK | Android AAR on Maven, Swift package | 1.0.0 | the runtime tag |
+| Runtime: crates, `graphrt` CLI, release binaries | this repository, crates.io, GitHub Releases | 1.1.0 | itself |
+| Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 1.1.0 | the runtime tag |
+| Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 1.1.0 | the runtime tag |
+| Mobile SDK | Android AAR on Maven, Swift package | 1.1.0 | the runtime tag |
 | Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 0.2.0 | its own number |
 | Graphrt Desktop | Graphrt/graphrt-builder-desktop | 0.2.1 | its own number |
 | Plugins | Graphrt/graphrt-plugins, one version per plugin | per plugin | its own number |
