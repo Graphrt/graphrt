@@ -207,6 +207,27 @@
         "image": {
           "description": "The graphrt image the version was made from (`--image`, or ghcr.io/graphrt/graphrt:<this version>), before it was copied into ECR.",
           "type": "string"
+        },
+        "telegram_webhook": {
+          "description": "Only with --channel telegram and the bot token and webhook secret given as values: whether Telegram was told to post updates to the function. A failed registration does not undo the deploy.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "registered"
+          ],
+          "properties": {
+            "registered": {
+              "type": "boolean"
+            },
+            "url": {
+              "description": "The address Telegram posts to, when registered.",
+              "type": "string"
+            },
+            "error": {
+              "description": "Why it was not registered (never holds the token).",
+              "type": "string"
+            }
+          }
         }
       }
     },

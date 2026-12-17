@@ -33,9 +33,9 @@ graphrt deploy capabilities --json
       "serve": ["chat", "cors-origin", "conversations", "monitor", "devices", "approvals", "expire-approvals", "push", "channel"],
       "store": { "kind": "s3", "features": ["conversations", "monitor", "devices", "push", "channel"], "drop_store": true, "requires_feature": "store-s3", "available": true },
       "memory": { "kept": false, "refused": "Lambda keeps no files between requests, and requests at once would write notes apart" },
-      "channels": ["whatsapp", "slack", "teams"],
+      "channels": ["telegram", "whatsapp", "slack", "teams"],
       "channels_always_on": [],
-      "channels_refused": ["telegram", "slack-socket-mode"],
+      "channels_refused": ["telegram-polling", "slack-socket-mode"],
       "schedules": { "kind": "eventbridge-scheduler", "max": 20, "expressions": ["cron", "rate"] },
       "idle_cost": "none for the function, storage of the image and the store bucket"
     }

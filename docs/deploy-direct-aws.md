@@ -50,10 +50,10 @@ version` lists `deploy-aws` when it is available.
 | First request after idle | about 0.1 to 0.3 s start, plus the model | about 1 to 2 s Machine start |
 | One request at most | 15 minutes | no limit |
 | Store (monitoring, devices, push, conversations, channels) | yes, an S3 bucket | yes, a volume |
-| Always on (`--mode always-on`, Telegram polling, Slack Socket Mode) | no | yes |
+| Always on (`--mode always-on`, Telegram polling, Slack Socket Mode) | no (Telegram by webhook: yes) | yes |
 
 Use Fly, Cloud Run or the [gateway](gateway-aws.md) when the agent runs longer
-than 15 minutes or must keep running (Telegram). Why not other AWS services:
+than 15 minutes or must keep running (Telegram by polling; by webhook it runs on Lambda). Why not other AWS services:
 
 - **ECS Fargate** needs a load balancer for a public HTTPS address (about
   US$18 a month, always on) and does not scale to zero by itself. ECS Express
@@ -107,10 +107,32 @@ graphrt deploy revoke-api-key <name> --target lambda --direct --deployment <name
 | `--drop-store` | off | Delete the store bucket and everything in it once this version, which must not use the store, serves |
 
 Refused on Lambda, before any AWS call: `--mode always-on`, `--org`,
-`--channel telegram` (Telegram is asked for messages all the time, which needs
-a server that keeps running) and Slack's Socket Mode (`SLACK_APP_TOKEN`: use
-the Events API with `SLACK_SIGNING_SECRET`). `graphrt deploy capabilities
+`--channel telegram` without `TELEGRAM_WEBHOOK_SECRET` (long polling asks
+Telegram for messages all the time, which needs a server that keeps running)
+and Slack's Socket Mode (`SLACK_APP_TOKEN`: use the Events API with
+`SLACK_SIGNING_SECRET`). `graphrt deploy capabilities
 --json` lists this for apps ([deploy-capabilities.md](deploy-capabilities.md)).
+
+## Telegram by webhook
+
+Telegram posts each message to the function's public URL, so nothing has to run between messages.
+Give the bot token and a webhook secret (any long random text of letters, digits, `_` and `-`) as secrets:
+
+```sh
+export TELEGRAM_BOT_TOKEN=123456:ABC-DEF...            # from @BotFather
+export TELEGRAM_WEBHOOK_SECRET=$(openssl rand -hex 32)
+graphrt deploy --target lambda --direct --region ap-southeast-1 --channel telegram=support \
+  --secret TELEGRAM_BOT_TOKEN --secret TELEGRAM_WEBHOOK_SECRET flows/support.yaml
+```
+
+When the deploy is done it calls Telegram's `setWebhook` with the function URL (`<url>/v1/channels/telegram/webhook`)
+and the secret, which Telegram then sends with every delivery (a delivery without it is refused with `401`). The
+result line has `telegram_webhook` (`registered`, `url`, or `error`: a failed registration does not undo the deploy,
+run it again). `graphrt deploy remove` takes the webhook away again, but only when it still points at that function.
+
+Both secrets must be given as values for the deploy to call Telegram. With a Secrets Manager reference the deploy
+cannot read the value: the function registers the webhook itself when it starts (the next deploy knows its URL).
+The server keeps no conversation between messages unless the store is on (`--conversations`).
 
 ## Credentials and region
 
@@ -299,8 +321,8 @@ graphrt deploy flows/report.yaml --target lambda --direct --deployment report \
   the schedule may read the function. A deploy that rotates the key (`--rotate-api-key`) puts the schedules again with the new one.
 - **Cost.** Scheduler charges 1 USD per million fires (the first 14 million a month are free), groups and schedules
   cost nothing while idle. Each fire is one Lambda run, billed as any run.
-- **Not for `telegram`.** Schedules are for time, channels for people: `--channel whatsapp` and `--channel slack`
-  work next to them.
+- **Not for polling Telegram.** Schedules are for time, channels for people: `--channel whatsapp`, `--channel slack`
+  and `--channel telegram` (webhook) work next to them.
 
 ## Limits
 
