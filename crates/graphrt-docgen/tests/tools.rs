@@ -339,24 +339,38 @@ async fn users_only_write_into_their_own_directory() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn a_large_document_does_not_block_the_async_worker() {
-    let workspace = Workspace::in_memory(WorkspaceLimits::default());
-    let config = DocumentToolsConfig { max_content_chars: 1_000_000, max_pdf_pages: 2_000, ..Default::default() };
-    let tools = std::sync::Arc::new(DocumentTools::new(workspace).with_config(config));
-    let content = "A paragraph with enough words to fill a line of the page and then some more.\n\n".repeat(4_000);
-    let writer = {
-        let tools = std::sync::Arc::clone(&tools);
-        tokio::spawn(async move { call(&tools, "create_pdf", json!({ "path": "big.pdf", "content": content })).await })
-    };
-    // With one worker thread, this timer only keeps ticking if the layout runs elsewhere.
-    let mut longest = std::time::Duration::ZERO;
-    while !writer.is_finished() {
-        let started = std::time::Instant::now();
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        longest = longest.max(started.elapsed());
-    }
-    let made = writer.await.unwrap();
-    assert!(!made.is_error, "{}", made.text);
-    assert!(longest < std::time::Duration::from_millis(250), "the worker stalled for {longest:?}");
+/// The layout of a document is CPU work, so it has to run on the blocking pool and never in a poll of the
+/// call. The pool of this runtime has one thread and the test holds it: a call that hands the layout over can
+/// only wait for that thread, and a call that lays the document out itself is done after its first polls.
+/// No clock is read, so a slow or busy machine changes nothing (an earlier form of this test timed a 1 ms
+/// sleep next to the call and failed on a loaded macOS runner whose scheduler held a thread for 819 ms).
+#[test]
+fn a_large_document_does_not_block_the_async_worker() {
+    use std::future::Future as _;
+
+    let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
+    runtime.block_on(async {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let holder = tokio::task::spawn_blocking(move || held.recv());
+
+        let workspace = Workspace::in_memory(WorkspaceLimits::default());
+        let config = DocumentToolsConfig { max_content_chars: 1_000_000, max_pdf_pages: 2_000, ..Default::default() };
+        let tools = DocumentTools::new(workspace.clone()).with_config(config);
+        let content = "A paragraph with enough words to fill a line of the page and then some more.\n\n".repeat(4_000);
+        let mut writer = std::pin::pin!(call(&tools, "create_pdf", json!({ "path": "big.pdf", "content": content })));
+        for _ in 0..100 {
+            let waiting =
+                std::future::poll_fn(|context| std::task::Poll::Ready(writer.as_mut().poll(context).is_pending()));
+            assert!(waiting.await, "the document was laid out in a poll of the call, on the async worker");
+            tokio::task::yield_now().await;
+        }
+        assert!(workspace.stat(&path("big.pdf")).await.unwrap().is_none());
+
+        // With the pool's thread free again the same call finishes.
+        drop(release);
+        assert!(holder.await.unwrap().is_err());
+        let made = writer.await;
+        assert!(!made.is_error, "{}", made.text);
+        assert!(workspace.stat(&path("big.pdf")).await.unwrap().is_some());
+    });
 }
