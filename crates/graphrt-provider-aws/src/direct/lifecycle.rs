@@ -1336,6 +1336,14 @@ impl LambdaDirect {
         })
     }
 
+    /// The value of a secret kept in the function's environment (`--secret NAME`): `None` when there is no
+    /// function or no such secret. Names the deploy manages itself are not secrets and are never returned.
+    pub async fn secret_value(&self, name: &str) -> Result<Option<String>, DirectError> {
+        let Some(function) = self.get_function(None).await? else { return Ok(None) };
+        let environment = function.get("Configuration").map(environment_of).unwrap_or_default();
+        Ok(secrets_of(&environment).remove(name))
+    }
+
     /// Refuses every request (reserved concurrency 0). `false` when already paused.
     pub async fn pause(&self) -> Result<bool, DirectError> {
         self.require_function().await?;

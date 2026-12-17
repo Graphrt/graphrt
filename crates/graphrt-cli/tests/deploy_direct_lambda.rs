@@ -35,6 +35,8 @@ fn graphrt(args: &[&str], profile_dir: &std::path::Path) -> Output {
         .env("AWS_CONFIG_FILE", profile_dir.join("config"))
         .env("GRAPHRT_AWS_ENDPOINT_URL", "http://127.0.0.1:9")
         .env("OPENAI_API_KEY", OPENAI_VALUE)
+        .env("TELEGRAM_BOT_TOKEN", "123456:lambda-contract-bot-token-0123456789")
+        .env("TELEGRAM_WEBHOOK_SECRET", "lambda_contract-webhook-secret-1")
         .output()
         .expect("run graphrt")
 }
@@ -49,7 +51,10 @@ fn last_line(output: &Output) -> Value {
         assert!(errors.is_empty(), "{line} does not match the schema: {errors:?}");
     }
     for stream in [&output.stdout, &output.stderr] {
-        assert!(!String::from_utf8_lossy(stream).contains(OPENAI_VALUE), "a secret value leaked");
+        let text = String::from_utf8_lossy(stream);
+        for value in [OPENAI_VALUE, "lambda-contract-bot-token-0123456789", "lambda_contract-webhook-secret-1"] {
+            assert!(!text.contains(value), "a secret value leaked");
+        }
     }
     lines.last().cloned().unwrap_or_else(|| panic!("no output: {stdout}"))
 }
@@ -108,9 +113,17 @@ fn refusals_come_before_any_aws_call_with_a_fix() {
     let (line, _) = deploy(&["--monitor", "--conversations", "--push", "mailto:ops@example.com"], dir.path());
     assert_eq!(line["code"], "aws_unavailable", "{line}");
 
-    let (line, _) = deploy(&["--channel", "telegram"], dir.path());
+    // Telegram by long polling cannot wait for a request; by webhook (a webhook secret) it can.
+    let (line, _) = deploy(&["--channel", "telegram", "--secret", "TELEGRAM_BOT_TOKEN"], dir.path());
     assert_eq!(line["code"], "invalid_input");
     assert!(line["message"].as_str().unwrap().contains("--target fly --mode always-on"), "{line}");
+    assert!(line["message"].as_str().unwrap().contains("TELEGRAM_WEBHOOK_SECRET"), "{line}");
+    let (line, _) = deploy(&["--channel", "telegram", "--secret", "TELEGRAM_WEBHOOK_SECRET"], dir.path());
+    assert_eq!(line["code"], "invalid_input");
+    assert!(line["message"].as_str().unwrap().contains("TELEGRAM_BOT_TOKEN"), "{line}");
+    let both = ["--channel", "telegram", "--secret", "TELEGRAM_BOT_TOKEN", "--secret", "TELEGRAM_WEBHOOK_SECRET"];
+    let (line, _) = deploy(&both, dir.path());
+    assert_eq!(line["code"], "aws_unavailable", "{line}");
 
     let (line, _) = deploy(&["--monitor", "--drop-store"], dir.path());
     assert_eq!(line["code"], "invalid_input", "{line}");

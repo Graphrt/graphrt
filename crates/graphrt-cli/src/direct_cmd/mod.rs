@@ -19,6 +19,8 @@ mod cloud_run;
 mod fly;
 #[cfg(feature = "deploy-aws")]
 mod lambda;
+#[cfg(all(feature = "deploy-aws", feature = "channel-telegram"))]
+mod lambda_telegram;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;

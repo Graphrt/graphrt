@@ -165,9 +165,9 @@ pub fn capabilities() -> Value {
             "requires_feature": "store-s3",
             "available": cfg!(feature = "store-s3"),
         },
-        "channels": ["whatsapp", "slack", "teams"],
+        "channels": ["telegram", "whatsapp", "slack", "teams"],
         "channels_always_on": [],
-        "channels_refused": ["telegram", "slack-socket-mode"],
+        "channels_refused": ["telegram-polling", "slack-socket-mode"],
         "schedules": { "kind": "eventbridge-scheduler", "max": 20, "expressions": ["cron", "rate"] },
         "idle_cost": "none for the function, storage of the image and the store bucket",
     });

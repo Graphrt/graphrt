@@ -71,6 +71,9 @@ without it is refused with `401`.
 Without `--public-url` the server cannot know its address. It says so at
 startup, and you register the address yourself with Telegram's `setWebhook`.
 
+On AWS Lambda this is the only way to run Telegram, and the deploy registers the webhook itself
+([deploy-direct-aws.md](deploy-direct-aws.md#telegram-by-webhook)).
+
 Going back to polling later needs nothing: a polling server removes the bot's
 webhook at startup and says so.
 

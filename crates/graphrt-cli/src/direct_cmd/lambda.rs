@@ -19,6 +19,8 @@ use graphrt_provider_aws::direct::{
 };
 use serde_json::{Value, json};
 
+#[cfg(feature = "channel-telegram")]
+use super::lambda_telegram;
 use super::{Failure, Reporter, common_deploy, runtime};
 use crate::deploy_cmd::{DeployAction, DeployRunArgs, DirectTargetArgs};
 
@@ -48,18 +50,27 @@ fn refuse_fly_only_flags(args: &DeployRunArgs) -> Result<(), Failure> {
 }
 
 /// Channels that need a process running between messages, which Lambda does
-/// not keep: Telegram (long polling) and Slack's Socket Mode.
+/// not keep: Telegram by long polling and Slack's Socket Mode. Telegram by
+/// webhook (`TELEGRAM_WEBHOOK_SECRET`) works: Telegram posts to the function URL.
 fn refuse_always_on_channels(
     channels: &[graphrt_provider_api::direct::DirectChannel],
     has_secret: impl Fn(&str) -> bool,
 ) -> Result<(), Failure> {
     use graphrt_provider_api::direct::DirectChannel;
     if channels.contains(&DirectChannel::Telegram) {
-        return Err(Failure::invalid(
-            "--channel telegram asks Telegram for new messages all the time, which needs a server that keeps \
-             running: deploy it with --target fly --mode always-on. WhatsApp, Slack (Events API) and Teams work \
-             on Lambda",
-        ));
+        if !has_secret("TELEGRAM_WEBHOOK_SECRET") {
+            return Err(Failure::invalid(
+                "--channel telegram without TELEGRAM_WEBHOOK_SECRET asks Telegram for new messages all the time, \
+                 which needs a server that keeps running. On Lambda use the webhook: add --secret \
+                 TELEGRAM_WEBHOOK_SECRET (any long random text of letters, digits, _ and -) and --secret \
+                 TELEGRAM_BOT_TOKEN, or deploy it with --target fly --mode always-on",
+            ));
+        }
+        if !has_secret("TELEGRAM_BOT_TOKEN") {
+            return Err(Failure::invalid(
+                "--channel telegram needs --secret TELEGRAM_BOT_TOKEN (the token @BotFather gave the bot)",
+            ));
+        }
     }
     if channels.contains(&DirectChannel::Slack) && has_secret("SLACK_APP_TOKEN") {
         return Err(Failure::invalid(
@@ -142,6 +153,8 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
         ));
     }
     let workflow = workflow_name_of(&common.agent.file_name);
+    #[cfg(feature = "channel-telegram")]
+    let (telegram_channels, telegram_secrets) = (common.serve.channels.clone(), common.secrets.clone());
     let direct = direct_for(&common.deployment, args.app.as_deref(), args.region.as_deref(), args.profile.as_deref())?;
     let image = args.image.clone().or_else(|| super::default_image_for(&common.serve)).unwrap_or_else(default_image);
     let request = DeployRequest {
@@ -171,11 +184,13 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     let outcome = runtime()?
         .block_on(direct.deploy(&request, &mut |event| reporter.step(&event)))
         .map_err(|failure| Failure { api_key: failure.api_key, ..Failure::from(failure.error) })?;
-    let fields = json!({
+    let mut fields = json!({
         "action": "deploy", "url": outcome.url, "version": outcome.version, "app": outcome.app,
         "region": outcome.region, "workflow": outcome.workflow, "serve": outcome.serve, "store": outcome.store,
         "image": request.image, "schedules": outcome.schedules,
     });
+    #[cfg(feature = "channel-telegram")]
+    let telegram_note = register_telegram(&telegram_channels, &telegram_secrets, &outcome.url, &mut fields);
     let mut human = format!(
         "deployed {} to {} (POST {}/v1/workflows/{}/runs)",
         outcome.version, outcome.url, outcome.url, outcome.workflow
@@ -199,6 +214,10 @@ pub(super) fn run_deploy(args: &DeployRunArgs, reporter: &mut Reporter) -> Resul
     }
     if outcome.resumed {
         human.push_str("\nthe deployment was paused: this deploy put it back online");
+    }
+    #[cfg(feature = "channel-telegram")]
+    if let Some(note) = telegram_note {
+        human.push_str(&format!("\n{note}"));
     }
     reporter.result(fields, outcome.api_key.as_deref(), &human);
     Ok(())
@@ -328,8 +347,20 @@ pub(super) fn run_action(action: &DeployAction, reporter: &mut Reporter) -> Resu
             (fields, human)
         }
         DeployAction::Remove(_) => {
+            // The bot's token and the function's address, read before the function goes.
+            #[cfg(feature = "channel-telegram")]
+            let telegram = runtime.block_on(telegram_before_remove(&direct));
             let removed = runtime.block_on(direct.remove())?;
-            let human = format!("{app} {}", if removed { "removed" } else { "did not exist (leftovers cleaned up)" });
+            let mut human =
+                format!("{app} {}", if removed { "removed" } else { "did not exist (leftovers cleaned up)" });
+            #[cfg(feature = "channel-telegram")]
+            if let Some((token, url)) = telegram {
+                match runtime.block_on(lambda_telegram::unregister(&token, &url, telegram_api_override().as_deref())) {
+                    Ok(true) => human.push_str("\nTelegram: the webhook of the bot was removed"),
+                    Ok(false) => human.push_str("\nTelegram: the bot's webhook points elsewhere, left as it is"),
+                    Err(error) => human.push_str(&format!("\nTelegram: the webhook was not removed ({error})")),
+                }
+            }
             (json!({"app": app, "region": direct.region(), "removed": removed}), human)
         }
     };
@@ -339,6 +370,52 @@ pub(super) fn run_action(action: &DeployAction, reporter: &mut Reporter) -> Resu
     }
     reporter.result(fields, None, &human);
     Ok(())
+}
+
+/// Overrides `api.telegram.org` (tests against a fake Telegram).
+#[cfg(feature = "channel-telegram")]
+const TELEGRAM_API_ENV: &str = "GRAPHRT_TELEGRAM_API_URL";
+
+#[cfg(feature = "channel-telegram")]
+fn telegram_api_override() -> Option<String> {
+    std::env::var(TELEGRAM_API_ENV).ok().filter(|value| !value.is_empty())
+}
+
+/// Tells Telegram where the deployed function is, when the deploy has the token and the webhook secret as
+/// values. Says what happened in `fields["telegram_webhook"]` and returns the line for people.
+#[cfg(feature = "channel-telegram")]
+fn register_telegram(
+    channels: &[graphrt_provider_api::direct::DirectChannel],
+    secrets: &std::collections::BTreeMap<String, String>,
+    function_url: &str,
+    fields: &mut Value,
+) -> Option<String> {
+    let hook = lambda_telegram::hook(channels, secrets, function_url)?;
+    let result = runtime().and_then(|runtime| {
+        runtime
+            .block_on(lambda_telegram::register(&hook, telegram_api_override().as_deref()))
+            .map_err(|error| Failure::new(ErrorCode::Internal.as_str(), error))
+    });
+    let (state, note) = match result {
+        Ok(()) => (json!({"registered": true, "url": hook.url}), format!("Telegram posts updates to {}", hook.url)),
+        Err(failure) => (
+            json!({"registered": false, "error": failure.message}),
+            format!("warning: Telegram was not told the address of the agent: {}", failure.message),
+        ),
+    };
+    if let Some(object) = fields.as_object_mut() {
+        object.insert("telegram_webhook".to_owned(), state);
+    }
+    Some(note)
+}
+
+/// The token of the bot (kept in the function's environment) and the function's address, before the function is
+/// removed. `None` when the function is not there, has no Telegram token, or cannot be read.
+#[cfg(feature = "channel-telegram")]
+async fn telegram_before_remove(direct: &LambdaDirect) -> Option<(String, String)> {
+    let token = direct.secret_value(lambda_telegram::TOKEN_SECRET).await.ok().flatten()?;
+    let url = direct.status().await.ok()?.url;
+    (!url.is_empty()).then_some((token, url))
 }
 
 /// The published image of this graphrt version.
@@ -461,5 +538,21 @@ mod tests {
         assert!(role_settings(&["role_arn=agents".to_owned()]).is_err());
         assert!(role_settings(&["scheduler_role_arn=agents".to_owned()]).is_err());
         assert!(role_settings(&["memory=2048".to_owned()]).unwrap_err().message.contains("only takes role_arn"));
+    }
+
+    #[test]
+    fn telegram_goes_to_lambda_only_by_webhook() {
+        use graphrt_provider_api::direct::DirectChannel::{Slack, Telegram, WhatsApp};
+        let has = |names: &'static [&'static str]| move |name: &str| names.contains(&name);
+        // Long polling cannot run between requests.
+        let polling = refuse_always_on_channels(&[Telegram], has(&["TELEGRAM_BOT_TOKEN"])).unwrap_err();
+        assert!(polling.message.contains("TELEGRAM_WEBHOOK_SECRET"), "{}", polling.message);
+        let no_token = refuse_always_on_channels(&[Telegram], has(&["TELEGRAM_WEBHOOK_SECRET"])).unwrap_err();
+        assert!(no_token.message.contains("TELEGRAM_BOT_TOKEN"), "{}", no_token.message);
+        refuse_always_on_channels(&[Telegram, WhatsApp], has(&["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET"]))
+            .unwrap();
+        // Slack's Socket Mode is still refused.
+        assert!(refuse_always_on_channels(&[Slack], has(&["SLACK_APP_TOKEN"])).is_err());
+        refuse_always_on_channels(&[Slack], has(&["SLACK_SIGNING_SECRET"])).unwrap();
     }
 }
