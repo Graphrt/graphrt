@@ -209,6 +209,11 @@ pub fn router(server: &Arc<Server>) -> Router {
         .route("/v1/workspaces/{ws}/projects/{project}/versions", get(list_versions).post(save_version))
         .route("/v1/workspaces/{ws}/projects/{project}/versions/{version}", get(get_version))
         .route("/v1/workspaces/{ws}/projects/{project}/versions/{version}/restore", post(restore_version))
+        // The operator's admin API (preview): 404 unless `admin.clients` names a client.
+        .route("/v1/admin/stats", get(admin_stats))
+        .route("/v1/admin/accounts", get(admin_accounts))
+        .route("/v1/admin/workspaces", get(admin_workspaces))
+        .route("/v1/admin/workspaces/{ws}", get(admin_workspace))
         .route("/v1/workspaces/{ws}/audit", get(audit))
         .route("/v1/workspaces/{ws}/secrets", get(list_secrets))
         .route("/v1/workspaces/{ws}/secrets/{name}", put(set_secret).delete(remove_secret))
@@ -1686,6 +1691,131 @@ impl super::room::Room {
             None => Ok(false),
         }
     }
+}
+
+// ---------------------------------------------------------------- the operator's admin API
+
+/// Who signed an admin request.
+struct AdminCaller {
+    client: String,
+    actor: String,
+    request_id: String,
+    reason: String,
+}
+
+impl AdminCaller {
+    /// The audit actor: the client, with the person it acts for.
+    fn actor(&self) -> Actor {
+        Actor { kind: "admin".into(), id: self.client.clone(), email: Some(self.actor.clone()), role: None }
+    }
+
+    fn event(&self, action: &str) -> Event {
+        let mut details = json!({ "request_id": self.request_id });
+        if !self.reason.is_empty() {
+            set(&mut details, "reason", json!(self.reason));
+        }
+        Event::ok(self.actor(), action).details(details)
+    }
+}
+
+/// Checks the signature of an admin request (see `admin.rs`). On a server without admin
+/// clients the route does not exist (404, like any unknown route). A refused request is written
+/// to the audit log and counted against the address, like a failed sign in; an accepted one is not.
+fn admin_caller(server: &Server, request: &Request) -> Result<AdminCaller, ApiError> {
+    if !server.admin_enabled() {
+        return Err(ServerError::NotFound("no such route".into()).into());
+    }
+    let header = |name: &str| {
+        request.headers().get(name).and_then(|value| value.to_str().ok()).map(str::trim).unwrap_or_default().to_owned()
+    };
+    let signed = super::admin::Signed {
+        client: header("x-admin-client"),
+        timestamp: header("x-admin-timestamp"),
+        actor: header("x-admin-actor"),
+        request_id: header("x-admin-request-id"),
+        reason: header("x-admin-reason"),
+        signature: header("x-admin-signature"),
+    };
+    // The path as the client sent it: under a path prefix of the public URL (`/collab`) the
+    // router has already cut the prefix off `uri()`, so it is put back.
+    let uri = request.uri();
+    let path_and_query =
+        format!("{}{}", server.public.prefix, uri.path_and_query().map_or_else(|| uri.path(), |pq| pq.as_str()));
+    // The routes of this API take no body, so the signature covers the empty one.
+    match super::admin::verify(
+        &server.admin_clients,
+        &signed,
+        request.method().as_str(),
+        &path_and_query,
+        b"",
+        now_ms() / 1000,
+    ) {
+        Ok(client) => Ok(AdminCaller {
+            client: client.id.clone(),
+            actor: signed.actor,
+            request_id: signed.request_id,
+            reason: super::admin::decode_reason(&signed.reason),
+        }),
+        Err(refusal) => {
+            // Only refusals count against the address (the limit of failed sign ins), so a
+            // client that signs correctly is never slowed down by it.
+            let ip = client_ip(server, request);
+            if !server.sign_in_attempts.allow(&ip) {
+                return Err(ServerError::TooMany("too many attempts, wait a minute".into()).into());
+            }
+            let (status, error) = match refusal {
+                super::admin::Refusal::Malformed(why) => (400, ServerError::BadRequest(why.into())),
+                super::admin::Refusal::Unauthorized => {
+                    (401, ServerError::Unauthorized("the admin signature does not verify".into()))
+                }
+            };
+            server.record(Event::ok(Actor::system(), "admin.auth").outcome("denied").status(status).target(ip));
+            Err(error.into())
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminPage {
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn admin_stats(State(server): State<Arc<Server>>, request: Request) -> ApiResult {
+    let caller = admin_caller(&server, &request)?;
+    server.record(caller.event("admin.stats"));
+    ok(server.admin_stats(now_ms()))
+}
+
+async fn admin_accounts(
+    State(server): State<Arc<Server>>,
+    Query(page): Query<AdminPage>,
+    request: Request,
+) -> ApiResult {
+    let caller = admin_caller(&server, &request)?;
+    server.record(caller.event("admin.accounts.list"));
+    ok(server.admin_accounts(page.cursor.as_deref(), super::admin::page_size(page.limit)))
+}
+
+async fn admin_workspaces(
+    State(server): State<Arc<Server>>,
+    Query(page): Query<AdminPage>,
+    request: Request,
+) -> ApiResult {
+    let caller = admin_caller(&server, &request)?;
+    server.record(caller.event("admin.workspaces.list"));
+    ok(server.admin_workspaces(page.cursor.as_deref(), super::admin::page_size(page.limit)))
+}
+
+async fn admin_workspace(State(server): State<Arc<Server>>, Path(ws): Path<String>, request: Request) -> ApiResult {
+    let caller = admin_caller(&server, &request)?;
+    if !is_id(&ws, "ws_") {
+        return Err(ServerError::NotFound("no such workspace".into()).into());
+    }
+    let found = server.admin_workspace(&ws);
+    let event = caller.event("admin.workspaces.get").target(ws);
+    server.record(if found.is_ok() { event } else { event.status(404) });
+    ok(found?)
 }
 
 impl super::workspaces::Workspaces {

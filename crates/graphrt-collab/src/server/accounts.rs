@@ -171,6 +171,11 @@ impl Accounts {
         self.len() == 0
     }
 
+    /// Every account as it is now (the operator's admin API reads this).
+    pub fn all(&self) -> Vec<Account> {
+        self.read().by_id.values().cloned().collect()
+    }
+
     /// The account `id`.
     pub fn get(&self, id: &str) -> Option<Account> {
         self.read().by_id.get(id).cloned()

@@ -118,6 +118,7 @@ limits:
 audit: { retention_days: 365 }
 secrets: { key_env: GRAPHRT_COLLAB_SECRETS_KEY }   # or key_file
 plugins: { dirs: [/plugins], trusted: [collab-webhooks] }
+admin: { clients: [] }                  # preview: the operator's admin API, off unless a client is listed (below)
 ```
 
 `oidc`, `roles`, `audit` and `secrets` are the blocks of the
@@ -428,8 +429,8 @@ except the first group.
 
 **Stable from 1.0:** every route below but the invite page, the browser sign in
 with an identity provider (`/join`, `/join.js`, `/v1/auth/login`,
-`/v1/auth/callback`) and the plugin services (`.../services*`), which stay
-preview. The stable routes are in the OpenAPI file
+`/v1/auth/callback`), the plugin services (`.../services*`) and the operator's
+admin API (`/v1/admin/*`, below), which stay preview. The stable routes are in the OpenAPI file
 [schemas/collab-v1.openapi.json](schemas/collab-v1.openapi.json), with their
 bodies, status codes and the error object, and a test calls every one on a real
 server and checks each answer against it (`crates/graphrt-collab/tests/openapi.rs`).
@@ -464,6 +465,65 @@ preview.
 | `GET /v1/workspaces/{ws}/audit` | owner | the audit log (filters of the console's audit API) |
 | `GET /v1/workspaces/{ws}/secrets`, `PUT, DELETE .../secrets/{name}` | owner | workspace secrets (names only) |
 | `GET /v1/workspaces/{ws}/services`, `PUT .../services/{plugin}/{service}`, `POST .../call` | viewer, owner, per service | plugin services |
+
+### The operator's admin API (preview)
+
+For the people who **run** a hosted server, not for a team's owner: read only lists of every
+account and every workspace, for an internal dashboard. It is **off by default**. On a server
+whose config lists no admin client these routes do not exist (`404`, the same answer as any
+unknown route). It is **preview**: not part of the stable routes, not in the OpenAPI file, and
+it may change between releases.
+
+```yaml
+admin:
+  clients:
+    - id: ops                           # what the service sends as x-admin-client
+      key_env: GRAPHRT_COLLAB_ADMIN_OPS_KEY   # the variable that holds its key, never the key itself
+```
+
+The key (at least 32 characters) comes from the environment. A listed client whose variable is
+empty or too short stops the server from starting, so the API is never half configured.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/admin/stats` | counts: accounts (all, disabled, new and active in 7 and 30 days), workspaces, members, projects |
+| `GET /v1/admin/accounts?cursor=&limit=` | a page of accounts in id order: id, kind, email, name, created, last seen, disabled, number of workspaces |
+| `GET /v1/admin/workspaces?cursor=&limit=` | a page of workspaces: id, name, created, owners, counts of members and projects, `managed_by` |
+| `GET /v1/admin/workspaces/{ws}` | one workspace with its members and their roles |
+
+Lists answer `{ "items": [...], "next_cursor": "<id>" | null }`; `limit` is 1 to 200 (default 50).
+No answer holds a token, a refresh record, an invite code, a secret or the identity provider's
+subject. Nothing here changes anything.
+
+There is no bearer token. Every request is **signed** with the client's key (HMAC SHA-256) and
+says when it was signed and for whom:
+
+```text
+x-admin-client:     ops
+x-admin-timestamp:  <seconds since 1970>       refused when more than 5 minutes off
+x-admin-actor:      <email of the person the service acts for>
+x-admin-request-id: <the caller's id of this request>
+x-admin-reason:     <why, optional; percent encoded UTF-8>
+x-admin-signature:  hex(HMAC-SHA256(key, message))
+
+message = "v1\n" timestamp "\n" METHOD "\n" path-and-query "\n" actor "\n" request-id "\n"
+          reason "\n" hex(SHA-256(body))
+```
+
+A vector to check a client against: key `an-admin-key-of-at-least-32-characters-0001`, timestamp
+`1797500000`, `GET /v1/admin/accounts?limit=2`, actor `ops@operator.example`, request id `req-1`,
+reason `weekly review`, empty body: signature
+`ab88a2a5449470ca37cfe4a35628978033048f70a81babc0daaeafcbceaaff6b`.
+
+The path is the one the client sends (with the path prefix of `public_url`, if any) and the body
+of these routes is empty. The actor, the request id and the reason are inside the signature (the
+reason as it is sent, percent encoded; the audit log keeps it decoded), so what the audit log says
+is what the client signed. A wrong signature, an unknown client and a
+stale timestamp get the same `401`; a missing header is `400`. Refusals count against the
+address like failed sign ins (`429` past the limit); accepted requests do not. Every call is
+written to the server's audit log (`admin.stats`, `admin.accounts.list`, `admin.workspaces.list`,
+`admin.workspaces.get`, with the actor kind `admin`, the client id, the email it acted for, the
+request id and the reason), and every refusal as `admin.auth`, `denied`.
 
 Errors are `{"error": {"code", "message"}}` with codes `unauthorized`,
 `forbidden`, `not_found`, `bad_request`, `conflict`, `rate_limited`, `limit`

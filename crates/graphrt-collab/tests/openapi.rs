@@ -50,9 +50,12 @@ fn spec_operations(spec: &Value) -> BTreeSet<(String, String)> {
 }
 
 /// What stays preview: the invite page, the browser sign in with an identity provider (they need
-/// one, and the page is not a contract of data) and the plugin services.
+/// one, and the page is not a contract of data), the plugin services and the operator's admin
+/// API (`/v1/admin/*`, off unless configured).
 fn is_frozen(path: &str) -> bool {
-    !(matches!(path, "/join" | "/join.js" | "/v1/auth/login" | "/v1/auth/callback") || path.contains("/services"))
+    !(matches!(path, "/join" | "/join.js" | "/v1/auth/login" | "/v1/auth/callback")
+        || path.contains("/services")
+        || path.starts_with("/v1/admin/"))
 }
 
 /// `(METHOD, path)` of every frozen route `http.rs` declares, read from
