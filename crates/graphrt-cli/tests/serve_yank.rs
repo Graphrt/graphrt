@@ -4,6 +4,9 @@
 #![cfg(all(feature = "plugin-yank", unix))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -167,10 +170,6 @@ fn start(home: &Path, workflow: &Path, port: u16, extra_env: &[(&str, &str)]) ->
     serve
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("graphrt-serve-yank-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -204,7 +203,7 @@ fn a_plugin_that_is_yanked_as_malware_while_serving_is_stopped_and_its_requests_
     write_cache(&home, 5, None);
     let workflow = home.join("flow.yaml");
     std::fs::write(&workflow, WORKFLOW).unwrap();
-    let port = free_port();
+    let port = ports::free_port();
     let serve = start(&home, &workflow, port, &[]);
     // A request is in flight: the plugin started and was asked to run.
     let running = std::thread::spawn(move || http_post(port, "/v1/workflows/flow/runs", r#"{"inputs": {}}"#));
@@ -246,7 +245,7 @@ fn the_check_can_be_turned_off_in_the_environment_and_then_a_yank_changes_nothin
     write_cache(&home, 5, None);
     let workflow = home.join("flow.yaml");
     std::fs::write(&workflow, WORKFLOW).unwrap();
-    let port = free_port();
+    let port = ports::free_port();
     let serve = start(&home, &workflow, port, &[("GRAPHRT_PLUGIN_YANK_CHECK", "off")]);
     write_cache(&home, 6, Some("security:malware: steals tokens"));
     std::thread::sleep(Duration::from_secs(4));

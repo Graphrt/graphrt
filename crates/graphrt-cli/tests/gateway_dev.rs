@@ -11,6 +11,9 @@
 #![cfg(feature = "gateway")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -75,10 +78,6 @@ impl Drop for DevGateway {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// Send one HTTP/1.1 request and return the status code and body.
 fn http(port: u16, method: &str, path: &str, body: &str) -> (u16, String) {
     try_http(port, method, path, body).unwrap_or_else(|(stage, error)| panic!("{method} {path}: {stage}: {error}"))
@@ -128,7 +127,7 @@ impl DevGateway {
         let dir = dir.to_path_buf();
         let _cleanup = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let port = free_port();
+        let port = ports::free_port();
         let workflow = workflow.to_str().unwrap();
         let child = Command::new(BIN)
             .args(["gateway", "--dev", workflow, "--listen", &format!("127.0.0.1:{port}")])
