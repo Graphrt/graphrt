@@ -18,9 +18,10 @@
 //! ends.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::net::{TcpListener, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 /// First port handed out.
 const FIRST: u16 = 20_000;
@@ -43,8 +44,15 @@ pub fn free_port() -> u16 {
         let port = FIRST + offset;
         // Held by another test process (or this one) when this fails.
         let Ok(hold) = UdpSocket::bind(("127.0.0.1", port)) else { continue };
-        // Something that is not a test listens there when this fails.
-        if TcpListener::bind(("127.0.0.1", port)).is_err() {
+        // Something that is not a test listens there when this connects. A connection
+        // and not a `bind`: on macOS a socket is not made close on exec in one step, so a
+        // listener of this probe can be inherited by the child another test thread starts
+        // at that moment, and the port then stays taken for as long as that child lives
+        // (release run 50039786441, `Address already in use` in the test below). A
+        // connection that is inherited takes no port. The time limit is for Windows,
+        // which tries a refused connection again for about two seconds.
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok() {
             continue;
         }
         HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(hold);
