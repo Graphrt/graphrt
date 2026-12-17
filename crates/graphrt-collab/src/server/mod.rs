@@ -14,6 +14,7 @@
 //! workspace (the console's), and plugin services ([`services`]).
 
 pub mod accounts;
+pub mod admin;
 pub mod config;
 mod error;
 pub mod http;
@@ -127,6 +128,8 @@ pub struct Server {
     pub(crate) requests: Limiter,
     pub(crate) sign_in_attempts: Limiter,
     pub(crate) sessions: Mutex<HashMap<String, usize>>,
+    /// The clients of the operator's admin API. Empty: that API does not exist here.
+    pub(crate) admin_clients: Vec<admin::AdminClient>,
     #[cfg(feature = "services")]
     pub(crate) services: services::Services,
 }
@@ -136,6 +139,16 @@ impl Server {
     ///
     /// @throws ServerError - On an unusable config or key, or files that cannot be read.
     pub fn open(options: Options) -> ServerResult<Arc<Self>> {
+        Self::open_with_admin_keys(options, &BTreeMap::new())
+    }
+
+    /// [`Server::open`] for a config that lists admin clients (`admin.clients`, preview):
+    /// `admin_keys` holds the key of each, by client id, read from the variable its `key_env`
+    /// names. A listed client without its key stops the server from starting, so the admin API
+    /// is never half configured; with [`Server::open`] such a config does not start at all.
+    ///
+    /// @throws ServerError - As [`Server::open`], and when a listed client has no usable key.
+    pub fn open_with_admin_keys(options: Options, admin_keys: &BTreeMap<String, String>) -> ServerResult<Arc<Self>> {
         let Options { config, signing_key, secrets_key, client_ids, mut client_secrets, verifiers } = options;
         config.check()?;
         let public = config.public()?;
@@ -179,6 +192,19 @@ impl Server {
                 provider,
             });
         }
+        // The admin API fails closed: a listed client whose key is missing or short stops the
+        // start, so a typo in a variable name never leaves the API open or half configured.
+        let mut admin_clients = Vec::new();
+        for client in &config.admin.clients {
+            let key =
+                admin_keys.get(&client.id).map(|key| key.trim()).filter(|key| !key.is_empty()).ok_or_else(|| {
+                    ServerError::Config(format!(
+                        "admin.clients.{}: the key variable ${} is not set",
+                        client.id, client.key_env
+                    ))
+                })?;
+            admin_clients.push(admin::AdminClient::new(&client.id, key)?);
+        }
         let limits = &config.limits;
         let rooms = Arc::new(Rooms::new(RoomLimits {
             max_doc_bytes: limits.max_doc_bytes,
@@ -200,6 +226,7 @@ impl Server {
             logins: Mutex::new(HashMap::new()),
             codes: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            admin_clients,
             #[cfg(feature = "services")]
             services,
             public,

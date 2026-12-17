@@ -118,15 +118,23 @@ fn open(path: &std::path::Path, listen: Option<std::net::SocketAddr>) -> Result<
         client_ids.insert(provider.id, client_id);
     }
     let signing_key = env_value(&config.auth.signing_key_env);
-    Server::open(Options {
+    // The keys of the admin clients (preview). A listed client without its key is refused by
+    // `Server::open`, so the admin API is never half configured.
+    let admin_keys: std::collections::BTreeMap<String, String> = config
+        .admin
+        .clients
+        .iter()
+        .filter_map(|client| env_value(&client.key_env).map(|key| (client.id.clone(), key)))
+        .collect();
+    let options = Options {
         config,
         signing_key,
         secrets_key,
         client_ids,
         client_secrets,
         verifiers: Some(Arc::new(crate::serve::console::JwksVerifiers)),
-    })
-    .map_err(usage)
+    };
+    Server::open_with_admin_keys(options, &admin_keys).map_err(usage)
 }
 
 /// Run `graphrt collab`.

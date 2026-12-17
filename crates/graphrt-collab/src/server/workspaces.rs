@@ -370,6 +370,11 @@ impl Workspaces {
         self.read().keys().cloned().collect()
     }
 
+    /// Every workspace as it is now (the operator's admin API reads this).
+    pub fn snapshot(&self) -> Vec<Workspace> {
+        self.ids().iter().filter_map(|id| self.get(id)).collect()
+    }
+
     /// The number of workspaces.
     pub fn of_all(&self) -> usize {
         self.read().len()

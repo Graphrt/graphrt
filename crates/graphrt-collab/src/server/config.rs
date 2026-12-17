@@ -19,7 +19,8 @@
 //!     default_role: operator
 //! ```
 //!
-//! Everything else has a default (see [`CollabConfig`]).
+//! Everything else has a default (see [`CollabConfig`]). The operator's admin API
+//! (`admin.clients`, preview) is off unless a client is listed.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -80,6 +81,29 @@ pub struct CollabConfig {
     /// Plugin services (cargo feature `services`).
     #[serde(default)]
     pub plugins: PluginsConfig,
+    /// The operator's admin API (preview). Off unless a client is listed.
+    #[serde(default)]
+    pub admin: AdminConfig,
+}
+
+/// The operator's admin API (**preview**): read only lists of every account and workspace, for
+/// the people who run a hosted server (see `admin.rs`). Off unless `clients` names one.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    #[serde(default)]
+    pub clients: Vec<AdminClientConfig>,
+}
+
+/// A service of the operator that may call the admin API with signed requests.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminClientConfig {
+    /// A short id the service sends as `x-admin-client` (a to z, 0 to 9, `-`).
+    pub id: String,
+    /// The environment variable that holds the key requests are signed with (at least 32
+    /// characters). The key never goes in this file. The server does not start without it.
+    pub key_env: String,
 }
 
 /// A certificate and key in PEM files.
@@ -529,6 +553,25 @@ impl CollabConfig {
                 return invalid(format!("auth.providers: the id `{}` is used twice", provider.id));
             }
         }
+        for (at, client) in self.admin.clients.iter().enumerate() {
+            if !is_short_id(&client.id) {
+                return invalid(format!("admin.clients: the id `{}` is 1 to 32 of a to z, 0 to 9 and -", client.id));
+            }
+            let name = &client.key_env;
+            let variable = !name.is_empty()
+                && name.len() <= 128
+                && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                && !name.as_bytes().first().is_some_and(u8::is_ascii_digit);
+            if !variable {
+                return invalid(format!(
+                    "admin.clients.{}: `key_env` is the name of an environment variable (A to Z, 0 to 9, _), not the key",
+                    client.id
+                ));
+            }
+            if self.admin.clients.iter().take(at).any(|earlier| earlier.id == client.id) {
+                return invalid(format!("admin.clients: the id `{}` is used twice", client.id));
+            }
+        }
         for (at, client) in self.auth.web_clients.iter().enumerate() {
             client.check().or_else(invalid)?;
             if self.auth.web_clients.iter().take(at).any(|earlier| earlier.id == client.id) {
@@ -666,6 +709,33 @@ mod tests {
         );
         let named = config(&format!("{base}    - {{id: a, name: Acme, issuer: 'https://a.example', client_id: c}}\n"));
         assert_eq!(named.unwrap().auth.all_providers()[0].display_name(), "Acme");
+    }
+
+    #[test]
+    fn admin_clients_are_off_by_default_and_checked() {
+        let base = "public_url: https://x.example\ndata_dir: /tmp/x\n";
+        assert!(config(base).unwrap().admin.clients.is_empty(), "off unless listed");
+        let one = format!("{base}admin:\n  clients:\n    - {{id: ops, key_env: COLLAB_ADMIN_OPS_KEY}}\n");
+        let c = config(&one).unwrap();
+        assert_eq!(
+            (c.admin.clients[0].id.as_str(), c.admin.clients[0].key_env.as_str()),
+            ("ops", "COLLAB_ADMIN_OPS_KEY")
+        );
+        let bad = [
+            "{id: Ops, key_env: KEY}",
+            "{id: ops, key_env: ''}",
+            // A key pasted where the name of its variable belongs.
+            "{id: ops, key_env: 3f9a2c1b7d6e5f40a1b2c3d4e5f60718}",
+            "{id: ops, key_env: lower_case}",
+            "{id: ops, key_env: KEY, key: abc}",
+            "{id: ops}",
+        ];
+        for client in bad {
+            assert!(config(&format!("{base}admin:\n  clients:\n    - {client}\n")).is_err(), "{client}");
+        }
+        let twice = format!("{one}    - {{id: ops, key_env: OTHER_KEY}}\n");
+        assert!(config(&twice).is_err());
+        assert!(config(&format!("{base}admin: {{ enabled: true }}\n")).is_err(), "unknown keys are errors");
     }
 
     #[test]
