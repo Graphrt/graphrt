@@ -438,5 +438,8 @@ fn the_default_set_bounds_keep_a_million_host_names_out_of_the_report() {
     assert_eq!(report.verdict, Verdict::Review);
     assert!(report.capabilities.domains.len() <= Limits::default().max_domains as usize);
     assert!(report.to_json().unwrap().len() < 1024 * 1024);
-    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    // A bound on the clock of the machine: generous enough for the slowest CI runner (an Intel
+    // macOS runner took 65 s in a debug build, a laptop takes about 16 s), and still far below what
+    // a scan that keeps every name would take.
+    assert!(started.elapsed().as_secs() < 240, "{:?}", started.elapsed());
 }
