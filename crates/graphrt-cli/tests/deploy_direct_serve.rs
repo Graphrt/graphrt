@@ -6,6 +6,9 @@
 #![cfg(all(feature = "deploy-fly", feature = "web-monitor", feature = "web-push", feature = "web-chat"))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -310,7 +313,7 @@ fn machine_command(fake: &FakeFly) -> Vec<String> {
 /// store mount and the address are replaced by local ones, every other
 /// argument is what Fly would run.
 fn start_machine_command(command: &[String], workflows: &Path, store: &Path, api_key: &str) -> Server {
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = ports::free_port();
     let local: Vec<String> = command
         .iter()
         .map(|argument| match argument.as_str() {

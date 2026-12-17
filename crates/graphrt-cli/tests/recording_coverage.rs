@@ -4,6 +4,9 @@
 #![cfg(feature = "record")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -404,10 +407,6 @@ mod serve {
 
     use super::*;
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-    }
-
     fn start(workflow: &Path, port: u16, mode: &str, recording: &Path, env: &[(String, String)]) -> Child {
         Command::new(env!("CARGO_BIN_EXE_graphrt"))
             .args(["serve", workflow.to_str().unwrap(), "--addr", &format!("127.0.0.1:{port}")])
@@ -471,7 +470,7 @@ graph:
         .unwrap();
         let recording = dir.join("serve.jsonl");
         let fake = FakeModel::start(&["It shipped."]);
-        let port = free_port();
+        let port = ports::free_port();
         let mut server = start(&workflow, port, "--record", &recording, &fake.env());
         let recorded = run(port, "ask", &serde_json::json!({"q": "Where is my order?"}));
         let _ = server.kill();
@@ -480,7 +479,7 @@ graph:
         assert_eq!(entries(&recording).iter().filter(|e| e["kind"] == "model").count(), 1);
 
         let dead = vec![("OPENAI_BASE_URL".to_owned(), "http://127.0.0.1:1/v1".to_owned())];
-        let port = free_port();
+        let port = ports::free_port();
         let mut server = start(&workflow, port, "--replay", &recording, &dead);
         let replayed = run(port, "ask", &serde_json::json!({"q": "Where is my order?"}));
         let missed = run(port, "ask", &serde_json::json!({"q": "Something else?"}));
@@ -536,7 +535,7 @@ graph:
             let workspace = dir.join("workspace");
             let _fresh = std::fs::remove_dir_all(&workspace);
             std::fs::create_dir_all(&workspace).unwrap();
-            let port = free_port();
+            let port = ports::free_port();
             let mut server = Command::new(env!("CARGO_BIN_EXE_graphrt"))
                 .args(["serve", workflow.to_str().unwrap(), "--addr", &format!("127.0.0.1:{port}")])
                 .args([mode, recording.to_str().unwrap(), "--no-default-plugins", "--workspace"])

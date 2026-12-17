@@ -4,6 +4,9 @@
 #![cfg(all(feature = "trust-gateway", feature = "serve"))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -102,7 +105,7 @@ fn assert_stops(mut agent: Child, response: &str, log: &std::path::Path) {
 #[test]
 fn a_signed_stop_request_drains_and_exits_like_sigterm() {
     let dir = temp_dir("tcp");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = ports::free_port();
     let log = dir.join("agent.log");
     let agent = spawn_agent(&format!("127.0.0.1:{port}"), &dir.join("store"), &log);
     let response = exchange(|| std::net::TcpStream::connect(("127.0.0.1", port)), &stop_request("127.0.0.1"));
@@ -113,7 +116,7 @@ fn a_signed_stop_request_drains_and_exits_like_sigterm() {
 #[test]
 fn an_unsigned_stop_request_is_refused() {
     let dir = temp_dir("unsigned");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = ports::free_port();
     let log = dir.join("agent.log");
     let mut agent = spawn_agent(&format!("127.0.0.1:{port}"), &dir.join("store"), &log);
     let request = "POST /internal/v1/stop HTTP/1.1\r\nhost: 127.0.0.1\r\ngraphrt-protocol: 1\r\n\

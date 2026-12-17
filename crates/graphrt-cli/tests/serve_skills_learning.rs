@@ -3,6 +3,9 @@
 #![cfg(all(feature = "skills", feature = "learning", feature = "scores"))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -679,7 +682,7 @@ fn the_binary_closes_the_owner_routes_on_a_network_address_without_a_key() {
     let file = root.join("support.yaml");
     std::fs::write(&file, HELLO).unwrap();
     let serve = |host: &str| {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = ports::free_port();
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"))
             .args(["serve", file.to_str().unwrap(), "--addr", &format!("{host}:{port}"), "--no-default-plugins"])
             .arg("--insecure-open")

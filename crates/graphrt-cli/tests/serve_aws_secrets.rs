@@ -4,6 +4,9 @@
 #![cfg(all(feature = "named-api-keys", feature = "secret-refs", unix))]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -24,10 +27,6 @@ const DENIED: &str = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:
 
 fn hello() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.yaml").display().to_string()
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// One request to the server: the status line's code.
@@ -54,7 +53,7 @@ impl Drop for Server {
 }
 
 fn spawn(env: &[(&str, &str)]) -> (Child, u16) {
-    let port = free_port();
+    let port = ports::free_port();
     let child = Command::new(env!("CARGO_BIN_EXE_graphrt"))
         .args(["serve", &hello(), "--addr", &format!("127.0.0.1:{port}")])
         .env_remove("GRAPHRT_API_KEY")

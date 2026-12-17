@@ -5,6 +5,9 @@
 #![cfg(all(feature = "gateway", unix))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+#[path = "common/ports.rs"]
+mod ports;
+
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -23,10 +26,6 @@ const HMAC_KEYS: &str = "k1:00112233445566778899aabbccddeeff00112233445566778899
 fn sha256_hex(text: &str) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// An OpenAI-compatible streaming model that closes a keep-alive connection
@@ -78,6 +77,13 @@ fn serve_connection(mut stream: TcpStream, model: &Model) {
             }
         }
         buffer.drain(..head_end + length);
+        // Only a model call counts: a request of another test that reaches this
+        // port (it was that test's a moment ago) is answered 404 and closed.
+        if !head.starts_with("post /v1/chat/completions ") {
+            let _written =
+                stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            return;
+        }
         model.requests.fetch_add(1, Ordering::SeqCst);
         let mut body = String::new();
         for token in ["hello ", "there"] {
@@ -181,7 +187,7 @@ fn an_idle_agent_is_frozen_and_the_next_run_thaws_it() {
     // Short: the agents' Unix sockets live here.
     let sockets = PathBuf::from("/tmp").join(format!("grt-fz-{}", std::process::id()));
     let _cleanup = std::fs::remove_dir_all(&sockets);
-    let port = free_port();
+    let port = ports::free_port();
     std::fs::write(
         dir.join("chat.yaml"),
         "version: \"1\"\nname: chat\ngraph:\n  nodes:\n    - { id: start, type: start }\n    - id: llm\n      type: llm\n      \
