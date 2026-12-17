@@ -9,6 +9,27 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
+An agent answers on Telegram from AWS Lambda: the deploy gives Telegram the function's address (a webhook), so nothing has
+to keep running between messages. The collaboration server also gets an operator's admin API, a preview that is off unless
+`admin.clients` names a client. Nothing that 1.0.0 promises changes.
+
+### Added
+
+- `graphrt collab`: an operator's admin API, **preview** and off by default. With `admin.clients` in
+  `collab.yaml` (an id and `key_env`, the variable that holds the key) the server answers
+  `GET /v1/admin/stats`, `/v1/admin/accounts`, `/v1/admin/workspaces` and `/v1/admin/workspaces/{ws}`:
+  read only lists of every account and workspace for the people who run a hosted server. Requests are
+  signed (HMAC SHA-256 over the time, the method, the path, who asks and why), never a bearer token,
+  and every call is in the server's audit log. Without a listed client the routes do not exist (404).
+  An app that embeds the server passes the keys with the new `Server::open_with_admin_keys`.
+- Deploy: `--channel telegram` runs on AWS Lambda by webhook. Give `--secret TELEGRAM_BOT_TOKEN` and
+  `--secret TELEGRAM_WEBHOOK_SECRET`; the deploy calls Telegram's `setWebhook` with the function URL and the
+  secret once the function is up (`telegram_webhook` in the result line), and `graphrt deploy remove` takes
+  the webhook away when it still points at that function. Without the webhook secret (long polling) Lambda
+  still refuses Telegram. `deploy capabilities` lists `telegram` for `lambda` and `telegram-polling` as refused.
+
 ## [1.0.0] - 2026-12-17
 
 Graphrt 1.0. From this release the stable surfaces follow semantic versioning: the
