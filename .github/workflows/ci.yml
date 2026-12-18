@@ -266,6 +266,50 @@ jobs:
       - name: The crate packages and builds as crates.io would build it
         run: cargo publish --dry-run --manifest-path sdk/wasm/rust/graphrt-wasm-guest/Cargo.toml
 
+  # The plugin SDKs for TypeScript and Python (`graphrt-plugin` on npm and PyPI). They
+  # have no dependencies and no build step: their own tests, on the oldest and the
+  # newest runtime each supports, and that the two packages carry the same version and
+  # pack with the files they publish. Nothing is published here.
+  plugin-sdk:
+    name: plugin SDK (TypeScript and Python)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Python 3.9 has no build for the newest Ubuntu image.
+          - os: ubuntu-22.04
+            node: 18
+            python: "3.9"
+          - os: ubuntu-latest
+            node: 24
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: TypeScript SDK tests
+        run: npm test
+        working-directory: sdk/typescript
+      - name: Python SDK tests
+        run: python -m unittest discover -s sdk/python -p "test_*.py"
+      - name: Both packages carry the same version, and the npm package packs its three files
+        run: |
+          node_version="$(node -p "require('./sdk/typescript/package.json').version")"
+          python_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/python/pyproject.toml)"
+          echo "npm $node_version, PyPI $python_version"
+          [ -n "$node_version" ] && [ "$node_version" = "$python_version" ]
+          packed="$(cd sdk/typescript && npm pack --dry-run --json | node -e 'let text=""; process.stdin.on("data", (chunk) => text += chunk).on("end", () => console.log(JSON.parse(text)[0].files.map((file) => file.path).sort().join(" ")))')"
+          echo "$packed"
+          [ "$packed" = "README.md index.d.ts index.mjs package.json" ]
+
   size:
     name: binary size
     needs: changes
@@ -421,7 +465,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, lint, test, release-notes, deny, doc-snippets, crate-readmes, msrv, minimal-core, minimal-gateway, wasm, wasm-guest-sdk, size, budgets, chatbot-e2e, web]
+    needs: [changes, lint, test, release-notes, deny, doc-snippets, crate-readmes, msrv, minimal-core, minimal-gateway, wasm, wasm-guest-sdk, plugin-sdk, size, budgets, chatbot-e2e, web]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
