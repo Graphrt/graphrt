@@ -12,7 +12,7 @@ stable.
 | Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 1.1.0 | the runtime tag |
 | Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 1.1.0 | the runtime tag |
 | Mobile SDK | Android AAR on Maven, Swift package | 1.1.0 | the runtime tag |
-| Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 0.2.0 | its own number |
+| Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 1.0.0 | its own number, published by `sdk-publish.yml` |
 | Graphrt Desktop | Graphrt/graphrt-builder-desktop | 0.2.1 | its own number |
 | Plugins | Graphrt/graphrt-plugins, one version per plugin | per plugin | its own number |
 
@@ -44,7 +44,7 @@ Decided for the 1.0 release:
 | Piece | At 1.0 |
 | --- | --- |
 | Runtime, images, browser package, mobile SDK | 1.0.0, from the tag `v1.0.0` |
-| Plugin SDK (`graphrt-plugin`, TypeScript and Python) | 1.0.0, released together with the runtime |
+| Plugin SDK (`graphrt-plugin`, TypeScript and Python) | 1.0.0, from its own release: a change of the version in `sdk/` on main publishes it to npm and PyPI, and no runtime release is involved |
 | Desktop | Pins the graphrt crates to the tag `v1.0.0` instead of a commit of `main`, and downloads the 1.0.0 CLI |
 | Plugins | The manifest names the minimum graphrt each plugin needs (`min_graphrt_version`), the catalog copies it next to `min_app_version`, and a plugin is checked against 1.0 before it is listed for it |
 
