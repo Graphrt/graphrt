@@ -184,3 +184,25 @@ pull requests in parallel do not conflict. See `changelog.d/README.md`;
    smoke tested like a release. Put it back with
    `gh workflow run collab-deploy.yml -f version=<last release>` when the
    candidate should not stay there.
+
+### The plugin SDKs
+
+`graphrt-plugin` for TypeScript (`sdk/typescript`, npm) and for Python (`sdk/python`, PyPI) has its
+own number and its own release, apart from the runtime. A pull request that sets the same new version
+in `sdk/typescript/package.json` and `sdk/python/pyproject.toml` is the release: when it merges,
+`.github/workflows/sdk-publish.yml` runs the tests of both SDKs and publishes the version to npm and
+PyPI. It tags nothing and starts no runtime release. A version that is on a registry already is left
+alone, and `gh workflow run sdk-publish.yml --ref main` publishes again after a failure.
+
+Settings an owner makes once:
+
+- **GitHub:** the environments `sdk-npm` and `sdk-pypi` in Graphrt/graphrt (Settings, Environments), with
+  a required reviewer if you want a pause before each publish.
+- **PyPI** (project `graphrt-plugin`, Manage, Publishing, add a GitHub trusted publisher): owner `Graphrt`,
+  repository `graphrt`, workflow `sdk-publish.yml`, environment `sdk-pypi`. No token is stored.
+- **npm** (package `graphrt-plugin`, Settings, Trusted publisher, GitHub Actions): organization or user
+  `Graphrt`, repository `graphrt`, workflow `sdk-publish.yml`, environment `sdk-npm`. npm refuses the OIDC
+  exchange of this repository for now (npm/cli#9969, see `.github/workflows/npm-publish.yml`), so also
+  keep a fallback: a granular npm token limited to the package `graphrt-plugin` with write access, stored
+  as the secret `NPM_SDK_TOKEN` of the environment `sdk-npm` (`gh secret set NPM_SDK_TOKEN --env sdk-npm
+  -R Graphrt/graphrt`). The token expires, so renew it in time.

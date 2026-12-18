@@ -1,0 +1,223 @@
+name: Plugin SDK publish
+
+# Publishes the plugin SDKs `graphrt-plugin` to npm (`sdk/typescript`) and to PyPI
+# (`sdk/python`). They have their own number and their own release: this workflow
+# starts when the version in `sdk/typescript/package.json` or `sdk/python/pyproject.toml`
+# changes on main, and it never tags, never builds the runtime and never starts
+# release.yml. Both versions must be the same (the `plugin-sdk` job of ci.yml checks it
+# on every pull request). A version that is on the registry already is left alone, so a
+# rerun is harmless. To retry a failed publish, or to publish by hand:
+#
+#   gh workflow run sdk-publish.yml --ref main
+#
+# npm: trusted publishing (OIDC) first, then the repository secret NPM_SDK_TOKEN, a
+# granular npm token limited to the package `graphrt-plugin`. PyPI: trusted publishing
+# only, no token. The settings an owner makes on npmjs.com and pypi.org are in
+# CONTRIBUTING.md, Releasing, "The plugin SDKs".
+on:
+  push:
+    branches: [main]
+    paths:
+      - sdk/typescript/package.json
+      - sdk/python/pyproject.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check the SDKs
+    if: ${{ github.repository == 'Graphrt/graphrt' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Both packages carry the same version
+        id: version
+        run: |
+          node_version="$(node -p "require('./sdk/typescript/package.json').version")"
+          python_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/python/pyproject.toml)"
+          echo "npm $node_version, PyPI $python_version"
+          case "$node_version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::the version '$node_version' is not MAJOR.MINOR.PATCH"; exit 1 ;;
+          esac
+          if [ "$node_version" != "$python_version" ]; then
+            echo "::error::sdk/typescript is $node_version and sdk/python is $python_version, they must be the same"
+            exit 1
+          fi
+          echo "version=$node_version" >> "$GITHUB_OUTPUT"
+      - name: TypeScript SDK tests
+        run: npm test
+        working-directory: sdk/typescript
+      - name: Python SDK tests
+        run: python -m unittest discover -s sdk/python -p "test_*.py"
+
+  npm:
+    name: Publish graphrt-plugin to npm
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: sdk-npm
+    # One publish at a time: the dist-tag of a version depends on what is on npm already.
+    concurrency:
+      group: sdk-npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Trusted publishing needs Node.js 22.14+ and npm 11.5.1+.
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Require an npm that can publish with OIDC
+        run: |
+          version="$(npm --version)"
+          echo "npm $version"
+          node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$version" \
+            || { echo "::error::npm $version is older than 11.5.1"; exit 1; }
+      - name: Publish graphrt-plugin
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          NPM_SDK_TOKEN: ${{ secrets.NPM_SDK_TOKEN }}
+        working-directory: sdk/typescript
+        run: |
+          set -euo pipefail
+          package="graphrt-plugin"
+          v="$VERSION"
+          spec="$package@$v"
+
+          # 0: the version is on npm, 1: it is not, anything else: npm failed.
+          on_npm() {
+            local out
+            if out="$(npm view "$spec" version --json 2>&1)"; then
+              case "$out" in *"\"$v\""*) return 0 ;; esac
+            fi
+            case "$out" in *E404*) return 1 ;; esac
+            echo "::error::cannot ask npm about $spec"
+            echo "$out"
+            return 2
+          }
+
+          status=0
+          on_npm || status=$?
+          case "$status" in
+            0) echo "$spec is on npm already"; exit 0 ;;
+            1) ;;
+            *) exit 1 ;;
+          esac
+
+          # A prerelease goes to `next`. A version older than `latest` gets `release-X.Y`,
+          # so `latest` never moves back.
+          if [[ "$v" == *-* ]]; then
+            dist_tag=next
+          else
+            dist_tag=latest
+            current="$(npm view "$package" dist-tags.latest 2>/dev/null || true)"
+            if [ -n "$current" ] && [ "$current" != "$v" ] \
+              && [ "$(printf '%s\n%s\n' "$current" "$v" | sort -V | tail -n 1)" = "$current" ]; then
+              dist_tag="release-$(echo "$v" | cut -d. -f1-2)"
+              echo "latest is $current, so $v is published with the dist-tag $dist_tag"
+            fi
+          fi
+          npm pack --silent
+          tarball="$package-$v.tgz"
+          [ -f "$tarball" ] || { echo "::error::$tarball was not built"; exit 1; }
+          publish=(publish "$tarball" --access public --tag "$dist_tag" --provenance)
+
+          echo "::group::trusted publishing (OIDC)"
+          if npm "${publish[@]}"; then
+            echo "::endgroup::"
+            echo "published $spec with trusted publishing"
+            exit 0
+          fi
+          echo "::endgroup::"
+
+          # The attempt may have reached the registry before it failed.
+          status=0
+          on_npm || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "$spec is on npm"
+            exit 0
+          fi
+          if [ -z "$NPM_SDK_TOKEN" ]; then
+            echo "::error::trusted publishing failed and the secret NPM_SDK_TOKEN is not set"
+            exit 1
+          fi
+          echo "::warning title=npm trusted publishing failed::falling back to NPM_SDK_TOKEN"
+          NODE_AUTH_TOKEN="$NPM_SDK_TOKEN" npm "${publish[@]}"
+          echo "published $spec with NPM_SDK_TOKEN"
+      - name: Say how to publish again
+        if: failure()
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          msg="graphrt-plugin $VERSION is not on npm. Neither trusted publishing nor NPM_SDK_TOKEN could publish it (the step above has npm's error). Fix the trusted publisher on npmjs.com or the secret, then run: gh workflow run sdk-publish.yml --ref main. See CONTRIBUTING.md, Releasing, The plugin SDKs."
+          echo "::error title=npm publish failed::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+  pypi:
+    name: Publish graphrt-plugin to PyPI
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: sdk-pypi
+    concurrency:
+      group: sdk-pypi-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Is the version on PyPI already
+        id: pypi
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/graphrt-plugin/$VERSION/json")"
+          case "$code" in
+            200) echo "graphrt-plugin $VERSION is on PyPI already"; echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::PyPI answered $code"; exit 1 ;;
+          esac
+      - name: Build the sdist and the wheel
+        if: steps.pypi.outputs.published == 'false'
+        run: |
+          python -m pip install "build>=1.2,<2"
+          python -m build sdk/python
+          ls -l sdk/python/dist
+      - name: Publish graphrt-plugin
+        if: steps.pypi.outputs.published == 'false'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: sdk/python/dist
+      - name: Say how to publish again
+        if: failure()
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          msg="graphrt-plugin $VERSION is not on PyPI. Check the trusted publisher of the project on pypi.org (repository Graphrt/graphrt, workflow sdk-publish.yml, environment sdk-pypi), then run: gh workflow run sdk-publish.yml --ref main. See CONTRIBUTING.md, Releasing, The plugin SDKs."
+          echo "::error title=PyPI publish failed::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
