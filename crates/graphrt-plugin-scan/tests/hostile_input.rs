@@ -302,10 +302,22 @@ fn a_lockfile_padded_with_a_big_array_is_read_without_keeping_it() {
             ("package-lock.json", &lock),
         ],
     );
+    // The time of the scan is not compared with a number of seconds, which says how fast and how busy the machine
+    // is (9.2 s on an Intel macOS runner with the other tests of this file running beside it, 0.5 s on a laptop).
+    // It is compared with one pass of a JSON parser that keeps nothing over the same lockfile, taken right before
+    // and right after the scan: on every machine measured the scan costs 4 to 7 such passes.
+    let one_pass = || {
+        let started = std::time::Instant::now();
+        assert!(serde_json::from_slice::<serde::de::IgnoredAny>(lock.as_bytes()).is_ok());
+        started.elapsed()
+    };
+    let before = one_pass();
     let started = std::time::Instant::now();
     let report = scan(&bytes, &Options::default());
+    let scanned = started.elapsed();
+    let pass = before.max(one_pass());
     assert_eq!(report.verdict, Verdict::Clean, "{:?}", report.findings);
-    assert!(started.elapsed().as_secs() < 10);
+    assert!(scanned < pass * 40, "the scan took {scanned:?}, one pass over the lockfile takes {pass:?}");
 }
 
 #[test]
