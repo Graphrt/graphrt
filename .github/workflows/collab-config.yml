@@ -1,11 +1,17 @@
 name: Collab hosted config
 
-# deploy/collab/collab-hosted.yaml must work with the version that runs at
+# deploy/collab/collab-hosted.yaml must work with the server that runs at
 # https://collab.graphrt.com now: a deploy from main (a new web client, say)
-# keeps that version, so the config may only use fields it knows. This checks
-# the config with the live version's image (`graphrt collab check`, no network,
-# a throwaway data_dir). A field of a newer release goes in once that release
-# runs there. collab-deploy.yml checks again with the image it deploys.
+# keeps that config, so it may only use fields the live server knows. This checks
+# the config (`graphrt collab check`, no network, a throwaway data_dir) with every
+# image that can be the live one for the version /v1/info reports:
+# - the release image <version>-collab (release.yml, or a rollback by hand), and
+# - the newest image collab-main.yml deployed from main, sha-<short sha>-collab, when
+#   it reports that same version (a main build keeps the version of the release it
+#   follows, so /v1/info alone cannot tell the two apart).
+# Each image must report the live version, and every one of them must accept the
+# config. A field of newer code goes in once that code runs there.
+# collab-deploy.yml checks again with the image it deploys.
 on:
   pull_request:
     paths:
@@ -15,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the runs of collab-main.yml, to find the image it deployed
 
 jobs:
   live-version:
@@ -25,24 +32,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check with the live image
+      - name: Check with the live images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           version="$(curl -fsS --retry 5 --retry-all-errors --max-time 10 https://collab.graphrt.com/v1/info | jq -r .version)"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::no version from collab.graphrt.com: '$version'"; exit 1; }
-          image="ghcr.io/graphrt/graphrt:${version}-collab"
-          docker pull -q "$image" > /dev/null
+
+          # The images that can be live for $version.
+          images=()
+          if docker manifest inspect "ghcr.io/graphrt/graphrt:${version}-collab" > /dev/null 2>&1; then
+            images+=("ghcr.io/graphrt/graphrt:${version}-collab")
+          fi
+          main_sha="$(gh api "repos/$REPO/actions/workflows/collab-main.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')"
+          if [[ -n "$main_sha" ]]; then
+            images+=("ghcr.io/graphrt/graphrt:sha-${main_sha:0:7}-collab")
+          fi
+          [[ ${#images[@]} -gt 0 ]] || { echo "::error::no image for $version: neither ${version}-collab nor a collab-main.yml build exists"; exit 1; }
+
           # Placeholder keys and provider values: only the config is checked.
           env_file="$(mktemp)"
           printf '%s\n' "GRAPHRT_COLLAB_SIGNING_KEY=$(openssl rand -hex 32)" "GRAPHRT_COLLAB_SECRETS_KEY=$(openssl rand -hex 32)" \
-            GRAPHRT_COLLAB_GOOGLE_CLIENT_ID=ci GRAPHRT_COLLAB_GOOGLE_CLIENT_SECRET=ci > "$env_file"
+            GRAPHRT_COLLAB_GOOGLE_CLIENT_ID=ci GRAPHRT_COLLAB_GOOGLE_CLIENT_SECRET=ci \
+            "GRAPHRT_COLLAB_ADMIN_HQ_KEY=$(openssl rand -hex 32)" > "$env_file"
           chmod 0644 deploy/collab/collab-hosted.yaml
-          if docker run --rm --network none --env-file "$env_file" --user 65532:65532 --read-only \
-            --tmpfs /data:uid=65532,gid=65532,mode=0700 \
-            -v "$PWD/deploy/collab/collab-hosted.yaml:/etc/graphrt/collab.yaml:ro" \
-            "$image" collab check --config /etc/graphrt/collab.yaml; then
-            echo "collab-hosted.yaml works with $version, the version at collab.graphrt.com" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::deploy/collab/collab-hosted.yaml is refused by $version, the version at collab.graphrt.com. Use only fields $version knows, and add newer ones once their release runs there."
-            exit 1
-          fi
+          checked=0
+          for image in "${images[@]}"; do
+            docker pull -q "$image" > /dev/null
+            reports="$(docker run --rm --network none "$image" --version | awk '{print $2}')"
+            if [[ "$reports" != "$version" ]]; then
+              # A main build of another version is not what runs there.
+              echo "$image reports $reports, not $version: not the live server, skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if docker run --rm --network none --env-file "$env_file" --user 65532:65532 --read-only \
+              --tmpfs /data:uid=65532,gid=65532,mode=0700 \
+              -v "$PWD/deploy/collab/collab-hosted.yaml:/etc/graphrt/collab.yaml:ro" \
+              "$image" collab check --config /etc/graphrt/collab.yaml; then
+              echo "collab-hosted.yaml works with $image ($version, the version at collab.graphrt.com)" >> "$GITHUB_STEP_SUMMARY"
+              checked=$((checked + 1))
+            else
+              echo "::error::deploy/collab/collab-hosted.yaml is refused by $image ($version, the version at collab.graphrt.com). Use only fields the live server knows, and add newer ones once their code runs there."
+              exit 1
+            fi
+          done
+          [[ $checked -gt 0 ]] || { echo "::error::no image that reports $version, the version at collab.graphrt.com, was found to check against"; exit 1; }

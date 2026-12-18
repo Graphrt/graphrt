@@ -92,6 +92,23 @@ DEPLOY_HOST=root@collab.graphrt.com deploy/collab/hosted/set-provider.sh google
 It asks for the client id and secret, writes them to `collab.env` and
 restarts the server. `curl https://collab.graphrt.com/v1/info` then lists the provider.
 
+## The admin API for Catalyst Labs HQ
+
+`collab-hosted.yaml` lists one admin client, `hq` ([docs/collab.md](../../../docs/collab.md),
+"The operator's admin API"): the internal dashboard reads counts and lists of
+accounts and workspaces with it, nothing else. The server does not start while
+the key of a listed client is missing, so set the key before the deploy that
+brings this config:
+
+```sh
+DEPLOY_HOST=root@collab.graphrt.com deploy/collab/hosted/set-admin-key.sh hq
+```
+
+It asks for the key (at least 32 characters, e.g. from `openssl rand -hex 32`;
+the same value Catalyst Labs HQ holds as `modules/collab/key`), writes it to
+`collab.env` and restarts the server. Run it again with a new value to rotate
+the key; the old one stops working at once.
+
 ## Backups and restore
 
 ```sh

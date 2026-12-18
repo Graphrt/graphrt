@@ -60,3 +60,10 @@ limits:                                      # the free plan
   version_every_minutes: 10
 audit:
   retention_days: 365
+# The operator's admin API (preview, /v1/admin/*): read only numbers and lists for
+# Catalyst Labs HQ, the internal dashboard. The key is in collab.env on the host
+# (hosted/set-admin-key.sh hq), never here.
+admin:
+  clients:
+    - id: hq
+      key_env: GRAPHRT_COLLAB_ADMIN_HQ_KEY
