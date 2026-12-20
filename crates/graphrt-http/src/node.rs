@@ -19,6 +19,7 @@ use graphrt_core::{Selector, Value, VariablePool};
 
 use crate::body::{MultipartField, data_url, encode_multipart, inline_file_bytes, render_json};
 use crate::client::HttpClient;
+use crate::failure::{Phase, Waits, classify};
 use crate::policy::{EgressError, EgressPolicy};
 
 /// Node kind handled by [`HttpRequestNode`].
@@ -416,7 +417,9 @@ impl HttpRequestNode {
         let cap = self.max_response_bytes.map_or(policy.max_response_bytes, |c| c.min(policy.max_response_bytes));
 
         let prepared = PreparedRequest { method: self.method.clone(), url, headers, sensitive, body };
-        let (response, final_url, redirects) = self.send_following_redirects(client, prepared, total_timeout).await?;
+        let started = std::time::Instant::now();
+        let (response, final_url, redirects) =
+            self.send_following_redirects(client, prepared, total_timeout, started).await?;
 
         let request_meta = Value::object([
             ("method", Value::from(self.method.as_str())),
@@ -425,7 +428,8 @@ impl HttpRequestNode {
             ("body_bytes", Value::Int(i64::try_from(body_len).unwrap_or(i64::MAX))),
             ("redirects", Value::Int(i64::try_from(redirects).unwrap_or(i64::MAX))),
         ]);
-        let output = self.read_response(response, cap, &final_url).await?;
+        let waits = self.waits(client, total_timeout.saturating_sub(started.elapsed()));
+        let output = self.read_response(response, cap, &final_url, &waits).await?;
         Ok(output.meta("request", request_meta))
     }
 
@@ -436,8 +440,8 @@ impl HttpRequestNode {
         client: &HttpClient,
         mut request: PreparedRequest,
         total_timeout: Duration,
+        started: std::time::Instant,
     ) -> Result<(reqwest::Response, reqwest::Url, usize), NodeError> {
-        let started = std::time::Instant::now();
         let max_redirects = client.policy().max_redirects;
         let http = client
             .manual_redirect_client(self.ssl_verify)
@@ -457,7 +461,8 @@ impl HttpRequestNode {
             if let Some(bytes) = &request.body {
                 builder = builder.body(bytes.clone());
             }
-            let response = builder.send().await.map_err(|e| self.transport_error(e))?;
+            let waits = self.waits(client, remaining);
+            let response = builder.send().await.map_err(|e| self.transport_error(e, Phase::Send, &waits))?;
 
             let status = response.status();
             let location = response.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok());
@@ -559,6 +564,7 @@ impl HttpRequestNode {
         mut response: reqwest::Response,
         cap: usize,
         url: &reqwest::Url,
+        waits: &Waits,
     ) -> Result<NodeOutput, NodeError> {
         let status = response.status();
         // Error responses only need a snippet; reading stops at the cap instead of failing,
@@ -598,7 +604,7 @@ impl HttpRequestNode {
                     bytes.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
-                Err(e) => return Err(self.transport_error(e)),
+                Err(e) => return Err(self.transport_error(e, Phase::Body, waits)),
             }
         }
 
@@ -681,8 +687,15 @@ impl HttpRequestNode {
         Ok(output)
     }
 
-    /// Map a transport error. The URL is removed from the message: it may contain secrets.
-    fn transport_error(&self, error: reqwest::Error) -> NodeError {
+    /// The waits in force for an attempt that has `total_left` of the request budget.
+    fn waits(&self, client: &HttpClient, total_left: Duration) -> Waits {
+        let policy = client.policy();
+        Waits { connect: policy.connect_timeout, read: policy.read_timeout, total_left }
+    }
+
+    /// Map a transport error to a category with a clear message (see `failure`).
+    /// The URL is removed from the message: it may contain secrets.
+    fn transport_error(&self, error: reqwest::Error, phase: Phase, waits: &Waits) -> NodeError {
         let error = error.without_url();
         if let Some(egress) = find_egress_error(&error) {
             return egress_error(egress.clone());
@@ -690,15 +703,10 @@ impl HttpRequestNode {
         if error.is_redirect() {
             return NodeError::fatal("egress_blocked", error_chain(&error));
         }
-        let mut err = if error.is_timeout() {
-            NodeError::new("timeout", error_chain(&error))
-        } else if error.is_connect() {
-            // Nothing was sent: retrying is safe for every method.
-            return NodeError::new("connection", error_chain(&error));
-        } else {
-            NodeError::new("http", error_chain(&error))
-        };
-        err.retryable = self.may_retry();
+        let category = classify(phase, error.is_timeout(), error.is_connect(), &error);
+        let mut err = NodeError::new(category.kind(), category.message(waits, &error_chain(&error)));
+        // A failed connect sent nothing: retrying is safe for every method.
+        err.retryable = error.is_connect() || self.may_retry();
         err
     }
 }

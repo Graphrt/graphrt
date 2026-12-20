@@ -22,12 +22,14 @@
 
 mod body;
 mod client;
+mod failure;
 mod node;
 mod policy;
 mod readable;
 
 mod files;
 pub use client::{ClientError, DEFAULT_USER_AGENT, HttpClient};
+pub use failure::kind as error_kind;
 pub use files::HttpFileResolver;
 pub use node::{HttpRequestNode, INLINE_FILE_LIMIT, KIND};
 pub use policy::{EgressError, EgressPolicy, is_public};

@@ -282,7 +282,89 @@ async fn timeout_is_reported() {
     )
     .await
     .unwrap_err();
+    // The connection stands and the site never answers.
+    assert_eq!(err.kind, "timeout_no_response", "{err}");
+    assert!(err.message.contains("koneksi terbentuk tetapi situs tidak menjawab dalam 0.3 detik"), "{err}");
+    assert!(err.message.contains("Detail teknis:"), "{err}");
+    assert!(err.retryable);
+}
+
+/// Accept one connection, read the request, send the head of a response that promises a body
+/// and then go quiet.
+async fn stalled_body_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let _ = read_request(&mut socket).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\ncontent-type: text/plain\r\n\r\nabc")
+                .await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn stalled_body_is_a_read_timeout() {
+    let url = stalled_body_server().await;
+    let policy = EgressPolicy { read_timeout: Duration::from_millis(300), ..EgressPolicy::trusted() };
+    let err = run_with(serde_json::json!({ "url": url }), policy).await.unwrap_err();
     assert_eq!(err.kind, "timeout", "{err}");
+    assert!(err.message.contains("timeout baca"), "{err}");
+    assert!(err.message.contains("0.3 detik"), "{err}");
+}
+
+#[tokio::test]
+async fn refused_connection_is_its_own_category() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let err =
+        run_with(serde_json::json!({ "url": format!("http://{addr}") }), EgressPolicy::trusted()).await.unwrap_err();
+    assert_eq!(err.kind, "connection_refused", "{err}");
+    assert!(err.message.contains("koneksi ditolak"), "{err}");
+    assert!(err.message.contains("Detail teknis:"), "{err}");
+    assert!(err.retryable);
+}
+
+#[tokio::test]
+async fn unresolvable_name_is_a_dns_error() {
+    // `.invalid` never resolves (RFC 6761), with or without a network.
+    let err = run_with(
+        serde_json::json!({ "url": "http://no-such-site.invalid/", "timeout": {"read": 10} }),
+        EgressPolicy::trusted(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.kind, "dns", "{err}");
+    assert!(err.message.contains("DNS gagal"), "{err}");
+}
+
+/// A listener whose accept queue is full drops further SYNs on Linux: the connect hangs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn connect_that_hangs_is_a_connect_timeout() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    let _listener = socket.listen(0).unwrap();
+    // Fill the queue; keep the streams open.
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect(addr)).await
+        {
+            held.push(stream);
+        }
+    }
+    let policy = EgressPolicy { connect_timeout: Duration::from_millis(500), ..EgressPolicy::trusted() };
+    let err = run_with(serde_json::json!({ "url": format!("http://{addr}") }), policy).await.unwrap_err();
+    assert_eq!(err.kind, "connect_timeout", "{err}");
+    assert!(err.message.contains("timeout connect"), "{err}");
+    assert!(err.message.contains("0.5 detik"), "{err}");
+    drop(held);
 }
 
 fn redirect(status: &'static str, location: String) -> Reply {
@@ -402,7 +484,7 @@ async fn node_limits_cannot_exceed_policy_caps() {
     let err = run_with(serde_json::json!({ "url": format!("http://{addr}"), "timeout": {"read": 86400} }), policy)
         .await
         .unwrap_err();
-    assert_eq!(err.kind, "timeout", "{err}");
+    assert_eq!(err.kind, "timeout_no_response", "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
@@ -414,7 +496,7 @@ async fn transport_errors_do_not_leak_url_secrets() {
     drop(listener);
     let url = format!("http://{addr}/v1?key={}", "{{#env.TOKEN#}}");
     let err = run_with(serde_json::json!({ "url": url }), EgressPolicy::trusted()).await.unwrap_err();
-    assert_eq!(err.kind, "connection", "{err}");
+    assert_eq!(err.kind, "connection_refused", "{err}");
     assert!(!err.message.contains("tok-secret-123"), "{}", err.message);
 }
 
