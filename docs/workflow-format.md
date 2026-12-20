@@ -1253,6 +1253,8 @@ query: "{{#sys.query#}}"
 tools: [crm/*, mcp:github/create_issue]   # or [{provider, name}]
 max_iterations: 10
 max_tool_calls_per_turn: 8
+max_tool_calls: 24        # optional: tool calls in one run of the step, over all its turns
+budget: { max_total_tokens: 60000, max_cost_micros: 200000 }   # optional: this step's own limit
 parallel_tool_calls: true
 require_approval: [mcp:github/create_issue]   # or ["*"]
 auto_approve: [telegram/send_message]   # optional: send or pay tools that run without a person
@@ -1359,6 +1361,21 @@ again. Any other call is not repeated, and the model reads `interrupted: this
 call was started and its outcome is unknown. It was not repeated.` Every call
 also carries an idempotency key (`<run_id>:<exec_id>:<turn>:<call id>`), the same for
 every attempt of that call, which plugins receive as `idempotency_key`.
+
+`max_tool_calls` limits the tool calls of one run of the step, over all its turns
+(`max_tool_calls_per_turn` limits one turn). Calls past it get an error result for the
+model, and once it is reached the next turn answers without tools and the step ends with
+`stopped_reason: max_tool_calls`.
+
+`budget` is the step's own limit, next to the run's: `max_total_tokens` (billable input
+and output tokens of the step's turns) and `max_cost_micros` (their cost at the providers
+file's prices, and what priced tools cost), one or both. It is checked before every turn after the first: when what is
+left does not afford another turn like the last one and the answer after it, the step makes
+one last turn without tools and ends with `stopped_reason: budget`. That answer is kept, so
+a step passes its own limit by at most one answer; the step never fails for its own
+budget (the run's budget still stops the run). Under `max_cost_micros` a model without a
+price ends the step that way after its first turn, since its cost is unknown. A resumed
+step keeps what it spent and the tool calls it made.
 
 Each model turn is charged to the run's token and cost budget
 (`max_total_tokens`, `max_cost_micros` of the run, child runs included). When

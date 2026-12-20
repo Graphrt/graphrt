@@ -502,6 +502,20 @@ fn agent_base() -> NodeDescriptor {
                 "tools": { "type": "array", "items": tool },
                 "max_iterations": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
                 "max_tool_calls_per_turn": { "type": "integer", "minimum": 1 },
+                "max_tool_calls": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Tool calls in one run of the step, over all its turns"
+                },
+                "budget": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "This step's own token and cost limit, next to the run's",
+                    "properties": {
+                        "max_total_tokens": { "type": "integer", "minimum": 1 },
+                        "max_cost_micros": { "type": "integer", "minimum": 1 }
+                    }
+                },
                 "parallel_tool_calls": { "type": "boolean", "default": true },
                 "memory": memory(),
                 "vision": vision(),

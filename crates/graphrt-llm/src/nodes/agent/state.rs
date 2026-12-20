@@ -80,6 +80,12 @@ pub(super) struct AgentState {
     /// children after the plain calls): an attempt that restores runs them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) queued: Vec<ToolCall>,
+    /// Tool calls the model made in this run of the node (`max_tool_calls`).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub(super) tool_calls: usize,
+    /// Cost of the node's turns so far, in micro units (the step's own `budget`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) cost_micros: u64,
     /// Tokens and cost of the last model turn, to tell whether the budget
     /// affords another one.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -105,6 +111,11 @@ pub(super) fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(super) fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
 /// Why the loop ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum StopReason {
@@ -119,9 +130,11 @@ pub(super) enum StopReason {
     /// A `subagents` entry with `handoff: true` answered for this agent.
     #[cfg(feature = "subagents")]
     Handoff,
-    /// The run's token or cost budget did not afford another tool turn: the
-    /// last turn answered without tools.
+    /// The run's or the step's token or cost budget did not afford another
+    /// tool turn: the last turn answered without tools.
     Budget,
+    /// The step's `max_tool_calls` was reached: the last turn answered without tools.
+    MaxToolCalls,
 }
 
 impl StopReason {
@@ -134,6 +147,7 @@ impl StopReason {
             #[cfg(feature = "subagents")]
             StopReason::Handoff => "handoff".into(),
             StopReason::Budget => "budget".into(),
+            StopReason::MaxToolCalls => "max_tool_calls".into(),
         }
     }
 }

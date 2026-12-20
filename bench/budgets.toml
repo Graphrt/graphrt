@@ -49,7 +49,11 @@ features = "slim"
 # about 7 KiB over 6.5. That is a fix of the engine's core, not a feature that can
 # move behind a cargo feature, so the aarch64 budget is raised to 6.6 (+1.5 %).
 # The job runs on aarch64 only after a merge to main, so main was red from then on.
-binary_mib = { x86_64-linux = 7.8, aarch64-linux = 6.6, default = 5.6 }
+# 2026-12-20: main measured 7.799 MiB on x86_64. The agent step's own limits (`max_tool_calls`, `budget`) and
+# `ask_before_effects: [write]` add about 9 KiB together and push it over. They are safety limits of the agent node
+# that online agents (slim builds) need, so they do not move behind a cargo feature: x86_64 is raised to 7.85
+# (+0.6 %). aarch64 has room (6.51 of 6.6).
+binary_mib = { x86_64-linux = 7.85, aarch64-linux = 6.6, default = 5.6 }
 idle_anon_mib = 0.75
 
 # The slim agent behind a graphrt gateway: what `trust-gateway` costs on top of

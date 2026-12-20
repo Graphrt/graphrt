@@ -450,6 +450,26 @@
           "type": "integer",
           "minimum": 1
         },
+        "max_tool_calls": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Tool calls in one run of the step, over all its turns"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "This step's own token and cost limit, next to the run's",
+          "properties": {
+            "max_total_tokens": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_cost_micros": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
         "parallel_tool_calls": {
           "type": "boolean",
           "default": true

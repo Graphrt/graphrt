@@ -140,6 +140,18 @@ impl AgentNode {
         if config.max_iterations == 0 || config.max_iterations > MAX_ITERATIONS_LIMIT {
             return Err(ConfigError::new(doc, format!("max_iterations must be between 1 and {MAX_ITERATIONS_LIMIT}")));
         }
+        if config.max_tool_calls == Some(0) {
+            return Err(ConfigError::new(doc, "max_tool_calls must be at least 1"));
+        }
+        if let Some(budget) = config.budget {
+            let limits = [budget.max_total_tokens, budget.max_cost_micros];
+            if limits.iter().all(Option::is_none) || limits.contains(&Some(0)) {
+                return Err(ConfigError::new(
+                    doc,
+                    "budget needs `max_total_tokens` or `max_cost_micros`, each at least 1",
+                ));
+            }
+        }
         let refs = config
             .tools
             .iter()
