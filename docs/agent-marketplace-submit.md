@@ -6,9 +6,9 @@ Text and values to paste into the two submission forms. Both are manual, by an o
 | --- | --- |
 | Name | Graphrt |
 | Plugin id | `graphrt` |
-| Repository | https://github.com/Graphrt/graphrt (public, default branch `main`, plugin at the repository root) |
+| Repository | https://github.com/Graphrt/graphrt (public, default branch `main`, plugin in the subfolder `agent-plugin`) |
 | Category | Development (Claude: `development`; Codex: `Coding`) |
-| Icon | `assets/icon.png` (1024 x 1024 PNG, the Graphrt mark) |
+| Icon | `agent-plugin/.claude-plugin/icon.png` (1024 x 1024 PNG, the Graphrt mark) |
 | Website | https://graphrt.com |
 | Privacy policy | https://graphrt.com/privacy |
 | Terms of service | https://graphrt.com/terms |
@@ -35,12 +35,13 @@ for reviewers of either directory):
 ## Claude
 
 1. Sign in at https://claude.ai/directory/manage, then **Submit new**, **Plugin bundle**.
-2. Step 1: repository `Graphrt/graphrt`, **Validate**. Steps 2 to 6: paste the values above.
-3. The default branch is tracked: new commits are scanned.
+2. Connect GitHub for the organization when the form asks (an OAuth sign-in only the owner can do).
+3. Step 1: repository `Graphrt/graphrt`, open **Plugin in a subfolder or on another branch?** and set the path to
+   `agent-plugin`, then **Validate**. Steps 2 to 6: paste the values above.
+4. The default branch is tracked: new commits are scanned.
 
 ## Codex
 
 1. Sign in at https://platform.openai.com/plugins as an organization owner or a member with the Apps Management Write role.
-2. Zip the plugin (the repository root without `.git`, `target`, `crates`, `bench` and other source: `skills/`,
-   `.codex-plugin/`, `assets/`) and **Upload new plugin**.
+2. Zip the folder `agent-plugin/` (`cd agent-plugin && zip -r ../graphrt-plugin.zip .`) and **Upload new plugin**.
 3. Resolve the automated checks, fill the review information from the table above, submit, then publish.

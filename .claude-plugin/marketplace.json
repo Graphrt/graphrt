@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "graphrt",
-      "source": "./",
+      "source": "./agent-plugin",
       "description": "Skills for building with Graphrt: workflows, plugins, agents and debugging, checked against the installed graphrt binary.",
       "category": "development",
       "tags": ["graphrt", "workflows", "agents"]

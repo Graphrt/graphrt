@@ -151,6 +151,17 @@ jobs:
           persist-credentials: false
       - run: python3 scripts/check-doc-snippets.py
 
+  # agent-plugin/skills is a copy of skills/graphrt* (a plugin folder cannot point outside itself).
+  agent-plugin:
+    name: agent plugin skills
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/sync-agent-plugin.py --check
+
   # Every crate says whether its Rust API is stable (docs/stability.md#rust-crates).
   crate-readmes:
     name: crate stability banners

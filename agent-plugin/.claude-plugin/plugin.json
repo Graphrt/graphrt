@@ -1,0 +1,16 @@
+{
+  "name": "graphrt",
+  "displayName": "Graphrt",
+  "version": "1.0.0",
+  "description": "Skills for building with Graphrt: workflows, plugins, agents and debugging, checked against the installed graphrt binary.",
+  "author": { "name": "Graphrt", "url": "https://graphrt.com" },
+  "homepage": "https://graphrt.com",
+  "repository": "https://github.com/Graphrt/graphrt",
+  "license": "Apache-2.0",
+  "keywords": ["graphrt", "workflows", "agents", "yaml"],
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/Graphrt/graphrt/blob/main/docs/agent-skills.md",
+  "supportUrl": "https://github.com/Graphrt/graphrt/issues",
+  "privacyPolicyUrl": "https://graphrt.com/privacy",
+  "termsOfServiceUrl": "https://graphrt.com/terms"
+}

@@ -50,8 +50,11 @@ Run the installer again to update. It replaces only the directories named
 ## Install as a plugin (Claude Code and Codex)
 
 The repository is also a plugin marketplace, so a coding agent that supports plugins installs the same skills
-without the script, and updates them with its own plugin commands. The plugin is the repository root: its skills
-are `skills/graphrt*`, the same files the script copies, so there is one copy to keep correct.
+without the script, and updates them with its own plugin commands. The plugin is the folder `agent-plugin/`, which holds
+a copy of `skills/graphrt*` (a plugin folder cannot point outside itself, and the directories of Claude and Codex
+take a plugin folder only). Edit the skills in `skills/`, then run `python3 scripts/sync-agent-plugin.py`; CI fails
+when the copy is out of date. The one difference in the copy: `assets/AGENTS.md` is `assets/agents-template.md`,
+because the Claude directory refuses a file named AGENTS.md in a plugin.
 
 Claude Code:
 
@@ -73,8 +76,8 @@ Start a new session afterwards. The files that make this work:
 
 | File | Read by |
 | --- | --- |
-| `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` | Claude Code. Check with `claude plugin validate . --strict` |
-| `.agents/plugins/marketplace.json`, `.codex-plugin/plugin.json` | Codex |
+| `.claude-plugin/marketplace.json` (repository root), `agent-plugin/.claude-plugin/plugin.json` | Claude Code. Check with `claude plugin validate . --strict` and `claude plugin validate agent-plugin --strict` |
+| `.agents/plugins/marketplace.json` (repository root), `agent-plugin/.codex-plugin/plugin.json` | Codex |
 
 Keep `version` in the two `plugin.json` files equal to each other. This is a marketplace for coding agents. It is
 not the Graphrt Desktop plugin catalog (that is [Graphrt/graphrt-plugins](https://github.com/Graphrt/graphrt-plugins)).
@@ -87,7 +90,7 @@ not the Graphrt Desktop plugin catalog (that is [Graphrt/graphrt-plugins](https:
   `userConfig`), or connect it by hand with `claude mcp add --transport http graphrt-studio <address>`.
 - **Official directories.** Not submitted. The owner submits by hand:
   - Claude: sign in at <https://claude.ai/directory/manage>, choose **Submit new**, then **Plugin bundle** (the
-    repository must be public, and `claude plugin validate --strict` must pass; the icon is `assets/icon.png`). A remote MCP server is submitted separately as a **MCP connector**.
+    repository must be public, and `claude plugin validate --strict` must pass; the icon is `agent-plugin/.claude-plugin/icon.png`). A remote MCP server is submitted separately as a **MCP connector**.
   - Codex: upload a ZIP of the plugin at <https://platform.openai.com/plugins> (an organization owner, or a member
     with the Apps Management Write role), then complete review and publish.
 
