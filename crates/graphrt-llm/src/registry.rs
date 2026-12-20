@@ -14,6 +14,45 @@ use crate::types::ChatModel;
 /// Keys mounted from files (Secret Manager, Kubernetes secrets, `--data-file`
 /// uploads) usually end with a newline, which is never part of a key and makes
 /// an HTTP header invalid.
+/// The provider name Graphrt Studio gives Graphrt Credit (models paid from a wallet of the Graphrt router).
+pub const ROUTER_PROVIDER: &str = "graphrt";
+/// The router's OpenAI-compatible root, e.g. `https://api.graphrt.com/v1` (also read by `graphrt estimate`).
+pub const ROUTER_URL_ENV: &str = "GRAPHRT_ROUTER_URL";
+/// A service token of the router (a secret: mount it, never put it in a file of the bundle).
+pub const ROUTER_TOKEN_ENV: &str = "GRAPHRT_ROUTER_TOKEN";
+/// The team whose wallet pays (`ws_...`). The `graphrt` provider is registered only when it is set, so a
+/// host that has the router's URL and token for `graphrt estimate` alone gets no provider it cannot use.
+pub const ROUTER_TEAM_ENV: &str = "GRAPHRT_ROUTER_TEAM";
+/// The account id of the member the router records for every call (a team request needs one).
+pub const ROUTER_ACTOR_ENV: &str = "GRAPHRT_ROUTER_ACTOR";
+const MAX_ROUTER_HEADER_LEN: usize = 128;
+
+/// The `graphrt` provider of a host with a team's router settings: the router speaks the OpenAI chat format,
+/// with the service token as the bearer and the team and the member in `x-graphrt-team` and `x-graphrt-actor`.
+/// `None` without `GRAPHRT_ROUTER_TEAM`.
+///
+/// @throws LlmError - `Config` naming the variable that is missing or cannot be sent in a header (never its value)
+#[cfg(all(feature = "http", feature = "openai"))]
+fn router_provider(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<crate::openai::OpenAiConfig>, LlmError> {
+    let Some(team) = get(ROUTER_TEAM_ENV) else { return Ok(None) };
+    let required = |name: &str| {
+        get(name).ok_or_else(|| {
+            LlmError::Config(format!("{ROUTER_TEAM_ENV} is set, so the graphrt provider also needs {name}"))
+        })
+    };
+    let (url, token, actor) = (required(ROUTER_URL_ENV)?, required(ROUTER_TOKEN_ENV)?, required(ROUTER_ACTOR_ENV)?);
+    for (name, value) in [(ROUTER_TEAM_ENV, &team), (ROUTER_ACTOR_ENV, &actor)] {
+        if value.len() > MAX_ROUTER_HEADER_LEN || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(LlmError::Config(format!(
+                "{name} must be 1 to {MAX_ROUTER_HEADER_LEN} printable characters without spaces"
+            )));
+        }
+    }
+    let mut cfg = crate::openai::OpenAiConfig::new(url.trim_end_matches('/').to_owned(), Some(token));
+    cfg.headers = vec![("x-graphrt-team".to_owned(), team), ("x-graphrt-actor".to_owned(), actor)];
+    Ok(Some(cfg))
+}
+
 pub(crate) fn env_value(vars: &[(String, String)], name: &str) -> Option<String> {
     vars.iter()
         .find(|(key, _)| key == name)
@@ -392,6 +431,7 @@ impl ModelRegistry {
     /// | `DEEPSEEK_API_KEY`, optional `DEEPSEEK_BASE_URL` (default `https://api.deepseek.com/v1`) | `deepseek` |
     /// | `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, optional `AZURE_OPENAI_API_VERSION` | `azure-openai` (v1 API; model = deployment name) |
     /// | `GEMINI_API_KEY` or `GOOGLE_API_KEY`, optional `GEMINI_BASE_URL` | `gemini` |
+    /// | `GRAPHRT_ROUTER_URL`, `GRAPHRT_ROUTER_TOKEN`, `GRAPHRT_ROUTER_TEAM` and `GRAPHRT_ROUTER_ACTOR` | `graphrt` (Graphrt Credit through the Graphrt router, see [`ROUTER_TEAM_ENV`]) |
     /// | `AWS_REGION` (or `AWS_DEFAULT_REGION`) plus `AWS_BEARER_TOKEN_BEDROCK` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`), optional `BEDROCK_ENDPOINT_URL` | `bedrock` |
     #[cfg(feature = "http")]
     pub fn from_env() -> Result<Self, LlmError> {
@@ -465,6 +505,9 @@ impl ModelRegistry {
                 let cfg = OpenAiConfig::new(value.to_owned(), key);
                 // A duplicate (e.g. `..._OPENAI_BASE_URL` next to `OPENAI_API_KEY`) is an error, not an override.
                 registry.try_add(provider.to_ascii_lowercase(), Arc::new(OpenAiModel::new(cfg)?))?;
+            }
+            if let Some(cfg) = router_provider(&get)? {
+                registry.try_add(ROUTER_PROVIDER, Arc::new(OpenAiModel::new(cfg)?))?;
             }
         }
 
@@ -576,6 +619,49 @@ mod tests {
             ("GRAPHRT_OPENAI_COMPAT_OPENAI_BASE_URL".to_owned(), "https://other/v1".to_owned()),
         ];
         assert!(matches!(ModelRegistry::from_vars(&vars), Err(LlmError::Config(_))));
+    }
+
+    #[cfg(feature = "openai")]
+    fn router_vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    #[cfg(feature = "openai")]
+    const ROUTER: &[(&str, &str)] = &[
+        ("GRAPHRT_ROUTER_URL", "https://api.graphrt.test/v1/"),
+        ("GRAPHRT_ROUTER_TOKEN", "grt_team_secret_token"),
+        ("GRAPHRT_ROUTER_TEAM", "ws_core"),
+        ("GRAPHRT_ROUTER_ACTOR", "acct_publisher"),
+    ];
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn the_router_settings_of_a_team_make_the_graphrt_provider_and_its_token_stays_hidden() {
+        let reg = ModelRegistry::from_vars(&router_vars(ROUTER)).unwrap();
+        assert!(reg.names().any(|name| name == ROUTER_PROVIDER));
+        assert!(!format!("{:?}", reg.get(ROUTER_PROVIDER).unwrap()).contains("grt_team_secret_token"));
+    }
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn the_url_and_token_alone_are_for_graphrt_estimate_and_make_no_provider() {
+        let reg = ModelRegistry::from_vars(&router_vars(&ROUTER[..2])).unwrap();
+        assert!(!reg.names().any(|name| name == ROUTER_PROVIDER));
+    }
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn a_team_without_its_member_or_with_a_bad_header_value_is_refused_without_the_token() {
+        let without_actor = router_vars(&ROUTER[..3]);
+        let error = ModelRegistry::from_vars(&without_actor).unwrap_err().to_string();
+        assert!(error.contains("GRAPHRT_ROUTER_ACTOR") && !error.contains("grt_team_secret_token"), "{error}");
+        let mut spaced = router_vars(ROUTER);
+        spaced[3].1 = "acct 1\r\nx-graphrt-team: ws_other".to_owned();
+        let error = ModelRegistry::from_vars(&spaced).unwrap_err().to_string();
+        assert!(error.contains("GRAPHRT_ROUTER_ACTOR"), "{error}");
+        let mut doubled = router_vars(ROUTER);
+        doubled.push(("GRAPHRT_OPENAI_COMPAT_GRAPHRT_BASE_URL".to_owned(), "https://other/v1".to_owned()));
+        assert!(matches!(ModelRegistry::from_vars(&doubled), Err(LlmError::Config(_))), "one graphrt provider");
     }
 
     #[test]

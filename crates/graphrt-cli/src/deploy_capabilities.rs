@@ -219,6 +219,18 @@ fn model_providers() -> Value {
             "models": "Bedrock model or inference profile ids, e.g. us.anthropic.claude-haiku-4-5-20251001-v1:0",
             "targets": ["fly", "cloud-run"],
         },
+        {
+            // Graphrt Credit through the Graphrt router: a team's service token pays, the team and the member go
+            // in the router's headers. A deploy never names these for the bundle (an agent cannot read them).
+            "provider": graphrt_llm::registry::ROUTER_PROVIDER,
+            "env": [
+                graphrt_llm::registry::ROUTER_URL_ENV,
+                graphrt_llm::registry::ROUTER_TOKEN_ENV,
+                graphrt_llm::registry::ROUTER_TEAM_ENV,
+                graphrt_llm::registry::ROUTER_ACTOR_ENV,
+            ],
+            "models": "models of the router's price book, e.g. gemini-3.5-flash-lite or graphrt-auto",
+        },
     ])
 }
 
@@ -348,6 +360,18 @@ mod tests {
         ];
         let registry = graphrt_llm::ModelRegistry::from_vars(&vars).unwrap_or_default();
         assert!(registry.get("azure-openai").is_ok() && registry.get("deepseek").is_ok());
+        let router = providers.iter().find(|provider| provider["provider"] == "graphrt").cloned().unwrap_or_default();
+        let router_vars: Vec<(String, String)> = router["env"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|name| {
+                (name.to_owned(), if name.ends_with("_URL") { "https://api.graphrt.test/v1" } else { "x" }.to_owned())
+            })
+            .collect();
+        assert_eq!(router_vars.len(), 4, "{router}");
+        assert!(graphrt_llm::ModelRegistry::from_vars(&router_vars).unwrap().get("graphrt").is_ok());
         // Bedrock: the region and either set of credentials, never on Lambda.
         let bedrock = providers.iter().find(|provider| provider["provider"] == "bedrock").cloned().unwrap_or_default();
         assert_eq!(bedrock["targets"], json!(["fly", "cloud-run"]));
