@@ -371,3 +371,67 @@ async fn a_host_that_refuses_bundle_prices_refuses_a_model_it_does_not_price_its
     assert!(model.requests().is_empty(), "refused before the model was paid");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Graphrt Credit on a deployed server: the host builds `graphrt` from `GRAPHRT_ROUTER_*` (the router's address, the
+/// team's token, the team and the member), and the bundle brings only the router's prices and its cost budget, as
+/// Graphrt Studio's agent file does. A run past the budget stops; within it, it answers; every call names the team
+/// and the member.
+#[cfg(feature = "bundle")]
+#[tokio::test]
+async fn graphrt_credit_from_the_router_settings_counts_the_bundles_cost_budget() {
+    const CREDIT: &str = r#"version: "1"
+name: solo
+graph:
+  nodes:
+    - { id: start, type: start }
+    - id: helper
+      type: agent
+      model: { provider: graphrt, name: gemini-3.5-flash-lite }
+      query: "{{#sys.query#}}"
+    - { id: end, type: end, outputs: [{ variable: text, value_selector: [helper, text] }] }
+  edges:
+    - { source: start, target: helper }
+    - { source: helper, target: end }
+"#;
+    const ROUTER_PRICES: &str = r#"{"providers": [], "prices": {"graphrt": {"gemini-3.5-flash-lite": {"input_per_million": 1, "output_per_million": 1}}}}"#;
+    async fn served(fake_router: &FakeModel) -> (axum::Router, PathBuf) {
+        let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-run-budgets-credit").unwrap();
+        let bytes = graphrt_bundle::BundleBuilder::new("solo", "1.0.0")
+            .workflow("workflow.yaml", CREDIT)
+            .unwrap()
+            .providers(ROUTER_PRICES)
+            .unwrap()
+            .limits(graphrt_bundle::BundleLimits { max_total_tokens: None, max_cost_micros: Some(500_000) })
+            .build()
+            .unwrap();
+        let path = dir.join("solo.grt");
+        std::fs::write(&path, bytes).unwrap();
+        let env_file = vec![
+            ("GRAPHRT_ROUTER_URL".to_owned(), fake_router.url.clone()),
+            ("GRAPHRT_ROUTER_TOKEN".to_owned(), "grt_team_token".to_owned()),
+            ("GRAPHRT_ROUTER_TEAM".to_owned(), "ws_core".to_owned()),
+            ("GRAPHRT_ROUTER_ACTOR".to_owned(), "acct_publisher".to_owned()),
+        ];
+        let options = ServiceOptions { plugins: common::no_plugins(), env_file, ..ServiceOptions::default() };
+        let state = build_state(&[("solo".to_owned(), path)], &options, Limits::default(), None).await.unwrap();
+        (router(Arc::new(state), 1 << 20), dir)
+    }
+    // 2 million tokens at 1 per million: a cost of 2, past the bundle's budget of 0.5.
+    let expensive = FakeModel::with_usage(&["A long answer."], 2_000_000);
+    let (app, dir) = served(&expensive).await;
+    let run = start(&app, &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert!(past_its_cost_budget(&run), "{run}");
+    let cheap = FakeModel::with_usage(&["A short answer."], 30);
+    let (app, dir2) = served(&cheap).await;
+    let run = start(&app, &json!({"sys": {"query": "Hi"}, "wait": true})).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    for request in expensive.requests().iter().chain(cheap.requests().iter()) {
+        let head = request.to_ascii_lowercase();
+        assert!(head.contains("authorization: bearer grt_team_token"), "{request}");
+        assert!(
+            head.contains("x-graphrt-team: ws_core") && head.contains("x-graphrt-actor: acct_publisher"),
+            "{request}"
+        );
+    }
+    let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
+}
