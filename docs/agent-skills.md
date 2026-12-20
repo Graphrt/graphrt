@@ -47,6 +47,51 @@ directories. On Windows, copy them by hand or run the script in Git Bash.
 Run the installer again to update. It replaces only the directories named
 `graphrt*`.
 
+## Install as a plugin (Claude Code and Codex)
+
+The repository is also a plugin marketplace, so a coding agent that supports plugins installs the same skills
+without the script, and updates them with its own plugin commands. The plugin is the repository root: its skills
+are `skills/graphrt*`, the same files the script copies, so there is one copy to keep correct.
+
+Claude Code:
+
+```sh
+claude plugin marketplace add Graphrt/graphrt
+claude plugin install graphrt@graphrt
+```
+
+Inside a session, `/plugin marketplace add Graphrt/graphrt` then `/plugin install graphrt@graphrt` does the same.
+
+Codex:
+
+```sh
+codex plugin marketplace add Graphrt/graphrt
+codex plugin add graphrt@graphrt
+```
+
+Start a new session afterwards. The files that make this work:
+
+| File | Read by |
+| --- | --- |
+| `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` | Claude Code. Check with `claude plugin validate . --strict` |
+| `.agents/plugins/marketplace.json`, `.codex-plugin/plugin.json` | Codex |
+
+Keep `version` in the two `plugin.json` files equal to each other. This is a marketplace for coding agents. It is
+not the Graphrt Desktop plugin catalog (that is [Graphrt/graphrt-plugins](https://github.com/Graphrt/graphrt-plugins)).
+
+### Not done yet, on purpose
+
+- **Studio MCP server.** Every Studio team has its own address (`https://<team>.studio.graphrt.com/mcp`), so it is
+  not bundled: a plugin with a fixed address would point at nobody's team. Add it as a second plugin in this
+  marketplace once Studio's MCP endpoint is released (Claude Code asks for the team address at install with
+  `userConfig`), or connect it by hand with `claude mcp add --transport http graphrt-studio <address>`.
+- **Official directories.** Not submitted. The owner submits by hand:
+  - Claude: sign in at <https://claude.ai/directory/manage>, choose **Submit new**, then **Plugin bundle** (the
+    repository must be public, and `claude plugin validate --strict` must pass; the directory also asks for an
+    icon, which this plugin does not have yet). A remote MCP server is submitted separately as a **MCP connector**.
+  - Codex: upload a ZIP of the plugin at <https://platform.openai.com/plugins> (an organization owner, or a member
+    with the Apps Management Write role), then complete review and publish.
+
 ## How they stay correct
 
 Every example in the skills runs against the binary of the same commit, in

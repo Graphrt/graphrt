@@ -103,6 +103,9 @@ workflows, plugins and agents that validate
 curl -fsSL https://raw.githubusercontent.com/Graphrt/graphrt/main/skills/install.sh | sh
 ```
 
+Or as a plugin: `claude plugin marketplace add Graphrt/graphrt`, or `codex plugin marketplace add Graphrt/graphrt`
+(see [Install as a plugin](docs/agent-skills.md#install-as-a-plugin-claude-code-and-codex)).
+
 ## A workflow
 
 ```yaml

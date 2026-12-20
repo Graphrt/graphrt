@@ -1,0 +1,16 @@
+{
+  "name": "graphrt",
+  "owner": { "name": "Graphrt", "url": "https://graphrt.com" },
+  "metadata": {
+    "description": "Graphrt for coding agents: skills that teach Claude Code to write and debug Graphrt workflows, plugins and agents."
+  },
+  "plugins": [
+    {
+      "name": "graphrt",
+      "source": "./",
+      "description": "Skills for building with Graphrt: workflows, plugins, agents and debugging, checked against the installed graphrt binary.",
+      "category": "development",
+      "tags": ["graphrt", "workflows", "agents"]
+    }
+  ]
+}
