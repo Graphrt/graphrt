@@ -9,6 +9,38 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-20
+
+An `agent` step can now keep itself small and ask before it changes data: `max_tool_calls` and a `budget` of its own
+limit one step next to the run's, and `ask_before_effects: [write]` makes a tool that declares `write` wait for a
+person like one that sends. Coding agents get the Graphrt skills from a plugin marketplace. Nothing that 1.0.0
+promises changes, and workflows without the new fields run as before.
+
+### Added
+
+- `agent`: `ask_before_effects: [write]` makes a tool whose manifest declares `effects: write` (it changes a
+  record, a file or a setting) wait for a person, like a `send` or `pay` tool does; `auto_approve` still lets
+  a named one run. Without the field nothing changes.
+- Plugin marketplace for coding agents: `claude plugin marketplace add Graphrt/graphrt` or
+  `codex plugin marketplace add Graphrt/graphrt` installs the Graphrt skills (`skills/graphrt*`) without the
+  install script.
+- `agent`: `max_tool_calls` limits the tool calls of one run of the step over all its turns, and
+  `budget: { max_total_tokens, max_cost_micros }` is the step's own token and cost limit next to the
+  run's. When either is reached the step answers once more without tools and ends with
+  `stopped_reason: max_tool_calls` or `budget`; it never fails for its own limits. Both are optional,
+  so existing workflows run as before.
+
+### Changed
+
+- Agent plugin: the Graphrt icon (`assets/icon.png`) and privacy and terms links are in the plugin manifests, ready for the directory submissions.
+- Agent plugin: now the self-contained folder `agent-plugin/` (a copy of `skills/graphrt*`, kept equal by `scripts/sync-agent-plugin.py --check` in CI), as the Claude and Codex directories take a plugin folder only. Install commands are unchanged.
+- `graphrt collab`: a failed audit write logs `error: collab: collab_audit_write_failed (server)` or
+  `(workspace <id>)`, a fixed marker to alarm on, in place of the plain warning. The hosted server can ship
+  its log to CloudWatch (`deploy/collab/hosted/compose.awslogs.yaml`, only on a host set up for it).
+- Plugin SDK (`graphrt-plugin` for TypeScript and Python): 1.0.0, with its own release.
+  Merging a change of the version in `sdk/` publishes both packages to npm and PyPI
+  (`sdk-publish.yml`), and no runtime release is involved.
+
 ## [1.1.0] - 2026-12-18
 
 An agent answers on Telegram from AWS Lambda: the deploy gives Telegram the function's address (a webhook), so nothing has
