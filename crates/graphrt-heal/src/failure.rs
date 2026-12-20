@@ -166,9 +166,16 @@ fn blocker_of_kind(kind: &str) -> Option<Blocker> {
     match kind {
         "sandbox_auth" | "env_refused" => Some(Blocker::Credentials),
         "limit_exceeded" | "resource_limit" | "response_too_large" | "price_missing" => Some(Blocker::Quota),
-        "timeout" | "http" | "connection" | "http_client" | "model_server" | "plugin_transport" => {
-            Some(Blocker::Network)
-        }
+        "timeout"
+        | "timeout_no_response"
+        | "connect_timeout"
+        | "connection_refused"
+        | "dns"
+        | "http"
+        | "connection"
+        | "http_client"
+        | "model_server"
+        | "plugin_transport" => Some(Blocker::Network),
         "egress_blocked" | "sandbox" | "panic" | "wasm_internal" | "plugin_start" | "plugin_crashed"
         | "plugin_closed" | "plugin_protocol" | "missing_service" | "missing_feature" | "aborted" => {
             Some(Blocker::Platform)
@@ -431,6 +438,9 @@ mod tests {
     #[test]
     fn network_failures_are_never_healable() {
         assert_eq!(verdict("timeout", "node timed out after 1000 ms"), Verdict::NotHealable(Blocker::Network));
+        for kind in ["timeout_no_response", "connect_timeout", "connection_refused", "dns"] {
+            assert_eq!(verdict(kind, "koneksi gagal"), Verdict::NotHealable(Blocker::Network), "{kind}");
+        }
         assert_eq!(
             verdict("http", "error sending request: connection refused"),
             Verdict::NotHealable(Blocker::Network)
