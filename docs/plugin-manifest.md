@@ -326,7 +326,7 @@ Each `tools[]` entry is offered to `tool` and `agent` nodes under provider
 | Effect | For a tool that | Agent default |
 | --- | --- | --- |
 | `read` | reads data (a search, a lookup) | runs |
-| `write` | changes data its service keeps (a record, a file, a setting) | runs |
+| `write` | changes data its service keeps (a record, a file, a setting) | runs; waits with `ask_before_effects: [write]` |
 | `send` | sends something to people or the public (a message, an email, a post, a comment, a review reply) | waits for approval |
 | `pay` | moves money (a payment, a refund, a payout, an order that charges) | waits for approval |
 

@@ -46,6 +46,38 @@ async fn send_and_pay_tools_wait_for_approval_by_default() {
     assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["lookup", "notify", "refund"]);
 }
 
+/// A tool that writes runs by default; `ask_before_effects: [write]` makes it wait, and
+/// `auto_approve` still lets a named one through.
+#[tokio::test]
+async fn ask_before_effects_makes_writing_tools_wait() {
+    let calls = [("c1", "lookup", "{}"), ("c2", "update", "{}")];
+    let s = setup(vec![MockModel::tool_calls(&calls), MockModel::text("done")]);
+    let out = completed(agent(json!({"tools": ["shop/*"]})).run(ctx(&s)).await);
+    assert_eq!(out.outputs["text"], Value::from("done"));
+    assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["lookup", "update"], "writes run by default");
+
+    let s = setup(vec![MockModel::tool_calls(&calls), MockModel::text("done")]);
+    let node = agent(json!({"tools": ["shop/*"], "ask_before_effects": ["write"]}));
+    let NodeOutcome::Paused(paused) = node.run(ctx(&s)).await.unwrap() else { panic!("expected pause") };
+    let waiting = paused.data.to_json();
+    assert_eq!(waiting["calls"][0]["name"], "update");
+    assert_eq!(waiting["calls"][0]["effects"], json!(["write"]));
+    assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["lookup"]);
+
+    let s = setup(vec![MockModel::tool_calls(&calls), MockModel::text("done")]);
+    let node = agent(json!({"tools": ["shop/*"], "ask_before_effects": ["write"], "auto_approve": ["shop/update"]}));
+    completed(node.run(ctx(&s)).await);
+    assert_eq!(s.shop.calls.lock().unwrap().as_slice(), ["lookup", "update"]);
+
+    // Send and pay keep waiting whatever the list says.
+    let s = setup(vec![MockModel::tool_calls(&[("c1", "notify", "{}")]), MockModel::text("done")]);
+    let node = agent(json!({"tools": ["shop/*"], "ask_before_effects": ["write"]}));
+    assert!(matches!(node.run(ctx(&s)).await.unwrap(), NodeOutcome::Paused(_)));
+    let bad =
+        NodeDoc::new("a", "agent", json!({"model": {"provider": "p", "name": "m"}, "ask_before_effects": ["delete"]}));
+    assert!(AgentNode::from_doc(&bad).is_err(), "an unknown effect is a configuration error");
+}
+
 /// `auto_approve` lets a send or pay tool run without a person;
 /// `require_approval` wins when a tool is in both.
 #[tokio::test]
