@@ -8,10 +8,10 @@ stable.
 
 | Piece | Where | Version | Follows |
 | --- | --- | --- | --- |
-| Runtime: crates, `graphrt` CLI, release binaries | this repository, crates.io, GitHub Releases | 1.2.0 | itself |
-| Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 1.2.0 | the runtime tag |
-| Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 1.2.0 | the runtime tag |
-| Mobile SDK | Android AAR on Maven, Swift package | 1.2.0 | the runtime tag |
+| Runtime: crates, `graphrt` CLI, release binaries | this repository, crates.io, GitHub Releases | 2.0.0 | itself |
+| Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 2.0.0 | the runtime tag |
+| Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 2.0.0 | the runtime tag |
+| Mobile SDK | Android AAR on Maven, Swift package | 2.0.0 | the runtime tag |
 | Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 1.0.0 | its own number, published by `sdk-publish.yml` |
 | Graphrt Desktop | Graphrt/graphrt-builder-desktop | 0.2.1 | its own number |
 | Plugins | Graphrt/graphrt-plugins, one version per plugin | per plugin | its own number |
@@ -54,6 +54,12 @@ is in [upgrading.md](upgrading.md).
 Within 1.x, minor and patch releases of the runtime and the SDK are
 independent: both speak plugin manifest v1, so any 1.x runtime loads what any
 1.x SDK writes, and every plugin whose minimum is at or below it.
+
+2.0.0 is a major release for one change of the Rust API only (`AgentConfig` of
+`graphrt-llm` cannot be built with a struct literal, see
+[upgrading.md](upgrading.md)). What this page and [stability.md](stability.md)
+promise for 1.x holds for 2.x too: a 2.x runtime loads what any 1.x SDK writes,
+runs bundles and plugins built for 1.x, and opens every store a 1.x build opens.
 
 ## Stable and preview surfaces
 

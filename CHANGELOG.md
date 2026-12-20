@@ -9,12 +9,15 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-20
+## [2.0.0] - 2026-12-20
 
 An `agent` step can now keep itself small and ask before it changes data: `max_tool_calls` and a `budget` of its own
 limit one step next to the run's, and `ask_before_effects: [write]` makes a tool that declares `write` wait for a
-person like one that sends. Coding agents get the Graphrt skills from a plugin marketplace. Nothing that 1.0.0
-promises changes, and workflows without the new fields run as before.
+person like one that sends. Coding agents get the Graphrt skills from a plugin marketplace. It is a major release for
+one change of the Rust API: `AgentConfig` of `graphrt-llm` can no longer be built with a struct literal (use
+`AgentConfig::new`), so later fields of the `agent` node do not break it again. Workflow files, bundles, plugin
+manifests and stores of 1.x work unchanged; an `on error` branch that matched the `http-request` kind `connection`
+needs the new kinds (`docs/upgrading.md` lists both changes).
 
 ### Added
 
@@ -32,6 +35,19 @@ promises changes, and workflows without the new fields run as before.
 
 ### Changed
 
+- **Breaking** (`graphrt-llm`): `AgentConfig` is `#[non_exhaustive]`, so code outside the crate can no
+  longer build it with a struct literal. Use `AgentConfig::new(model)`, which gives what a document
+  with only `model` gets, and set the public fields afterwards. Nothing in graphrt builds it with a
+  literal (it is read from the document). New fields of the `agent` node, like `max_tool_calls`,
+  `budget` and `ask_before_effects`, then no longer break the API.
+- `http-request`: a request that connects and then gets no answer fails with the error kind
+  `timeout_no_response` and a clear message ("koneksi terbentuk tetapi situs tidak menjawab dalam N detik,
+  kemungkinan situs memblokir alamat server ini") instead of "error sending request: client error
+  (SendRequest): connection error: Connection timed out (os error 110)". The other network failures get
+  their own kind and message as well: `dns`, `connection_refused` and `connect_timeout` (these three were
+  `connection`; `connection` stays for any other connect failure), and `timeout` for a body that stops
+  arriving. Every message keeps the original technical error after `Detail teknis:`. A workflow that
+  matched the text of these errors, or `connection`, in an `on error` branch must match the new kinds.
 - Agent plugin: the Graphrt icon (`assets/icon.png`) and privacy and terms links are in the plugin manifests, ready for the directory submissions.
 - Agent plugin: now the self-contained folder `agent-plugin/` (a copy of `skills/graphrt*`, kept equal by `scripts/sync-agent-plugin.py --check` in CI), as the Claude and Codex directories take a plugin folder only. Install commands are unchanged.
 - `graphrt collab`: a failed audit write logs `error: collab: collab_audit_write_failed (server)` or
@@ -40,6 +56,12 @@ promises changes, and workflows without the new fields run as before.
 - Plugin SDK (`graphrt-plugin` for TypeScript and Python): 1.0.0, with its own release.
   Merging a change of the version in `sdk/` publishes both packages to npm and PyPI
   (`sdk-publish.yml`), and no runtime release is involved.
+
+## [1.2.0] - 2026-12-20
+
+Tagged (`v1.2.0`) but never released: the `cargo semver-checks` job of the release found that the new fields of
+`AgentConfig` break its struct literals, and stopped the release before anything was published. Everything it had is
+in 2.0.0.
 
 ## [1.1.0] - 2026-12-18
 

@@ -5,8 +5,8 @@ the breaking changes, with what to do about each. It also lists the data
 Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
-0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.18.0, 1.0.0, 1.1.0 and 1.2.0 (each heading names
-the version), so moving to 1.2.0 applies them.
+0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.18.0, 1.0.0, 1.1.0 and 2.0.0 (each heading names
+the version), so moving to 2.0.0 applies them. 1.2.0 was tagged but never released; what it had is in 2.0.0.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -244,6 +244,24 @@ Direct deploys to Lambda hold named API keys and Secrets Manager references, so
 added `schedules` and `scheduler_role_arn` (0.14.0). Struct literals of it need
 `secret_refs: Vec::new()`, `signing_key_candidate` set to a random string,
 `schedules: None` and `scheduler_role_arn: None`.
+
+### Rust: `AgentConfig` cannot be built with a literal (2.0.0)
+
+`graphrt_llm::nodes::agent::AgentConfig` is `#[non_exhaustive]`: new fields of
+the `agent` node (2.0.0 adds `max_tool_calls`, `budget` and
+`ask_before_effects`) no longer break code that builds it. Replace a struct
+literal with `AgentConfig::new(model)`, which gives what a workflow with only
+`model` gets, and set the public fields on it. Configs read from a workflow
+need no change. This is the only reason 2.0.0 is a major release: workflow
+files, bundles, plugin manifests and stores of 1.x work unchanged.
+
+### `http-request` network errors have their own kinds (2.0.0)
+
+A request that connects and gets no answer fails as `timeout_no_response`, and
+the failures that were `connection` are now `dns`, `connection_refused` or
+`connect_timeout` (`connection` stays for any other connect failure). An `on
+error` branch that matched `connection`, or the text of these errors, must
+match the new kinds.
 
 ## Stores and their formats
 
