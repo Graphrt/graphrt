@@ -121,6 +121,8 @@ event, the API response and `graphrt eval` results).
 | `limit_exceeded` | A step, token, cost, depth or size limit | Raise the budget or make the workflow cheaper |
 | `price_missing` | A cost budget is set and a model or tool has no price | Add `prices` to the providers file |
 | `timeout` | A node's `timeout_ms` or the run's `--timeout-ms` passed | Raise it or add `retry` |
+| `timeout_no_response` | An `http-request` connected, but the site sent no response in time (often the site blocks the server's address) | Check from another network, ask the site to allow the address, add `retry` |
+| `connect_timeout`, `connection_refused`, `dns` | An `http-request` could not connect in time, was refused, or the name did not resolve | Check the host and port; the message ends with `Detail teknis:` and the original error |
 | `model_context_length` | The conversation is too large for the model even after trimming | Lower `memory.window.size`, set `context_window` |
 | `content_filter` | The provider refused the content | Change the prompt, not retried |
 | `structured_output`, `model_decode` | The model's answer did not match the schema or could not be read | Simplify the schema, lower the temperature, add `retry` |
