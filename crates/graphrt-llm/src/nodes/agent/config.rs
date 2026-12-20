@@ -76,7 +76,11 @@ pub struct StepBudget {
 }
 
 /// Configuration of the `agent` node.
+///
+/// `#[non_exhaustive]`: it is read from the document (`serde`), never built with a struct
+/// literal outside this crate, so a new field of the node is not a breaking change.
 #[derive(Clone, Debug, Deserialize)]
+#[non_exhaustive]
 pub struct AgentConfig {
     pub model: ModelConfig,
     /// System prompt.
@@ -182,6 +186,54 @@ pub struct AgentConfig {
     /// always. Any other cut call is not repeated.
     #[serde(default)]
     pub retry_safe_tools: Vec<String>,
+}
+
+impl AgentConfig {
+    /// An `agent` step for `model` with every other field at the value a document that sets
+    /// only `model` gets. Change the public fields afterwards (the struct is
+    /// `#[non_exhaustive]`, so it has no literal outside this crate).
+    ///
+    /// ```
+    /// use graphrt_llm::nodes::agent::AgentConfig;
+    /// use graphrt_llm::nodes::common::ModelConfig;
+    ///
+    /// let model: ModelConfig = serde_json::from_value(serde_json::json!({"provider": "openai", "name": "gpt-4o-mini"})).unwrap();
+    /// let mut config = AgentConfig::new(model);
+    /// config.max_tool_calls = Some(24);
+    /// assert_eq!(config.max_iterations, 10);
+    /// ```
+    pub fn new(model: ModelConfig) -> Self {
+        Self {
+            model,
+            instruction: None,
+            query: default_query(),
+            tools: Vec::new(),
+            max_iterations: default_max_iterations(),
+            max_tool_calls_per_turn: None,
+            max_tool_calls: None,
+            budget: None,
+            parallel_tool_calls: default_true(),
+            memory: None,
+            vision: VisionConfig::default(),
+            #[cfg(feature = "pii-guard")]
+            pii_guard: crate::nodes::pii_guard::PiiGuard::default(),
+            require_approval: Vec::new(),
+            auto_approve: Vec::new(),
+            ask_before_effects: Vec::new(),
+            max_tool_output_chars: default_max_tool_output(),
+            keep_tool_images: default_keep_tool_images(),
+            stream_tool_turns: default_true(),
+            tool_context: serde_json::Map::new(),
+            skills: Vec::new(),
+            learning: None,
+            context_window: None,
+            long_term_memory: None,
+            subagents: None,
+            max_parallel_subagents: None,
+            max_subagent_calls: None,
+            retry_safe_tools: Vec::new(),
+        }
+    }
 }
 
 /// `learning` of the `agent` node: whose lessons a run reads.

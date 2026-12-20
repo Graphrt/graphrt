@@ -1,6 +1,7 @@
 //! Configuration of the node: validation, builds without a feature, the inputs.
 
 use super::*;
+use crate::nodes::agent::AgentConfig;
 use crate::nodes::agent::tools::unique_name;
 
 #[cfg(feature = "context")]
@@ -72,4 +73,13 @@ fn config_validation_and_names() {
     assert_eq!(unique_name("search", "docs", &mut used), "docs_search");
     assert_eq!(unique_name("search", "docs", &mut used), "docs_search_2");
     assert_eq!(unique_name("a.b/c", "p", &mut used), "a_b_c");
+}
+
+#[test]
+fn the_constructor_gives_what_a_document_with_only_a_model_gets() {
+    let model = json!({"provider": "openai", "name": "gpt-4o-mini"});
+    let from_doc: AgentConfig = serde_json::from_value(json!({"model": model})).unwrap();
+    let built = AgentConfig::new(serde_json::from_value(model).unwrap());
+    // Debug prints every field, so a field added without a default in `new` shows up here.
+    assert_eq!(format!("{built:?}"), format!("{from_doc:?}"));
 }
