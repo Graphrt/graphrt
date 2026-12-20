@@ -156,10 +156,12 @@ impl WorkspaceFiles {
     }
 
     /// Write `event` to the workspace's audit log. A failed write goes to stderr
+    /// with the marker `collab_audit_write_failed`
     /// (what it records has happened already).
     pub fn record(&self, event: Event) {
         if let Err(error) = self.audit.append(event) {
-            eprintln!("warning: collab: cannot write the audit log: {error}");
+            let workspace = self.dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            eprintln!("{}", super::util::audit_write_failed_line(&format!("workspace {workspace}"), &error));
         }
     }
 }

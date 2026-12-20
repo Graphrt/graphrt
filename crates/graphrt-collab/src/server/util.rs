@@ -137,9 +137,30 @@ pub(crate) fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> ServerR
     replace_file(path, &bytes)
 }
 
+/// The fixed word in the log line of a failed audit write. Log shipping alarms on
+/// it (the hosted server's CloudWatch metric filter), so keep it unchanged.
+pub(crate) const AUDIT_WRITE_FAILED: &str = "collab_audit_write_failed";
+
+/// The log line of a failed audit write: the marker, which log (`server` or
+/// `workspace <id>`) and the error. What the event records has happened already,
+/// so the caller logs and goes on.
+pub(crate) fn audit_write_failed_line(log: &str, error: &dyn std::fmt::Display) -> String {
+    format!("error: collab: {AUDIT_WRITE_FAILED} ({log}): cannot write the audit log: {error}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_audit_write_carries_the_marker() {
+        let line = audit_write_failed_line("workspace ws_0123", &"disk full");
+        assert_eq!(
+            line,
+            "error: collab: collab_audit_write_failed (workspace ws_0123): cannot write the audit log: disk full"
+        );
+        assert!(line.contains(AUDIT_WRITE_FAILED));
+    }
 
     #[test]
     fn ids_and_tokens() {

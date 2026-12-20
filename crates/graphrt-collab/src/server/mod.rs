@@ -269,7 +269,7 @@ impl Server {
     /// Write `event` to the server's audit log (sign ins, workspaces made and deleted).
     pub(crate) fn record(&self, event: Event) {
         if let Err(error) = self.audit.append(event) {
-            eprintln!("warning: collab: cannot write the audit log: {error}");
+            eprintln!("{}", util::audit_write_failed_line("server", &error));
         }
     }
 
