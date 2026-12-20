@@ -40,6 +40,7 @@ $SSH_COMMAND "$DEPLOY_HOST" "install -d -m 0755 $remote /opt/edge/sites && rm -r
 upload() { $SSH_COMMAND "$DEPLOY_HOST" "cat > $2" <"$1"; }
 upload "$root/deploy/collab/collab-hosted.yaml" "$remote/next/collab.yaml"
 upload "$here/compose.yaml" "$remote/next/compose.yaml"
+upload "$here/compose.awslogs.yaml" "$remote/next/compose.awslogs.yaml"
 upload "$here/collab.caddy" "$remote/next/graphrt-collab.caddy"
 upload "$here/rollback.sh" "$remote/next/rollback.sh"
 upload "$here/backup.sh" /usr/local/sbin/graphrt-collab-backup
@@ -75,7 +76,7 @@ fi
 
 # Keep what runs now, for rollback.sh.
 install -d -m 0700 rollback
-for file in collab.yaml compose.yaml .env; do
+for file in collab.yaml compose.yaml compose.awslogs.yaml .env; do
   if [[ -f "$file" ]]; then cp -p "$file" "rollback/$file"; fi
 done
 if [[ -f /opt/edge/sites/graphrt-collab.caddy ]]; then
@@ -84,11 +85,17 @@ fi
 
 mv next/collab.yaml collab.yaml
 mv next/compose.yaml compose.yaml
+mv next/compose.awslogs.yaml compose.awslogs.yaml
 mv next/rollback.sh rollback.sh
 chmod 0755 rollback.sh
 mv next/graphrt-collab.caddy /opt/edge/sites/graphrt-collab.caddy
 rmdir next
 printf 'IMAGE=%s\nCONFIG_HASH=%s\n' "$image" "$config_hash" > .env
+# Ship the logs to CloudWatch only once the host is set up for it (compose.awslogs.yaml).
+if [[ -f /etc/apps-host/awslogs.enabled ]]; then
+  echo "COMPOSE_FILE=compose.yaml:compose.awslogs.yaml" >> .env
+  echo "logs go to CloudWatch /apps-host/collab"
+fi
 docker compose up -d --remove-orphans
 systemctl daemon-reload
 systemctl enable --now graphrt-collab-backup.timer >/dev/null

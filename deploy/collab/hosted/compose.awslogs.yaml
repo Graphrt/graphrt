@@ -1,0 +1,23 @@
+# Added to compose.yaml by deploy.sh (COMPOSE_FILE in .env) once the host ships
+# container logs to CloudWatch: the host has /etc/apps-host/awslogs.enabled,
+# made by Graphrt/graphrt-landing-page deploy/aws/host/setup-logs.sh together with
+# the Docker daemon's credentials (logs:CreateLogStream and logs:PutLogEvents on
+# /apps-host/* only). Without that file the server keeps the host's json-file
+# logs, so a deploy never depends on CloudWatch.
+#
+# Log group /apps-host/collab (30 days) and its alarms: the stack
+# apps-host-logs (graphrt-landing-page deploy/aws/host/logs.yaml). The alarm on a
+# failed audit write matches the marker collab_audit_write_failed.
+# `docker logs` still works (Docker keeps a local copy of what it ships).
+services:
+  collab:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ap-southeast-1
+        awslogs-group: /apps-host/collab
+        awslogs-create-group: "false"
+        tag: "{{.Name}}/{{.ID}}"
+        # A slow or unreachable CloudWatch drops log lines, it never blocks the server.
+        mode: non-blocking
+        max-buffer-size: 4m

@@ -10,7 +10,7 @@ if [[ ! -d rollback ]]; then
   echo "no deploy to roll back (rollback/ is missing): the running server was not changed"
   exit 0
 fi
-for file in collab.yaml compose.yaml .env; do
+for file in collab.yaml compose.yaml compose.awslogs.yaml .env; do
   if [[ -f "rollback/$file" ]]; then cp -p "rollback/$file" "$file"; fi
 done
 if [[ -f rollback/graphrt-collab.caddy ]]; then

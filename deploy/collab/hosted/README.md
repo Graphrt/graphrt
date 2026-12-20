@@ -15,6 +15,7 @@ record (Cloudflare, DNS only) to the host's static IP.
 | `/opt/graphrt-collab/collab.yaml` | `collab-hosted.yaml` |
 | `/opt/graphrt-collab/rollback/`, `rollback.sh` ([rollback.sh](rollback.sh)) | the files and image that ran before the last deploy, and the script that puts them back |
 | `/opt/edge/sites/graphrt-collab.caddy` ([collab.caddy](collab.caddy)) | TLS, HSTS (two years, subdomains), 1 MB body limit; WebSockets pass through with no timeout |
+| `/opt/graphrt-collab/compose.awslogs.yaml` ([compose.awslogs.yaml](compose.awslogs.yaml)) | the server's log to CloudWatch `/apps-host/collab` (30 days), used only on a host with `/etc/apps-host/awslogs.enabled` (see "Logs and alarms") |
 | `graphrt-collab-backup.timer` ([backup.sh](backup.sh)) | `data_dir` every day at 02:30 UTC to `/var/backups/graphrt-collab`, kept 14 days; Lightsail also snapshots the whole disk daily (7 kept) |
 
 ## Deploy
@@ -108,6 +109,26 @@ It asks for the key (at least 32 characters, e.g. from `openssl rand -hex 32`;
 the same value Catalyst Labs HQ holds as `modules/collab/key`), writes it to
 `collab.env` and restarts the server. Run it again with a new value to rotate
 the key; the old one stops working at once.
+
+## Logs and alarms
+
+The server logs to stderr. On a host set up with Graphrt/graphrt-landing-page
+`deploy/aws/host/setup-logs.sh` (the Docker daemon gets credentials that may only
+write to the log groups `/apps-host/*`, and the file `/etc/apps-host/awslogs.enabled`
+appears), `deploy.sh` adds `compose.awslogs.yaml` (`COMPOSE_FILE` in `.env`) and the
+log goes to CloudWatch `/apps-host/collab`, kept 30 days. Without that file the
+server keeps the host's local `json-file` log (3 × 10 MB), so a deploy never depends
+on CloudWatch. `docker compose logs` works either way.
+
+The stack `apps-host-logs` (graphrt-landing-page `deploy/aws/host/logs.yaml`) alarms
+to the SNS topic `graphrt-gateway-alarms` when
+
+- a line holds `collab_audit_write_failed`: the server or a workspace could not
+  write its audit log (the event happened, its record is missing),
+- more than a few lines start with `warning: collab:` within 5 minutes.
+
+Keep the marker `collab_audit_write_failed` unchanged in the code
+(`crates/graphrt-collab/src/server/util.rs`).
 
 ## Backups and restore
 
