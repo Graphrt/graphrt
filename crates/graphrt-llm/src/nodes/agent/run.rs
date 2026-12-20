@@ -297,9 +297,18 @@ impl AgentNode {
             if budget_low {
                 ctx.progress("budget", Value::from_json(json!({"iteration": state.iteration, "final_turn": true})));
             }
+            // The step's own limits: its budget, and the tool calls it may make.
+            let step_low = !tools.is_empty() && !budget_low && !self.step_budget_affords_another_turn(&state);
+            if step_low {
+                ctx.progress(
+                    "budget",
+                    Value::from_json(json!({"iteration": state.iteration, "final_turn": true, "step": true})),
+                );
+            }
+            let calls_spent = !tools.is_empty() && self.tool_calls_left(&state) == Some(0);
             let mut offer = TurnTools {
                 offered: !tools.is_empty(),
-                final_turn: state.iteration >= self.config.max_iterations || budget_low,
+                final_turn: state.iteration >= self.config.max_iterations || budget_low || step_low || calls_spent,
                 answer_for_budget: budget_low,
             };
             let mut turn = match self.model_turn(ctx, model.as_ref(), &mut state, tools, offer).await {
@@ -318,7 +327,11 @@ impl AgentNode {
             }
             if !offer.callable() || turn.response.tool_calls.is_empty() {
                 let (text, stop) = self.answer_turn(ctx, &mut state, turn, offer);
-                let stop = if budget_low && stop == StopReason::MaxIterations { StopReason::Budget } else { stop };
+                let stop = match stop {
+                    StopReason::MaxIterations if budget_low || step_low => StopReason::Budget,
+                    StopReason::MaxIterations if calls_spent => StopReason::MaxToolCalls,
+                    other => other,
+                };
                 break (text, stop);
             }
             self.tool_turn(ctx, &mut state, tools, turn).await;

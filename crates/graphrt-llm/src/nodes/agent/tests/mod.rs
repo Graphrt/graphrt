@@ -191,6 +191,7 @@ mod config;
 mod context;
 #[cfg(feature = "tool-files")]
 mod files;
+mod limits;
 #[cfg(any(feature = "memory", all(feature = "context", feature = "skills")))]
 mod log;
 mod streaming;

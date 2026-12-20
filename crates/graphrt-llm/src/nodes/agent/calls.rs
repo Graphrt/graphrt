@@ -166,6 +166,11 @@ fn truncate(text: &str, max_chars: usize) -> String {
 }
 
 impl AgentNode {
+    /// Tool calls `max_tool_calls` still allows in this run of the node (`None`: no limit).
+    pub(super) fn tool_calls_left(&self, state: &AgentState) -> Option<usize> {
+        self.config.max_tool_calls.map(|limit| limit.saturating_sub(state.tool_calls))
+    }
+
     /// The calls that can run. Calls past `max_tool_calls_per_turn` and calls
     /// with malformed arguments get an error result for the model instead.
     pub(super) fn runnable_calls(
@@ -181,6 +186,15 @@ impl AgentNode {
                 self.record(state, tools, &call, ToolOutput::error("rejected: too many tool calls in one turn"));
             }
         }
+        if let Some(left) = self.tool_calls_left(state)
+            && calls.len() > left
+        {
+            for call in calls.split_off(left) {
+                let message = "rejected: this step's limit of tool calls is reached; answer from the results you have";
+                self.record(state, tools, &call, ToolOutput::error(message));
+            }
+        }
+        state.tool_calls = state.tool_calls.saturating_add(calls.len());
         let mut runnable = Vec::with_capacity(calls.len());
         for call in calls {
             // Never offered in this run so far: the model was not shown this
@@ -376,6 +390,8 @@ impl AgentNode {
             // What a priced tool cost: a charge past the limit stops the run.
             if output.cost_micros > 0 {
                 let _limit_reached = ctx.charge(&graphrt_core::event::Usage::default(), output.cost_micros).is_err();
+                // The step's own budget counts what its tools cost too.
+                state.cost_micros = state.cost_micros.saturating_add(output.cost_micros);
             }
             // A call the run's budget does not afford stops the run, as a model call would.
             #[cfg(feature = "image-prices")]

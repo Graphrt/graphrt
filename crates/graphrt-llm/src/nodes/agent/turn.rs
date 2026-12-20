@@ -184,6 +184,23 @@ impl AgentNode {
         tokens && cost
     }
 
+    /// Whether the step's own `budget` affords another tool turn like the last one and the
+    /// answer after it (true without one). A cost limit with a model that has no price does
+    /// not, once a turn was made.
+    pub(super) fn step_budget_affords_another_turn(&self, state: &AgentState) -> bool {
+        let Some(budget) = self.config.budget else { return true };
+        let spent_tokens = state.usage.billable_tokens();
+        let tokens = budget
+            .max_total_tokens
+            .is_none_or(|limit| limit.saturating_sub(spent_tokens) > state.last_turn_tokens.saturating_mul(2));
+        let unpriced =
+            state.price_reported || (state.iteration > 1 && state.last_turn_cost == 0 && state.cost_micros == 0);
+        let cost = budget.max_cost_micros.is_none_or(|limit| {
+            !unpriced && limit.saturating_sub(state.cost_micros) > state.last_turn_cost.saturating_mul(2)
+        });
+        tokens && cost
+    }
+
     /// Ask the model for the next turn (streaming per `stream_tool_turns`) and
     /// add its usage to the state.
     pub(super) async fn model_turn(
@@ -314,6 +331,7 @@ impl AgentNode {
         let cost = self.cost_at(ctx, state, &crate::nodes::common::answered_by(&cfg.model, &response), &spent);
         state.last_turn_tokens = spent.billable_tokens();
         state.last_turn_cost = cost;
+        state.cost_micros = state.cost_micros.saturating_add(cost);
         #[cfg(feature = "parallel-budget")]
         if let Some(budget) = ctx.budget() {
             budget.note_call(spent.billable_tokens(), cost);

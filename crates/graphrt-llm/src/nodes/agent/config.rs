@@ -57,6 +57,24 @@ fn default_keep_tool_images() -> Option<usize> {
     Some(3)
 }
 
+/// `budget` of the `agent` node: what one run of the step may spend on its model turns.
+///
+/// Checked before every turn after the first: when what is left does not afford another
+/// turn like the last one and the answer after it, the step makes one last turn without
+/// tools and ends with `stopped_reason: budget`. That answer is kept, so a step passes its
+/// own limit by at most one answer. Under `max_cost_micros` a model without a price ends
+/// the step the same way after its first turn (its cost is unknown).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepBudget {
+    /// Billable tokens (input and output) of the step's turns.
+    #[serde(default)]
+    pub max_total_tokens: Option<u64>,
+    /// Cost of the step's turns in micro units of the providers file's currency.
+    #[serde(default)]
+    pub max_cost_micros: Option<u64>,
+}
+
 /// Configuration of the `agent` node.
 #[derive(Clone, Debug, Deserialize)]
 pub struct AgentConfig {
@@ -75,6 +93,14 @@ pub struct AgentConfig {
     /// Tool calls beyond this number in one turn are rejected with an error result.
     #[serde(default)]
     pub max_tool_calls_per_turn: Option<usize>,
+    /// Tool calls in one run of the node, over all its turns: calls past it get an error
+    /// result, and once it is reached the next turn answers without tools
+    /// (`stopped_reason: max_tool_calls`).
+    #[serde(default)]
+    pub max_tool_calls: Option<usize>,
+    /// This step's own token and cost limit, next to the run's (see [`StepBudget`]).
+    #[serde(default)]
+    pub budget: Option<StepBudget>,
     #[serde(default = "default_true")]
     pub parallel_tool_calls: bool,
     #[serde(default)]
