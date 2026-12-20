@@ -87,8 +87,7 @@ not the Graphrt Desktop plugin catalog (that is [Graphrt/graphrt-plugins](https:
   `userConfig`), or connect it by hand with `claude mcp add --transport http graphrt-studio <address>`.
 - **Official directories.** Not submitted. The owner submits by hand:
   - Claude: sign in at <https://claude.ai/directory/manage>, choose **Submit new**, then **Plugin bundle** (the
-    repository must be public, and `claude plugin validate --strict` must pass; the directory also asks for an
-    icon, which this plugin does not have yet). A remote MCP server is submitted separately as a **MCP connector**.
+    repository must be public, and `claude plugin validate --strict` must pass; the icon is `assets/icon.png`). A remote MCP server is submitted separately as a **MCP connector**.
   - Codex: upload a ZIP of the plugin at <https://platform.openai.com/plugins> (an organization owner, or a member
     with the Apps Management Write role), then complete review and publish.
 
