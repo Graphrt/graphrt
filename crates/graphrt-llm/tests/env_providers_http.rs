@@ -228,3 +228,31 @@ fn deepseek_named_the_older_way_keeps_working() {
     let registry = ModelRegistry::from_vars(&vars).unwrap();
     assert!(format!("{:?}", registry.get("deepseek").unwrap()).contains("https://proxy.example/v1"));
 }
+
+/// Graphrt Credit on a host (an agent a Studio team put online): `GRAPHRT_ROUTER_*` make the `graphrt`
+/// provider, which sends the service token as the bearer and the team and the member in the router's headers.
+#[tokio::test]
+async fn the_router_provider_sends_the_token_the_team_and_the_member() {
+    let (router, log) = serve(Arc::new(|_| azure_ok())).await;
+    let vars: Vec<(String, String)> = [
+        ("GRAPHRT_ROUTER_URL", format!("{router}/v1")),
+        ("GRAPHRT_ROUTER_TOKEN", "grt_team_token_0123456789\n".to_owned()),
+        ("GRAPHRT_ROUTER_TEAM", "ws_core".to_owned()),
+        ("GRAPHRT_ROUTER_ACTOR", "acct_publisher".to_owned()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    let registry = ModelRegistry::from_vars(&vars).unwrap();
+    let request = ChatRequest::new("gemini-3.5-flash-lite", vec![Message::user("hi")]);
+    let response = collect(registry.get("graphrt").unwrap().chat(request).await.unwrap(), |_| {}).await.unwrap();
+    assert_eq!(response.text, "hello");
+    let seen = log.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    assert_eq!(seen[0].header("authorization"), Some("Bearer grt_team_token_0123456789"));
+    assert_eq!(seen[0].header("x-graphrt-team"), Some("ws_core"));
+    assert_eq!(seen[0].header("x-graphrt-actor"), Some("acct_publisher"));
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(body["model"], "gemini-3.5-flash-lite");
+}

@@ -35,6 +35,7 @@ LM Studio and Ollama.
 | `DEEPSEEK_API_KEY`, optional `DEEPSEEK_BASE_URL` (default `https://api.deepseek.com/v1`) | `deepseek` |
 | `OLLAMA_HOST` (default `http://localhost:11434`; always registered) | `ollama` |
 | `GRAPHRT_OPENAI_COMPAT_<NAME>_BASE_URL`, optional `GRAPHRT_OPENAI_COMPAT_<NAME>_API_KEY` | `<name>` (lower-case) |
+| `GRAPHRT_ROUTER_URL`, `GRAPHRT_ROUTER_TOKEN`, `GRAPHRT_ROUTER_TEAM` and `GRAPHRT_ROUTER_ACTOR` (all four; without the team none is registered) | `graphrt` (Graphrt Credit: the router's OpenAI-compatible API, the service token as bearer, the team and the member in `x-graphrt-team` / `x-graphrt-actor`) |
 | `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_API_KEY`, optional `AZURE_OPENAI_API_VERSION` | `azure-openai` |
 
 ### Azure OpenAI

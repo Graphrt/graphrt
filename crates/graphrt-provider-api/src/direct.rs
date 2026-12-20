@@ -27,9 +27,18 @@ pub fn is_bundle_env_var(name: &str) -> bool {
     name == BUNDLE_ENV_VAR || name == BUNDLE_ENV_CREDENTIALS_VAR
 }
 
-/// Variables a deploy keeps its API keys and secret references in: never a secret an agent may read.
-const DEPLOY_KEY_VARS: [&str; 4] =
-    ["GRAPHRT_API_KEY", "GRAPHRT_API_KEYS", "GRAPHRT_SIGNING_KEY", "GRAPHRT_SECRET_REFS"];
+/// Variables a deploy keeps its API keys and secret references in, and the router settings of the host's
+/// `graphrt` provider (Graphrt Credit: the team's service token pays every call): never a secret an agent may read.
+const DEPLOY_KEY_VARS: [&str; 8] = [
+    "GRAPHRT_API_KEY",
+    "GRAPHRT_API_KEYS",
+    "GRAPHRT_SIGNING_KEY",
+    "GRAPHRT_SECRET_REFS",
+    "GRAPHRT_ROUTER_URL",
+    "GRAPHRT_ROUTER_TOKEN",
+    "GRAPHRT_ROUTER_TEAM",
+    "GRAPHRT_ROUTER_ACTOR",
+];
 
 /// The value of [`BUNDLE_ENV_VAR`] for the secrets `names` (sorted, the API keys left out).
 pub fn bundle_env_value<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
@@ -469,6 +478,14 @@ mod bundle_env_tests {
             "APP_TOKEN,SUPABASE_KEY"
         );
         assert_eq!(BUNDLE_ENV_VAR, "GRAPHRT_BUNDLE_ENV");
+    }
+
+    /// The router settings pay the team's Graphrt Credit: the host's `graphrt` provider reads them, an agent never.
+    #[test]
+    fn the_router_settings_of_graphrt_credit_are_never_named_for_the_bundle() {
+        let names =
+            ["GRAPHRT_ROUTER_URL", "GRAPHRT_ROUTER_TOKEN", "GRAPHRT_ROUTER_TEAM", "GRAPHRT_ROUTER_ACTOR", "APP_TOKEN"];
+        assert_eq!(bundle_env_value(names), "APP_TOKEN");
     }
 }
 
