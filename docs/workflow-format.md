@@ -1258,6 +1258,7 @@ budget: { max_total_tokens: 60000, max_cost_micros: 200000 }   # optional: this 
 parallel_tool_calls: true
 require_approval: [mcp:github/create_issue]   # or ["*"]
 auto_approve: [telegram/send_message]   # optional: send or pay tools that run without a person
+ask_before_effects: [write]   # optional: tools that change data wait too (send and pay always do)
 memory: { window: { enabled: true, size: 20 } }
 keep_tool_images: 3   # optional (default 3): images of only the last 3 image-bearing tool results; null keeps all
 stream_tool_turns: true   # optional (default true): stream every turn's text per token; false buffers turns that may call tools
@@ -1287,7 +1288,9 @@ an answer ends the same way). Tools in `require_approval` pause the run
 `send` or `pay` effect (a plugin manifest's `effects`, see
 [plugin-manifest.md](plugin-manifest.md#tools)), unless `auto_approve` names
 them; the pause lists each waiting call's `effects`. A tool in both lists
-waits. Tool results can include images, which
+waits. `ask_before_effects` adds effects that wait the same way: `[write]` makes
+a tool that changes data (a record, a file, a setting) wait too; `send` and
+`pay` wait whatever it lists. Tool results can include images, which
 the model sees (see [tool-images.md](tool-images.md)). Outputs `text`,
 `tool_calls`, `ui`, `files`, `iterations`, `usage`. `ui` lists the UI blocks (see
 "UI blocks") found in the structured data of successful tool results; they are

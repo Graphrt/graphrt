@@ -525,6 +525,11 @@ fn agent_base() -> NodeDescriptor {
                     "items": { "type": "string" },
                     "description": "Tools that run without approval although they declare a send or pay effect"
                 },
+                "ask_before_effects": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["read", "write", "send", "pay"] },
+                    "description": "Effects that wait for a person besides send and pay, e.g. [write]"
+                },
                 "max_tool_output_chars": { "type": "integer", "minimum": 1, "default": 32000 },
                 "keep_tool_images": { "type": ["integer", "null"], "minimum": 0, "default": 3 },
                 "stream_tool_turns": { "type": "boolean", "default": true },

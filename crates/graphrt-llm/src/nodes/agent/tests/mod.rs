@@ -123,7 +123,7 @@ fn setup(responses: Vec<Vec<crate::ChatDelta>>) -> Setup {
     }
 }
 
-/// Tools declaring effects: `lookup` reads, `notify` sends, `refund` pays.
+/// Tools declaring effects: `lookup` reads, `notify` sends, `refund` pays, `update` writes.
 #[derive(Debug, Default)]
 struct ShopTools {
     calls: Mutex<Vec<String>>,
@@ -134,8 +134,12 @@ impl ToolRuntime for ShopTools {
         let spec = |name: &str, effect: ToolEffect| {
             ToolSpec::new(name, name, json!({"type": "object"})).with_effects(vec![effect])
         };
-        let tools =
-            vec![spec("lookup", ToolEffect::Read), spec("notify", ToolEffect::Send), spec("refund", ToolEffect::Pay)];
+        let tools = vec![
+            spec("lookup", ToolEffect::Read),
+            spec("notify", ToolEffect::Send),
+            spec("refund", ToolEffect::Pay),
+            spec("update", ToolEffect::Write),
+        ];
         Box::pin(async move { Ok(tools) })
     }
 

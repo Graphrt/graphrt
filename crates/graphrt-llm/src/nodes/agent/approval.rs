@@ -56,14 +56,21 @@ impl Approvals {
 impl AgentNode {
     /// Whether a call of `tool` waits for a person: the agent lists it in
     /// `require_approval`, a skill grant asks first, or the tool declares a
-    /// `send` or `pay` effect that neither `auto_approve` nor a skill grant
-    /// without asking lets through.
+    /// `send` or `pay` effect (or one of `ask_before_effects`) that neither
+    /// `auto_approve` nor a skill grant without asking lets through.
     pub(super) fn needs_approval(&self, tool: &BoundTool) -> bool {
         tool.asks_first()
             || matches_tool(&self.config.require_approval, tool)
-            || (tool.spec.needs_approval()
+            || (self.effects_wait(tool)
                 && !tool.granted_without_asking()
                 && !matches_tool(&self.config.auto_approve, tool))
+    }
+
+    /// Whether `tool` declares an effect that waits: `send`, `pay`, or one the agent's
+    /// `ask_before_effects` lists.
+    fn effects_wait(&self, tool: &BoundTool) -> bool {
+        tool.spec.needs_approval()
+            || tool.spec.effects.iter().any(|effect| self.config.ask_before_effects.contains(effect))
     }
 
     pub(super) fn call_needs_approval(&self, tools: &[BoundTool], call: &ToolCall) -> bool {

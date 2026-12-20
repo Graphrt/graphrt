@@ -120,6 +120,11 @@ pub struct AgentConfig {
     /// `require_approval`. A tool in both lists waits.
     #[serde(default)]
     pub auto_approve: Vec<String>,
+    /// Effects that wait for a person besides `send` and `pay` (which always do): `[write]`
+    /// makes a tool that changes data wait too. `auto_approve` lets such a tool run, as it
+    /// does a `send` or `pay` tool.
+    #[serde(default)]
+    pub ask_before_effects: Vec<graphrt_core::tool::ToolEffect>,
     /// Tool results longer than this (in characters) are truncated. Default 32 000.
     #[serde(default = "default_max_tool_output")]
     pub max_tool_output_chars: usize,
