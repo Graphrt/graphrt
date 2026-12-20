@@ -1,1 +1,0 @@
-- Agent plugin: the Graphrt icon (`assets/icon.png`) and privacy and terms links are in the plugin manifests, ready for the directory submissions.

@@ -1,1 +1,0 @@
-- Agent plugin: now the self-contained folder `agent-plugin/` (a copy of `skills/graphrt*`, kept equal by `scripts/sync-agent-plugin.py --check` in CI), as the Claude and Codex directories take a plugin folder only. Install commands are unchanged.
