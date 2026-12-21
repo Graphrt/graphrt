@@ -9,6 +9,21 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-21
+
+A deployed agent can now write with Graphrt Credit: a server that has a Graphrt Studio team's router token, the team
+and the member builds the `graphrt` provider from its environment, so the team's wallet pays and the router records
+who put the agent online. The token stays the host's: an agent cannot read it.
+
+### Added
+
+- Model providers: `GRAPHRT_ROUTER_URL`, `GRAPHRT_ROUTER_TOKEN`, `GRAPHRT_ROUTER_TEAM` and `GRAPHRT_ROUTER_ACTOR`
+  make the `graphrt` provider (Graphrt Credit through the Graphrt router): the service token is the bearer, and the
+  team and the member go in `x-graphrt-team` and `x-graphrt-actor`. Without `GRAPHRT_ROUTER_TEAM` nothing changes
+  (the URL and token alone stay for `graphrt estimate`). `graphrt deploy capabilities` lists it under
+  `model_providers`, and a direct deploy never names the four variables for the bundle, so an agent cannot read the
+  team's token.
+
 ## [2.0.0] - 2026-12-20
 
 An `agent` step can now keep itself small and ask before it changes data: `max_tool_calls` and a `budget` of its own
