@@ -580,6 +580,7 @@ deleted.
 export GRAPHRT_COLLAB_ADMIN_URL=https://collab.example.com GRAPHRT_COLLAB_ADMIN_CLIENT=ops
 export GRAPHRT_COLLAB_ADMIN_ACTOR=you@example.com GRAPHRT_COLLAB_ADMIN_KEY=...   # the key, from your secret store
 graphrt collab admin account acct_0123456789abcdef01234567
+graphrt collab admin accounts --limit 200
 graphrt collab admin disable acct_0123456789abcdef01234567 --dry-run
 graphrt collab admin disable acct_0123456789abcdef01234567 --confirm ana@example.com --reason "abuse report 42"
 graphrt collab admin enable  acct_0123456789abcdef01234567 --confirm ana@example.com --reason "cleared"
@@ -598,13 +599,14 @@ would happen (`would`), and whether `confirm` matches.
 | Action | What happens at once |
 | --- | --- |
 | `disable` | Every sign in (refresh token) of the account ends. Its access tokens are refused on the next request, also by `GET /v1/me`, which billing asks to check a token or a proof. A refresh answers `401`, so an app (Graphrt Studio too) ends its sign in. Its open sync sessions close (WebSocket close code 4000, `this account was disabled`). Signing in again is refused, also through Google or another identity provider (the app gets `access_denied`, `this account is disabled`). The open invites it made are refused while it is disabled. Billing is told (`disable`). |
-| `enable` | The account may sign in again. No old sign in comes back. Its invites work again. A disable billing has not answered yet is cancelled. A disable billing answered stays: see below. |
+| `enable` | The account may sign in again. No old sign in comes back. Its invites work again. A disable billing has not answered yet is cancelled. A disable billing answered stays: see below. Refused (`409`) while a delete of the account was answered by billing or may have reached it (billing deletes for good): finish the delete instead. A delete that surely never left is cancelled. |
 | `delete` | The account is disabled first, then it leaves every workspace, the open invites it made are revoked, and its file is removed. Refused (`409`) while it is the only owner of a workspace: the error and the dry run name those workspaces. Make someone else an owner there, or close the team and delete its workspace first. When it stops half way (a disk error), the account stays disabled and a second delete finishes it. The same person signing in later gets a new account with a new id. Billing is told (`delete`). |
 
 A second identical call changes nothing and sends nothing again (`"changed": false`). A disable
-of an account that is disabled already sends a closure only when billing has none for it that
-waits or was answered: an account disabled before billing was configured, or whose last closure
-failed or was cancelled, is closed at billing that way.
+of an account that is disabled already sends a closure only when billing has none that waits or
+was answered for this disable (one answered before an enable and a later disable does not
+count): an account disabled before billing was configured, or whose last closure failed or was
+cancelled, is closed at billing that way.
 
 **Accounts made by an invite.** Such an account has no identity provider: its refresh token is
 its only way in. After a disable and an enable it cannot sign in again (the person would join
@@ -645,9 +647,10 @@ sends a closure for an owner directly:
   workspace stays. Use `disable` for a team of a disabled person, so billing can reopen it.
 - a team or an account this server no longer has (removed before billing was configured, or
   while an older version ran): `confirm` is the owner id again, and the action `delete`.
-- an account that is disabled here: `confirm` is its email or name.
+- an account that is disabled here, with `disable`: `confirm` is its email or name.
 
-An open account is refused (`409`): use its own disable. A closure of the same owner and action
+An open account is refused (`409`): use its own disable. So is `delete` of an account this server
+still has: use its own delete, which also removes it here. A closure of the same owner and action
 that still waits is given back instead of a second one.
 
 ### Billing
@@ -682,9 +685,12 @@ once. Before each request it is marked `maybe_reached_billing` on disk. When bil
 answer, answers `401`, `403`, `429`, `5xx`, an answer without billing's JSON error body (an HTML
 page of the edge), or something it cannot read, it stays `pending` and is sent again after 30
 seconds, doubling up to an hour, also after a restart (every waiting closure is sent when the
-server starts). Only a `400` or `409` with billing's own error code (`invalid_request`,
-`invalid_body`, `owner_deleted`) is final: the closure is `failed` and waits for the operator,
-who can send it again with `retry` and its id. Billing is idempotent per owner, so a closure sent
+server starts). A `429` (billing's or its edge's limit) ends the pass: the closures left are sent
+again after a minute (or the `Retry-After` billing gives), and it does not count as an attempt.
+Only a `400` or `409` with billing's own error code (`invalid_request`, `invalid_body`) is final:
+the closure is `failed` and waits for the operator, who can send it again with `retry` and its
+id. `409 owner_deleted` means billing has the owner deleted for good: a delete closure ends
+`done`, a disable `superseded`, both with `billing_deleted: true` and no alarm. Billing is idempotent per owner, so a closure sent
 twice changes nothing. A delete that went through here replaces a disable of the same owner that
 still waits (`superseded`). Each closure is read again right before its request, so one
 cancelled meanwhile is not sent.
@@ -700,8 +706,9 @@ person made that stay live: tell that team's owner to replace them) and
 **at most** what may have to be given back: pay back only what billing's refund booking answers.
 Fields billing adds later are kept and shown as sent. A disable or delete waits a few seconds
 for billing (the billing timeout and two seconds) and answers `pending` when billing is slower,
-while the request finishes on its own. Every answer of billing is in the server's audit log
-(`billing.closure`).
+while the request finishes on its own. Every answer of billing is written to the server's audit
+log (`billing.closure`) as soon as it comes, also in a pass of `retry` or of the worker that is
+cut off later.
 
 **Enabling does not reopen billing.** Billing reopens an owner only with its own operators'
 token (`POST /v1/service/closures/reopen`). The note of `enable` says what is known:
@@ -712,6 +719,7 @@ token (`POST /v1/service/closures/reopen`). The note of `enable` says what is kn
 - the disable was cancelled after a request had left without a sure answer: it is not known,
   check at billing and reopen (which answers `reopened: false` when nothing was closed).
 - billing refused it for sure: it closed nothing. No record here: check at billing.
+- billing has the owner deleted (`billing_deleted`): it cannot reopen it, the note says so.
 
 Its API keys stay revoked after a reopen: the person makes new ones.
 

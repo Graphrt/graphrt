@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use super::Server;
 use super::accounts::{Account, AccountKind};
-use super::closures::{CLOSURE_PAID_LEFT, CLOSURE_STUCK, Closure, ClosureAction, ClosureState, OwnerKind};
+use super::closures::{CLOSURE_PAID_LEFT, CLOSURE_STUCK, Closure, ClosureAction, ClosureState, DeleteCheck, OwnerKind};
 use super::config::AdminAccess;
 use super::error::{ServerError, ServerResult};
 use super::util::sha256_hex;
@@ -334,6 +334,10 @@ const TEAMS_LEFT_OPEN: &str = "These teams have no other owner. Their API keys a
 /// What to do when it is not known whether billing closed an account.
 const CHECK_AT_BILLING: &str = "check at billing, and ask billing's operators to reopen it (POST /v1/service/closures/reopen with the ops token, which answers reopened: false when nothing was closed)";
 
+/// What billing answered with `409 owner_deleted`.
+const BILLING_DELETED: &str = "billing has this owner deleted for good (409 owner_deleted) and cannot reopen it: its \
+API keys stay revoked, its stored provider keys are gone and its wallet stays frozen";
+
 /// The note of an enable that cancelled a disable still waiting for billing.
 fn enable_note_of_cancel(cancelled: &Closure) -> String {
     if cancelled.maybe_reached_billing {
@@ -536,12 +540,17 @@ impl Server {
         let server = Arc::clone(self);
         let owned = id.to_owned();
         let task = tokio::spawn(async move {
-            for outcome in server.closures.send(Some(&owned), false).await {
-                server.record_closure(&outcome.closure);
-            }
+            server.closures.send(Some(&owned), false, |closure| server.record_closure(closure)).await;
         });
         let _in_time = tokio::time::timeout(wait, task).await;
         self.closures.get(id)
+    }
+
+    /// The daily cleanup of closures (the worker calls this): the newest closure of an account
+    /// that is still disabled stays, so an enable can still say what billing did. The account
+    /// lookup takes no closures lock, and `prune` runs it with none held.
+    pub(crate) fn prune_closures(&self) {
+        self.closures.prune(|account| self.accounts.get(account).is_some_and(|a| a.disabled));
     }
 
     /// Write what billing answered to the server's audit log, and a fixed log line for a
@@ -643,6 +652,15 @@ impl Server {
                             "cancel_waiting_disable".into(),
                             json!(waiting.as_ref().is_some_and(|c| c.state == ClosureState::Pending)),
                         );
+                        if let Some(blocking) = self.closures.peek_delete_before_open(OwnerKind::Account, id) {
+                            fields.insert("refused_because_of_delete".into(), closure_json(&blocking));
+                        } else {
+                            let delete = self.closures.latest(OwnerKind::Account, id, ClosureAction::Delete);
+                            fields.insert(
+                                "cancel_waiting_delete".into(),
+                                json!(delete.as_ref().is_some_and(|c| c.state == ClosureState::Pending)),
+                            );
+                        }
                         if invite_account {
                             fields.insert("can_sign_in_again".into(), json!(false));
                         }
@@ -712,11 +730,21 @@ impl Server {
         if !self.closures.enabled() {
             return false;
         }
-        if !account.disabled {
-            return true;
-        }
-        let latest = self.closures.latest(OwnerKind::Account, &account.id, ClosureAction::Disable);
-        !latest.is_some_and(|c| matches!(c.state, ClosureState::Pending | ClosureState::Done))
+        !account.disabled || self.current_disable_closure(account).is_none()
+    }
+
+    /// The disable closure that belongs to the account's current disable: one that waits, or
+    /// one billing answered (or answered with the owner deleted) that was made for this disable,
+    /// not for an earlier one before an enable. A closure is written just before the account
+    /// changes, so it may be a little older than `disabled_ms`. An account file of a server
+    /// before 2.2 has no `disabled_ms`: then the newest answered one counts.
+    fn current_disable_closure(&self, account: &Account) -> Option<Closure> {
+        const WRITTEN_BEFORE_MS: u64 = 60 * 1000;
+        let latest = self.closures.latest(OwnerKind::Account, &account.id, ClosureAction::Disable)?;
+        let answered = latest.state == ClosureState::Done || latest.billing_deleted;
+        let of_this_disable =
+            account.disabled_ms.is_none_or(|at| latest.created_ms.saturating_add(WRITTEN_BEFORE_MS) >= at);
+        (latest.state == ClosureState::Pending || (answered && of_this_disable)).then_some(latest)
     }
 
     async fn disable_account(
@@ -739,7 +767,7 @@ impl Server {
                     None => None,
                 }
             } else {
-                self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable)
+                self.current_disable_closure(account)
             };
             return Ok(json!({
                 "action": "disable",
@@ -787,6 +815,26 @@ impl Server {
 
     fn enable_account(&self, account: &Account) -> ServerResult<Value> {
         let id = account.id.as_str();
+        // A delete closure comes first, checked and cancelled under one lock: billing deletes for
+        // good, so an account it deleted, or may have, is not opened here again.
+        let mut cancelled_delete = None;
+        if account.disabled {
+            match self.closures.check_delete_before_open(OwnerKind::Account, id)? {
+                DeleteCheck::Clear => {}
+                DeleteCheck::Cancelled(closure) => cancelled_delete = Some(closure),
+                DeleteCheck::Blocked(closure) => {
+                    let why = if closure.billing_deleted || closure.state == ClosureState::Done {
+                        BILLING_DELETED
+                    } else {
+                        "a delete of this account may already have reached billing, which deletes for good and cannot reopen it"
+                    };
+                    return Err(ServerError::Conflict(format!(
+                        "{why} (closure {}): finish the delete (POST /v1/admin/accounts/{id}/delete) instead of an enable",
+                        closure.id
+                    )));
+                }
+            }
+        }
         // A disable that still waits is cancelled also when the account is not disabled here
         // (its own change failed): it must not close an account that is open.
         let cancelled = self.closures.cancel(OwnerKind::Account, id, ClosureAction::Disable)?;
@@ -804,6 +852,7 @@ impl Server {
         self.accounts.set_disabled_for(id, false, None)?;
         let latest = self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable);
         let note = match (&cancelled, &latest) {
+            (_, Some(deleted)) if deleted.billing_deleted => BILLING_DELETED.to_owned(),
             (Some(cancelled), _) => enable_note_of_cancel(cancelled),
             (None, Some(done)) if done.state == ClosureState::Done => format!(
                 "billing closed this account at {}: its API keys stay revoked and its wallet frozen. Enabling here does \
@@ -824,6 +873,9 @@ not reopen billing: ask billing's operators to reopen it (POST /v1/service/closu
             "billing": self.billing_json(cancelled.as_ref().or(latest.as_ref())),
             "note": note,
         });
+        if let (Some(delete), Some(fields)) = (&cancelled_delete, answer.as_object_mut()) {
+            fields.insert("cancelled_delete".into(), closure_json(delete));
+        }
         if account.kind == AccountKind::Invite
             && let Some(fields) = answer.as_object_mut()
         {
@@ -935,6 +987,12 @@ delete again to finish it"
                                 "this account is open here: disable or delete it with /v1/admin/accounts/{id}/..."
                                     .into(),
                             ));
+                        }
+                        if request.action == ClosureAction::Delete {
+                            return Err(ServerError::Conflict(format!(
+                                "this account still exists here: delete it with POST /v1/admin/accounts/{id}/delete, which \
+also removes it here"
+                            )));
                         }
                         (true, request.confirm.as_deref().is_some_and(|c| confirms(&account, c)))
                     }
@@ -1197,5 +1255,92 @@ mod tests {
         assert_eq!(page_size(None), DEFAULT_PAGE);
         assert_eq!(page_size(Some(0)), 1);
         assert_eq!(page_size(Some(10_000)), MAX_PAGE);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod prune_tests {
+    use std::collections::BTreeMap;
+
+    use super::super::accounts::{AccountKind, NewIdentity};
+    use super::super::closures::{Closure, ClosureAction, ClosureState, OwnerKind};
+    use super::super::util::MS_PER_DAY;
+    use super::super::{CollabConfig, Options, Server, ServiceKeys};
+
+    fn open(dir: &std::path::Path) -> std::sync::Arc<Server> {
+        let yaml = format!("public_url: http://127.0.0.1:8790\ndata_dir: {}\n", dir.display());
+        let config: CollabConfig = graphrt_core::yaml::from_str(&yaml, true).unwrap();
+        let options = Options {
+            config,
+            signing_key: Some("ab".repeat(32)),
+            secrets_key: None,
+            client_ids: BTreeMap::new(),
+            client_secrets: BTreeMap::new(),
+            verifiers: None,
+        };
+        Server::open_with_keys(options, &ServiceKeys::default()).unwrap()
+    }
+
+    fn old_disable(id: &str, owner: &str, age_ms: u64) -> Closure {
+        let at = super::super::util::now_ms().saturating_sub(age_ms);
+        Closure {
+            id: id.into(),
+            owner_kind: OwnerKind::Account,
+            owner_id: owner.into(),
+            action: ClosureAction::Disable,
+            state: ClosureState::Done,
+            reason: "abuse".into(),
+            requested_by: "ops@x.example".into(),
+            created_ms: at,
+            attempts: 1,
+            maybe_reached_billing: true,
+            next_attempt_ms: at,
+            last_error: None,
+            ended_ms: Some(at),
+            billing: None,
+            billing_deleted: false,
+        }
+    }
+
+    /// The daily cleanup the worker runs, on a 91 day old answered closure of an account that is
+    /// still disabled: it must finish (a lock taken twice would hang it for ever) and keep it.
+    #[test]
+    fn the_daily_cleanup_finishes_and_keeps_the_closure_of_a_disabled_account() {
+        let dir = graphrt_core::private_fs::create_fresh_temp_dir("graphrt-collab-prune").unwrap();
+        let identity = |subject: &str| NewIdentity {
+            kind: AccountKind::Oidc,
+            subject: subject.into(),
+            email: None,
+            name: subject.into(),
+            groups: Vec::new(),
+        };
+        let (disabled, open_one) = {
+            let server = open(&dir);
+            let disabled = server.accounts.upsert(identity("a")).unwrap().id;
+            let open_one = server.accounts.upsert(identity("b")).unwrap().id;
+            server.accounts.set_disabled_for(&disabled, true, Some("abuse")).unwrap();
+            (disabled, open_one)
+        };
+        let folder = dir.join("closures");
+        std::fs::create_dir_all(&folder).unwrap();
+        for closure in [
+            old_disable("clo_000000000000000000000001", &disabled, 91 * MS_PER_DAY),
+            old_disable("clo_000000000000000000000002", &open_one, 91 * MS_PER_DAY),
+        ] {
+            let text = serde_json::to_vec(&closure).unwrap();
+            std::fs::write(folder.join(format!("{}.json", closure.id)), text).unwrap();
+        }
+        let server = open(&dir);
+        let (done, finished) = std::sync::mpsc::channel();
+        let running = std::sync::Arc::clone(&server);
+        std::thread::spawn(move || {
+            running.prune_closures();
+            let _sent = done.send(());
+        });
+        finished.recv_timeout(std::time::Duration::from_secs(10)).expect("the cleanup hangs");
+        assert!(server.closures.get("clo_000000000000000000000001").is_some(), "the disabled account's stays");
+        assert!(server.closures.get("clo_000000000000000000000002").is_none(), "an open account's goes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -60,6 +60,10 @@ curl -s https://collab.graphrt.com/v1/info | jq -r .version   # what runs now
 gh workflow run collab-deploy.yml -R Graphrt/graphrt -f version=<earlier version>
 ```
 
+This takes `collab-hosted.yaml` from `main`. Once the config has fields the earlier version does
+not know (`ops`, `billing`), run it from that version's tag instead: see "Roll back with the new
+config live" below.
+
 A data rollback is separate: `restore.sh apply` (below).
 
 Put back what ran before the last deploy by hand (the image and its config):
@@ -125,11 +129,16 @@ the server sends nothing to billing and the `hq` client stays read only.
 1. Billing: the edge forwards `POST /v1/service/closures` (graphrt-billing PR 107), the SSM
    parameter `/graphrt/gateway/billing-collab-token` exists **before** the billing release, and
    the release deploys `deploy.sh services` with it (when the parameter came later, run
-   `deploy.sh services` again: a restart is not enough).
+   `deploy.sh services` again: a restart is not enough). Merging the billing version bump
+   deploys to production at once: nothing asks for an approval, so create the parameter first
+   and merge when you are ready.
 2. This server runs a version with closures, a release after 2.1.0
-   (`curl -s https://collab.graphrt.com/v1/info | jq -r .version`). The config check
-   (`collab-config.yml`) tests a config with the live image, so the new fields can only go in once
-   such a version runs there.
+   (`curl -s https://collab.graphrt.com/v1/info | jq -r .version`), and the release run of that
+   version is **finished**, including its job `Deploy collab.graphrt.com`
+   (`gh run list -R Graphrt/graphrt --workflow release.yml -L 3`). That job deploys the
+   `collab-hosted.yaml` of the commit the run started on, so a release still running would put
+   the config of step 5 back to the old one. The config check (`collab-config.yml`) tests a
+   config with the live image, so the new fields can only go in once such a version runs there.
 3. The keys go to `collab.env` on the host, each read without echo:
 
    ```sh
@@ -145,11 +154,14 @@ the server sends nothing to billing and the `hq` client stays read only.
 
    ```sh
    ssh root@collab.graphrt.com 'cd /opt/graphrt-collab && token=$(sed -n "s/^GRAPHRT_COLLAB_BILLING_TOKEN=//p" collab.env) &&
-     curl -s -o /dev/null -w "%{http_code}\n" -X POST https://billing.graphrt.com/v1/service/closures \
+     curl -4 -s -o /dev/null -w "%{http_code}\n" -X POST https://billing.graphrt.com/v1/service/closures \
        -H "content-type: application/json" -d "{}" &&
-     curl -s -w "\n%{http_code}\n" -X POST https://billing.graphrt.com/v1/service/closures \
+     curl -4 -s -w "\n%{http_code}\n" -X POST https://billing.graphrt.com/v1/service/closures \
        -H "content-type: application/json" -H "authorization: Bearer $token" -d "{}"'
    ```
+
+   `-4` because the server reaches billing over IPv4 (billing's address list, when it has one,
+   holds the host's IPv4 address).
 
    Without the token it must answer `401`. With it, `400` with `invalid_body`: the path, the token
    and its scope are good and nothing changed. `404` means the edge does not forward the route,
@@ -172,15 +184,47 @@ the server sends nothing to billing and the `hq` client stays read only.
 
    `collab-config.yml` checks it with the image that runs there (its placeholder environment has
    both new variables). Its deploy starts the server with it. A server whose config names a key
-   that is not in `collab.env` does not start, and the deploy rolls back.
+   that is not in `collab.env` does not start, and the deploy rolls back. Do not merge it while a
+   `release.yml` run is in progress. After its deploy, check that
+   `graphrt collab admin closures` answers `"billing_configured": true`, and check it again after
+   any release that was still running. A `401` for the ops client, or `false`, means the old
+   config is back: run `gh workflow run collab-main.yml -R Graphrt/graphrt`, then close what was
+   removed in between as in step 7.
 6. Close a test account for real: disable it and see `"state": "done"` in `billing`, then reopen
    it at billing (its ops token) and enable it here. The dry run alone proves nothing: it says
    only that billing is configured.
-7. Once, for owners closed before the switch: list the disabled accounts
-   (`GET /v1/admin/accounts`, `disabled: true`) and disable each again (a disable of a disabled
-   account without a closure sends one). Take the deleted workspaces and accounts from the
-   server's audit log (`workspace.delete`, `admin.accounts.delete` in `data_dir/audit/`) and close
-   each with `graphrt collab admin close --action delete --confirm <the id>`.
+7. Once, for owners closed before the switch: list the disabled accounts and disable each again
+   (a disable of a disabled account without a closure of this disable sends one):
+
+   ```sh
+   graphrt collab admin accounts | jq -r '.items[] | select(.disabled) | "\(.id) \(.email // .name)"'
+   graphrt collab admin disable <acct_...> --confirm "<email or name>" --reason "closed before the switch" --final
+   ```
+
+   (`--final` only matters for an account made by an invite, which is disabled already.) A page
+   holds 200 accounts, the next one with `--cursor <next_cursor>`. Take the deleted workspaces and
+   accounts from the server's audit log on the host (`workspace.delete` and
+   `admin.accounts.delete` in `/opt/graphrt-collab/data/audit/`) and close each:
+
+   ```sh
+   graphrt collab admin close --kind team --owner <ws_...> --action delete --confirm <ws_...> --reason "closed before the switch"
+   graphrt collab admin close --kind account --owner <acct_...> --action delete --confirm <acct_...> --reason "closed before the switch"
+   ```
+
+### Running `graphrt collab admin`
+
+The release binaries (install.sh, npm, Homebrew) have no `collab` command. It is in the
+`-collab` image, whose entrypoint is `graphrt`, so on an operator machine with Docker:
+
+```sh
+graphrt() {
+  docker run --rm -e GRAPHRT_COLLAB_ADMIN_URL -e GRAPHRT_COLLAB_ADMIN_CLIENT -e GRAPHRT_COLLAB_ADMIN_ACTOR \
+    -e GRAPHRT_COLLAB_ADMIN_KEY "ghcr.io/graphrt/graphrt:$(curl -s https://collab.graphrt.com/v1/info | jq -r .version)-collab" "$@"
+}
+```
+
+Every `graphrt collab admin ...` below then runs in that image. A build with
+`cargo install --path crates/graphrt-cli --features collab` works too.
 
 ### Close an account
 
@@ -211,9 +255,15 @@ graphrt collab admin close --kind team --owner <ws_...> --action disable --confi
 ```
 
 `disable` can be reopened at billing. To remove the team for good, remove it in Studio (a team
-Studio made), or make yourself an owner with `graphrt collab invite --workspace "<name>" --role
-owner` on the host, check that the printed workspace id is the one in the answer, join with the
-link and delete the workspace (that sends its own team closure).
+Studio made), or make yourself an owner on the host:
+
+```sh
+ssh root@collab.graphrt.com 'cd /opt/graphrt-collab && docker compose exec -T collab \
+  graphrt collab invite --config /etc/graphrt/collab.yaml --workspace "<name>" --role owner'
+```
+
+Check that the printed workspace id is the one in the answer, join with the link and delete the
+workspace (that sends its own team closure).
 
 To delete an account, the same with `delete`. It is refused while the account is the only owner
 of a team, and the error names those teams: close them first as above. What stays after a delete

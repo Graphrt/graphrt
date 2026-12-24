@@ -56,6 +56,10 @@ enum Mode {
     ProxyBadRequest,
     /// Billing closes the owner, then answers after the client gave up.
     SlowCommit,
+    /// Billing refuses the request as it is (400 invalid_request).
+    Invalid,
+    /// Too many calls (the edge's 429, with a pause of one second).
+    TooMany,
 }
 
 #[derive(Clone)]
@@ -85,6 +89,12 @@ async fn closures(
     billing.calls.lock().unwrap().push((header("authorization"), header("idempotency-key"), body.clone()));
     let mode = *billing.mode.lock().unwrap();
     match mode {
+        Mode::Invalid => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_request", "message": "owner_id" } })))
+                .into_response()
+        }
+        Mode::TooMany => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "1")], "<html>429 Too Many Requests</html>")
+            .into_response(),
         Mode::WrongToken => {
             (StatusCode::UNAUTHORIZED, Json(json!({ "error": { "code": "unauthorized", "message": "wrong token" } })))
                 .into_response()
@@ -714,12 +724,12 @@ async fn enabling_again_cancels_a_disable_billing_has_not_answered() {
 
 #[tokio::test]
 async fn a_refusal_of_billing_is_not_sent_again_and_is_shown() {
-    let billing = start_billing(Mode::Conflict).await;
+    let billing = start_billing(Mode::Invalid).await;
     let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
     let ana = world.join("Acme", "Ana", Role::Owner).await;
     let (_, done) = world.act(&ana.id, "disable", "Ana").await;
     assert_eq!(done["billing"]["state"], "failed");
-    assert!(done["billing"]["last_error"].as_str().unwrap().contains("owner_deleted"), "{done}");
+    assert!(done["billing"]["last_error"].as_str().unwrap().contains("invalid_request"), "{done}");
     billing.set(Mode::Answer);
     let (_, sent) = world.admin("POST", "/v1/admin/closures/retry", Some(json!({}))).await;
     assert!(sent["sent"].as_array().unwrap().is_empty());
@@ -735,6 +745,96 @@ async fn a_refusal_of_billing_is_not_sent_again_and_is_shown() {
     assert_eq!(status, 200, "{sent}");
     assert_eq!(sent["sent"][0]["state"], "done");
     assert_eq!(billing.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn a_disable_of_an_owner_billing_deleted_ends_without_an_alarm_and_enable_says_so() {
+    let billing = start_billing(Mode::Conflict).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["billing"]["state"], "superseded", "{done}");
+    assert_eq!(done["billing"]["billing_deleted"], true);
+    let (_, list) = world.admin("GET", "/v1/admin/closures", None).await;
+    assert_eq!(list["counts"]["failed"], 0, "no alarm: {list}");
+    // A second disable sends nothing again: billing has the owner deleted.
+    let (_, again) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(again["changed"], false);
+    assert_eq!(billing.calls().len(), 1);
+    let (status, enabled) = world.act(&ana.id, "enable", "Ana").await;
+    assert_eq!(status, 409, "{enabled}");
+    assert!(enabled["error"]["message"].as_str().unwrap().contains("deleted for good"), "{enabled}");
+}
+
+#[tokio::test]
+async fn a_429_ends_the_pass_and_does_not_count_as_an_attempt() {
+    let billing = start_billing(Mode::WrongToken).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let bob = world.join("Beta", "Bob", Role::Owner).await;
+    world.act(&ana.id, "disable", "Ana").await;
+    world.act(&bob.id, "disable", "Bob").await;
+    assert_eq!(billing.calls().len(), 2);
+    billing.set(Mode::TooMany);
+    let (status, sent) = world.admin("POST", "/v1/admin/closures/retry", Some(json!({}))).await;
+    assert_eq!(status, 200, "{sent}");
+    assert_eq!(billing.calls().len(), 3, "the pass stopped at the first 429: {sent}");
+    assert_eq!(sent["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["sent"][0]["attempts"], 1, "a 429 is not an attempt");
+    assert_eq!(sent["sent"][0]["maybe_reached_billing"], false);
+    // The one that met the limit is sent again in about the second billing asked for. The
+    // other was not sent in this pass and waits at least as long.
+    let next = sent["sent"][0]["next_attempt_ms"].as_u64().unwrap();
+    assert!(next <= now() * 1000 + 5_000 && next + 2_000 > now() * 1000, "{sent}");
+    let (_, waiting) = world.admin("GET", "/v1/admin/closures?state=pending", None).await;
+    assert_eq!(waiting["items"].as_array().unwrap().len(), 2);
+    for item in waiting["items"].as_array().unwrap() {
+        assert!(item["next_attempt_ms"].as_u64().unwrap() >= next.saturating_sub(10), "{item}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_disable_does_not_trust_the_answer_to_an_earlier_disable() {
+    let billing = start_billing(Mode::Answer).await;
+    let dir = temp_dir("earlier-disable");
+    let ana_id = {
+        let world = start(Setup { billing: Some(&billing), idp: None, dir: Some(&dir) }).await;
+        let ana = world.join("Acme", "Ana", Role::Owner).await;
+        let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+        assert_eq!(done["billing"]["state"], "done");
+        world.act(&ana.id, "enable", "Ana").await;
+        world.server.shutdown();
+        ana.id
+    };
+    // That closure is an hour old, from the disable before the enable.
+    for entry in std::fs::read_dir(dir.join("closures")).unwrap().flatten() {
+        let mut closure: Value = serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+        closure["created_ms"] = json!(now() * 1000 - 3_600_000);
+        std::fs::write(entry.path(), closure.to_string()).unwrap();
+    }
+    {
+        // Disabled again while billing is not configured: no closure is written.
+        let world = start(Setup { billing: None, idp: None, dir: Some(&dir) }).await;
+        world.act(&ana_id, "disable", "Ana").await;
+        world.server.shutdown();
+    }
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: Some(&dir) }).await;
+    let (_, again) = world.act(&ana_id, "disable", "Ana").await;
+    assert_eq!(again["changed"], false);
+    assert_eq!(again["billing"]["state"], "done", "{again}");
+    assert_eq!(billing.calls().len(), 2, "billing was told of this disable too");
+}
+
+#[tokio::test]
+async fn closing_an_account_that_exists_here_with_delete_is_refused() {
+    let billing = start_billing(Mode::Answer).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    world.act(&ana.id, "disable", "Ana").await;
+    let body = json!({ "owner_kind": "account", "owner_id": ana.id, "action": "delete", "confirm": "Ana" });
+    let (status, refused) = world.admin("POST", "/v1/admin/closures", Some(body)).await;
+    assert_eq!(status, 409, "{refused}");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("/delete"), "{refused}");
 }
 
 #[tokio::test]

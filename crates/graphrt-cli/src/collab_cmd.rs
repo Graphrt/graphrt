@@ -100,6 +100,15 @@ pub struct AdminArgs {
 pub enum AdminCommand {
     /// Show an account: its workspaces, sign ins and closures.
     Account { account: String },
+    /// A page of accounts in id order (id, email, name, disabled, ...).
+    Accounts {
+        /// The id after which the page starts (`next_cursor` of the page before).
+        #[arg(long)]
+        cursor: Option<String>,
+        /// 1 to 200.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
     /// Disable an account: every sign in and open session ends at once, billing is told.
     Disable(AccountChange),
     /// Enable a disabled account again (billing is not reopened by this).
@@ -329,6 +338,15 @@ fn admin_request(prefix: &str, command: &AdminCommand) -> Result<AdminRequest, C
             body: String::new(),
             reason: String::new(),
         },
+        AdminCommand::Accounts { cursor, limit } => AdminRequest {
+            method: "GET",
+            path: match cursor {
+                Some(cursor) => format!("{prefix}/v1/admin/accounts?cursor={}&limit={limit}", path_segment(cursor)),
+                None => format!("{prefix}/v1/admin/accounts?limit={limit}"),
+            },
+            body: String::new(),
+            reason: String::new(),
+        },
         AdminCommand::Disable(c) => change("disable", c)?,
         AdminCommand::Enable(c) => change("enable", c)?,
         AdminCommand::Delete(c) => change("delete", c)?,
@@ -531,5 +549,8 @@ mod tests {
         assert_eq!(graphrt_collab::server::admin::decode_reason(&percent_encode("café ok")), "café ok");
         let closures = admin_request("", &AdminCommand::Closures { state: Some("pending".into()) }).unwrap();
         assert_eq!(closures.path, "/v1/admin/closures?state=pending");
+        let page =
+            admin_request("/collab", &AdminCommand::Accounts { cursor: Some("acct_1".into()), limit: 50 }).unwrap();
+        assert_eq!(page.path, "/collab/v1/admin/accounts?cursor=acct_1&limit=50");
     }
 }

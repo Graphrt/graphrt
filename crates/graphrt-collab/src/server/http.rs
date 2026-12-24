@@ -329,26 +329,14 @@ fn spawn_closure_worker(server: &Arc<Server>) {
         loop {
             tick.tick().await;
             let Some(server) = weak.upgrade() else { return };
-            for outcome in server.closures.send(None, first).await {
-                server.record_closure(&outcome.closure);
-            }
+            server.closures.send(None, first, |closure| server.record_closure(closure)).await;
             // Failed closures and those waiting too long, by age (also one whose send was cut
             // off), at most once an hour each: a fixed word log shipping can alarm on.
             for closure in server.closures.due_for_log() {
                 eprintln!("{}", super::admin::closure_stuck_line(&closure));
             }
             if ticks.is_multiple_of(4 * 60 * 24) {
-                // The newest closure of an account that is still disabled stays, so an enable
-                // can still say what billing did.
-                let keeper = Arc::clone(&server);
-                server.closures.prune(move |closure| {
-                    closure.owner_kind == super::closures::OwnerKind::Account
-                        && keeper.accounts.get(&closure.owner_id).is_some_and(|a| a.disabled)
-                        && keeper
-                            .closures
-                            .latest(closure.owner_kind, &closure.owner_id, closure.action)
-                            .is_some_and(|newest| newest.id == closure.id)
-                });
+                server.prune_closures();
             }
             first = false;
             ticks += 1;
@@ -1138,7 +1126,9 @@ async fn delete_workspace(State(server): State<Arc<Server>>, headers: HeaderMap,
         server.rooms.close_now(&ws, project, "the workspace was deleted");
     }
     server.workspaces.delete(&ws)?;
-    server.record(Event::ok(actor(&caller.account, Some(member.role)), "workspace.delete").target(ws));
+    server.record(Event::ok(actor(&caller.account, Some(member.role)), "workspace.delete").target(ws.clone()));
+    // A disable of the team that still waits, or failed, is not needed now.
+    server.closures.supersede_waiting_disable(super::closures::OwnerKind::Team, &ws);
     server.send_closure_soon(closure);
     ok(json!({ "deleted": true }))
 }
@@ -1243,7 +1233,8 @@ async fn delete_managed_workspace(
         server.rooms.close_now(&ws, project, "the workspace was deleted");
     }
     server.workspaces.delete(&ws)?;
-    server.record(Event::ok(by(), "workspace.delete").target(ws));
+    server.record(Event::ok(by(), "workspace.delete").target(ws.clone()));
+    server.closures.supersede_waiting_disable(super::closures::OwnerKind::Team, &ws);
     server.send_closure_soon(closure);
     ok(json!({ "deleted": true }))
 }
@@ -2097,14 +2088,14 @@ async fn admin_retry_closures(State(server): State<Arc<Server>>, request: Reques
         server.closures.requeue_failed(id)?;
     }
     server.record(caller.event("admin.closures.retry").target(wanted.id.clone().unwrap_or_else(|| "all".into())));
-    let outcomes = server.closures.send(wanted.id.as_deref(), true).await;
-    let items: Vec<Value> = outcomes
-        .iter()
-        .map(|outcome| {
-            server.record_closure(&outcome.closure);
-            super::admin::closure_json(&outcome.closure)
-        })
-        .collect();
+    // On its own task, and each answer goes to the audit log as it comes: a caller that goes
+    // away does not cut the pass off, nor lose what billing answered.
+    let running = Arc::clone(&server);
+    let task = tokio::spawn(async move {
+        running.closures.send(wanted.id.as_deref(), true, |closure| running.record_closure(closure)).await
+    });
+    let outcomes = task.await.map_err(|error| ServerError::Internal(format!("the retry stopped: {error}")))?;
+    let items: Vec<Value> = outcomes.iter().map(|outcome| super::admin::closure_json(&outcome.closure)).collect();
     ok(json!({ "billing_configured": server.closures.enabled(), "sent": items }))
 }
 

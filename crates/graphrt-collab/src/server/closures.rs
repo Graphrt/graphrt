@@ -58,6 +58,8 @@ const STUCK_LOG_EVERY_MS: u64 = 60 * 60 * 1000;
 pub(crate) const CLOSURE_STUCK: &str = "collab_closure_stuck";
 /// The fixed word of the log line of a closure that left paid credit in a wallet.
 pub(crate) const CLOSURE_PAID_LEFT: &str = "collab_closure_paid_credit_left";
+/// The pause after a 429, when billing or the edge does not say how long.
+const RATE_LIMIT_PAUSE_MS: u64 = 60 * 1000;
 /// Billing's error codes that mean a closure is refused for good.
 const FINAL_CODES: &[&str] = &["invalid_request", "invalid_body", "owner_deleted"];
 /// The longest reason billing takes, in bytes.
@@ -68,7 +70,7 @@ const MAX_REQUESTED_BY_BYTES: usize = 200;
 const MAX_ERROR_CHARS: usize = 300;
 
 /// Whose closure it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerKind {
     /// An account (`acct_...`): its personal keys and wallet at billing.
@@ -78,7 +80,7 @@ pub enum OwnerKind {
 }
 
 /// What billing is asked to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClosureAction {
     Disable,
@@ -200,6 +202,10 @@ pub struct Closure {
     pub ended_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<BillingAnswer>,
+    /// Billing answered `409 owner_deleted`: it has this owner deleted for good, so this
+    /// closure had nothing left to do (it ends `superseded`, with no alarm).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billing_deleted: bool,
 }
 
 /// The body billing takes (unknown fields are refused there, so exactly these).
@@ -216,7 +222,16 @@ struct Request<'a> {
 enum Sent {
     Answered(BillingAnswer),
     /// Billing refused it for good (its own error body): do not send it again.
-    Refused(String),
+    Refused {
+        why: String,
+        code: String,
+    },
+    /// Too many calls (429, of billing or the edge in front): billing did nothing. The pass
+    /// stops and the rest waits `after_ms`, without counting as an attempt.
+    RateLimited {
+        why: String,
+        after_ms: u64,
+    },
     /// Try again later. `definite`: billing itself answered with an error, so it did nothing.
     Retry {
         why: String,
@@ -286,6 +301,19 @@ impl BillingClient {
             }
         };
         let status = response.status().as_u16();
+        if status == 429 {
+            let after_secs = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(RATE_LIMIT_PAUSE_MS / 1000)
+                .clamp(1, 600);
+            return Sent::RateLimited {
+                why: "429 too many calls, sent again shortly".into(),
+                after_ms: after_secs * 1000,
+            };
+        }
         let text = response.text().await.unwrap_or_default();
         if (200..300).contains(&status) {
             return match serde_json::from_str::<Echo>(&text) {
@@ -304,7 +332,7 @@ impl BillingClient {
         let why = format!("{status} {line}");
         // 400 and 409 do not get better by sending the same again (the contract with billing).
         if (status == 400 || status == 409) && FINAL_CODES.contains(&code.as_str()) {
-            Sent::Refused(why)
+            Sent::Refused { why, code }
         } else {
             // Billing refused it (401, 403, another 4xx) or failed (5xx): a 4xx means it did nothing.
             Sent::Retry { why, definite: (400..500).contains(&status) }
@@ -370,6 +398,17 @@ pub struct Counts {
     pub stuck: usize,
     /// The oldest waiting or failed closure, when there is one.
     pub oldest_open_ms: Option<u64>,
+}
+
+/// What a delete closure means for opening its owner again.
+#[derive(Debug)]
+pub(crate) enum DeleteCheck {
+    /// No delete closure stands in the way.
+    Clear,
+    /// A delete that surely never left was cancelled.
+    Cancelled(Closure),
+    /// Billing deleted the owner, or may have: it cannot be opened again here.
+    Blocked(Closure),
 }
 
 /// What one send pass did to one closure.
@@ -484,14 +523,15 @@ impl Closures {
             last_error: None,
             ended_ms: None,
             billing: None,
+            billing_deleted: false,
         };
         self.save(&closure)?;
         inner.insert(closure.id.clone(), closure.clone());
         Ok(Some(closure))
     }
 
-    /// A delete of an owner went through: a disable of it that still waits is not needed any
-    /// more (`superseded`). Called after the delete changed things here, never before.
+    /// A delete of an owner went through: a disable of it that still waits, or failed, is not
+    /// needed any more (`superseded`). Called after the delete changed things here, never before.
     pub(crate) fn supersede_waiting_disable(&self, kind: OwnerKind, owner: &str) {
         let mut inner = self.lock();
         let now = now_ms();
@@ -499,7 +539,7 @@ impl Closures {
             c.owner_kind == kind
                 && c.owner_id == owner
                 && c.action == ClosureAction::Disable
-                && c.state == ClosureState::Pending
+                && matches!(c.state, ClosureState::Pending | ClosureState::Failed)
         }) {
             let mut changed = old.clone();
             changed.state = ClosureState::Superseded;
@@ -593,6 +633,50 @@ impl Closures {
             .collect()
     }
 
+    /// Before an owner is opened again: look at its delete closures, under one lock with the
+    /// cancel (the worker may send one at any moment). One that waits and surely never left is
+    /// cancelled. One that billing answered, has deleted for good, or that may have reached it
+    /// blocks the opening.
+    pub(crate) fn check_delete_before_open(&self, kind: OwnerKind, owner: &str) -> ServerResult<DeleteCheck> {
+        let mut inner = self.lock();
+        let mine = |c: &Closure| c.owner_kind == kind && c.owner_id == owner;
+        if let Some(blocking) = inner.values().find(|c| {
+            mine(c)
+                && (c.billing_deleted
+                    || (c.action == ClosureAction::Delete
+                        && (c.state == ClosureState::Done
+                            || (c.state == ClosureState::Pending && c.maybe_reached_billing))))
+        }) {
+            return Ok(DeleteCheck::Blocked(blocking.clone()));
+        }
+        let Some(waiting) = inner.values_mut().find(|c| {
+            mine(c) && c.action == ClosureAction::Delete && c.state == ClosureState::Pending && !c.maybe_reached_billing
+        }) else {
+            return Ok(DeleteCheck::Clear);
+        };
+        let mut changed = waiting.clone();
+        changed.state = ClosureState::Cancelled;
+        changed.ended_ms = Some(now_ms());
+        self.save(&changed)?;
+        *waiting = changed.clone();
+        Ok(DeleteCheck::Cancelled(changed))
+    }
+
+    /// What [`Closures::check_delete_before_open`] would answer, without changing anything.
+    pub(crate) fn peek_delete_before_open(&self, kind: OwnerKind, owner: &str) -> Option<Closure> {
+        self.lock()
+            .values()
+            .find(|c| {
+                c.owner_kind == kind
+                    && c.owner_id == owner
+                    && (c.billing_deleted
+                        || (c.action == ClosureAction::Delete
+                            && (c.state == ClosureState::Done
+                                || (c.state == ClosureState::Pending && c.maybe_reached_billing))))
+            })
+            .cloned()
+    }
+
     /// Cancel a closure of an owner and action that has not been answered yet (an account
     /// enabled again before billing heard of its disable).
     ///
@@ -616,7 +700,10 @@ impl Closures {
     /// closure `only`. Each closure is read again right before its request, and skipped when it
     /// is not waiting any more (cancelled meanwhile). It is marked on disk as maybe reached
     /// before the request leaves, and each answer is written before the next request.
-    pub(crate) async fn send(&self, only: Option<&str>, all: bool) -> Vec<Outcome> {
+    /// `on_answer` runs right after each answer is saved, with no lock held (the audit entry, so
+    /// it is written also when the pass is cut off later). A 429 ends the pass: the closures
+    /// left wait a minute (or what billing says), and it does not count as an attempt.
+    pub(crate) async fn send(&self, only: Option<&str>, all: bool, on_answer: impl Fn(&Closure)) -> Vec<Outcome> {
         let Some(billing) = &self.billing else { return Vec::new() };
         let _one_pass = self.sending.lock().await;
         let now = now_ms();
@@ -629,11 +716,11 @@ impl Closures {
             .map(|c| c.id.clone())
             .collect();
         let mut outcomes = Vec::new();
-        for id in due {
+        for (at, id) in due.iter().enumerate() {
             // Read again under the lock: a cancel may have come while an earlier one was sent.
             let (closure, reached_before) = {
                 let mut inner = self.lock();
-                let Some(current) = inner.get_mut(&id).filter(|c| c.state == ClosureState::Pending) else { continue };
+                let Some(current) = inner.get_mut(id).filter(|c| c.state == ClosureState::Pending) else { continue };
                 let reached_before = current.maybe_reached_billing;
                 let mut marked = current.clone();
                 marked.maybe_reached_billing = true;
@@ -646,73 +733,154 @@ impl Closures {
                 (marked, reached_before)
             };
             let sent = billing.send(&closure).await;
-            let mut inner = self.lock();
-            let Some(current) = inner.get_mut(&id) else { continue };
-            let mut changed = current.clone();
-            let now = now_ms();
-            changed.attempts = changed.attempts.saturating_add(1);
-            match sent {
-                Sent::Answered(answer) => {
-                    // Also when it was cancelled meanwhile: billing closed the owner, which is what to show.
-                    changed.state = ClosureState::Done;
-                    changed.ended_ms = Some(now);
-                    changed.last_error = None;
-                    changed.billing = Some(answer);
-                }
-                Sent::Refused(why) => {
-                    if changed.state == ClosureState::Pending {
-                        changed.state = ClosureState::Failed;
+            let mut paused_ms = None;
+            let changed = {
+                let mut inner = self.lock();
+                let Some(current) = inner.get_mut(id) else { continue };
+                let mut changed = current.clone();
+                let now = now_ms();
+                match sent {
+                    Sent::Answered(answer) => {
+                        changed.attempts = changed.attempts.saturating_add(1);
+                        // Also when it was cancelled meanwhile: billing closed the owner, which is what to show.
+                        changed.state = ClosureState::Done;
                         changed.ended_ms = Some(now);
+                        changed.last_error = None;
+                        changed.billing = Some(answer);
                     }
-                    changed.maybe_reached_billing = reached_before;
-                    changed.last_error = Some(why);
-                }
-                Sent::Retry { why, definite } => {
-                    if changed.state == ClosureState::Pending {
-                        changed.next_attempt_ms = now.saturating_add(retry_after_ms(changed.attempts));
+                    Sent::Refused { why, code } => {
+                        changed.attempts = changed.attempts.saturating_add(1);
+                        changed.last_error = Some(why);
+                        if code == "owner_deleted" {
+                            // Billing has the owner deleted for good: nothing is left to do,
+                            // and it is not a failure to alarm on.
+                            changed.billing_deleted = true;
+                            if changed.state == ClosureState::Pending {
+                                changed.state = match changed.action {
+                                    ClosureAction::Delete => ClosureState::Done,
+                                    ClosureAction::Disable => ClosureState::Superseded,
+                                };
+                                changed.ended_ms = Some(now);
+                            }
+                        } else {
+                            if changed.state == ClosureState::Pending {
+                                changed.state = ClosureState::Failed;
+                                changed.ended_ms = Some(now);
+                            }
+                            changed.maybe_reached_billing = reached_before;
+                        }
                     }
-                    if definite {
+                    Sent::RateLimited { why, after_ms } => {
+                        // Billing did nothing: no attempt, the mark goes back as it was.
                         changed.maybe_reached_billing = reached_before;
+                        changed.next_attempt_ms = now.saturating_add(after_ms);
+                        changed.last_error = Some(why);
+                        paused_ms = Some(after_ms);
                     }
-                    changed.last_error = Some(why.chars().take(MAX_ERROR_CHARS).collect());
+                    Sent::Retry { why, definite } => {
+                        changed.attempts = changed.attempts.saturating_add(1);
+                        if changed.state == ClosureState::Pending {
+                            changed.next_attempt_ms = now.saturating_add(retry_after_ms(changed.attempts));
+                        }
+                        if definite {
+                            changed.maybe_reached_billing = reached_before;
+                        }
+                        changed.last_error = Some(why.chars().take(MAX_ERROR_CHARS).collect());
+                    }
                 }
+                if let Err(error) = self.save(&changed) {
+                    // Kept in memory and sent again; after a restart billing gets it again, which it allows.
+                    eprintln!("warning: collab: closure {}: {error}", changed.id);
+                }
+                *current = changed.clone();
+                if let Some(after_ms) = paused_ms {
+                    // The rest of this pass waits too, else it only meets the same limit.
+                    let until = now.saturating_add(after_ms);
+                    for rest in due.iter().skip(at + 1) {
+                        if let Some(waiting) = inner.get_mut(rest).filter(|c| c.state == ClosureState::Pending) {
+                            waiting.next_attempt_ms = waiting.next_attempt_ms.max(until);
+                        }
+                    }
+                }
+                changed
+            };
+            if paused_ms.is_none() {
+                on_answer(&changed);
             }
-            if let Err(error) = self.save(&changed) {
-                // Kept in memory and sent again; after a restart billing gets it again, which it allows.
-                eprintln!("warning: collab: closure {}: {error}", changed.id);
-            }
-            *current = changed.clone();
             outcomes.push(Outcome { closure: changed });
+            if paused_ms.is_some() {
+                break;
+            }
         }
         outcomes
     }
 
     /// Forget closures that ended long enough ago (`failed` and `pending` ones stay): team
-    /// closures after [`KEEP_ENDED_TEAM_MS`], account closures after [`KEEP_ENDED_MS`] unless
-    /// `keep` says so (the newest closure of an account that is still disabled), and the oldest
-    /// ended ones beyond [`MAX_ENDED`].
-    pub(crate) fn prune(&self, keep: impl Fn(&Closure) -> bool) {
+    /// closures after [`KEEP_ENDED_TEAM_MS`], account closures after [`KEEP_ENDED_MS`] (the newest
+    /// closure of an account for which `is_disabled` answers true stays), and the oldest ended
+    /// ones beyond [`MAX_ENDED`].
+    ///
+    /// `is_disabled` gets an account id and runs with no lock of this type held, so it may look
+    /// anything up (it must not need a closure itself to answer).
+    pub(crate) fn prune(&self, is_disabled: impl Fn(&str) -> bool) {
         let now = now_ms();
-        let mut inner = self.lock();
-        let mut ended: Vec<&Closure> = inner
-            .values()
-            .filter(|c| matches!(c.state, ClosureState::Done | ClosureState::Cancelled | ClosureState::Superseded))
-            .collect();
-        ended.sort_by(|a, b| b.ended_ms.cmp(&a.ended_ms).then_with(|| b.id.cmp(&a.id)));
-        let mut old: Vec<String> = Vec::new();
-        for (at, closure) in ended.iter().enumerate() {
-            let age = now.saturating_sub(closure.ended_ms.unwrap_or(closure.created_ms));
-            let limit = match closure.owner_kind {
-                OwnerKind::Team => KEEP_ENDED_TEAM_MS,
-                OwnerKind::Account => KEEP_ENDED_MS,
-            };
-            let too_old = age > limit && !keep(closure);
-            if too_old || at >= MAX_ENDED {
-                old.push(closure.id.clone());
+        // 1. Under the lock: what is old, and the newest closure per owner and action.
+        let (old, newest_old_of_account): (Vec<String>, Vec<(String, String)>) = {
+            let inner = self.lock();
+            let mut newest: std::collections::HashMap<(OwnerKind, &str, ClosureAction), &Closure> =
+                std::collections::HashMap::new();
+            for closure in inner.values() {
+                let key = (closure.owner_kind, closure.owner_id.as_str(), closure.action);
+                let newer = newest
+                    .get(&key)
+                    .is_none_or(|seen| (closure.created_ms, closure.id.as_str()) > (seen.created_ms, seen.id.as_str()));
+                if newer {
+                    newest.insert(key, closure);
+                }
+            }
+            let mut ended: Vec<&Closure> = inner
+                .values()
+                .filter(|c| matches!(c.state, ClosureState::Done | ClosureState::Cancelled | ClosureState::Superseded))
+                .collect();
+            ended.sort_by(|a, b| b.ended_ms.cmp(&a.ended_ms).then_with(|| b.id.cmp(&a.id)));
+            let mut old = Vec::new();
+            let mut ask = Vec::new();
+            for (at, closure) in ended.iter().enumerate() {
+                let age = now.saturating_sub(closure.ended_ms.unwrap_or(closure.created_ms));
+                let limit = match closure.owner_kind {
+                    OwnerKind::Team => KEEP_ENDED_TEAM_MS,
+                    OwnerKind::Account => KEEP_ENDED_MS,
+                };
+                if at >= MAX_ENDED {
+                    old.push(closure.id.clone());
+                } else if age > limit {
+                    let is_newest = newest
+                        .get(&(closure.owner_kind, closure.owner_id.as_str(), closure.action))
+                        .is_some_and(|n| n.id == closure.id);
+                    if closure.owner_kind == OwnerKind::Account && is_newest {
+                        ask.push((closure.id.clone(), closure.owner_id.clone()));
+                    } else {
+                        old.push(closure.id.clone());
+                    }
+                }
+            }
+            (old, ask)
+        };
+        // 2. With no lock held: which of those accounts are still disabled.
+        let mut old = old;
+        for (id, owner) in newest_old_of_account {
+            if !is_disabled(&owner) {
+                old.push(id);
             }
         }
+        // 3. Under the lock again: remove what is still ended.
+        let mut inner = self.lock();
         for id in old {
-            if !is_id(&id, "clo_") {
+            if !is_id(&id, "clo_")
+                || !inner.get(&id).is_some_and(|c| {
+                    matches!(c.state, ClosureState::Done | ClosureState::Cancelled | ClosureState::Superseded)
+                })
+            {
                 continue;
             }
             let path = self.dir.join(format!("{id}.json"));
@@ -820,6 +988,7 @@ mod tests {
             last_error: Some("503".into()),
             ended_ms: (state != ClosureState::Pending && state != ClosureState::Failed).then_some(at),
             billing: None,
+            billing_deleted: false,
         }
     }
 
@@ -857,9 +1026,14 @@ mod tests {
             closure("clo_000000000000000000000003", OwnerKind::Account, ClosureState::Done, 91 * MS_PER_DAY),
             closure("clo_000000000000000000000004", OwnerKind::Account, ClosureState::Failed, 400 * MS_PER_DAY),
         ];
-        list.push(closure("clo_000000000000000000000005", OwnerKind::Account, ClosureState::Done, 91 * MS_PER_DAY));
+        // The newest (only) closure of acct_5, which is still disabled: it stays. Closure 3 is
+        // an older one of acct_1 (2 is newer), so it goes even though acct_1 is disabled too.
+        let mut of_disabled =
+            closure("clo_000000000000000000000005", OwnerKind::Account, ClosureState::Done, 91 * MS_PER_DAY);
+        of_disabled.owner_id = "acct_5".into();
+        list.push(of_disabled);
         let (dir, closures) = closures_with(&list);
-        closures.prune(|c| c.id == "clo_000000000000000000000005");
+        closures.prune(|account| account == "acct_5" || account == "acct_1");
         let left: Vec<String> = closures.list(None).into_iter().map(|c| c.id).collect();
         assert!(!left.contains(&"clo_000000000000000000000001".to_owned()), "team: 7 days");
         assert!(left.contains(&"clo_000000000000000000000002".to_owned()), "account: 90 days");
@@ -882,6 +1056,32 @@ mod tests {
         assert!(!dir.join("closures").join("clo_000000000000000000000001.json").exists());
         assert!(closures.get("clo_000000000000000000000002").is_some(), "billing may have it: it stays");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_delete_that_never_left_is_cancelled_before_an_open_and_one_that_may_have_blocks_it() {
+        let mut unsent = closure("clo_000000000000000000000001", OwnerKind::Account, ClosureState::Pending, 0);
+        unsent.maybe_reached_billing = false;
+        let (dir, closures) = closures_with(&[unsent]);
+        assert!(matches!(
+            closures.check_delete_before_open(OwnerKind::Account, "acct_1").unwrap(),
+            DeleteCheck::Cancelled(_)
+        ));
+        assert_eq!(closures.get("clo_000000000000000000000001").unwrap().state, ClosureState::Cancelled);
+        assert!(matches!(closures.check_delete_before_open(OwnerKind::Account, "acct_1").unwrap(), DeleteCheck::Clear));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        for state in [ClosureState::Pending, ClosureState::Done] {
+            let sent = closure("clo_000000000000000000000002", OwnerKind::Account, state, 0);
+            let (dir, closures) = closures_with(&[sent]);
+            assert!(closures.peek_delete_before_open(OwnerKind::Account, "acct_1").is_some());
+            assert!(matches!(
+                closures.check_delete_before_open(OwnerKind::Account, "acct_1").unwrap(),
+                DeleteCheck::Blocked(_)
+            ));
+            assert_eq!(closures.get("clo_000000000000000000000002").unwrap().state, state, "nothing changed");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
