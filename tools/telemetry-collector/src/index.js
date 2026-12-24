@@ -2,10 +2,14 @@
 // reports (docs/telemetry.md) in D1.
 //
 // POST /v1/report  body: one report  ->  204, or 400/404/405/413 with a reason.
+// GET  /v1/summary  signed, counts only, for the HQ dashboard (src/summary.js); 404 unless the
+//                   Worker has the secrets SUMMARY_KEY and SUMMARY_CLIENT.
 //
 // Privacy: the worker never reads the client address (`CF-Connecting-IP`) or
 // any other header, stores only the validated report fields plus the UTC day
 // it was received, and logs nothing.
+
+import { handleSummary } from "./summary.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
 const MAX_DAYS = 31;
@@ -96,6 +100,7 @@ const reply = (status, message) =>
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
+    if (pathname === "/v1/summary") return handleSummary(request, env);
     if (pathname !== "/v1/report") return reply(404, "not found");
     if (request.method !== "POST") return reply(405, "use POST");
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return reply(413, "too large");
