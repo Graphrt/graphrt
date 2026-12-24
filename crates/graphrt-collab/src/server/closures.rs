@@ -554,9 +554,12 @@ impl Closures {
 
     /// Take back a closure that must not be sent because the change it belongs to did not
     /// happen here. Removing the file needs no free space, so this works on a full disk.
-    pub(crate) fn withdraw(&self, id: &str) {
+    ///
+    /// @returns Whether it was taken back (`false`: it may have reached billing, it stays).
+    pub(crate) fn withdraw(&self, id: &str) -> bool {
         let mut inner = self.lock();
-        if inner.get(id).is_some_and(|c| c.state == ClosureState::Pending && !c.maybe_reached_billing) {
+        let taken = inner.get(id).is_some_and(|c| c.state == ClosureState::Pending && !c.maybe_reached_billing);
+        if taken {
             inner.remove(id);
             if is_id(id, "clo_") {
                 let path = self.dir.join(format!("{id}.json"));
@@ -567,6 +570,47 @@ impl Closures {
                 }
             }
         }
+        taken
+    }
+
+    /// Whether a closure of the owner and action waits now.
+    pub(crate) fn has_waiting(&self, kind: OwnerKind, owner: &str, action: ClosureAction) -> bool {
+        self.lock().values().any(|c| {
+            c.owner_kind == kind && c.owner_id == owner && c.action == action && c.state == ClosureState::Pending
+        })
+    }
+
+    /// The newest closure of an owner and action that billing answered (`done`).
+    pub(crate) fn latest_done(&self, kind: OwnerKind, owner: &str, action: ClosureAction) -> Option<Closure> {
+        self.lock()
+            .values()
+            .filter(|c| c.owner_kind == kind && c.owner_id == owner && c.action == action)
+            .filter(|c| c.state == ClosureState::Done)
+            .max_by(|a, b| a.created_ms.cmp(&b.created_ms).then_with(|| a.id.cmp(&b.id)))
+            .cloned()
+    }
+
+    /// End the `failed` closures of an owner as `cancelled` (an account opened again: they
+    /// must not be sent later, and their hourly alarm stops).
+    ///
+    /// @returns The closures that were ended.
+    /// @throws ServerError::Io - When one cannot be written (those before it are ended).
+    pub(crate) fn cancel_failed(&self, kind: OwnerKind, owner: &str) -> ServerResult<Vec<Closure>> {
+        let mut inner = self.lock();
+        let now = now_ms();
+        let mut ended = Vec::new();
+        for closure in inner
+            .values_mut()
+            .filter(|c| c.owner_kind == kind && c.owner_id == owner && c.state == ClosureState::Failed)
+        {
+            let mut changed = closure.clone();
+            changed.state = ClosureState::Cancelled;
+            changed.ended_ms = Some(now);
+            self.save(&changed)?;
+            *closure = changed.clone();
+            ended.push(changed);
+        }
+        Ok(ended)
     }
 
     /// Put a `failed` closure back to `pending`, to be sent again (an operator's retry by id).

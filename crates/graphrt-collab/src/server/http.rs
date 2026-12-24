@@ -2002,10 +2002,15 @@ async fn admin_account_action(
         if let Some(details) = event.details.as_object_mut() {
             details.insert("dry_run".into(), json!(wanted.dry_run));
         }
-        running.record(match &result {
-            Ok(_) => event,
-            Err(error) => event.outcome("denied").status(error.status()),
-        });
+        // A delete that stopped half way wrote its own entry (outcome partial, with the teams
+        // it left): it is not a refusal.
+        let half_done =
+            matches!(&result, Err(ServerError::Conflict(why)) if why.starts_with(super::admin::DELETE_HALF_DONE));
+        match &result {
+            Ok(_) => running.record(event),
+            Err(_) if half_done => {}
+            Err(error) => running.record(event.outcome("denied").status(error.status())),
+        }
         result
     });
     let result = task.await.map_err(|error| ServerError::Internal(format!("the admin action stopped: {error}")))?;
@@ -2081,8 +2086,17 @@ async fn admin_retry_closures(State(server): State<Arc<Server>>, request: Reques
             .map_err(|error| ServerError::BadRequest(format!("the body is not valid: {error}")))?
     };
     if let Some(id) = &wanted.id {
-        if server.closures.get(id).is_none() {
+        let Some(closure) = server.closures.get(id) else {
             return Err(ServerError::NotFound("no such closure".into()).into());
+        };
+        // Not for an account that is open here: it would close an account someone enabled.
+        let open_here = closure.owner_kind == super::closures::OwnerKind::Account
+            && server.accounts.get(&closure.owner_id).is_some_and(|a| !a.disabled);
+        if open_here {
+            return Err(ServerError::Conflict(
+                "this closure belongs to an account that is open here: disable or delete the account instead".into(),
+            )
+            .into());
         }
         // A failed closure named by its id is sent again (billing is idempotent per owner).
         server.closures.requeue_failed(id)?;

@@ -765,6 +765,46 @@ async fn a_disable_of_an_owner_billing_deleted_ends_without_an_alarm_and_enable_
     let (status, enabled) = world.act(&ana.id, "enable", "Ana").await;
     assert_eq!(status, 409, "{enabled}");
     assert!(enabled["error"]["message"].as_str().unwrap().contains("deleted for good"), "{enabled}");
+    // The audit entry says how it ended, not "pending".
+    let audit = audit_text(&world.dir);
+    let entry = audit.lines().find(|line| line.contains("billing.closure")).unwrap();
+    assert!(entry.contains("superseded") && entry.contains("\"billing_deleted\":true"), "{entry}");
+}
+
+#[tokio::test]
+async fn enable_names_the_reopen_when_an_earlier_disable_was_answered() {
+    let billing = start_billing(Mode::Answer).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["billing"]["state"], "done");
+    world.act(&ana.id, "enable", "Ana").await;
+    // Disabled again, and billing does nothing with it (its own 401).
+    billing.set(Mode::WrongToken);
+    let (_, again) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(again["billing"]["state"], "pending", "{again}");
+    assert_eq!(again["billing"]["maybe_reached_billing"], false);
+    let (_, enabled) = world.act(&ana.id, "enable", "Ana").await;
+    let note = enabled["note"].as_str().unwrap();
+    assert!(note.contains("/v1/service/closures/reopen") && !note.contains("closed nothing"), "{note}");
+}
+
+#[tokio::test]
+async fn enable_ends_failed_closures_and_retry_refuses_an_open_account() {
+    let billing = start_billing(Mode::Invalid).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["billing"]["state"], "failed");
+    let id = done["billing"]["id"].as_str().unwrap().to_owned();
+    let (_, enabled) = world.act(&ana.id, "enable", "Ana").await;
+    assert_eq!(enabled["cancelled_failed"][0]["id"], id, "{enabled}");
+    let (_, list) = world.admin("GET", "/v1/admin/closures", None).await;
+    assert_eq!(list["counts"]["failed"], 0, "no hourly alarm any more");
+    billing.set(Mode::Answer);
+    let (status, refused) = world.admin("POST", "/v1/admin/closures/retry", Some(json!({ "id": id }))).await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(billing.calls().len(), 1, "an open account is not closed by a retry");
 }
 
 #[tokio::test]
@@ -824,6 +864,19 @@ async fn a_repeated_disable_does_not_trust_the_answer_to_an_earlier_disable() {
     assert_eq!(again["changed"], false);
     assert_eq!(again["billing"]["state"], "done", "{again}");
     assert_eq!(billing.calls().len(), 2, "billing was told of this disable too");
+}
+
+#[tokio::test]
+async fn closing_a_team_says_when_billing_has_not_closed_it_yet() {
+    let billing = start_billing(Mode::WrongToken).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let body = json!({ "owner_kind": "team", "owner_id": ana.workspace, "action": "disable", "confirm": "Acme" });
+    let (status, closed) = world.admin("POST", "/v1/admin/closures", Some(body)).await;
+    assert_eq!(status, 200, "{closed}");
+    assert_eq!(closed["billing"]["state"], "pending");
+    let note = closed["note"].as_str().unwrap();
+    assert!(note.contains("has not closed the team yet"), "{note}");
 }
 
 #[tokio::test]
@@ -953,6 +1006,7 @@ async fn teams_the_person_alone_owns_are_named_and_can_be_closed_at_billing() {
     let (status, closed) = world.admin("POST", "/v1/admin/closures", Some(close("Acme", false))).await;
     assert_eq!(status, 200, "{closed}");
     assert_eq!(closed["billing"]["state"], "done");
+    assert!(closed["note"].as_str().unwrap().contains("only billing closed the team"), "{closed}");
     let team_calls: Vec<Value> =
         billing.calls().into_iter().map(|(_, _, body)| body).filter(|b| b["owner_kind"] == "team").collect();
     assert_eq!(team_calls[0]["owner_id"], ana.workspace);

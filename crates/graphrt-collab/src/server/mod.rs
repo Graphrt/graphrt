@@ -158,6 +158,9 @@ pub struct Server {
     pub(crate) admin_clients: Vec<admin::AdminClient>,
     /// Closures waiting for billing, and those it answered.
     pub(crate) closures: closures::Closures,
+    /// One operator change of an account or owner at a time (an enable cannot run in the
+    /// middle of a delete). Released before billing is waited for.
+    pub(crate) admin_changes: tokio::sync::Mutex<()>,
     #[cfg(feature = "services")]
     pub(crate) services: services::Services,
 }
@@ -292,6 +295,7 @@ impl Server {
             sessions: Mutex::new(HashMap::new()),
             admin_clients,
             closures: closures::Closures::open(&config.data_dir, billing)?,
+            admin_changes: tokio::sync::Mutex::new(()),
             #[cfg(feature = "services")]
             services,
             public,
