@@ -790,6 +790,26 @@ async fn enable_names_the_reopen_when_an_earlier_disable_was_answered() {
 }
 
 #[tokio::test]
+async fn enable_says_not_known_for_a_disable_that_may_have_reached_billing_and_names_the_earlier_one() {
+    let billing = start_billing(Mode::Answer).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["billing"]["state"], "done");
+    world.act(&ana.id, "enable", "Ana").await;
+    // Disabled again, and this request reaches billing but its answer comes too late.
+    billing.set(Mode::SlowCommit);
+    let (_, again) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(again["billing"]["state"], "pending", "{again}");
+    assert_eq!(again["billing"]["maybe_reached_billing"], true);
+    let (_, enabled) = world.act(&ana.id, "enable", "Ana").await;
+    let note = enabled["note"].as_str().unwrap();
+    assert!(note.contains("not known"), "{note}");
+    assert!(note.contains("An earlier disable") && note.contains("2026-12-24T10:00:00Z"), "{note}");
+    assert!(!note.contains("closed nothing"), "{note}");
+}
+
+#[tokio::test]
 async fn enable_ends_failed_closures_and_retry_refuses_an_open_account() {
     let billing = start_billing(Mode::Invalid).await;
     let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
@@ -799,6 +819,7 @@ async fn enable_ends_failed_closures_and_retry_refuses_an_open_account() {
     let id = done["billing"]["id"].as_str().unwrap().to_owned();
     let (_, enabled) = world.act(&ana.id, "enable", "Ana").await;
     assert_eq!(enabled["cancelled_failed"][0]["id"], id, "{enabled}");
+    assert_eq!(enabled["note"], "billing refused the disable of this account, so it closed nothing", "{enabled}");
     let (_, list) = world.admin("GET", "/v1/admin/closures", None).await;
     assert_eq!(list["counts"]["failed"], 0, "no hourly alarm any more");
     billing.set(Mode::Answer);

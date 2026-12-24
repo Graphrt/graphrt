@@ -1992,6 +1992,7 @@ async fn admin_account_action(
         client: caller.client.clone(),
         actor: caller.actor.clone(),
         reason: caller.reason.clone(),
+        partial: std::sync::Arc::default(),
     };
     // On its own task: when the caller goes away while billing is waited for, the change and
     // its audit entry still finish.
@@ -2002,14 +2003,18 @@ async fn admin_account_action(
         if let Some(details) = event.details.as_object_mut() {
             details.insert("dry_run".into(), json!(wanted.dry_run));
         }
-        // A delete that stopped half way wrote its own entry (outcome partial, with the teams
-        // it left): it is not a refusal.
-        let half_done =
-            matches!(&result, Err(ServerError::Conflict(why)) if why.starts_with(super::admin::DELETE_HALF_DONE));
-        match &result {
-            Ok(_) => running.record(event),
-            Err(_) if half_done => {}
-            Err(error) => running.record(event.outcome("denied").status(error.status())),
+        // A delete that stopped half way is not a refusal: its entry has outcome partial and
+        // says what it changed (the teams it left).
+        let partial = by.partial.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        match (&result, partial) {
+            (Ok(_), _) => running.record(event),
+            (Err(error), Some(changed)) => {
+                if let (Some(details), Some(changed)) = (event.details.as_object_mut(), changed.as_object()) {
+                    details.extend(changed.clone());
+                }
+                running.record(event.outcome("partial").status(error.status()));
+            }
+            (Err(error), None) => running.record(event.outcome("denied").status(error.status())),
         }
         result
     });
@@ -2031,6 +2036,7 @@ async fn admin_close_owner(State(server): State<Arc<Server>>, request: Request) 
         client: caller.client.clone(),
         actor: caller.actor.clone(),
         reason: caller.reason.clone(),
+        partial: std::sync::Arc::default(),
     };
     let running = Arc::clone(&server);
     let task = tokio::spawn(async move {

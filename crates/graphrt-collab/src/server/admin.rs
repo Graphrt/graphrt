@@ -284,6 +284,9 @@ pub(crate) struct Requester {
     /// The email of the person the admin client acts for.
     pub actor: String,
     pub reason: String,
+    /// Set by a delete that stopped half way: the details of its audit entry, which the route
+    /// writes with the caller's request id (outcome `partial`, not a refusal).
+    pub partial: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
 }
 
 /// Whether `confirm` is the email (any case) or the name of `account`.
@@ -335,7 +338,7 @@ const TEAMS_LEFT_OPEN: &str = "These teams have no other owner. Their API keys a
 const CHECK_AT_BILLING: &str = "check at billing, and ask billing's operators to reopen it (POST /v1/service/closures/reopen with the ops token, which answers reopened: false when nothing was closed)";
 
 /// The start of the error of a delete that stopped after it changed something.
-pub(crate) const DELETE_HALF_DONE: &str = "the delete stopped half way";
+const DELETE_HALF_DONE: &str = "the delete stopped half way";
 
 /// What billing answered with `409 owner_deleted`.
 const BILLING_DELETED: &str = "billing has this owner deleted for good (409 owner_deleted) and cannot reopen it: its \
@@ -867,24 +870,29 @@ impl Server {
                 "note": cancelled.as_ref().map(enable_note_of_cancel),
             }));
         }
+        // Read before the failed closures end below: a failed disable is what the note tells.
+        let latest = self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable);
         // Failed closures of the account end too: sent later, they would close an open account.
         let ended_failed = self.closures.cancel_failed(OwnerKind::Account, id)?;
         self.accounts.set_disabled_for(id, false, None)?;
-        let latest = self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable);
         // An earlier disable billing answered stays closed there until someone reopens it, also
         // when the newest disable never reached billing.
-        let answered = self.closures.latest_done(OwnerKind::Account, id, ClosureAction::Disable);
+        let earlier = self.closures.latest_done(OwnerKind::Account, id, ClosureAction::Disable).map(|done| {
+            format!(
+                "billing closed this account at {}: its API keys stay revoked and its wallet frozen. Enabling here \
+does not reopen billing: ask billing's operators to reopen it (POST /v1/service/closures/reopen with the ops token) \
+unless that was done already (it answers reopened: false when nothing is closed)",
+                done.billing.as_ref().map_or("an earlier time", |a| a.closed_at.as_str())
+            )
+        });
         let note = match (&cancelled, &latest) {
             (_, Some(deleted)) if deleted.billing_deleted => BILLING_DELETED.to_owned(),
-            _ if answered.is_some() => format!(
-                "billing closed this account at {}: its API keys stay revoked and its wallet frozen. Enabling here does \
-not reopen billing: ask billing's operators to reopen it (POST /v1/service/closures/reopen with the ops token) unless \
-that was done already (it answers reopened: false when nothing is closed)",
-                answered
-                    .as_ref()
-                    .and_then(|done| done.billing.as_ref())
-                    .map_or("an earlier time", |a| a.closed_at.as_str())
-            ),
+            // Not known for the newest disable, and the earlier answered one is said too.
+            (Some(cancelled), _) if cancelled.maybe_reached_billing => match &earlier {
+                Some(earlier) => format!("{} An earlier disable: {earlier}", enable_note_of_cancel(cancelled)),
+                None => enable_note_of_cancel(cancelled),
+            },
+            _ if earlier.is_some() => earlier.clone().unwrap_or_default(),
             (Some(cancelled), _) => enable_note_of_cancel(cancelled),
             (None, Some(failed)) if failed.state == ClosureState::Failed && !failed.maybe_reached_billing => {
                 "billing refused the disable of this account, so it closed nothing".to_owned()
@@ -984,16 +992,11 @@ have reached billing: the account stays disabled, run the delete again to finish
                 // The teams it left get their entry now, and the server's log its own outcome.
                 record_left(&left);
                 let names: Vec<&str> = left.iter().map(|(ws, _, _)| ws.as_str()).collect();
-                self.record(
-                    Event::ok(admin.clone(), "admin.accounts.delete").target(id.to_owned()).outcome("partial").details(
-                        json!({
-                            "reason": by.reason,
-                            "error": error.to_string(),
-                            "account_disabled": true,
-                            "left_workspaces": names,
-                        }),
-                    ),
-                );
+                *by.partial.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(json!({
+                    "error": error.to_string(),
+                    "account_disabled": true,
+                    "left_workspaces": names,
+                }));
                 return Err(ServerError::Conflict(format!(
                     "{DELETE_HALF_DONE} ({error}): the account is disabled and left {}, run the delete again to finish it",
                     if names.is_empty() { "no workspace yet".to_owned() } else { names.join(", ") }
