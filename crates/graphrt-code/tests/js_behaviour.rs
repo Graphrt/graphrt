@@ -1,7 +1,7 @@
 //! Pins what users can see of the JavaScript engine (number and date formatting, JSON,
 //! error messages and line numbers, regular expressions, async ordering, builtins), so
 //! an engine upgrade that changes any of it fails here instead of in a workflow.
-//! The values were the same with rquickjs 0.14 and 0.15.
+//! The values were the same with rquickjs 0.14 and 0.15, except `e12` (see there).
 
 #![cfg(feature = "js")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -46,6 +46,9 @@ async fn engine_behaviour_is_unchanged() {
         ("e9", "RangeError: cannot convert to BigInt: not an integer"),
         ("e10", "RangeError: invalid repeat count"),
         ("e11", "1"),
+        // rquickjs 0.14: "RangeError: invalid string length"
+        ("e12", "RangeError: string too long"),
+        ("e13", "true"),
         // JSON in and out
         ("j1", "{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5},\"e\":\"\u{2028}\\ud800\"}"),
         ("j2", "{\n  \"2\": 4,\n  \"10\": 3,\n  \"z\": 1,\n  \"a\": 2\n}"),

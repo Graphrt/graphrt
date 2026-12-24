@@ -169,24 +169,44 @@ pub(crate) fn run(code: &str, input: &str, limits: &CodeLimits) -> Result<serde_
     });
     setup.map_err(classify)?;
 
-    // Phase 2: drive the promise chain to completion.
-    if past_deadline() {
+    // Phase 2: drive the promise chain to completion, in turns, checking the time limit
+    // between turns. The interrupt handler alone is not enough: QuickJS asks it only once
+    // per 10,000 calls (a job of a few slow native calls may never reach that), and a
+    // promise turns an interrupt into an ordinary rejection that code can handle and go on.
+    //
+    // A turn is every job queued when it starts. `Promise::finish` runs jobs until its
+    // promise is settled; the marker promise is settled by a job queued behind all of
+    // them, so the turn ends there. Jobs queued during a turn run in the next one.
+    loop {
+        if past_deadline() {
+            interrupted.store(true, Ordering::Relaxed);
+            return Err(classify(String::new()));
+        }
+        if !runtime.is_job_pending() {
+            break;
+        }
+        let turn: Result<(), String> = context.with(|ctx| {
+            let run_turn = || -> rquickjs::Result<()> {
+                let (marker, settle_marker, _) = ctx.promise()?;
+                settle_marker.defer(())?;
+                marker.finish::<()>()
+            };
+            match run_turn() {
+                Ok(()) => Ok(()),
+                // A job threw (or the marker could not be created): its exception is pending.
+                Err(rquickjs::Error::Exception) => Err(exception_text(&ctx)),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        turn.map_err(classify)?;
+    }
+
+    // Phase 3: read the outcome. Nothing counts as a result once the time limit was hit,
+    // even if the code handled the interrupt and settled `main` afterwards.
+    if interrupted.load(Ordering::Relaxed) || past_deadline() {
         interrupted.store(true, Ordering::Relaxed);
         return Err(classify(String::new()));
     }
-    // `drain_jobs` runs the whole queue. The time limit still holds between jobs:
-    // QuickJS polls the interrupt handler on every call, and running a job is a call,
-    // so a long chain of short jobs is stopped like a long loop.
-    let drained: Result<(), String> = context.with(|ctx| match ctx.drain_jobs() {
-        Ok(()) => Ok(()),
-        Err(job_error) => Err(match job_error.into_value(&ctx) {
-            Ok(value) => value_text(value),
-            Err(e) => e.to_string(),
-        }),
-    });
-    drained.map_err(classify)?;
-
-    // Phase 3: read the outcome.
     let outcome: Result<(bool, Option<String>, Option<String>), String> = context.with(|ctx| {
         let globals = ctx.globals();
         let done: bool = globals.get("__graphrt_done").map_err(|e| e.to_string())?;
@@ -236,11 +256,7 @@ fn is_engine_oom(message: &str) -> bool {
 
 /// Extract a readable message from the pending exception.
 fn exception_text(ctx: &rquickjs::Ctx<'_>) -> String {
-    value_text(ctx.catch())
-}
-
-/// Readable message of a thrown value.
-fn value_text(value: rquickjs::Value<'_>) -> String {
+    let value = ctx.catch();
     if let Some(obj) = value.as_object() {
         let message: Option<String> = obj.get("message").ok();
         if let Some(message) = message {

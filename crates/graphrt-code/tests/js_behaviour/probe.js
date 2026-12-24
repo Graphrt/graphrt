@@ -50,6 +50,8 @@ async function main() {
     try { BigInt(1.5); } catch (e) { r.e9 = e.name + ": " + e.message; }
     try { "abc".repeat(-1); } catch (e) { r.e10 = e.name + ": " + e.message; }
     r.e11 = String(new Error("m", { cause: 1 }).cause);
+    try { "x".repeat(2 ** 30); } catch (e) { r.e12 = e.name + ": " + e.message; }
+    r.e13 = String(Promise.reject(new InternalError("i")).catch(e => e) instanceof Promise);
     // regex
     r.r1 = "2026-12-25".replace(/(\d+)-(\d+)-(\d+)/, "$3/$2/$1");
     r.r2 = JSON.stringify("a1b22c333".match(/\d+/g));
