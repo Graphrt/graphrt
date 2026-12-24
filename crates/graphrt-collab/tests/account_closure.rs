@@ -129,7 +129,7 @@ async fn closures(
                     "remaining_trial_micro": 0, "held_micro": 0, "pending_topups": 1
                 }, {
                     "id": "wal_2", "status": "frozen",
-                    "remaining_topup_micro": null, "needs_manual_review": "given credit in the paid bucket",
+                    "remaining_topup_micro": null, "has_transfers_in": null, "needs_manual_review": "the ledger was not read in time",
                     "remaining_grant_micro": 0, "remaining_trial_micro": 0, "held_micro": 0
                 }],
                 "untouched_team_keys": if account { json!([{ "team_id": "ws_team", "live_keys": 1 }]) } else { json!([]) },
@@ -409,7 +409,8 @@ async fn disabling_ends_a_live_sign_in_at_once_and_tells_billing() {
     assert_eq!(done["billing"]["billing"]["deleted_provider_keys"], 1);
     // Billing could not tell the paid amount of one wallet: the sum is unknown, never a number.
     assert_eq!(done["billing"]["paid_credit_at_most_micro"], Value::Null);
-    assert_eq!(done["billing"]["billing"]["wallets"][1]["needs_manual_review"], "given credit in the paid bucket");
+    assert_eq!(done["billing"]["billing"]["wallets"][1]["needs_manual_review"], "the ledger was not read in time");
+    assert_eq!(done["billing"]["billing"]["wallets"][1]["has_transfers_in"], Value::Null, "null is kept, not known");
     assert_eq!(done["billing"]["billing"]["wallets"][0]["pending_topups"], 1, "unknown fields are shown");
     assert_eq!(done["billing"]["billing"]["a_field_of_a_newer_billing"], "kept");
     assert_eq!(done["billing"]["billing"]["known_owner"], true);

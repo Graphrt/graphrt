@@ -700,7 +700,8 @@ The answer of a change shows billing's part (`billing`): `state`, `attempts`,
 `deleted_provider_keys`, `known_owner` (`false`: billing did not know this owner before, most
 likely a wrong id, and the answer has a `warning`), each `wallets` entry (frozen, with
 `remaining_topup_micro`, the customer's own money left, or null with `needs_manual_review` when
-billing cannot tell, and the other amounts billing sends), `untouched_team_keys` (team keys the
+billing cannot tell, and the other fields billing sends, where null means not known, for example
+`has_transfers_in` when billing could not read the ledger in time), `untouched_team_keys` (team keys the
 person made that stay live: tell that team's owner to replace them) and
 `paid_credit_at_most_micro`, the sum of `remaining_topup_micro`, null when one is unknown. It is
 **at most** what may have to be given back: pay back only what billing's refund booking answers.
