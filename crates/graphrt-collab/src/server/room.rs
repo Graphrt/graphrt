@@ -344,14 +344,22 @@ impl Room {
     /// Send `message` to the connections of `account` (all when `None`).
     pub fn notify(&self, account: Option<&str>, message: &Outgoing) {
         let mut state = self.lock();
-        for peer in state.peers.values_mut() {
+        let mut unreachable = Vec::new();
+        for (conn, peer) in &mut state.peers {
             if account.is_none_or(|a| a == peer.account) {
                 if let Outgoing::Role(role) = message {
                     peer.role = *role;
                     peer.person.role = role.name().to_owned();
                 }
-                let _full = peer.tx.try_send(message.clone());
+                if peer.tx.try_send(message.clone()).is_err() && matches!(message, Outgoing::Close(_)) {
+                    unreachable.push(*conn);
+                }
             }
+        }
+        // A close that does not fit in a full queue still ends the session: without its sender
+        // the session's queue ends once drained.
+        for conn in unreachable {
+            state.peers.remove(&conn);
         }
     }
 

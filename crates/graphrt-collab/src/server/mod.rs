@@ -151,6 +151,8 @@ pub struct Server {
     pub(crate) codes: Mutex<HashMap<String, AuthCode>>,
     pub(crate) requests: Limiter,
     pub(crate) sign_in_attempts: Limiter,
+    /// Workspace deletes per account and day (each leaves a closure for billing).
+    pub(crate) workspace_deletes: Limiter,
     pub(crate) sessions: Mutex<HashMap<String, usize>>,
     /// The clients of the operator's admin API. Empty: that API does not exist here.
     pub(crate) admin_clients: Vec<admin::AdminClient>,
@@ -175,6 +177,12 @@ impl Server {
     ///
     /// @throws ServerError - As [`Server::open`], and when a listed client has no usable key.
     pub fn open_with_admin_keys(options: Options, admin_keys: &BTreeMap<String, String>) -> ServerResult<Arc<Self>> {
+        if options.config.billing.url().is_some() {
+            return Err(ServerError::Config(
+                "billing.url is set, and this way of opening the server passes no billing token: use Server::open_with_keys"
+                    .into(),
+            ));
+        }
         let keys = ServiceKeys { admin: admin_keys.clone(), billing_token: None };
         Self::open_with_keys(options, &keys)
     }
@@ -271,6 +279,10 @@ impl Server {
             audit: AuditLog::open(&config.data_dir, config.audit.retention_days)?,
             requests: Limiter::new(Rule::per_minute(limits.requests_per_minute)),
             sign_in_attempts: Limiter::new(Rule::per_minute(30)),
+            workspace_deletes: Limiter::new(Rule {
+                capacity: f64::from(http::WORKSPACE_DELETES_PER_DAY),
+                per_second: f64::from(http::WORKSPACE_DELETES_PER_DAY) / 86_400.0,
+            }),
             rooms,
             signing,
             providers,

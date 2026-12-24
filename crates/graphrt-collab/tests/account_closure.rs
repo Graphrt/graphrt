@@ -50,6 +50,12 @@ enum Mode {
     Answer,
     Down,
     Conflict,
+    /// Billing's own 401: it did nothing (a wrong token).
+    WrongToken,
+    /// A 400 of something in between (an HTML page), not billing's answer.
+    ProxyBadRequest,
+    /// Billing closes the owner, then answers after the client gave up.
+    SlowCommit,
 }
 
 #[derive(Clone)]
@@ -77,7 +83,17 @@ async fn closures(
 ) -> axum::response::Response {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
     billing.calls.lock().unwrap().push((header("authorization"), header("idempotency-key"), body.clone()));
-    match *billing.mode.lock().unwrap() {
+    let mode = *billing.mode.lock().unwrap();
+    match mode {
+        Mode::WrongToken => {
+            (StatusCode::UNAUTHORIZED, Json(json!({ "error": { "code": "unauthorized", "message": "wrong token" } })))
+                .into_response()
+        }
+        Mode::ProxyBadRequest => (StatusCode::BAD_REQUEST, "<html><body>400 Bad Request</body></html>").into_response(),
+        Mode::SlowCommit => {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            (StatusCode::GATEWAY_TIMEOUT, "too late").into_response()
+        }
         Mode::Down => {
             (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "code": "unavailable" } }))).into_response()
         }
@@ -95,10 +111,16 @@ async fn closures(
                 "closed_at": "2026-12-24T10:00:00Z",
                 "revoked_api_keys": 2,
                 "deleted_provider_keys": 1,
+                "known_owner": true,
+                "a_field_of_a_newer_billing": "kept",
                 "wallets": [{
                     "id": "wal_1", "status": "frozen",
                     "remaining_topup_micro": 50_000_000_000_i64, "remaining_grant_micro": 0,
-                    "remaining_trial_micro": 0, "held_micro": 0
+                    "remaining_trial_micro": 0, "held_micro": 0, "pending_topups": 1
+                }, {
+                    "id": "wal_2", "status": "frozen",
+                    "remaining_topup_micro": null, "needs_manual_review": "given credit in the paid bucket",
+                    "remaining_grant_micro": 0, "remaining_trial_micro": 0, "held_micro": 0
                 }],
                 "untouched_team_keys": if account { json!([{ "team_id": "ws_team", "live_keys": 1 }]) } else { json!([]) },
             }))
@@ -302,8 +324,15 @@ impl World {
         self.admin_as("ops", OPS_KEY, method, path, body, "closed%20for%20item%20675").await
     }
 
+    /// An action as the operator sends it. The test accounts are made by invites, so a disable
+    /// says that the operator read it cannot be undone for them.
     async fn act(&self, account: &str, action: &str, confirm: &str) -> (u16, Value) {
-        self.admin("POST", &format!("/v1/admin/accounts/{account}/{action}"), Some(json!({ "confirm": confirm }))).await
+        let body = if action == "disable" {
+            json!({ "confirm": confirm, "final_for_invite_account": true })
+        } else {
+            json!({ "confirm": confirm })
+        };
+        self.admin("POST", &format!("/v1/admin/accounts/{account}/{action}"), Some(body)).await
     }
 
     async fn me(&self, access: &str) -> (u16, Value) {
@@ -368,13 +397,19 @@ async fn disabling_ends_a_live_sign_in_at_once_and_tells_billing() {
     assert_eq!(done["billing"]["state"], "done");
     assert_eq!(done["billing"]["billing"]["revoked_api_keys"], 2);
     assert_eq!(done["billing"]["billing"]["deleted_provider_keys"], 1);
-    assert_eq!(done["billing"]["paid_credit_left_micro"], 50_000_000_000_i64);
+    // Billing could not tell the paid amount of one wallet: the sum is unknown, never a number.
+    assert_eq!(done["billing"]["paid_credit_at_most_micro"], Value::Null);
+    assert_eq!(done["billing"]["billing"]["wallets"][1]["needs_manual_review"], "given credit in the paid bucket");
+    assert_eq!(done["billing"]["billing"]["wallets"][0]["pending_topups"], 1, "unknown fields are shown");
+    assert_eq!(done["billing"]["billing"]["a_field_of_a_newer_billing"], "kept");
+    assert_eq!(done["billing"]["billing"]["known_owner"], true);
     assert_eq!(done["billing"]["billing"]["untouched_team_keys"][0]["team_id"], "ws_team");
 
     // The access token still has minutes left, and is refused anyway: also where billing checks
     // a token or a proof (GET /v1/me).
     assert_eq!(world.me(&ana.access).await.0, 401);
-    assert_eq!(world.refresh(&ana.refresh).await, 403);
+    // 401: an app (Graphrt Studio included) ends its sign in on it.
+    assert_eq!(world.refresh(&ana.refresh).await, 401);
 
     // Billing got exactly the contract: the account id it keeps, the token, the reason and who.
     let calls = billing.calls();
@@ -650,7 +685,8 @@ async fn a_waiting_closure_is_sent_after_a_restart() {
 
 #[tokio::test]
 async fn enabling_again_cancels_a_disable_billing_has_not_answered() {
-    let billing = start_billing(Mode::Down).await;
+    // Billing's own 401 (a wrong token): it did nothing, so the cancel can say so.
+    let billing = start_billing(Mode::WrongToken).await;
     let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
     let ana = world.join("Acme", "Ana", Role::Owner).await;
     let (_, done) = world.act(&ana.id, "disable", "Ana").await;
@@ -659,7 +695,8 @@ async fn enabling_again_cancels_a_disable_billing_has_not_answered() {
     let (status, enabled) = world.act(&ana.id, "enable", "Ana").await;
     assert_eq!(status, 200, "{enabled}");
     assert_eq!(enabled["billing"]["state"], "cancelled");
-    assert!(enabled["note"].as_str().unwrap().contains("cancelled"), "{enabled}");
+    assert_eq!(enabled["billing"]["maybe_reached_billing"], false);
+    assert!(enabled["note"].as_str().unwrap().contains("billing closed nothing"), "{enabled}");
     assert_eq!(world.refresh(&ana.refresh).await, 401, "the old sign in does not come back");
 
     billing.set(Mode::Answer);
@@ -688,7 +725,200 @@ async fn a_refusal_of_billing_is_not_sent_again_and_is_shown() {
     assert!(sent["sent"].as_array().unwrap().is_empty());
     let (_, failed) = world.admin("GET", "/v1/admin/closures?state=failed", None).await;
     assert_eq!(failed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(failed["counts"]["failed"], 1, "a count an alarm can read");
+    let (_, stats) = world.admin("GET", "/v1/admin/stats", None).await;
+    assert_eq!(stats["closures"]["failed"], 1);
     assert_eq!(billing.calls().len(), 1);
+    // Named by its id, a failed closure is sent again.
+    let id = failed["items"][0]["id"].as_str().unwrap().to_owned();
+    let (status, sent) = world.admin("POST", "/v1/admin/closures/retry", Some(json!({ "id": id }))).await;
+    assert_eq!(status, 200, "{sent}");
+    assert_eq!(sent["sent"][0]["state"], "done");
+    assert_eq!(billing.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn a_400_that_is_not_billing_s_answer_is_sent_again() {
+    let billing = start_billing(Mode::ProxyBadRequest).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["billing"]["state"], "pending", "{done}");
+    assert!(done["billing"]["last_error"].as_str().unwrap().contains("without its error body"), "{done}");
+    billing.set(Mode::Answer);
+    let (_, sent) = world.admin("POST", "/v1/admin/closures/retry", Some(json!({}))).await;
+    assert_eq!(sent["sent"][0]["state"], "done", "{sent}");
+}
+
+#[tokio::test]
+async fn an_enable_after_an_unanswered_request_does_not_promise_that_billing_closed_nothing() {
+    let billing = start_billing(Mode::SlowCommit).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    // The request reached billing and its answer comes too late (the timeout is 2 seconds).
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["billing"]["state"], "pending", "{done}");
+    assert_eq!(done["billing"]["maybe_reached_billing"], true);
+    let (status, enabled) = world.act(&ana.id, "enable", "Ana").await;
+    assert_eq!(status, 200, "{enabled}");
+    let note = enabled["note"].as_str().unwrap();
+    assert!(note.contains("not known") && note.contains("/v1/service/closures/reopen"), "{note}");
+    assert!(!note.contains("closed nothing"), "{note}");
+}
+
+#[tokio::test]
+async fn a_disable_cancelled_during_a_send_pass_is_not_sent_after_it() {
+    let billing = start_billing(Mode::WrongToken).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let bob = world.join("Beta", "Bob", Role::Owner).await;
+    world.act(&ana.id, "disable", "Ana").await;
+    world.act(&bob.id, "disable", "Bob").await;
+    assert_eq!(billing.calls().len(), 2);
+    // A pass over both, slow at billing, and an enable of one of them while it runs.
+    billing.set(Mode::SlowCommit);
+    let retry = world.admin("POST", "/v1/admin/closures/retry", Some(json!({})));
+    let enable = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        world.act(&bob.id, "enable", "Bob").await
+    };
+    let ((_, _sent), (status, enabled)) = tokio::join!(retry, enable);
+    assert_eq!(status, 200, "{enabled}");
+    let note = enabled["note"].as_str().unwrap();
+    let bob_sent_after =
+        billing.calls().iter().skip(2).filter(|(_, _, body)| body["owner_id"] == bob.id.as_str()).count();
+    if note.contains("closed nothing") {
+        assert_eq!(bob_sent_after, 0, "the enable said nothing was closed, and the disable was sent anyway: {note}");
+    } else {
+        assert!(note.contains("not known"), "{note}");
+    }
+}
+
+#[tokio::test]
+async fn a_disabled_person_cannot_come_back_with_an_invite_they_made() {
+    let world = start(Setup { billing: None, idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let api = world.api();
+    let invites = format!("/v1/workspaces/{}/invites", ana.workspace);
+    let made = api.post(&ana.access, &invites, &json!({ "role": "operator", "max_uses": 10 })).await.unwrap();
+    let code = made["code"].as_str().unwrap().to_owned();
+    assert!(api.preview_invite(&code).await.is_ok());
+    let (_, plan) =
+        world.admin("POST", &format!("/v1/admin/accounts/{}/disable", ana.id), Some(json!({ "dry_run": true }))).await;
+    assert_eq!(plan["would"]["refuse_its_open_invites"], 1, "{plan}");
+    world.act(&ana.id, "disable", "Ana").await;
+    assert!(api.preview_invite(&code).await.is_err());
+    assert!(api.redeem_invite(&code, None, Some("Ana again"), "laptop").await.is_err());
+    // Enabled again: the invite works again.
+    world.act(&ana.id, "enable", "Ana").await;
+    assert!(api.preview_invite(&code).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_invite_account_is_disabled_only_when_the_operator_says_it_is_final() {
+    let world = start(Setup { billing: None, idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let path = format!("/v1/admin/accounts/{}/disable", ana.id);
+    let (_, plan) = world.admin("POST", &path, Some(json!({ "dry_run": true }))).await;
+    assert_eq!(plan["would"]["cannot_sign_in_again_after_enable"], true, "{plan}");
+    assert!(plan["would"]["warning"].as_str().unwrap().contains("invite"));
+    let (status, refused) = world.admin("POST", &path, Some(json!({ "confirm": "Ana" }))).await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("final_for_invite_account"));
+    assert_eq!(world.me(&ana.access).await.0, 200, "nothing changed");
+    let (status, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["cannot_sign_in_again_after_enable"], true);
+}
+
+#[tokio::test]
+async fn teams_the_person_alone_owns_are_named_and_can_be_closed_at_billing() {
+    let billing = start_billing(Mode::Answer).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let (_, plan) =
+        world.admin("POST", &format!("/v1/admin/accounts/{}/disable", ana.id), Some(json!({ "dry_run": true }))).await;
+    assert_eq!(plan["would"]["only_owner_of"][0]["id"], ana.workspace, "{plan}");
+    let (_, done) = world.act(&ana.id, "disable", "Ana").await;
+    assert_eq!(done["only_owner_of"][0]["name"], "Acme", "{done}");
+    assert!(done["teams_left_open"].as_str().unwrap().contains("/v1/admin/closures"));
+
+    // The team is closed at billing, the workspace stays here.
+    let close = |confirm: &str, dry_run: bool| json!({ "owner_kind": "team", "owner_id": ana.workspace, "action": "disable", "confirm": confirm, "dry_run": dry_run });
+    let (status, plan) = world.admin("POST", "/v1/admin/closures", Some(close("Acme", true))).await;
+    assert_eq!(status, 200, "{plan}");
+    assert_eq!((plan["exists_here"].clone(), plan["confirm_matches"].clone()), (json!(true), json!(true)));
+    assert_eq!(world.admin("POST", "/v1/admin/closures", Some(close("Wrong", false))).await.0, 400);
+    let (status, closed) = world.admin("POST", "/v1/admin/closures", Some(close("Acme", false))).await;
+    assert_eq!(status, 200, "{closed}");
+    assert_eq!(closed["billing"]["state"], "done");
+    let team_calls: Vec<Value> =
+        billing.calls().into_iter().map(|(_, _, body)| body).filter(|b| b["owner_kind"] == "team").collect();
+    assert_eq!(team_calls[0]["owner_id"], ana.workspace);
+    assert_eq!(team_calls[0]["action"], "disable");
+    let (_, workspace) = world.admin("GET", &format!("/v1/admin/workspaces/{}", ana.workspace), None).await;
+    assert_eq!(workspace["id"], ana.workspace, "the workspace stays");
+
+    // An owner removed before billing was configured: confirm is the id again, the action delete.
+    let gone = "ws_0123456789abcdef01234567";
+    let body = json!({ "owner_kind": "team", "owner_id": gone, "action": "delete", "confirm": gone });
+    let (status, closed) = world.admin("POST", "/v1/admin/closures", Some(body)).await;
+    assert_eq!(status, 200, "{closed}");
+    assert_eq!(closed["exists_here"], false);
+    let account_gone = "acct_0123456789abcdef01234567";
+    let body =
+        json!({ "owner_kind": "account", "owner_id": account_gone, "action": "delete", "confirm": account_gone });
+    assert_eq!(world.admin("POST", "/v1/admin/closures", Some(body)).await.0, 200);
+    // An open account is closed with its own disable, never here.
+    let bob = world.join("Beta", "Bob", Role::Owner).await;
+    let body = json!({ "owner_kind": "account", "owner_id": bob.id, "action": "disable", "confirm": "Bob" });
+    assert_eq!(world.admin("POST", "/v1/admin/closures", Some(body)).await.0, 409);
+    // A read only client may not.
+    let body = json!({ "owner_kind": "team", "owner_id": gone, "action": "delete", "confirm": gone });
+    assert_eq!(world.admin_as("hq", HQ_KEY, "POST", "/v1/admin/closures", Some(body), "x").await.0, 403);
+}
+
+#[tokio::test]
+async fn an_account_disabled_before_billing_is_closed_by_a_second_disable() {
+    let billing = start_billing(Mode::Answer).await;
+    let dir = temp_dir("before-billing");
+    let ana_id = {
+        let world = start(Setup { billing: None, idp: None, dir: Some(&dir) }).await;
+        let ana = world.join("Acme", "Ana", Role::Owner).await;
+        world.act(&ana.id, "disable", "Ana").await;
+        world.server.shutdown();
+        ana.id
+    };
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: Some(&dir) }).await;
+    let (_, plan) =
+        world.admin("POST", &format!("/v1/admin/accounts/{ana_id}/disable"), Some(json!({ "dry_run": true }))).await;
+    assert_eq!(plan["would"]["tell_billing"], true, "{plan}");
+    let (_, again) = world.act(&ana_id, "disable", "Ana").await;
+    assert_eq!(again["changed"], false);
+    assert_eq!(again["billing"]["state"], "done", "{again}");
+    let (_, again) = world.act(&ana_id, "disable", "Ana").await;
+    assert_eq!(again["billing"]["state"], "done");
+    assert_eq!(billing.calls().len(), 1, "once answered, not again");
+}
+
+#[tokio::test]
+async fn workspace_deletes_are_bounded_per_account_while_billing_is_on() {
+    let billing = start_billing(Mode::Answer).await;
+    let world = start(Setup { billing: Some(&billing), idp: None, dir: None }).await;
+    let ana = world.join("Acme", "Ana", Role::Owner).await;
+    let api = world.api();
+    let mut refused = None;
+    for round in 0..25 {
+        let made = api.post(&ana.access, "/v1/workspaces", &json!({ "name": format!("T{round}") })).await.unwrap();
+        let ws = made["id"].as_str().unwrap().to_owned();
+        if let Err(error) = api.delete(&ana.access, &format!("/v1/workspaces/{ws}")).await {
+            refused = Some((round, error.to_string()));
+            break;
+        }
+    }
+    let (round, why) = refused.expect("a limit");
+    assert_eq!(round, 20, "{why}");
+    assert!(why.contains("a day"), "{why}");
 }
 
 #[tokio::test]

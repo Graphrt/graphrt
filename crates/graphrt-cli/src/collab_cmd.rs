@@ -112,7 +112,27 @@ pub enum AdminCommand {
         #[arg(long)]
         state: Option<String>,
     },
-    /// Send waiting closures now (one with --id).
+    /// Close an owner at billing from this server: a team the person alone owns (disable keeps
+    /// the workspace), or an account or team this server no longer has (delete).
+    Close {
+        /// `account` or `team`.
+        #[arg(long)]
+        kind: String,
+        /// `acct_...` or `ws_...`.
+        #[arg(long)]
+        owner: String,
+        /// `disable` or `delete`.
+        #[arg(long)]
+        action: String,
+        /// The workspace's or account's name while it exists here, else the id again.
+        #[arg(long)]
+        confirm: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Send waiting closures now (one with --id, also a failed one).
     Retry {
         #[arg(long)]
         id: Option<String>,
@@ -135,6 +155,9 @@ pub struct AccountChange {
     /// Only show what would happen.
     #[arg(long)]
     pub dry_run: bool,
+    /// Disable an account made by an invite although it cannot sign in again after an enable.
+    #[arg(long = "final")]
+    pub final_for_invite_account: bool,
 }
 
 fn config_path(config: Option<PathBuf>) -> Result<PathBuf, CliError> {
@@ -182,6 +205,9 @@ fn open(path: &std::path::Path, listen: Option<std::net::SocketAddr>) -> Result<
         client_ids.insert(provider.id, client_id);
     }
     let signing_key = env_value(&config.auth.signing_key_env);
+    // Billing's token for closures, read only when the config turns billing on. Without it such
+    // a config does not start (`Server::open_with_keys` names the variable).
+    let billing_token = config.billing.url().and_then(|_| env_value(&config.billing.token_env));
     // The keys of the admin clients (preview). A listed client without its key is refused by
     // `Server::open`, so the admin API is never half configured.
     let admin_keys: std::collections::BTreeMap<String, String> = config
@@ -198,7 +224,10 @@ fn open(path: &std::path::Path, listen: Option<std::net::SocketAddr>) -> Result<
         client_secrets,
         verifiers: Some(Arc::new(crate::serve::console::JwksVerifiers)),
     };
-    Server::open_with_admin_keys(options, &admin_keys).map_err(usage)
+    let mut keys = graphrt_collab::server::ServiceKeys::default();
+    keys.admin = admin_keys;
+    keys.billing_token = billing_token;
+    Server::open_with_keys(options, &keys).map_err(usage)
 }
 
 /// Run `graphrt collab`.
@@ -278,8 +307,13 @@ fn admin_request(prefix: &str, command: &AdminCommand) -> Result<AdminRequest, C
             )));
         }
         let mut body = serde_json::json!({ "dry_run": change.dry_run });
-        if let (Some(confirm), Some(fields)) = (&change.confirm, body.as_object_mut()) {
-            fields.insert("confirm".into(), serde_json::json!(confirm));
+        if let Some(fields) = body.as_object_mut() {
+            if let Some(confirm) = &change.confirm {
+                fields.insert("confirm".into(), serde_json::json!(confirm));
+            }
+            if change.final_for_invite_account {
+                fields.insert("final_for_invite_account".into(), serde_json::json!(true));
+            }
         }
         Ok(AdminRequest {
             method: "POST",
@@ -307,6 +341,26 @@ fn admin_request(prefix: &str, command: &AdminCommand) -> Result<AdminRequest, C
             body: String::new(),
             reason: String::new(),
         },
+        AdminCommand::Close { kind, owner, action, confirm, reason, dry_run } => {
+            if !dry_run && (reason.is_none() || confirm.is_none()) {
+                return Err(CliError::usage(
+                    "collab admin close: give --confirm (the name, or the id of an owner this server no longer has) and --reason, or --dry-run",
+                ));
+            }
+            AdminRequest {
+                method: "POST",
+                path: format!("{prefix}/v1/admin/closures"),
+                body: serde_json::json!({
+                    "owner_kind": kind,
+                    "owner_id": owner,
+                    "action": action,
+                    "confirm": confirm,
+                    "dry_run": dry_run,
+                })
+                .to_string(),
+                reason: reason.clone().unwrap_or_default(),
+            }
+        }
         AdminCommand::Retry { id, reason } => AdminRequest {
             method: "POST",
             path: format!("{prefix}/v1/admin/closures/retry"),
@@ -450,6 +504,7 @@ mod tests {
             confirm: confirm.map(str::to_owned),
             reason: reason.map(str::to_owned),
             dry_run,
+            final_for_invite_account: false,
         }
     }
 

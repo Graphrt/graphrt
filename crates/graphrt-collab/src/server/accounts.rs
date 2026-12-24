@@ -233,7 +233,7 @@ impl Accounts {
     /// Start a sign in for `account_id`: a new refresh token chain.
     ///
     /// @returns The refresh token (shown once).
-    /// @throws ServerError - `NotFound`, `Forbidden` (disabled), `Io`.
+    /// @throws ServerError - `NotFound`, `Unauthorized` (disabled), `Io`.
     pub fn sign_in(&self, account_id: &str, device: &str) -> ServerResult<String> {
         let family = random_id("fam_")?;
         self.issue(account_id, &family, device)
@@ -245,7 +245,7 @@ impl Accounts {
         let mut inner = self.write();
         let account = inner.by_id.get_mut(account_id).ok_or_else(|| ServerError::NotFound("no such account".into()))?;
         if account.disabled {
-            return Err(ServerError::Forbidden("this account is disabled".into()));
+            return Err(ServerError::Unauthorized("this account is disabled".into()));
         }
         let now = now_ms();
         account.refresh.retain(|r| r.expires_ms > now && !(r.retired && r.created_ms + RETIRED_KEEP_MS < now));
@@ -269,9 +269,11 @@ impl Accounts {
             account.refresh.retain(|r| !drop.contains(&r.family));
         }
         account.last_seen_ms = now;
+        // Saved under the lock: a disable or a delete that comes in between must not be undone
+        // by this older copy landing on disk after it.
         let snapshot = account.clone();
-        drop(inner);
         self.save(&snapshot)?;
+        drop(inner);
         Ok(token)
     }
 
@@ -293,7 +295,8 @@ impl Accounts {
             let mut inner = self.write();
             let account = inner.by_id.get_mut(account_id).ok_or_else(invalid)?;
             if account.disabled {
-                return Err(ServerError::Forbidden("this account is disabled".into()));
+                // 401, not 403: an app ends its sign in on 401 (Graphrt Studio does only that).
+                return Err(ServerError::Unauthorized("this account is disabled".into()));
             }
             let record = account
                 .refresh
@@ -304,8 +307,8 @@ impl Accounts {
                 let family = record.family.clone();
                 account.refresh.retain(|r| r.family != family);
                 let snapshot = account.clone();
-                drop(inner);
                 self.save(&snapshot)?;
+                drop(inner);
                 return Err(ServerError::Unauthorized(
                     "this sign in was used from two places, so it ended: sign in again".into(),
                 ));
@@ -336,8 +339,8 @@ impl Accounts {
         };
         account.refresh.retain(|r| r.family != family);
         let snapshot = account.clone();
-        drop(inner);
         self.save(&snapshot)?;
+        drop(inner);
         Ok(true)
     }
 
@@ -486,12 +489,55 @@ mod tests {
         let disabled = accounts.get(&account.id).unwrap();
         assert!(disabled.disabled && disabled.disabled_ms.is_some());
         assert_eq!(disabled.disabled_reason.as_deref(), Some("abuse"));
-        assert!(matches!(accounts.sign_in(&account.id, "again"), Err(ServerError::Forbidden(_))));
+        assert!(matches!(accounts.sign_in(&account.id, "again"), Err(ServerError::Unauthorized(_))));
+        assert!(matches!(accounts.refresh(&laptop), Err(ServerError::Unauthorized(_))), "401, so apps end the sign in");
         accounts.set_disabled_for(&account.id, false, None).unwrap();
         assert!(accounts.refresh(&laptop).is_err(), "an old sign in does not come back");
         assert!(accounts.sign_in(&account.id, "again").is_ok());
         let reopened = Accounts::open(&dir, 30).unwrap();
         assert!(!reopened.get(&account.id).unwrap().disabled);
+    }
+
+    /// Refreshes on other threads while the account is disabled and then deleted: what is on
+    /// disk afterwards must agree with what the operator did, never an older copy.
+    #[test]
+    fn a_refresh_in_flight_never_brings_a_closed_account_back() {
+        for round in 0_u64..20 {
+            let dir = temp_dir(&format!("accounts-race-{round}"));
+            let accounts = std::sync::Arc::new(Accounts::open(&dir, 30).unwrap());
+            let account = accounts.upsert(identity("s")).unwrap();
+            let mut workers = Vec::new();
+            for device in 0..4 {
+                let accounts = std::sync::Arc::clone(&accounts);
+                let id = account.id.clone();
+                let mut token = accounts.sign_in(&id, &format!("d{device}")).unwrap();
+                workers.push(std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        match accounts.refresh(&token) {
+                            Ok((_, next)) => token = next,
+                            Err(_) => return,
+                        }
+                    }
+                }));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(round % 3));
+            accounts.set_disabled_for(&account.id, true, Some("race")).unwrap();
+            let reopened = Accounts::open(&dir, 30).unwrap();
+            let on_disk = reopened.get(&account.id).unwrap();
+            assert!(on_disk.disabled, "round {round}: the disable was overwritten");
+            assert!(reopened.sign_ins(&account.id).is_empty(), "round {round}: a sign in came back");
+            accounts.delete(&account.id).unwrap();
+            for worker in workers {
+                worker.join().unwrap();
+            }
+            assert!(
+                Accounts::open(&dir, 30).unwrap().get(&account.id).is_none(),
+                "round {round}: deleted account is back"
+            );
+            let leftovers: Vec<_> = std::fs::read_dir(dir.join("accounts")).unwrap().flatten().collect();
+            assert!(leftovers.is_empty(), "round {round}: {leftovers:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
