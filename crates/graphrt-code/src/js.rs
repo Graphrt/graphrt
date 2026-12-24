@@ -170,21 +170,21 @@ pub(crate) fn run(code: &str, input: &str, limits: &CodeLimits) -> Result<serde_
     setup.map_err(classify)?;
 
     // Phase 2: drive the promise chain to completion.
-    loop {
-        // Each job is interruptible on its own; this also bounds a long chain of short jobs.
-        if past_deadline() {
-            interrupted.store(true, Ordering::Relaxed);
-            return Err(classify(String::new()));
-        }
-        match runtime.execute_pending_job() {
-            Ok(true) => continue,
-            Ok(false) => break,
-            Err(job_error) => {
-                let message = job_error.0.with(|ctx| exception_text(&ctx));
-                return Err(classify(message));
-            }
-        }
+    if past_deadline() {
+        interrupted.store(true, Ordering::Relaxed);
+        return Err(classify(String::new()));
     }
+    // `drain_jobs` runs the whole queue. The time limit still holds between jobs:
+    // QuickJS polls the interrupt handler on every call, and running a job is a call,
+    // so a long chain of short jobs is stopped like a long loop.
+    let drained: Result<(), String> = context.with(|ctx| match ctx.drain_jobs() {
+        Ok(()) => Ok(()),
+        Err(job_error) => Err(match job_error.into_value(&ctx) {
+            Ok(value) => value_text(value),
+            Err(e) => e.to_string(),
+        }),
+    });
+    drained.map_err(classify)?;
 
     // Phase 3: read the outcome.
     let outcome: Result<(bool, Option<String>, Option<String>), String> = context.with(|ctx| {
@@ -236,7 +236,11 @@ fn is_engine_oom(message: &str) -> bool {
 
 /// Extract a readable message from the pending exception.
 fn exception_text(ctx: &rquickjs::Ctx<'_>) -> String {
-    let value = ctx.catch();
+    value_text(ctx.catch())
+}
+
+/// Readable message of a thrown value.
+fn value_text(value: rquickjs::Value<'_>) -> String {
     if let Some(obj) = value.as_object() {
         let message: Option<String> = obj.get("message").ok();
         if let Some(message) = message {
