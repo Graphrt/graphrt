@@ -72,6 +72,31 @@ async fn endless_microtask_chain_is_interrupted() {
     assert!(matches!(error.kind.as_str(), "timeout" | "out_of_memory"), "{error:?}");
 }
 
+/// A chain of tiny jobs that allocates nothing must still stop at the time limit, not
+/// only by running out of memory: the engine runs the whole job queue in one call.
+#[tokio::test]
+async fn endless_chain_of_tiny_jobs_hits_the_time_limit() {
+    let error = expect_failure(
+        "function spin() { queueMicrotask(spin); } function main() { spin(); return new Promise(() => {}); }",
+        serde_json::json!({ "time_ms": 200 }),
+    )
+    .await;
+    assert_eq!(error.kind, "timeout", "{error:?}");
+}
+
+/// An exception thrown by a job outside the driver's promise chain fails the run with
+/// that exception's message.
+#[tokio::test]
+async fn uncaught_error_in_a_job_is_reported() {
+    let error = expect_failure(
+        "function main() { queueMicrotask(() => { throw new TypeError('boom from a job'); }); return { v: 1 }; }",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(error.kind, "code_error", "{error:?}");
+    assert!(error.message.contains("boom from a job"), "{error:?}");
+}
+
 #[tokio::test]
 async fn catastrophic_regex_backtracking_is_interrupted() {
     let error = expect_failure(
@@ -130,6 +155,18 @@ async fn deep_recursion_is_a_catchable_error() {
     )
     .await;
     assert_eq!(error.kind, "code_error", "{error:?}");
+    assert!(error.message.contains("call stack"), "{error:?}");
+}
+
+#[tokio::test]
+async fn deep_recursion_can_be_caught_and_the_run_goes_on() {
+    let output = run(serde_json::json!({
+        "code": "function f(n) { return f(n + 1) + 1; } \
+                 function main() { try { f(0); return { caught: false }; } catch (e) { return { caught: e instanceof RangeError }; } }",
+    }))
+    .await
+    .unwrap();
+    assert_eq!(output.outputs.get("caught"), Some(&Value::Bool(true)));
 }
 
 /// QuickJS treats a zero memory or stack limit as "unlimited". A workflow must not be
@@ -241,6 +278,18 @@ async fn module_imports_are_unavailable() {
     )
     .await;
     assert_eq!(error.kind, "code_error", "{error:?}");
+}
+
+#[tokio::test]
+async fn static_imports_are_rejected() {
+    for code in [
+        "import * as os from 'os'; function main() { return {}; }",
+        "import fs from 'fs'; function main() { return {}; }",
+        "function main() { return { u: import.meta.url }; }",
+    ] {
+        let error = expect_failure(code, serde_json::json!({})).await;
+        assert_eq!(error.kind, "code_error", "{code}: {error:?}");
+    }
 }
 
 #[tokio::test]
@@ -356,6 +405,29 @@ async fn runs_do_not_share_global_state() {
         .await
         .unwrap();
     assert_eq!(second.outputs.get("leak"), Some(&Value::from("undefined")));
+}
+
+/// Runs at the same time do not see each other's globals or patched builtins.
+#[tokio::test]
+async fn concurrent_runs_do_not_share_state() {
+    let tasks: Vec<_> = (0..16)
+        .map(|i| {
+            tokio::spawn(run(serde_json::json!({
+                "code": format!(
+                    "async function main() {{ globalThis.slot = {i}; Object.prototype.mark = {i}; Array.prototype.push = () => {i}; \
+                     for (let k = 0; k < 20; k++) await null; \
+                     return {{ slot: globalThis.slot, mark: ({{}}).mark, push: [].push(0) }}; }}"
+                ),
+            })))
+        })
+        .collect();
+    for (i, task) in tasks.into_iter().enumerate() {
+        let output = task.await.unwrap().unwrap();
+        let i = Value::Int(i64::try_from(i).unwrap());
+        assert_eq!(output.outputs.get("slot"), Some(&i));
+        assert_eq!(output.outputs.get("mark"), Some(&i));
+        assert_eq!(output.outputs.get("push"), Some(&i));
+    }
 }
 
 #[tokio::test]
