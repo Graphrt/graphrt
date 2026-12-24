@@ -15,6 +15,7 @@
 
 pub mod accounts;
 pub mod admin;
+pub mod closures;
 pub mod config;
 mod error;
 pub mod http;
@@ -67,6 +68,29 @@ pub struct Options {
     pub client_secrets: BTreeMap<String, String>,
     /// Checks the signatures of ID tokens (needed with an identity provider).
     pub verifiers: Option<Arc<dyn VerifierSource>>,
+}
+
+/// Keys of the services the server talks to or is called by, read from the environment by the
+/// caller (never from the config file). Start from `ServiceKeys::default()` and set what the
+/// config asks for.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct ServiceKeys {
+    /// The key of each admin client (`admin.clients`), by client id.
+    pub admin: BTreeMap<String, String>,
+    /// Billing's service token for closures, needed when `billing.url` is set.
+    pub billing_token: Option<String>,
+}
+
+impl std::fmt::Debug for ServiceKeys {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the keys.
+        formatter
+            .debug_struct("ServiceKeys")
+            .field("admin", &self.admin.keys().collect::<Vec<_>>())
+            .field("billing_token", &self.billing_token.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 /// An identity provider people sign in with.
@@ -130,6 +154,8 @@ pub struct Server {
     pub(crate) sessions: Mutex<HashMap<String, usize>>,
     /// The clients of the operator's admin API. Empty: that API does not exist here.
     pub(crate) admin_clients: Vec<admin::AdminClient>,
+    /// Closures waiting for billing, and those it answered.
+    pub(crate) closures: closures::Closures,
     #[cfg(feature = "services")]
     pub(crate) services: services::Services,
 }
@@ -149,6 +175,17 @@ impl Server {
     ///
     /// @throws ServerError - As [`Server::open`], and when a listed client has no usable key.
     pub fn open_with_admin_keys(options: Options, admin_keys: &BTreeMap<String, String>) -> ServerResult<Arc<Self>> {
+        let keys = ServiceKeys { admin: admin_keys.clone(), billing_token: None };
+        Self::open_with_keys(options, &keys)
+    }
+
+    /// [`Server::open`] with the keys of the admin clients (`admin.clients`) and billing's
+    /// token (`billing`). A listed admin client without its key, or `billing.url` without a
+    /// token, stops the server from starting.
+    ///
+    /// @throws ServerError - As [`Server::open`], and when a key the config asks for is missing.
+    pub fn open_with_keys(options: Options, keys: &ServiceKeys) -> ServerResult<Arc<Self>> {
+        let admin_keys = &keys.admin;
         let Options { config, signing_key, secrets_key, client_ids, mut client_secrets, verifiers } = options;
         config.check()?;
         let public = config.public()?;
@@ -203,8 +240,23 @@ impl Server {
                         client.id, client.key_env
                     ))
                 })?;
-            admin_clients.push(admin::AdminClient::new(&client.id, key)?);
+            admin_clients.push(admin::AdminClient::new(&client.id, key, client.access)?);
         }
+        // Billing fails closed the same way: an address without its token stops the start.
+        let billing = match config.billing.url() {
+            Some(url) => {
+                let token = keys.billing_token.as_deref().map(str::trim).filter(|token| !token.is_empty()).ok_or_else(
+                    || {
+                        ServerError::Config(format!(
+                            "billing: the token variable ${} is not set (billing.url is)",
+                            config.billing.token_env
+                        ))
+                    },
+                )?;
+                Some(closures::BillingClient::new(url, token, config.billing.timeout_seconds)?)
+            }
+            None => None,
+        };
         let limits = &config.limits;
         let rooms = Arc::new(Rooms::new(RoomLimits {
             max_doc_bytes: limits.max_doc_bytes,
@@ -227,6 +279,7 @@ impl Server {
             codes: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             admin_clients,
+            closures: closures::Closures::open(&config.data_dir, billing)?,
             #[cfg(feature = "services")]
             services,
             public,

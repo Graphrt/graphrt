@@ -452,6 +452,69 @@ impl Workspaces {
         })
     }
 
+    /// The workspaces `account` is the only owner of: `(id, name)`, by name.
+    pub fn solely_owned_by(&self, account: &str) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = self
+            .snapshot()
+            .into_iter()
+            .filter(|w| w.role_of(account) == Some(Role::Owner) && w.owners() == 1)
+            .map(|w| (w.id, w.name))
+            .collect();
+        list.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    }
+
+    /// What [`Workspaces::remove_account`] would do: the memberships of `account` and the open
+    /// invites it made, `(workspace, role or None, invites)`.
+    pub fn traces_of(&self, account: &str) -> Vec<(String, Option<Role>, usize)> {
+        let mut list: Vec<(String, Option<Role>, usize)> = self
+            .snapshot()
+            .into_iter()
+            .filter_map(|w| {
+                let invites = w.invites.iter().filter(|i| i.created_by == account).count();
+                let role = w.role_of(account);
+                (role.is_some() || invites > 0).then_some((w.id, role, invites))
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    /// Take `account` out of every workspace: its memberships and the invites it made. Refused
+    /// as a whole, before anything changes, when it is the only owner of a workspace.
+    ///
+    /// @returns `(workspace, role or None, invites removed)` for each workspace that changed.
+    /// @throws ServerError::Conflict - When it is the only owner of a workspace.
+    pub fn remove_account(&self, account: &str) -> ServerResult<Vec<(String, Option<Role>, usize)>> {
+        let owned = self.solely_owned_by(account);
+        if !owned.is_empty() {
+            let names: Vec<String> = owned.iter().map(|(id, name)| format!("{name} ({id})")).collect();
+            return Err(ServerError::Conflict(format!(
+                "this account is the only owner of {}: make someone else an owner or delete the workspace first",
+                names.join(", ")
+            )));
+        }
+        let mut changed = Vec::new();
+        for (id, _, _) in self.traces_of(account) {
+            let result = self.update(&id, |w| {
+                if w.role_of(account) == Some(Role::Owner) && w.owners() == 1 {
+                    return Err(ServerError::Conflict(format!("this account became the only owner of {id}")));
+                }
+                let role = w.members.remove(account).map(|m| m.role);
+                let before = w.invites.len();
+                w.invites.retain(|i| i.created_by != account);
+                Ok((role, before - w.invites.len()))
+            });
+            match result {
+                Ok((role, invites)) => changed.push((id, role, invites)),
+                // Deleted meanwhile: nothing of the account is left there.
+                Err(ServerError::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(changed)
+    }
+
     /// Create an invite to workspace `id`.
     ///
     /// @returns The invite and its code (shown once).
@@ -694,6 +757,29 @@ mod tests {
         assert!(all.membership(&ws.id, "acct_c").is_err());
         let reopened = Workspaces::open(&dir, 30, None).unwrap();
         assert_eq!(reopened.get(&ws.id).unwrap().members.len(), 3);
+    }
+
+    #[test]
+    fn an_account_leaves_every_workspace_unless_it_is_the_only_owner() {
+        let dir = temp_dir("ws-remove-account");
+        let all = Workspaces::open(&dir, 30, None).unwrap();
+        let mine = all.create("Mine", "acct_a").unwrap();
+        let shared = all.create("Shared", "acct_b").unwrap();
+        all.set_role(&shared.id, "acct_a", Role::Owner, "acct_b", 100).unwrap();
+        let (_, _) = all.invite(&shared.id, Role::Viewer, None, 1, 24, "acct_a").unwrap();
+        let (_, _) = all.invite(&shared.id, Role::Viewer, None, 1, 24, "acct_b").unwrap();
+        assert_eq!(all.solely_owned_by("acct_a"), vec![(mine.id.clone(), "Mine".to_owned())]);
+        let refused = all.remove_account("acct_a");
+        assert!(matches!(&refused, Err(ServerError::Conflict(why)) if why.contains("Mine")), "{refused:?}");
+        assert_eq!(all.get(&shared.id).unwrap().invites.len(), 2, "nothing changed");
+        all.delete(&mine.id).unwrap();
+        assert_eq!(all.traces_of("acct_a"), vec![(shared.id.clone(), Some(Role::Owner), 1)]);
+        assert_eq!(all.remove_account("acct_a").unwrap(), vec![(shared.id.clone(), Some(Role::Owner), 1)]);
+        let after = all.get(&shared.id).unwrap();
+        assert!(after.role_of("acct_a").is_none());
+        assert_eq!(after.invites.len(), 1);
+        assert!(all.traces_of("acct_a").is_empty());
+        assert!(all.remove_account("acct_a").unwrap().is_empty(), "twice changes nothing");
     }
 
     #[test]

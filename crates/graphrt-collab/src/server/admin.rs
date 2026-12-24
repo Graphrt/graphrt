@@ -1,5 +1,6 @@
-//! The operator's admin API (**preview**): read only lists of every account and workspace, for
-//! the people who run a hosted server. Off unless `admin.clients` names a client.
+//! The operator's admin API (**preview**): lists of every account and workspace for the people
+//! who run a hosted server, and, for a client with `access: close`, disabling, enabling and
+//! deleting accounts. Off unless `admin.clients` names a client.
 //!
 //! This is not the per workspace admin of a team's owner. It answers what no member may ask:
 //! "which workspaces exist on this server, who owns them, when was an account last seen". A
@@ -32,6 +33,8 @@ use serde_json::{Value, json};
 
 use super::Server;
 use super::accounts::Account;
+use super::closures::{Closure, ClosureAction, ClosureState, OwnerKind};
+use super::config::AdminAccess;
 use super::error::{ServerError, ServerResult};
 use super::util::sha256_hex;
 
@@ -48,6 +51,7 @@ const THIRTY_DAYS_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// An admin client and its key.
 pub(crate) struct AdminClient {
     pub id: String,
+    pub access: AdminAccess,
     key: hmac::Key,
 }
 
@@ -60,14 +64,14 @@ impl std::fmt::Debug for AdminClient {
 
 impl AdminClient {
     /// @throws ServerError::Config - When the key is shorter than [`MIN_KEY_BYTES`].
-    pub fn new(id: &str, key: &str) -> ServerResult<Self> {
+    pub fn new(id: &str, key: &str, access: AdminAccess) -> ServerResult<Self> {
         let key = key.trim();
         if key.len() < MIN_KEY_BYTES {
             return Err(ServerError::Config(format!(
                 "admin.clients.{id}: the key needs at least {MIN_KEY_BYTES} characters"
             )));
         }
-        Ok(Self { id: id.to_owned(), key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()) })
+        Ok(Self { id: id.to_owned(), access, key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()) })
     }
 }
 
@@ -213,8 +217,77 @@ fn account_json(account: &Account, workspaces: usize) -> Value {
         "created_ms": account.created_ms,
         "last_seen_ms": account.last_seen_ms,
         "disabled": account.disabled,
+        "disabled_ms": account.disabled_ms,
+        "disabled_reason": account.disabled_reason,
         "workspaces": workspaces,
     })
+}
+
+/// What the operator asks of an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountAction {
+    Disable,
+    Enable,
+    Delete,
+}
+
+impl AccountAction {
+    /// The word of the route and the audit log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Disable => "disable",
+            Self::Enable => "enable",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// The body of `POST /v1/admin/accounts/{id}/{disable,enable,delete}`.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountActionRequest {
+    /// The account's email or name, as the operator typed it: it must match.
+    #[serde(default)]
+    pub confirm: Option<String>,
+    /// Only say what would happen.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Who asks, for the closure and the audit log.
+#[derive(Clone, Debug)]
+pub(crate) struct Requester {
+    /// The admin client.
+    pub client: String,
+    /// The email of the person the admin client acts for.
+    pub actor: String,
+    pub reason: String,
+}
+
+/// Whether `confirm` is the email (any case) or the name of `account`.
+fn confirms(account: &Account, confirm: &str) -> bool {
+    let confirm = confirm.trim();
+    if confirm.is_empty() {
+        return false;
+    }
+    let email = account.email.as_deref().is_some_and(|email| email.trim().eq_ignore_ascii_case(confirm));
+    email || account.name.trim() == confirm
+}
+
+/// What stays of a deleted account, for the operator to tell the person.
+const WHAT_STAYS: &str = "The audit logs of the server and of each workspace keep the account id, email and what it did \
+for audit.retention_days (365 days on the hosted server). Backups of data_dir keep the account file for as long as \
+backups are kept (14 days, and 7 days of disk snapshots, on the hosted server). The server's log (CloudWatch, 30 days on \
+the hosted server) has account ids in warnings only. Billing keeps its ledger.";
+
+/// A closure as the operator reads it, with the paid credit left in the owner's wallets.
+pub(crate) fn closure_json(closure: &Closure) -> Value {
+    let mut value = serde_json::to_value(closure).unwrap_or(Value::Null);
+    if let (Some(answer), Some(fields)) = (&closure.billing, value.as_object_mut()) {
+        let paid: i64 = answer.wallets.iter().map(|w| w.remaining_topup_micro).sum();
+        fields.insert("paid_credit_left_micro".into(), json!(paid));
+    }
+    value
 }
 
 impl Server {
@@ -318,6 +391,335 @@ impl Server {
         json!({ "items": items, "next_cursor": next })
     }
 
+    /// One account with its workspaces and closures.
+    ///
+    /// @throws ServerError::NotFound - When there is no such account.
+    pub(crate) fn admin_account(&self, id: &str) -> ServerResult<Value> {
+        let account = self.accounts.get(id).ok_or_else(|| ServerError::NotFound("no such account".into()))?;
+        let workspaces: Vec<Value> = self
+            .workspaces
+            .of_account(id)
+            .iter()
+            .map(|(w, role)| json!({ "id": w.id, "name": w.name, "role": role }))
+            .collect();
+        let mut out = account_json(&account, workspaces.len());
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("member_of".into(), Value::Array(workspaces));
+            fields.insert("sign_ins".into(), json!(self.accounts.sign_ins(id).len()));
+            fields.insert("closures".into(), self.closures_of(OwnerKind::Account, id));
+        }
+        Ok(out)
+    }
+
+    fn closures_of(&self, kind: OwnerKind, owner: &str) -> Value {
+        Value::Array(
+            self.closures
+                .list(None)
+                .iter()
+                .filter(|c| c.owner_kind == kind && c.owner_id == owner)
+                .map(closure_json)
+                .collect(),
+        )
+    }
+
+    /// The closures, oldest first, only those in `state` when given.
+    pub(crate) fn admin_closures(&self, state: Option<ClosureState>) -> Value {
+        let items: Vec<Value> = self.closures.list(state).iter().map(closure_json).collect();
+        json!({ "billing_configured": self.closures.enabled(), "items": items })
+    }
+
+    /// The billing part of an answer: the closure, or why there is none.
+    fn billing_json(&self, closure: Option<&Closure>) -> Value {
+        match closure {
+            Some(closure) => closure_json(closure),
+            None if !self.closures.enabled() => json!({ "state": "not_configured" }),
+            None => Value::Null,
+        }
+    }
+
+    /// Send closure `id` now and wait a little for billing's answer (at most the billing timeout
+    /// and two seconds). It stays waiting when billing does not answer in time.
+    pub(crate) async fn send_closure_now(&self, id: &str) -> Option<Closure> {
+        let wait = std::time::Duration::from_secs(self.config.billing.timeout_seconds.saturating_add(2));
+        let sent = tokio::time::timeout(wait, self.closures.send(Some(id), false)).await;
+        if let Ok(outcomes) = &sent {
+            for outcome in outcomes {
+                self.record_closure(&outcome.closure);
+            }
+        }
+        self.closures.get(id)
+    }
+
+    /// Write what billing answered to the server's audit log.
+    pub(crate) fn record_closure(&self, closure: &Closure) {
+        use graphrt_console::audit::{Actor, Event};
+        let kind = match closure.owner_kind {
+            OwnerKind::Account => "account",
+            OwnerKind::Team => "team",
+        };
+        let target = format!("{kind}:{}", closure.owner_id);
+        let mut details = json!({ "closure": closure.id, "action": closure.action, "attempts": closure.attempts });
+        if let (Some(answer), Some(fields)) = (&closure.billing, details.as_object_mut()) {
+            fields.insert("revoked_api_keys".into(), json!(answer.revoked_api_keys));
+            fields.insert("deleted_provider_keys".into(), json!(answer.deleted_provider_keys));
+        }
+        if let (Some(why), Some(fields)) = (&closure.last_error, details.as_object_mut()) {
+            fields.insert("error".into(), json!(why));
+        }
+        let event = Event::ok(Actor::system(), "billing.closure").target(target).details(details);
+        self.record(match closure.state {
+            ClosureState::Done => event,
+            ClosureState::Failed => event.outcome("failed"),
+            _ => event.outcome("pending"),
+        });
+    }
+
+    /// Disable, enable or delete account `id` (or, with `dry_run`, say what would happen).
+    ///
+    /// The account id is in the path and `confirm` must be its email or name, so a mistyped id
+    /// does not close someone else. Disabling ends every sign in and closes open sync sessions
+    /// at once, and refuses sign in from then on (also through an identity provider). Deleting
+    /// also removes it from every workspace with the invites it made, and is refused while it
+    /// is the only owner of a workspace. Disabling and deleting tell billing (a closure, sent at
+    /// once and again until billing answers). Enabling does not reopen billing.
+    ///
+    /// @throws ServerError - `NotFound`, `BadRequest` (no reason, `confirm` does not match),
+    ///   `Conflict` (only owner of a workspace), `Io`.
+    pub(crate) async fn admin_account_action(
+        &self,
+        id: &str,
+        action: AccountAction,
+        request: &AccountActionRequest,
+        by: &Requester,
+    ) -> ServerResult<Value> {
+        let account = self.accounts.get(id).ok_or_else(|| ServerError::NotFound("no such account".into()))?;
+        let confirmed = request.confirm.as_deref().is_some_and(|c| confirms(&account, c));
+        let solely_owned: Vec<Value> = self
+            .workspaces
+            .solely_owned_by(id)
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        let traces = self.workspaces.traces_of(id);
+        let sessions = self.open_sessions(id);
+        let sign_ins = self.accounts.sign_ins(id).len();
+        if request.dry_run {
+            let mut would = json!({});
+            if let Some(fields) = would.as_object_mut() {
+                match action {
+                    AccountAction::Disable if !account.disabled => {
+                        fields.insert("end_sign_ins".into(), json!(sign_ins));
+                        fields.insert("close_sessions".into(), json!(sessions));
+                        fields.insert("tell_billing".into(), json!(self.closures.enabled()));
+                    }
+                    AccountAction::Enable if account.disabled => {
+                        fields.insert("cancel_waiting_disable".into(), json!(self.waiting(id, ClosureAction::Disable)));
+                    }
+                    AccountAction::Delete => {
+                        fields.insert("end_sign_ins".into(), json!(sign_ins));
+                        fields.insert("close_sessions".into(), json!(sessions));
+                        let leave: Vec<Value> = traces
+                            .iter()
+                            .filter_map(|(ws, role, _)| role.map(|role| json!({ "workspace": ws, "role": role })))
+                            .collect();
+                        fields.insert("leave_workspaces".into(), Value::Array(leave));
+                        fields.insert(
+                            "remove_invites".into(),
+                            json!(traces.iter().map(|(_, _, invites)| invites).sum::<usize>()),
+                        );
+                        fields.insert("tell_billing".into(), json!(self.closures.enabled()));
+                        fields.insert("refused_while_only_owner_of".into(), Value::Array(solely_owned.clone()));
+                        fields.insert("what_stays".into(), json!(WHAT_STAYS));
+                    }
+                    _ => {
+                        fields.insert("nothing".into(), json!(true));
+                    }
+                }
+            }
+            return Ok(json!({
+                "dry_run": true,
+                "action": action.name(),
+                "account": account_json(&account, traces.iter().filter(|t| t.1.is_some()).count()),
+                "confirm_matches": request.confirm.as_ref().map(|_| confirmed),
+                "would": would,
+                "billing": { "configured": self.closures.enabled(), "owner_kind": OwnerKind::Account, "owner_id": id },
+            }));
+        }
+        if by.reason.trim().is_empty() {
+            return Err(ServerError::BadRequest(
+                "say why in x-admin-reason: it goes to billing and the audit log".into(),
+            ));
+        }
+        if !confirmed {
+            return Err(ServerError::BadRequest(
+                "confirm is not the email or the name of this account: check the account id".into(),
+            ));
+        }
+        match action {
+            AccountAction::Disable => self.disable_account(&account, by, sign_ins).await,
+            AccountAction::Enable => self.enable_account(&account),
+            AccountAction::Delete => {
+                if !solely_owned.is_empty() {
+                    let names: Vec<String> = solely_owned
+                        .iter()
+                        .map(|w| {
+                            format!(
+                                "{} ({})",
+                                w["name"].as_str().unwrap_or_default(),
+                                w["id"].as_str().unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    return Err(ServerError::Conflict(format!(
+                        "this account is the only owner of {}: make someone else an owner there or delete those workspaces first",
+                        names.join(", ")
+                    )));
+                }
+                self.delete_account(&account, by, sign_ins).await
+            }
+        }
+    }
+
+    fn waiting(&self, id: &str, action: ClosureAction) -> bool {
+        self.closures.latest(OwnerKind::Account, id, action).is_some_and(|c| c.state == ClosureState::Pending)
+    }
+
+    async fn disable_account(&self, account: &Account, by: &Requester, sign_ins: usize) -> ServerResult<Value> {
+        let id = account.id.as_str();
+        if account.disabled {
+            // A second identical call changes nothing and sends nothing again.
+            let latest = self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable);
+            return Ok(json!({
+                "action": "disable",
+                "changed": false,
+                "account": account_json(account, self.workspaces.of_account(id).len()),
+                "billing": self.billing_json(latest.as_ref()),
+            }));
+        }
+        // The closure is on disk before the account changes, so billing hears of it even when
+        // the server stops right after.
+        let closure = self.closures.enqueue(OwnerKind::Account, id, ClosureAction::Disable, &by.reason, &by.actor)?;
+        self.accounts.set_disabled_for(id, true, Some(&by.reason))?;
+        let closed = self.close_sessions_of(id, "this account was disabled");
+        let closure = match closure {
+            Some(closure) => self.send_closure_now(&closure.id).await,
+            None => None,
+        };
+        let after = self.accounts.get(id).unwrap_or_else(|| account.clone());
+        Ok(json!({
+            "action": "disable",
+            "changed": true,
+            "account": account_json(&after, self.workspaces.of_account(id).len()),
+            "sign_ins_ended": sign_ins,
+            "sessions_closed": closed,
+            "billing": self.billing_json(closure.as_ref()),
+        }))
+    }
+
+    fn enable_account(&self, account: &Account) -> ServerResult<Value> {
+        let id = account.id.as_str();
+        if !account.disabled {
+            return Ok(json!({
+                "action": "enable",
+                "changed": false,
+                "account": account_json(account, self.workspaces.of_account(id).len()),
+                "billing": self.billing_json(self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable).as_ref()),
+            }));
+        }
+        // A disable billing has not answered yet is cancelled: the operator changed their mind
+        // before billing closed anything.
+        let cancelled = self.closures.cancel(OwnerKind::Account, id, ClosureAction::Disable)?;
+        self.accounts.set_disabled_for(id, false, None)?;
+        let latest = self.closures.latest(OwnerKind::Account, id, ClosureAction::Disable);
+        let note = match (&cancelled, &latest) {
+            (Some(_), _) => {
+                "the disable had not reached billing yet and is cancelled: billing closed nothing".to_owned()
+            }
+            (None, Some(done)) if done.state == ClosureState::Done => format!(
+                "billing closed this account at {}: its API keys stay revoked and its wallet frozen. Enabling here does \
+not reopen billing: ask billing's operators to reopen it (POST /v1/service/closures/reopen with the ops token)",
+                done.billing.as_ref().map_or("an earlier time", |answer| answer.closed_at.as_str())
+            ),
+            _ if !self.closures.enabled() => "billing is not configured on this server".to_owned(),
+            _ => "billing was not told of a disable of this account".to_owned(),
+        };
+        let after = self.accounts.get(id).unwrap_or_else(|| account.clone());
+        Ok(json!({
+            "action": "enable",
+            "changed": true,
+            "account": account_json(&after, self.workspaces.of_account(id).len()),
+            "billing": self.billing_json(cancelled.as_ref().or(latest.as_ref())),
+            "note": note,
+        }))
+    }
+
+    async fn delete_account(&self, account: &Account, by: &Requester, sign_ins: usize) -> ServerResult<Value> {
+        use graphrt_console::audit::{Actor, Event};
+        let id = account.id.as_str();
+        let closure = self.closures.enqueue(OwnerKind::Account, id, ClosureAction::Delete, &by.reason, &by.actor)?;
+        let left = match self.workspaces.remove_account(id) {
+            Ok(left) => left,
+            Err(error) => {
+                // Nothing of the account changed: billing must not close it either.
+                if closure.is_some() {
+                    self.closures.cancel(OwnerKind::Account, id, ClosureAction::Delete)?;
+                }
+                return Err(error);
+            }
+        };
+        let admin = Actor { kind: "admin".into(), id: by.client.clone(), email: Some(by.actor.clone()), role: None };
+        for (workspace, role, invites) in &left {
+            if role.is_some() {
+                self.membership_changed(workspace, id, None);
+            }
+            if let Ok(files) = self.workspaces.files(workspace) {
+                files.record(
+                    Event::ok(admin.clone(), "member.remove")
+                        .target(id.to_owned())
+                        .details(json!({ "why": "account deleted by the operator", "invites_removed": invites })),
+                );
+            }
+        }
+        let closed = self.close_sessions_of(id, "this account was deleted");
+        self.accounts.delete(id)?;
+        let closure = match closure {
+            Some(closure) => self.send_closure_now(&closure.id).await,
+            None => None,
+        };
+        let workspaces: Vec<Value> = left
+            .iter()
+            .map(|(ws, role, invites)| json!({ "workspace": ws, "role": role, "invites_removed": invites }))
+            .collect();
+        Ok(json!({
+            "action": "delete",
+            "changed": true,
+            "account": { "id": id, "email": account.email, "name": account.name },
+            "sign_ins_ended": sign_ins,
+            "sessions_closed": closed,
+            "left_workspaces": workspaces,
+            "billing": self.billing_json(closure.as_ref()),
+            "what_stays": WHAT_STAYS,
+        }))
+    }
+
+    /// The sync sessions `account` has open now.
+    pub(crate) fn open_sessions(&self, account: &str) -> usize {
+        self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(account).copied().unwrap_or(0)
+    }
+
+    /// Close every sync session of `account` with `reason`.
+    ///
+    /// @returns The number that were open.
+    pub(crate) fn close_sessions_of(&self, account: &str, reason: &str) -> usize {
+        let open = self.open_sessions(account);
+        for workspace in self.workspaces.ids() {
+            for room in self.rooms.of_workspace(&workspace) {
+                room.notify(Some(account), &super::room::Outgoing::Close(reason.into()));
+            }
+        }
+        open
+    }
+
     /// One workspace with its members.
     ///
     /// @throws ServerError::NotFound - When there is no such workspace.
@@ -336,7 +738,7 @@ mod tests {
     const NOW: u64 = 1_797_500_000;
 
     fn clients() -> Vec<AdminClient> {
-        vec![AdminClient::new("hq", KEY).unwrap()]
+        vec![AdminClient::new("hq", KEY, AdminAccess::Read).unwrap()]
     }
 
     fn request(path: &str) -> Signed {
@@ -435,8 +837,8 @@ mod tests {
 
     #[test]
     fn a_short_key_is_refused_at_start_and_the_key_is_never_printed() {
-        assert!(AdminClient::new("hq", "too-short").is_err());
-        let text = format!("{:?}", AdminClient::new("hq", KEY).unwrap());
+        assert!(AdminClient::new("hq", "too-short", AdminAccess::Read).is_err());
+        let text = format!("{:?}", AdminClient::new("hq", KEY, AdminAccess::Read).unwrap());
         assert!(!text.contains("0123456789"), "{text}");
     }
 

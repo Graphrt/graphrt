@@ -110,6 +110,90 @@ the same value Catalyst Labs HQ holds as `modules/collab/key`), writes it to
 `collab.env` and restarts the server. Run it again with a new value to rotate
 the key; the old one stops working at once.
 
+## Closing accounts and teams (runbook)
+
+The operator disables, enables and deletes accounts on the running server, without editing a
+file or restarting it ([docs/collab.md](../../../docs/collab.md#closing-accounts-and-teams)).
+With `billing` configured, billing (`https://billing.graphrt.com`) also revokes the account's or
+the team's Graphrt API keys and deletes its stored provider keys.
+
+### Set it up (once)
+
+Nothing of this is on today: the hosted config has no `ops` client and no `billing` section, so
+the server sends nothing to billing and the `hq` client stays read only. In this order:
+
+1. The version with closures (2.2 or a `main` build after it) runs at collab.graphrt.com
+   (`curl -s https://collab.graphrt.com/v1/info | jq -r .version`).
+2. Billing has `POST /v1/service/closures` live and a token with the `closures` scope only
+   (billing's `BILLING_COLLAB_TOKEN`).
+3. The keys go to `collab.env` on the host, each read without echo:
+
+   ```sh
+   DEPLOY_HOST=root@collab.graphrt.com deploy/collab/hosted/set-admin-key.sh ops
+   DEPLOY_HOST=root@collab.graphrt.com deploy/collab/hosted/set-billing-token.sh
+   ```
+
+   The `ops` key is a new one (`openssl rand -hex 32`), not HQ's, kept in the operators' secret
+   store. Both scripts restart the server, which ignores the variables until the config names them.
+4. A pull request adds to `collab-hosted.yaml`:
+
+   ```yaml
+   admin:
+     clients:
+       - id: hq
+         key_env: GRAPHRT_COLLAB_ADMIN_HQ_KEY
+       - id: ops
+         key_env: GRAPHRT_COLLAB_ADMIN_OPS_KEY
+         access: close
+   billing:
+     url: https://billing.graphrt.com
+     token_env: GRAPHRT_COLLAB_BILLING_TOKEN
+   ```
+
+   `collab-config.yml` checks it with the image that runs there, and its deploy starts the server
+   with it. A server whose config names a key that is not in `collab.env` does not start, and the
+   deploy rolls back.
+5. Check with a dry run of a test account (nothing changes):
+   `graphrt collab admin disable <acct_...> --dry-run` answers `"tell_billing": true`.
+
+### Close an account
+
+```sh
+export GRAPHRT_COLLAB_ADMIN_URL=https://collab.graphrt.com GRAPHRT_COLLAB_ADMIN_CLIENT=ops
+export GRAPHRT_COLLAB_ADMIN_ACTOR=<your email>
+read -rs GRAPHRT_COLLAB_ADMIN_KEY && export GRAPHRT_COLLAB_ADMIN_KEY   # the ops key
+graphrt collab admin account <acct_...>                       # who it is, its teams
+graphrt collab admin disable <acct_...> --dry-run             # what would happen
+graphrt collab admin disable <acct_...> --confirm <email or name> --reason "<why>"
+```
+
+The answer says how many sign ins ended, how many sessions closed, and billing's part:
+`revoked_api_keys`, `deleted_provider_keys`, each wallet with the paid credit left
+(`remaining_topup_micro`, micro credits, the sum in `paid_credit_left_micro`) and
+`untouched_team_keys` (team keys the person made that stay live: tell that team's owner).
+`"state": "pending"` means billing has not answered yet: the server keeps sending it.
+
+To delete, the same with `delete`. It is refused while the account is the only owner of a team,
+and the error names those teams: another owner there first, or the team is removed in Studio.
+What stays after a delete is in docs/collab.md ("What stays of a deleted account"): audit logs
+365 days, backups 14 days, disk snapshots 7 days, CloudWatch 30 days.
+
+`enable` lets the person sign in again. It does **not** reopen billing: when billing had already
+closed the account, ask billing's operators to reopen it (`POST /v1/service/closures/reopen`, their
+ops token). A disable billing had not answered yet is cancelled and nothing was closed there.
+
+### Closures waiting for billing
+
+```sh
+graphrt collab admin closures --state pending     # waiting, with attempts and the last error
+graphrt collab admin closures --state failed      # billing refused (400, 409): look at last_error
+graphrt collab admin retry --reason "billing is back"
+```
+
+A pending closure is sent again on its own (30 seconds, doubling to an hour, and at every start).
+A `401` or `403` from billing means the token in `collab.env` is wrong or lacks the `closures`
+scope: fix it with `set-billing-token.sh`, then `retry`.
+
 ## Logs and alarms
 
 The server logs to stderr. On a host set up with Graphrt/graphrt-landing-page
@@ -150,8 +234,8 @@ file somewhere safe, apart from the backups.
 `crates/graphrt-collab/tests/live_smoke.rs` checks a deployed server end to
 end: two clients co-edit a project, an outsider is refused, and the free
 plan's quotas hold. It makes accounts and workspaces, and deletes the
-workspaces again at the end (the accounts stay: the server has no API to delete
-one). Without the variables it does nothing (CI).
+workspaces again at the end (the accounts stay: deleting one takes the admin API's
+`ops` client, which the smoke test does not hold). Without the variables it does nothing (CI).
 
 Every release runs it against https://collab.graphrt.com, right after the deploy
 checked `/v1/info` (`smoke: true` of the `collab` job in `release.yml`,

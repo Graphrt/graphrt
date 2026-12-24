@@ -243,7 +243,12 @@ fn handle(
         Frame::AwarenessQuery => Ok(vec![Frame::Awareness(room.all_presence())]),
         Frame::Auth(_) => Ok(vec![]),
         Frame::Control(Control::Token { token }) => match server.signing.verify(&token, now_ms() / 1000) {
-            Ok(claims) if claims.sub == account.id && claims.ws.as_deref() == Some(workspace) => {
+            // The account is looked up again: a disabled or deleted one keeps no session open.
+            Ok(claims)
+                if claims.sub == account.id
+                    && claims.ws.as_deref() == Some(workspace)
+                    && server.accounts.get(&account.id).is_some_and(|a| !a.disabled) =>
+            {
                 *expires_secs = claims.exp;
                 Ok(vec![])
             }

@@ -339,7 +339,9 @@ environments. It needs the API key. Off unless given. See
 where people edit agent projects together in real time. `graphrt collab
 invite --config collab.yaml --workspace NAME` makes the first owner's invite,
 `graphrt collab check` checks a config, `graphrt collab key` prints a new key.
-The command is not in the release binaries (archives, `install.sh`, npm,
+`graphrt collab admin` calls the operator's admin API of a running server (show,
+disable, enable and delete accounts, closures waiting for billing), see
+[collab.md](collab.md#closing-accounts-and-teams). The command is not in the release binaries (archives, `install.sh`, npm,
 Homebrew). It is in the `:<version>-collab` image and in a build with
 `--features collab`, see [collab.md](collab.md#quick-start-local).
 
