@@ -230,7 +230,7 @@ fn groups(messages: &[Message], keep_turns: usize, work: &Work) -> Vec<Group> {
             (Role::Assistant, false) | (Role::Tool, _) => m.role == Role::Tool,
             (Role::System, _) | (Role::Assistant, true) => false,
         };
-        while messages.get(index).is_some_and(&follows) {
+        while messages.get(index).is_some_and(follows) {
             index += 1;
         }
         if message.role == Role::User {

@@ -91,7 +91,7 @@ impl Confusion {
             let label_pass = f64::from(self.tp + self.fn_) / n;
             let pe = judge_pass * label_pass + (1.0 - judge_pass) * (1.0 - label_pass);
             // Kappa is undefined when chance agreement is certain (one class only).
-            (pe < 1.0 - 1e-12).then(|| (po - pe) / (1.0 - pe))
+            (pe < 1.0 - 1e-12).then_some((po - pe) / (1.0 - pe))
         });
         Agreement {
             agreement: observed,

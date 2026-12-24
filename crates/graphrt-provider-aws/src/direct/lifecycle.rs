@@ -883,7 +883,7 @@ impl LambdaDirect {
         let number = self
             .publish(&configuration, &image_uri, &architecture, existing.is_some(), &description)
             .await
-            .map_err(&failure)?;
+            .map_err(failure)?;
         event(&mut progress, Step::Starting, StepStatus::Done, format!("Lambda version {number}"));
 
         event(
@@ -892,9 +892,9 @@ impl LambdaDirect {
             StepStatus::Running,
             "starting the new version and calling /readyz (first start takes a few seconds)",
         );
-        let paused = self.reserved_concurrency().await.map_err(&failure)? == Some(0);
+        let paused = self.reserved_concurrency().await.map_err(failure)? == Some(0);
         if paused {
-            self.lift_pause().await.map_err(&failure)?;
+            self.lift_pause().await.map_err(failure)?;
         }
         let crash_budget = if new_policy { MAX_START_CRASHES_NEW_POLICY } else { MAX_START_CRASHES };
         if let Err(error) = self.check_health(number, crash_budget, &references).await {
@@ -905,18 +905,18 @@ impl LambdaDirect {
             self.discard_version(number, &request.version).await;
             return Err(failure(error));
         }
-        self.point_live(number).await.map_err(&failure)?;
-        let url = self.ensure_function_url().await.map_err(&failure)?;
-        let removed = self.prune(number).await.map_err(&failure)?;
-        let dropped = if request.drop_store && had_bucket { bucket.delete().await.map_err(&failure)? } else { false };
+        self.point_live(number).await.map_err(failure)?;
+        let url = self.ensure_function_url().await.map_err(failure)?;
+        let removed = self.prune(number).await.map_err(failure)?;
+        let dropped = if request.drop_store && had_bucket { bucket.delete().await.map_err(failure)? } else { false };
         if dropped && request.role_arn.is_none() {
-            account::delete_store_policy(&self.iam, &self.role_name()).await.map_err(&failure)?;
+            account::delete_store_policy(&self.iam, &self.role_name()).await.map_err(failure)?;
         }
         let schedules = match &request.schedules {
             Some(wanted) => {
                 let api_key = secrets.get(API_KEY_ENV).map(String::as_str).unwrap_or_default();
                 event(&mut progress, Step::Checking, StepStatus::Running, "schedules");
-                let names = self.apply_schedules(request, wanted, api_key).await.map_err(&failure)?;
+                let names = self.apply_schedules(request, wanted, api_key).await.map_err(failure)?;
                 Some(names)
             }
             None => None,
