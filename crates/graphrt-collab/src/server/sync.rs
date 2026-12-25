@@ -95,6 +95,12 @@ pub(crate) async fn run(server: Arc<Server>, socket: WebSocket, session: Session
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut heard = tokio::time::Instant::now();
+    // Looked up again after the join: a disable that came between the check before the upgrade
+    // and the join found no session to close.
+    if open && !server.accounts.get(&account.id).is_some_and(|a| !a.disabled) {
+        close_reason = Some("this account was disabled".into());
+        open = false;
+    }
     while open {
         let until_expiry = Duration::from_secs(expires_secs.saturating_sub(now_ms() / 1000));
         tokio::select! {
@@ -243,7 +249,12 @@ fn handle(
         Frame::AwarenessQuery => Ok(vec![Frame::Awareness(room.all_presence())]),
         Frame::Auth(_) => Ok(vec![]),
         Frame::Control(Control::Token { token }) => match server.signing.verify(&token, now_ms() / 1000) {
-            Ok(claims) if claims.sub == account.id && claims.ws.as_deref() == Some(workspace) => {
+            // The account is looked up again: a disabled or deleted one keeps no session open.
+            Ok(claims)
+                if claims.sub == account.id
+                    && claims.ws.as_deref() == Some(workspace)
+                    && server.accounts.get(&account.id).is_some_and(|a| !a.disabled) =>
+            {
                 *expires_secs = claims.exp;
                 Ok(vec![])
             }

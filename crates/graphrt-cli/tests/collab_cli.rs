@@ -573,3 +573,135 @@ fn check_and_key_commands() {
     let key = graphrt(&["collab", "key"]);
     assert_eq!(String::from_utf8_lossy(&key.stdout).trim().len(), 64);
 }
+
+/// `graphrt` with `envs` set (and the variables of the billing test removed otherwise).
+fn graphrt_with(args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"));
+    command
+        .args(args)
+        .env_remove("GRAPHRT_COLLAB_CONFIG")
+        .env_remove("GRAPHRT_COLLAB_BILLING_TOKEN")
+        .env_remove("GRAPHRT_COLLAB_ADMIN_OPS_KEY")
+        .env_remove("GRAPHRT_COLLAB_ADMIN_KEY");
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
+
+/// The real binary with `billing.url`: `check` needs the token variable, `serve` reads it, and
+/// `graphrt collab admin disable` closes an account there and at a fake billing.
+#[tokio::test]
+async fn billing_closures_through_the_real_binary() {
+    const TOKEN: &str = "a-billing-token-for-the-cli-test-000001";
+    const OPS_KEY: &str = "an-ops-key-of-at-least-32-characters-0001";
+    let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let billing = {
+        let calls = Arc::clone(&calls);
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", tcp.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/service/closures",
+            post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                let calls = Arc::clone(&calls);
+                async move {
+                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default();
+                    calls.lock().unwrap().push((auth.to_owned(), body.clone()));
+                    Json(json!({
+                        "owner_kind": body["owner_kind"], "owner_id": body["owner_id"], "action": body["action"],
+                        "closed_at": "2026-12-24T10:00:00Z", "revoked_api_keys": 1, "deleted_provider_keys": 0,
+                        "known_owner": true, "wallets": [], "untouched_team_keys": [],
+                    }))
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(tcp, app).await.unwrap() });
+        url
+    };
+    let dir = TempDir::new("billing");
+    let addr = free_addr();
+    let config = dir.0.join("collab.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "mode: hosted\npublic_url: http://{addr}\nlisten: {addr}\ndata_dir: {}\nauth: {{ invite_accounts: true }}\n\
+admin:\n  clients:\n    - {{ id: ops, key_env: GRAPHRT_COLLAB_ADMIN_OPS_KEY, access: close }}\n\
+billing: {{ url: '{billing}', timeout_seconds: 5 }}\n",
+            dir.0.join("data").display()
+        ),
+    )
+    .unwrap();
+    let config = config.to_str().unwrap().to_owned();
+    let keys = [("GRAPHRT_COLLAB_ADMIN_OPS_KEY", OPS_KEY), ("GRAPHRT_COLLAB_BILLING_TOKEN", TOKEN)];
+
+    let without = graphrt_with(&["collab", "check", "--config", &config], &keys[..1]);
+    assert!(!without.status.success());
+    assert!(String::from_utf8_lossy(&without.stderr).contains("$GRAPHRT_COLLAB_BILLING_TOKEN"));
+    let with = graphrt_with(&["collab", "check", "--config", &config], &keys);
+    assert!(with.status.success(), "{}", String::from_utf8_lossy(&with.stderr));
+
+    let invite = graphrt_with(&["collab", "invite", "--config", &config, "--workspace", "Acme"], &keys);
+    assert!(invite.status.success(), "{}", String::from_utf8_lossy(&invite.stderr));
+    let stdout = String::from_utf8_lossy(&invite.stdout).into_owned();
+    let code = stdout.lines().find_map(|l| l.strip_prefix("code:")).unwrap().trim().to_owned();
+
+    let log = dir.0.join("collab.log");
+    let mut serve = std::process::Command::new(env!("CARGO_BIN_EXE_graphrt"));
+    serve
+        .args(["collab", "serve", "--config", &config])
+        .env_remove("GRAPHRT_COLLAB_SIGNING_KEY")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap());
+    for (name, value) in keys {
+        serve.env(name, value);
+    }
+    let server =
+        Server { addr: addr.clone(), child: serve.spawn().unwrap(), log: log.clone(), config: PathBuf::from(&config) };
+    let mut up = false;
+    for _ in 0..1500 {
+        if std::net::TcpStream::connect(&server.addr).is_ok() {
+            up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(up, "graphrt collab did not start:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
+
+    let body = json!({ "code": code, "name": "Ana" }).to_string();
+    let joined = request(&addr, "POST", "/v1/invites/redeem", &[("content-type", "application/json")], body.as_bytes());
+    assert_eq!(joined.status, 200, "{:?}", joined.json());
+    let account = joined.json()["account"]["id"].as_str().unwrap().to_owned();
+
+    let admin_env = [
+        ("GRAPHRT_COLLAB_ADMIN_URL", format!("http://{addr}")),
+        ("GRAPHRT_COLLAB_ADMIN_CLIENT", "ops".to_owned()),
+        ("GRAPHRT_COLLAB_ADMIN_ACTOR", "ops@graphrt.example".to_owned()),
+        ("GRAPHRT_COLLAB_ADMIN_KEY", OPS_KEY.to_owned()),
+    ];
+    let admin_env: Vec<(&str, &str)> = admin_env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let disable = tokio::task::spawn_blocking({
+        let account = account.clone();
+        let admin_env: Vec<(String, String)> =
+            admin_env.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+        move || {
+            let envs: Vec<(&str, &str)> = admin_env.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+            graphrt_with(
+                &["collab", "admin", "disable", &account, "--confirm", "Ana", "--reason", "cli test", "--final"],
+                &envs,
+            )
+        }
+    })
+    .await
+    .unwrap();
+    assert!(disable.status.success(), "{}", String::from_utf8_lossy(&disable.stderr));
+    let answer: Value = serde_json::from_slice(&disable.stdout).unwrap();
+    assert_eq!(answer["changed"], true, "{answer}");
+    assert_eq!(answer["billing"]["state"], "done", "{answer}");
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, format!("Bearer {TOKEN}"));
+    assert_eq!(calls[0].1["owner_id"], account);
+    assert_eq!(calls[0].1["requested_by"], "ops@graphrt.example");
+    drop(admin_env);
+    drop(server);
+}

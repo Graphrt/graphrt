@@ -22,6 +22,7 @@ How it works inside: [design/collab.md](design/collab.md).
 - [Plugin services](#plugin-services)
 - [Security](#security)
 - [API](#api)
+- [Closing accounts and teams](#closing-accounts-and-teams): disable, enable and delete accounts, and what billing is told
 - [Operations](#operations): backups, logs, limits, upgrades
 
 ## Quick start (local)
@@ -468,8 +469,10 @@ preview.
 
 ### The operator's admin API (preview)
 
-For the people who **run** a hosted server, not for a team's owner: read only lists of every
-account and every workspace, for an internal dashboard. It is **off by default**. On a server
+For the people who **run** a hosted server, not for a team's owner: lists of every account and
+every workspace for an internal dashboard and, for a client with `access: close`, disabling,
+enabling and deleting accounts ([Closing accounts and teams](#closing-accounts-and-teams)). It is
+**off by default**. On a server
 whose config lists no admin client these routes do not exist (`404`, the same answer as any
 unknown route). It is **preview**: not part of the stable routes, not in the OpenAPI file, and
 it may change between releases.
@@ -477,12 +480,17 @@ it may change between releases.
 ```yaml
 admin:
   clients:
-    - id: ops                           # what the service sends as x-admin-client
-      key_env: GRAPHRT_COLLAB_ADMIN_OPS_KEY   # the variable that holds its key, never the key itself
+    - id: hq                            # what the service sends as x-admin-client
+      key_env: GRAPHRT_COLLAB_ADMIN_HQ_KEY    # the variable that holds its key, never the key itself
+    - id: ops
+      key_env: GRAPHRT_COLLAB_ADMIN_OPS_KEY
+      access: close                     # may also disable, enable and delete accounts
 ```
 
 The key (at least 32 characters) comes from the environment. A listed client whose variable is
-empty or too short stops the server from starting, so the API is never half configured.
+empty or too short stops the server from starting, so the API is never half configured. `access`
+is `read` unless it says `close`: a client of a dashboard keeps reading only, and a separate key
+closes accounts.
 
 | Route | What |
 | --- | --- |
@@ -490,10 +498,16 @@ empty or too short stops the server from starting, so the API is never half conf
 | `GET /v1/admin/accounts?cursor=&limit=` | a page of accounts in id order: id, kind, email, name, created, last seen, disabled, number of workspaces |
 | `GET /v1/admin/workspaces?cursor=&limit=` | a page of workspaces: id, name, created, owners, counts of members and projects, `managed_by` |
 | `GET /v1/admin/workspaces/{ws}` | one workspace with its members and their roles |
+| `GET /v1/admin/accounts/{id}` | one account: its workspaces and roles, its number of sign ins, its closures |
+| `GET /v1/admin/closures?state=` | what billing was told and what still waits (`pending`, `done`, `failed`, `cancelled`, `superseded`) |
+| `POST /v1/admin/accounts/{id}/disable`, `.../enable`, `.../delete` | change an account (`access: close`, a dry run with any client) |
+| `POST /v1/admin/closures` | close an owner at billing from here: a team, or an owner removed before (`access: close`, a dry run with any client) |
+| `POST /v1/admin/closures/retry` | send waiting closures now, `{"id": "clo_..."}` for one, also a failed one (`access: close`) |
 
 Lists answer `{ "items": [...], "next_cursor": "<id>" | null }`; `limit` is 1 to 200 (default 50).
 No answer holds a token, a refresh record, an invite code, a secret or the identity provider's
-subject. Nothing here changes anything.
+subject. Only the `POST` routes change anything, and only for a client with `access: close`
+(another client gets `403`, written to the audit log as `denied`).
 
 There is no bearer token. Every request is **signed** with the client's key (HMAC SHA-256) and
 says when it was signed and for whom:
@@ -515,14 +529,15 @@ A vector to check a client against: key `an-admin-key-of-at-least-32-characters-
 reason `weekly review`, empty body: signature
 `ab88a2a5449470ca37cfe4a35628978033048f70a81babc0daaeafcbceaaff6b`.
 
-The path is the one the client sends (with the path prefix of `public_url`, if any) and the body
-of these routes is empty. The actor, the request id and the reason are inside the signature (the
+The path is the one the client sends (with the path prefix of `public_url`, if any). The body
+of the `GET` routes is empty, and the signature covers the body of the `POST` routes as sent. The actor, the request id and the reason are inside the signature (the
 reason as it is sent, percent encoded; the audit log keeps it decoded), so what the audit log says
 is what the client signed. A wrong signature, an unknown client and a
 stale timestamp get the same `401`; a missing header is `400`. Refusals count against the
 address like failed sign ins (`429` past the limit); accepted requests do not. Every call is
-written to the server's audit log (`admin.stats`, `admin.accounts.list`, `admin.workspaces.list`,
-`admin.workspaces.get`, with the actor kind `admin`, the client id, the email it acted for, the
+written to the server's audit log (`admin.stats`, `admin.accounts.list`, `admin.accounts.get`,
+`admin.accounts.disable`, `admin.accounts.enable`, `admin.accounts.delete`, `admin.closures.list`,
+`admin.closures.create`, `admin.closures.retry`, `admin.workspaces.list`, `admin.workspaces.get`, with the actor kind `admin`, the client id, the email it acted for, the
 request id and the reason), and every refusal as `admin.auth`, `denied`.
 
 Errors are `{"error": {"code", "message"}}` with codes `unauthorized`,
@@ -551,8 +566,178 @@ every route), `server::http::start_housekeeping(&server)` once at start, and
 `into_make_service_with_connect_info::<SocketAddr>()` so rate limits see the
 client address.
 
+## Closing accounts and teams
+
+An operator turns off or deletes an account on a running server, with no file to edit and no
+restart, through the admin API (a client with `access: close`) or `graphrt collab admin`, which
+signs the same requests. On a server with `billing` (the hosted one), billing hears of it too:
+the account's or the team's Graphrt API keys stop working and its stored provider keys are
+deleted.
+
+### Disable, enable, delete
+
+```sh
+export GRAPHRT_COLLAB_ADMIN_URL=https://collab.example.com GRAPHRT_COLLAB_ADMIN_CLIENT=ops
+export GRAPHRT_COLLAB_ADMIN_ACTOR=you@example.com GRAPHRT_COLLAB_ADMIN_KEY=...   # the key, from your secret store
+graphrt collab admin account acct_0123456789abcdef01234567
+graphrt collab admin accounts --limit 200
+graphrt collab admin disable acct_0123456789abcdef01234567 --dry-run
+graphrt collab admin disable acct_0123456789abcdef01234567 --confirm ana@example.com --reason "abuse report 42"
+graphrt collab admin enable  acct_0123456789abcdef01234567 --confirm ana@example.com --reason "cleared"
+graphrt collab admin delete  acct_0123456789abcdef01234567 --confirm ana@example.com --reason "asked to be deleted"
+graphrt collab admin close --kind team --owner ws_0123456789abcdef01234567 --action disable --confirm Acme --reason "owner disabled"
+graphrt collab admin closures --state pending
+graphrt collab admin retry --reason "billing is back"
+graphrt collab admin retry --id clo_0123456789abcdef01234567 --reason "the edge is fixed"
+```
+
+The routes take `{"confirm": "<email or name>", "dry_run": false}` and the reason in
+`x-admin-reason` (needed except for a dry run). `confirm` must be the account's email (any case)
+or its name, so a mistyped account id changes nobody. A dry run changes nothing and answers what
+would happen (`would`), and whether `confirm` matches.
+
+| Action | What happens at once |
+| --- | --- |
+| `disable` | Every sign in (refresh token) of the account ends. Its access tokens are refused on the next request, also by `GET /v1/me`, which billing asks to check a token or a proof. A refresh answers `401`, so an app (Graphrt Studio too) ends its sign in. Its open sync sessions close (WebSocket close code 4000, `this account was disabled`). Signing in again is refused, also through Google or another identity provider (the app gets `access_denied`, `this account is disabled`). The open invites it made are refused while it is disabled. Billing is told (`disable`). |
+| `enable` | The account may sign in again. No old sign in comes back. Its invites work again. A disable billing has not answered yet is cancelled. A disable billing answered stays: see below. Refused (`409`) while a delete of the account was answered by billing or may have reached it (billing deletes for good): finish the delete instead. A delete that surely never left is cancelled. |
+| `delete` | The account is disabled first, then it leaves every workspace, the open invites it made are revoked, and its file is removed. Refused (`409`) while it is the only owner of a workspace: the error and the dry run name those workspaces. Make someone else an owner there, or close the team and delete its workspace first. When it stops half way (a disk error), the account stays disabled and a second delete finishes it. The same person signing in later gets a new account with a new id. Billing is told (`delete`). |
+
+A second identical call changes nothing and sends nothing again (`"changed": false`). A disable
+of an account that is disabled already sends a closure only when billing has none that waits or
+was answered for this disable (one answered before an enable and a later disable does not
+count): an account disabled before billing was configured, or whose last closure failed or was
+cancelled, is closed at billing that way.
+
+**Accounts made by an invite.** Such an account has no identity provider: its refresh token is
+its only way in. After a disable and an enable it cannot sign in again (the person would join
+with a new invite as a new account). The dry run says so (`cannot_sign_in_again_after_enable`),
+and a disable of such an account needs `"final_for_invite_account": true` (`--final`).
+
+**Teams the person alone owns.** A disable leaves the person's teams open at billing (an account
+closure closes the personal side only). The dry run and the answer list them (`only_owner_of`).
+Close each with `POST /v1/admin/closures` (below), `disable` keeps the workspace and can be
+reopened at billing, or remove the team in Studio.
+
+**What stays of a deleted account.** The audit logs of the server and of each workspace keep the
+account id, its email and what it did, for `audit.retention_days` (365 days on the hosted
+server), because they are hash chained and cannot be edited. The version history of each project
+it edited keeps its display name, and so does `updated_by` of the workspace secrets it set.
+Workspaces and projects keep the id of who created them. The closure record keeps the account id
+and the reason (90 days, longer while it failed). Backups of `data_dir` keep the account file as
+long as backups are kept (14 days of daily backups and 7 days of disk snapshots on the hosted
+server). The server's own log has account ids in warnings only (30 days in CloudWatch on the
+hosted server). Billing keeps its ledger.
+
+### Teams
+
+A team is a workspace. When a workspace is deleted, by an owner (`DELETE /v1/workspaces/{ws}`)
+or by the web client that manages it (`DELETE /v1/managed/workspaces/{ws}`, how Graphrt Studio
+removes a team), billing is told (`team`, `delete`, the workspace id) before the workspace goes.
+While billing is configured, an account deletes at most 20 workspaces a day (each delete leaves a
+closure). A suspended Studio team keeps its workspace here, so billing is not told: suspending is
+Studio's own step and does not reach this server.
+
+### Closing an owner at billing from here
+
+`POST /v1/admin/closures` (`access: close`) with
+`{"owner_kind": "team" | "account", "owner_id": "...", "action": "disable" | "delete", "confirm": "...", "dry_run": false}`
+sends a closure for an owner directly:
+
+- a team that exists here: `confirm` is its name. Only billing closes it (keys and wallet), the
+  workspace stays. Use `disable` for a team of a disabled person, so billing can reopen it.
+- a team or an account this server no longer has (removed before billing was configured, or
+  while an older version ran): `confirm` is the owner id again, and the action `delete`.
+- an account that is disabled here, with `disable`: `confirm` is its email or name.
+
+An open account is refused (`409`): use its own disable. So is `delete` of an account this server
+still has: use its own delete, which also removes it here. A closure of the same owner and action
+that still waits is given back instead of a second one.
+
+### Billing
+
+```yaml
+billing:
+  url: https://billing.example.com          # unset: no billing (every self hosted server)
+  token_env: GRAPHRT_COLLAB_BILLING_TOKEN   # the default, the token itself is in the environment
+  timeout_seconds: 10
+```
+
+Without `url` nothing is sent and nothing is stored. With `url` and no token the server does
+not start (`graphrt collab serve`, `check` and `invite` read the token from `token_env`). The
+token is billing's service token with the `closures` scope only.
+
+Each closure is `POST <url>/v1/service/closures` with `Authorization: Bearer <token>`, the
+header `idempotency-key: <closure id>` and
+
+```json
+{ "owner_kind": "account", "owner_id": "acct_0123456789abcdef01234567", "action": "disable",
+  "reason": "abuse report 42", "requested_by": "you@example.com" }
+```
+
+`owner_id` is the account id (`acct_...`, the `sub` of this server's access tokens and the
+`account.id` of `GET /v1/me`), or the workspace id (`ws_...`, the `id` in `workspaces` of
+`GET /v1/me`) for a team: the ids billing keeps for that owner. `requested_by` is the operator's
+email, `collab:<account id>` when an owner deleted a workspace, or `collab:client:<id>` when a
+web client did. The reason is cut to 256 bytes.
+
+A closure is written to `data_dir/closures/<id>.json` before anything changes, then sent at
+once. Before each request it is marked `maybe_reached_billing` on disk. When billing does not
+answer, answers `401`, `403`, `429`, `5xx`, an answer without billing's JSON error body (an HTML
+page of the edge), or something it cannot read, it stays `pending` and is sent again after 30
+seconds, doubling up to an hour, also after a restart (every waiting closure is sent when the
+server starts). A `429` (billing's or its edge's limit) ends the pass: the closures left are sent
+again after a minute (or the `Retry-After` billing gives), and it does not count as an attempt.
+Only a `400` or `409` with billing's own error code (`invalid_request`, `invalid_body`) is final:
+the closure is `failed` and waits for the operator, who can send it again with `retry` and its
+id. `409 owner_deleted` means billing has the owner deleted for good: a delete closure ends
+`done`, a disable `superseded`, both with `billing_deleted: true` and no alarm. Billing is idempotent per owner, so a closure sent
+twice changes nothing. A delete that went through here replaces a disable of the same owner that
+still waits (`superseded`). Each closure is read again right before its request, so one
+cancelled meanwhile is not sent.
+
+The answer of a change shows billing's part (`billing`): `state`, `attempts`,
+`maybe_reached_billing`, `last_error`, and when billing answered, `revoked_api_keys`,
+`deleted_provider_keys`, `known_owner` (`false`: billing did not know this owner before, most
+likely a wrong id, and the answer has a `warning`), each `wallets` entry (frozen, with
+`remaining_topup_micro`, the customer's own money left, or null with `needs_manual_review` when
+billing cannot tell, and the other fields billing sends, where null means not known, for example
+`has_transfers_in` when billing could not read the ledger in time), `untouched_team_keys` (team keys the
+person made that stay live: tell that team's owner to replace them) and
+`paid_credit_at_most_micro`, the sum of `remaining_topup_micro`, null when one is unknown. It is
+**at most** what may have to be given back: pay back only what billing's refund booking answers.
+Fields billing adds later are kept and shown as sent. A disable or delete waits a few seconds
+for billing (the billing timeout and two seconds) and answers `pending` when billing is slower,
+while the request finishes on its own. Every answer of billing is written to the server's audit
+log (`billing.closure`) as soon as it comes, also in a pass of `retry` or of the worker that is
+cut off later.
+
+**Enabling does not reopen billing.** Billing reopens an owner only with its own operators'
+token (`POST /v1/service/closures/reopen`). The note of `enable` says what is known:
+
+- billing answered the disable: it closed the account, ask billing's operators to reopen it.
+- the disable was cancelled and no request had left for it (`maybe_reached_billing: false`):
+  billing closed nothing.
+- the disable was cancelled after a request had left without a sure answer: it is not known,
+  check at billing and reopen (which answers `reopened: false` when nothing was closed).
+- billing refused it for sure: it closed nothing. No record here: check at billing.
+- billing has the owner deleted (`billing_deleted`): it cannot reopen it, the note says so.
+
+Its API keys stay revoked after a reopen: the person makes new ones.
+
+**Watching closures.** `GET /v1/admin/closures` and `GET /v1/admin/stats` have `counts`
+(`pending`, `failed`, `stuck`: pending longer than 15 minutes, and the oldest open one). The
+server writes one log line with the fixed word `collab_closure_stuck` for each failed or stuck
+closure, at most once an hour each, and `collab_closure_paid_credit_left` when billing answered
+with paid credit left (or an amount it could not tell). Log shipping can alarm on both.
+
+**What is kept.** Ended team closures 7 days, ended account closures 90 days (the newest of an
+account that is still disabled stays), at most 5000 ended closures in all. Pending and failed
+ones stay until they end.
+
 ## Operations
 
+- **Closures**: `GET /v1/admin/closures?state=pending` (or `graphrt collab admin closures --state
+  pending`) lists what still waits for billing. See [Closing accounts and teams](#closing-accounts-and-teams).
 - **Backups**: copy `data_dir` (plain files). A copy taken while the server
   runs is consistent per project: `state.bin` is replaced atomically and the
   log is append only.

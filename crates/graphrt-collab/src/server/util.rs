@@ -63,7 +63,10 @@ pub(crate) fn is_id(id: &str, prefix: &str) -> bool {
 /// @throws ServerError::Io - When the file cannot be written.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> ServerResult<()> {
     use std::io::Write as _;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    // Unique per call: two writers of the same file (threads of this process) never share it.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
     let result = (|| -> std::io::Result<()> {
         let mut file = graphrt_core::private_fs::create_file(&tmp)?;
         file.write_all(bytes)?;

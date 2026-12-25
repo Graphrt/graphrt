@@ -180,6 +180,10 @@ pub struct Workspaces {
     stamps: std::sync::Mutex<HashMap<String, Stamp>>,
 }
 
+/// A workspace an account left: its id, the role it had there (`None`: only its invites were
+/// there) and how many of its invites were revoked.
+pub type Left = (String, Option<Role>, usize);
+
 impl Workspaces {
     /// The workspaces in `data_dir/workspaces`.
     ///
@@ -226,14 +230,23 @@ impl Workspaces {
         }
         let path = self.file_of(id);
         let Some(stamp) = modified(&path) else { return };
+        // A short look first, with `stamps` alone (released at once).
+        if self.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id) == Some(&stamp) {
+            return;
+        }
+        // Then the order every writer uses: `inner` first, then `stamps` (update and save take
+        // them so, and two orders could make two threads wait for each other for ever). The
+        // stamp and the file are read again under both, as a writer may have come in between.
+        let mut inner = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stamps = self.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(stamp) = modified(&path) else { return };
         if stamps.get(id) == Some(&stamp) {
             return;
         }
         match read_json::<Workspace>(&path) {
             Ok(Some(workspace)) if workspace.id == id => {
                 stamps.insert(id.to_owned(), stamp);
-                self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_owned(), workspace);
+                inner.insert(id.to_owned(), workspace);
             }
             Ok(_) => {}
             Err(error) => eprintln!("warning: collab: {error}"),
@@ -450,6 +463,81 @@ impl Workspaces {
             w.members.remove(account);
             Ok(())
         })
+    }
+
+    /// The workspaces `account` is the only owner of: `(id, name)`, by name.
+    pub fn solely_owned_by(&self, account: &str) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = self
+            .snapshot()
+            .into_iter()
+            .filter(|w| w.role_of(account) == Some(Role::Owner) && w.owners() == 1)
+            .map(|w| (w.id, w.name))
+            .collect();
+        list.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    }
+
+    /// What [`Workspaces::remove_account`] would do: the memberships of `account` and the open
+    /// invites it made, `(workspace, role or None, invites)`.
+    pub fn traces_of(&self, account: &str) -> Vec<(String, Option<Role>, usize)> {
+        let mut list: Vec<(String, Option<Role>, usize)> = self
+            .snapshot()
+            .into_iter()
+            .filter_map(|w| {
+                let invites = w.invites.iter().filter(|i| i.created_by == account).count();
+                let role = w.role_of(account);
+                (role.is_some() || invites > 0).then_some((w.id, role, invites))
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    /// Take `account` out of every workspace: its memberships and the invites it made. Refused
+    /// as a whole, before anything changes, when it is the only owner of a workspace.
+    ///
+    /// @returns `(workspace, role or None, invites removed)` for each workspace that changed.
+    /// @throws ServerError::Conflict - When it is the only owner of a workspace.
+    pub fn remove_account(&self, account: &str) -> ServerResult<Vec<(String, Option<Role>, usize)>> {
+        match self.remove_account_partly(account) {
+            (changed, None) => Ok(changed),
+            (_, Some(error)) => Err(error),
+        }
+    }
+
+    /// [`Workspaces::remove_account`] that also gives back what changed before an error: the
+    /// workspaces it already left when a later one could not be written.
+    pub fn remove_account_partly(&self, account: &str) -> (Vec<Left>, Option<ServerError>) {
+        let owned = self.solely_owned_by(account);
+        if !owned.is_empty() {
+            let names: Vec<String> = owned.iter().map(|(id, name)| format!("{name} ({id})")).collect();
+            return (
+                Vec::new(),
+                Some(ServerError::Conflict(format!(
+                    "this account is the only owner of {}: make someone else an owner or delete the workspace first",
+                    names.join(", ")
+                ))),
+            );
+        }
+        let mut changed = Vec::new();
+        for (id, _, _) in self.traces_of(account) {
+            let result = self.update(&id, |w| {
+                if w.role_of(account) == Some(Role::Owner) && w.owners() == 1 {
+                    return Err(ServerError::Conflict(format!("this account became the only owner of {id}")));
+                }
+                let role = w.members.remove(account).map(|m| m.role);
+                let before = w.invites.len();
+                w.invites.retain(|i| i.created_by != account);
+                Ok((role, before - w.invites.len()))
+            });
+            match result {
+                Ok((role, invites)) => changed.push((id, role, invites)),
+                // Deleted meanwhile: nothing of the account is left there.
+                Err(ServerError::NotFound(_)) => {}
+                Err(error) => return (changed, Some(error)),
+            }
+        }
+        (changed, None)
     }
 
     /// Create an invite to workspace `id`.
@@ -694,6 +782,69 @@ mod tests {
         assert!(all.membership(&ws.id, "acct_c").is_err());
         let reopened = Workspaces::open(&dir, 30, None).unwrap();
         assert_eq!(reopened.get(&ws.id).unwrap().members.len(), 3);
+    }
+
+    /// One thread changes workspace Y in a loop while another rewrites the file of X from
+    /// outside (as `graphrt collab invite` next to a running server does) and reads X. The two
+    /// locks must be taken in one order, or both threads can wait for each other for ever.
+    #[test]
+    fn a_change_and_a_read_of_a_file_changed_outside_never_wait_for_each_other() {
+        let dir = temp_dir("ws-lock-order");
+        let all = std::sync::Arc::new(Workspaces::open(&dir, 30, None).unwrap());
+        let x = all.create("X", "acct_a").unwrap().id;
+        let y = all.create("Y", "acct_a").unwrap().id;
+        let (done, finished) = std::sync::mpsc::channel();
+        let writer = {
+            let all = std::sync::Arc::clone(&all);
+            let y = y.clone();
+            std::thread::spawn(move || {
+                for round in 0..300 {
+                    all.rename(&y, &format!("Y {round}")).unwrap();
+                }
+            })
+        };
+        let reader = {
+            let all = std::sync::Arc::clone(&all);
+            let path = dir.join("workspaces").join(&x).join("workspace.json");
+            std::thread::spawn(move || {
+                for round in 0..300 {
+                    let mut text: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    text["name"] = serde_json::json!(format!("X {round}"));
+                    std::fs::write(&path, serde_json::to_vec(&text).unwrap()).unwrap();
+                    assert!(all.get(&x).is_some());
+                }
+            })
+        };
+        std::thread::spawn(move || {
+            writer.join().unwrap();
+            reader.join().unwrap();
+            let _sent = done.send(());
+        });
+        finished.recv_timeout(std::time::Duration::from_secs(30)).expect("the two threads wait for each other");
+        assert_eq!(all.get(&y).unwrap().name, "Y 299");
+    }
+
+    #[test]
+    fn an_account_leaves_every_workspace_unless_it_is_the_only_owner() {
+        let dir = temp_dir("ws-remove-account");
+        let all = Workspaces::open(&dir, 30, None).unwrap();
+        let mine = all.create("Mine", "acct_a").unwrap();
+        let shared = all.create("Shared", "acct_b").unwrap();
+        all.set_role(&shared.id, "acct_a", Role::Owner, "acct_b", 100).unwrap();
+        let (_, _) = all.invite(&shared.id, Role::Viewer, None, 1, 24, "acct_a").unwrap();
+        let (_, _) = all.invite(&shared.id, Role::Viewer, None, 1, 24, "acct_b").unwrap();
+        assert_eq!(all.solely_owned_by("acct_a"), vec![(mine.id.clone(), "Mine".to_owned())]);
+        let refused = all.remove_account("acct_a");
+        assert!(matches!(&refused, Err(ServerError::Conflict(why)) if why.contains("Mine")), "{refused:?}");
+        assert_eq!(all.get(&shared.id).unwrap().invites.len(), 2, "nothing changed");
+        all.delete(&mine.id).unwrap();
+        assert_eq!(all.traces_of("acct_a"), vec![(shared.id.clone(), Some(Role::Owner), 1)]);
+        assert_eq!(all.remove_account("acct_a").unwrap(), vec![(shared.id.clone(), Some(Role::Owner), 1)]);
+        let after = all.get(&shared.id).unwrap();
+        assert!(after.role_of("acct_a").is_none());
+        assert_eq!(after.invites.len(), 1);
+        assert!(all.traces_of("acct_a").is_empty());
+        assert!(all.remove_account("acct_a").unwrap().is_empty(), "twice changes nothing");
     }
 
     #[test]

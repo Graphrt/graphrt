@@ -84,6 +84,60 @@ pub struct CollabConfig {
     /// The operator's admin API (preview). Off unless a client is listed.
     #[serde(default)]
     pub admin: AdminConfig,
+    /// Graphrt billing, told when an account or a team is closed. Off unless `url` is set.
+    #[serde(default)]
+    pub billing: BillingConfig,
+}
+
+/// Graphrt billing (**preview**): when an operator disables or deletes an account, or a team's
+/// workspace is deleted, the server tells billing, which revokes that owner's API keys and
+/// deletes its stored provider keys (`POST /v1/service/closures`). A self hosted server has no
+/// billing: without `url` nothing is sent and nothing is stored.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BillingConfig {
+    /// The billing API, e.g. `https://billing.example.com` (`https://` unless loopback).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The environment variable that holds billing's service token for closures. The token
+    /// never goes in this file. With `url` set, the server does not start without it.
+    #[serde(default = "default_billing_token_env")]
+    pub token_env: String,
+    /// Seconds one call may take. Default: 10.
+    #[serde(default = "default_billing_timeout")]
+    pub timeout_seconds: u64,
+}
+
+impl Default for BillingConfig {
+    fn default() -> Self {
+        Self { url: None, token_env: default_billing_token_env(), timeout_seconds: default_billing_timeout() }
+    }
+}
+
+impl BillingConfig {
+    /// The address of billing, `None` when it is off.
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref().map(str::trim).filter(|url| !url.is_empty())
+    }
+}
+
+fn default_billing_token_env() -> String {
+    "GRAPHRT_COLLAB_BILLING_TOKEN".into()
+}
+
+fn default_billing_timeout() -> u64 {
+    10
+}
+
+/// What an admin client may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminAccess {
+    /// Counts and lists only (the default).
+    #[default]
+    Read,
+    /// Also disable, enable and delete accounts, and retry closures waiting for billing.
+    Close,
 }
 
 /// The operator's admin API (**preview**): read only lists of every account and workspace, for
@@ -104,6 +158,9 @@ pub struct AdminClientConfig {
     /// The environment variable that holds the key requests are signed with (at least 32
     /// characters). The key never goes in this file. The server does not start without it.
     pub key_env: String,
+    /// `read` (default) or `close`: a client that may also disable, enable and delete accounts.
+    #[serde(default)]
+    pub access: AdminAccess,
 }
 
 /// A certificate and key in PEM files.
@@ -223,6 +280,14 @@ fn check_web_redirect(uri: &str) -> Result<(), String> {
 /// 1 to 32 of a to z, 0 to 9 and `-`.
 fn is_short_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// The name of an environment variable: A to Z, 0 to 9 and `_`, not starting with a digit.
+fn is_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !name.as_bytes().first().is_some_and(u8::is_ascii_digit)
 }
 
 impl Default for AuthConfig {
@@ -557,12 +622,7 @@ impl CollabConfig {
             if !is_short_id(&client.id) {
                 return invalid(format!("admin.clients: the id `{}` is 1 to 32 of a to z, 0 to 9 and -", client.id));
             }
-            let name = &client.key_env;
-            let variable = !name.is_empty()
-                && name.len() <= 128
-                && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                && !name.as_bytes().first().is_some_and(u8::is_ascii_digit);
-            if !variable {
+            if !is_env_name(&client.key_env) {
                 return invalid(format!(
                     "admin.clients.{}: `key_env` is the name of an environment variable (A to Z, 0 to 9, _), not the key",
                     client.id
@@ -571,6 +631,20 @@ impl CollabConfig {
             if self.admin.clients.iter().take(at).any(|earlier| earlier.id == client.id) {
                 return invalid(format!("admin.clients: the id `{}` is used twice", client.id));
             }
+        }
+        if let Some(url) = self.billing.url() {
+            let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|start| {
+                url.strip_prefix(start).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+            });
+            if !(url.starts_with("https://") || loopback) || url.contains(['?', '#']) {
+                return invalid(format!("billing.url `{url}` is an https:// address (http:// only on loopback)"));
+            }
+        }
+        if !is_env_name(&self.billing.token_env) {
+            return invalid("billing.token_env is the name of an environment variable (A to Z, 0 to 9, _)".into());
+        }
+        if self.billing.timeout_seconds == 0 || self.billing.timeout_seconds > 120 {
+            return invalid("billing.timeout_seconds is 1 to 120".into());
         }
         for (at, client) in self.auth.web_clients.iter().enumerate() {
             client.check().or_else(invalid)?;
@@ -709,6 +783,38 @@ mod tests {
         );
         let named = config(&format!("{base}    - {{id: a, name: Acme, issuer: 'https://a.example', client_id: c}}\n"));
         assert_eq!(named.unwrap().auth.all_providers()[0].display_name(), "Acme");
+    }
+
+    #[test]
+    fn admin_clients_read_unless_given_close() {
+        let base = "public_url: https://x.example\ndata_dir: /tmp/x\nadmin:\n  clients:\n";
+        let c = config(&format!("{base}    - {{id: hq, key_env: K}}\n    - {{id: ops, key_env: O, access: close}}\n"))
+            .unwrap();
+        assert_eq!(c.admin.clients[0].access, AdminAccess::Read);
+        assert_eq!(c.admin.clients[1].access, AdminAccess::Close);
+        assert!(config(&format!("{base}    - {{id: ops, key_env: O, access: write}}\n")).is_err());
+    }
+
+    #[test]
+    fn billing_is_off_by_default_and_checked() {
+        let base = "public_url: https://x.example\ndata_dir: /tmp/x\n";
+        let off = config(base).unwrap();
+        assert_eq!(off.billing.url(), None);
+        assert_eq!(off.billing.token_env, "GRAPHRT_COLLAB_BILLING_TOKEN");
+        assert_eq!(config(&format!("{base}billing: {{url: ''}}\n")).unwrap().billing.url(), None);
+        let on = config(&format!("{base}billing: {{url: 'https://billing.example.com', token_env: BILL}}\n")).unwrap();
+        assert_eq!(on.billing.url(), Some("https://billing.example.com"));
+        assert!(config(&format!("{base}billing: {{url: 'http://127.0.0.1:9000'}}\n")).is_ok());
+        for bad in [
+            "{url: 'http://billing.example.com'}",
+            "{url: 'http://127.0.0.1.example.com'}",
+            "{url: 'https://b.example?x=1'}",
+            "{url: 'https://b.example', token_env: 'the-token'}",
+            "{url: 'https://b.example', timeout_seconds: 0}",
+            "{url: 'https://b.example', extra: 1}",
+        ] {
+            assert!(config(&format!("{base}billing: {bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

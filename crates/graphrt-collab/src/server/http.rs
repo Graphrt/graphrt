@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::accounts::{Account, AccountKind, NewIdentity};
 use super::error::{ServerError, ServerResult};
-use super::room::{self, Outgoing};
+use super::room;
 use super::sync;
 use super::tls::{PeerAddr, TlsListener, server_config};
 use super::token::AccessClaims;
@@ -212,6 +212,10 @@ pub fn router(server: &Arc<Server>) -> Router {
         // The operator's admin API (preview): 404 unless `admin.clients` names a client.
         .route("/v1/admin/stats", get(admin_stats))
         .route("/v1/admin/accounts", get(admin_accounts))
+        .route("/v1/admin/accounts/{account}", get(admin_account))
+        .route("/v1/admin/accounts/{account}/{action}", post(admin_account_action))
+        .route("/v1/admin/closures", get(admin_closures).post(admin_close_owner))
+        .route("/v1/admin/closures/retry", post(admin_retry_closures))
         .route("/v1/admin/workspaces", get(admin_workspaces))
         .route("/v1/admin/workspaces/{ws}", get(admin_workspace))
         .route("/v1/workspaces/{ws}/audit", get(audit))
@@ -278,6 +282,7 @@ pub fn start_housekeeping(server: &Arc<Server>) {
 }
 
 fn spawn_housekeeping(server: &Arc<Server>) {
+    spawn_closure_worker(server);
     let weak = Arc::downgrade(server);
     tokio::spawn(async move {
         let mut minute = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -298,6 +303,42 @@ fn spawn_housekeeping(server: &Arc<Server>) {
                     }
                 }
             }
+            ticks += 1;
+        }
+    });
+}
+
+/// Workspaces one account may delete in a day while billing is configured.
+pub(crate) const WORKSPACE_DELETES_PER_DAY: u32 = 20;
+
+/// How often waiting closures are looked at (each has its own pause, see `closures.rs`).
+const CLOSURE_TICK: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Send closures waiting for billing: every one at start (also those left by a run that
+/// stopped), then each when its pause is over. Nothing runs without billing.
+fn spawn_closure_worker(server: &Arc<Server>) {
+    if !server.closures.enabled() {
+        return;
+    }
+    let weak = Arc::downgrade(server);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(CLOSURE_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut first = true;
+        let mut ticks: u64 = 0;
+        loop {
+            tick.tick().await;
+            let Some(server) = weak.upgrade() else { return };
+            server.closures.send(None, first, |closure| server.record_closure(closure)).await;
+            // Failed closures and those waiting too long, by age (also one whose send was cut
+            // off), at most once an hour each: a fixed word log shipping can alarm on.
+            for closure in server.closures.due_for_log() {
+                eprintln!("{}", super::admin::closure_stuck_line(&closure));
+            }
+            if ticks.is_multiple_of(4 * 60 * 24) {
+                server.prune_closures();
+            }
+            first = false;
             ticks += 1;
         }
     });
@@ -603,13 +644,38 @@ async fn callback(State(server): State<Arc<Server>>, ApiQuery(query): ApiQuery<C
     }
     let issuer = signer.issuer.as_str();
     let name = identity.name.clone().or_else(|| identity.email.clone()).unwrap_or_else(|| "Graphrt user".into());
-    let account = server.accounts.upsert(NewIdentity {
+    let upserted = server.accounts.upsert(NewIdentity {
         kind: AccountKind::Oidc,
         subject: format!("{issuer} {}", identity.subject),
         email: identity.email.clone(),
         name,
         groups: identity.groups.clone(),
-    })?;
+    });
+    let account = match upserted {
+        Ok(account) => account,
+        Err(ServerError::Forbidden(why)) => {
+            // A disabled account: back to the app with the reason, like any refused sign in.
+            server.record(
+                Event::ok(
+                    Actor {
+                        kind: "user".into(),
+                        id: identity.subject.clone(),
+                        email: identity.email.clone(),
+                        role: None,
+                    },
+                    "auth.sign_in",
+                )
+                .outcome("denied")
+                .details(json!({ "provider": signer.id, "why": why })),
+            );
+            return back(&[
+                ("error", "access_denied"),
+                ("error_description", "this account is disabled"),
+                ("state", &pending.client_state),
+            ]);
+        }
+        Err(error) => return Err(error.into()),
+    };
     server.record(Event::ok(actor(&account, None), "auth.sign_in"));
     let one_time = random_token()?;
     server.add_code(
@@ -789,7 +855,11 @@ async fn preview_invite(State(server): State<Arc<Server>>, request: Request) -> 
     let ws = super::workspaces::Workspaces::invite_target(code).ok_or_else(invalid)?;
     let workspace = server.workspaces.get(ws).ok_or_else(invalid)?;
     let hash = sha256_hex(code.as_bytes());
-    let invite = workspace.invites.iter().find(|i| i.matches(&hash) && i.usable(now_ms())).ok_or_else(invalid)?;
+    let invite = workspace
+        .invites
+        .iter()
+        .find(|i| i.matches(&hash) && i.usable(now_ms()) && server.invite_maker_may(&i.created_by))
+        .ok_or_else(invalid)?;
     let inviter = server.accounts.get(&invite.created_by).map(|a| a.name);
     ok(json!({
         "workspace": { "id": workspace.id, "name": workspace.name },
@@ -834,6 +904,19 @@ async fn redeem_invite(State(server): State<Arc<Server>>, request: Request) -> A
         Some(token) => Some(server.caller_of(token)?),
         None => None,
     };
+    // An invite of an account that was disabled or deleted is not usable: else a disabled
+    // person would come back with a link they made before.
+    if let Some(ws) = super::workspaces::Workspaces::invite_target(&code) {
+        let hash = sha256_hex(code.as_bytes());
+        let refused = server
+            .workspaces
+            .get(ws)
+            .and_then(|w| w.invites.iter().find(|i| i.matches(&hash)).map(|i| i.created_by.clone()))
+            .is_some_and(|maker| !server.invite_maker_may(&maker));
+        if refused {
+            return Err(ServerError::NotFound("this invite is not valid (used, expired or revoked)".into()).into());
+        }
+    }
     let (account, refresh) = match signed_in {
         Some(caller) => (caller.account, None),
         None => {
@@ -1030,11 +1113,23 @@ async fn rename_workspace(
 async fn delete_workspace(State(server): State<Arc<Server>>, headers: HeaderMap, Path(ws): Path<String>) -> ApiResult {
     let caller = server.caller(&headers)?;
     let member = server.member(&caller, &ws, Role::Owner, "workspace.delete")?;
+    // Each delete leaves a closure for billing: a day's deletes per account are bounded.
+    if server.closures.enabled() && !server.workspace_deletes.allow(&caller.account.id) {
+        return Err(ServerError::TooMany(format!(
+            "an account deletes at most {WORKSPACE_DELETES_PER_DAY} workspaces a day, try again tomorrow"
+        ))
+        .into());
+    }
+    let closure =
+        server.close_team(&ws, "the workspace was deleted by its owner", &format!("collab:{}", caller.account.id))?;
     for project in member.workspace.projects.keys() {
         server.rooms.close_now(&ws, project, "the workspace was deleted");
     }
     server.workspaces.delete(&ws)?;
-    server.record(Event::ok(actor(&caller.account, Some(member.role)), "workspace.delete").target(ws));
+    server.record(Event::ok(actor(&caller.account, Some(member.role)), "workspace.delete").target(ws.clone()));
+    // A disable of the team that still waits, or failed, is not needed now.
+    server.closures.supersede_waiting_disable(super::closures::OwnerKind::Team, &ws);
+    server.send_closure_soon(closure);
     ok(json!({ "deleted": true }))
 }
 
@@ -1133,11 +1228,14 @@ async fn delete_managed_workspace(
         server.record(Event::ok(by(), "workspace.delete").outcome("denied").status(403).target(ws));
         return Err(ServerError::Forbidden("this workspace is not managed by this client".into()).into());
     }
+    let closure = server.close_team(&ws, "the team was removed", &format!("collab:client:{}", client.id))?;
     for project in workspace.projects.keys() {
         server.rooms.close_now(&ws, project, "the workspace was deleted");
     }
     server.workspaces.delete(&ws)?;
-    server.record(Event::ok(by(), "workspace.delete").target(ws));
+    server.record(Event::ok(by(), "workspace.delete").target(ws.clone()));
+    server.closures.supersede_waiting_disable(super::closures::OwnerKind::Team, &ws);
+    server.send_closure_soon(closure);
     ok(json!({ "deleted": true }))
 }
 
@@ -1693,11 +1791,38 @@ impl super::room::Room {
     }
 }
 
+impl Server {
+    /// Keep a closure of team `ws` for billing, before the workspace goes (nothing is kept
+    /// without billing). A closure that cannot be written stops the delete.
+    ///
+    /// @throws ServerError::Io - When the closure cannot be written.
+    fn close_team(&self, ws: &str, reason: &str, requested_by: &str) -> ServerResult<Option<String>> {
+        let closure = self.closures.enqueue(
+            super::closures::OwnerKind::Team,
+            ws,
+            super::closures::ClosureAction::Delete,
+            reason,
+            requested_by,
+        )?;
+        Ok(closure.map(|closure| closure.id))
+    }
+
+    /// Send closure `id` in the background: the answer of the request does not wait for billing.
+    fn send_closure_soon(self: &Arc<Self>, id: Option<String>) {
+        let Some(id) = id else { return };
+        let server = Arc::clone(self);
+        tokio::spawn(async move {
+            server.send_closure_now(&id).await;
+        });
+    }
+}
+
 // ---------------------------------------------------------------- the operator's admin API
 
 /// Who signed an admin request.
 struct AdminCaller {
     client: String,
+    access: super::config::AdminAccess,
     actor: String,
     request_id: String,
     reason: String,
@@ -1722,6 +1847,11 @@ impl AdminCaller {
 /// clients the route does not exist (404, like any unknown route). A refused request is written
 /// to the audit log and counted against the address, like a failed sign in; an accepted one is not.
 fn admin_caller(server: &Server, request: &Request) -> Result<AdminCaller, ApiError> {
+    admin_caller_with(server, request, b"")
+}
+
+/// [`admin_caller`] for a request with a body (`body`, which the signature covers).
+fn admin_caller_with(server: &Server, request: &Request, body: &[u8]) -> Result<AdminCaller, ApiError> {
     if !server.admin_enabled() {
         return Err(ServerError::NotFound("no such route".into()).into());
     }
@@ -1741,17 +1871,18 @@ fn admin_caller(server: &Server, request: &Request) -> Result<AdminCaller, ApiEr
     let uri = request.uri();
     let path_and_query =
         format!("{}{}", server.public.prefix, uri.path_and_query().map_or_else(|| uri.path(), |pq| pq.as_str()));
-    // The routes of this API take no body, so the signature covers the empty one.
+    // The signature covers the body (empty for the reads).
     match super::admin::verify(
         &server.admin_clients,
         &signed,
         request.method().as_str(),
         &path_and_query,
-        b"",
+        body,
         now_ms() / 1000,
     ) {
         Ok(client) => Ok(AdminCaller {
             client: client.id.clone(),
+            access: client.access,
             actor: signed.actor,
             request_id: signed.request_id,
             reason: super::admin::decode_reason(&signed.reason),
@@ -1807,6 +1938,187 @@ async fn admin_workspaces(
     ok(server.admin_workspaces(page.cursor.as_deref(), super::admin::page_size(page.limit)))
 }
 
+async fn admin_account(State(server): State<Arc<Server>>, Path(id): Path<String>, request: Request) -> ApiResult {
+    let caller = admin_caller(&server, &request)?;
+    let found = server.admin_account(&id);
+    let event = caller.event("admin.accounts.get").target(id);
+    server.record(if found.is_ok() { event } else { event.status(404) });
+    ok(found?)
+}
+
+/// The body of an admin request that has one, and the request without it.
+async fn split_body(request: Request) -> Result<(Request, axum::body::Bytes), ApiError> {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES)
+        .await
+        .map_err(|_| ServerError::BadRequest("the body is too large".into()))?;
+    Ok((Request::from_parts(parts, axum::body::Body::empty()), bytes))
+}
+
+/// A client that may change things (`access: close`), else 403 in the audit log.
+fn may_close(server: &Server, caller: &AdminCaller, action: &str, target: &str) -> Result<(), ApiError> {
+    if caller.access == super::config::AdminAccess::Close {
+        return Ok(());
+    }
+    server.record(caller.event(action).target(target.to_owned()).outcome("denied").status(403));
+    Err(ServerError::Forbidden("this admin client may only read (access: read)".into()).into())
+}
+
+/// `POST /v1/admin/accounts/{id}/{disable,enable,delete}`.
+async fn admin_account_action(
+    State(server): State<Arc<Server>>,
+    Path((id, action)): Path<(String, String)>,
+    request: Request,
+) -> ApiResult {
+    let (request, body) = split_body(request).await?;
+    let caller = admin_caller_with(&server, &request, &body)?;
+    let action = match action.as_str() {
+        "disable" => super::admin::AccountAction::Disable,
+        "enable" => super::admin::AccountAction::Enable,
+        "delete" => super::admin::AccountAction::Delete,
+        _ => return Err(ServerError::NotFound("no such route".into()).into()),
+    };
+    let audit_action = format!("admin.accounts.{}", action.name());
+    let wanted: super::admin::AccountActionRequest = if body.is_empty() {
+        super::admin::AccountActionRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|error| ServerError::BadRequest(format!("the body is not valid: {error}")))?
+    };
+    if !wanted.dry_run {
+        may_close(&server, &caller, &audit_action, &id)?;
+    }
+    let by = super::admin::Requester {
+        client: caller.client.clone(),
+        actor: caller.actor.clone(),
+        reason: caller.reason.clone(),
+        partial: std::sync::Arc::default(),
+    };
+    // On its own task: when the caller goes away while billing is waited for, the change and
+    // its audit entry still finish.
+    let running = Arc::clone(&server);
+    let task = tokio::spawn(async move {
+        let result = running.admin_account_action(&id, action, &wanted, &by).await;
+        let mut event = caller.event(&audit_action).target(id);
+        if let Some(details) = event.details.as_object_mut() {
+            details.insert("dry_run".into(), json!(wanted.dry_run));
+        }
+        // A delete that stopped half way is not a refusal: its entry has outcome partial and
+        // says what it changed (the teams it left).
+        let partial = by.partial.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        match (&result, partial) {
+            (Ok(_), _) => running.record(event),
+            (Err(error), Some(changed)) => {
+                if let (Some(details), Some(changed)) = (event.details.as_object_mut(), changed.as_object()) {
+                    details.extend(changed.clone());
+                }
+                running.record(event.outcome("partial").status(error.status()));
+            }
+            (Err(error), None) => running.record(event.outcome("denied").status(error.status())),
+        }
+        result
+    });
+    let result = task.await.map_err(|error| ServerError::Internal(format!("the admin action stopped: {error}")))?;
+    ok(result?)
+}
+
+/// `POST /v1/admin/closures`: close an owner at billing (a team the person alone owns, owners
+/// removed before billing was configured).
+async fn admin_close_owner(State(server): State<Arc<Server>>, request: Request) -> ApiResult {
+    let (request, body) = split_body(request).await?;
+    let caller = admin_caller_with(&server, &request, &body)?;
+    let wanted: super::admin::CloseOwnerRequest = serde_json::from_slice(&body)
+        .map_err(|error| ServerError::BadRequest(format!("the body is not valid: {error}")))?;
+    if !wanted.dry_run {
+        may_close(&server, &caller, "admin.closures.create", &wanted.owner_id)?;
+    }
+    let by = super::admin::Requester {
+        client: caller.client.clone(),
+        actor: caller.actor.clone(),
+        reason: caller.reason.clone(),
+        partial: std::sync::Arc::default(),
+    };
+    let running = Arc::clone(&server);
+    let task = tokio::spawn(async move {
+        let result = running.admin_close_owner(&wanted, &by).await;
+        let mut event = caller.event("admin.closures.create").target(wanted.owner_id.clone());
+        if let Some(details) = event.details.as_object_mut() {
+            details.insert("dry_run".into(), json!(wanted.dry_run));
+            details.insert("action".into(), json!(wanted.action));
+        }
+        running.record(match &result {
+            Ok(_) => event,
+            Err(error) => event.outcome("denied").status(error.status()),
+        });
+        result
+    });
+    let result = task.await.map_err(|error| ServerError::Internal(format!("the admin action stopped: {error}")))?;
+    ok(result?)
+}
+
+#[derive(Debug, Deserialize)]
+struct ClosureQuery {
+    state: Option<super::closures::ClosureState>,
+}
+
+/// `GET /v1/admin/closures?state=pending`: what billing was told, and what still waits.
+async fn admin_closures(
+    State(server): State<Arc<Server>>,
+    ApiQuery(query): ApiQuery<ClosureQuery>,
+    request: Request,
+) -> ApiResult {
+    let caller = admin_caller(&server, &request)?;
+    server.record(caller.event("admin.closures.list"));
+    ok(server.admin_closures(query.state))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetryRequest {
+    /// One closure, else every waiting one.
+    #[serde(default)]
+    id: Option<String>,
+}
+
+/// `POST /v1/admin/closures/retry`: send waiting closures now, without waiting for their pause.
+async fn admin_retry_closures(State(server): State<Arc<Server>>, request: Request) -> ApiResult {
+    let (request, body) = split_body(request).await?;
+    let caller = admin_caller_with(&server, &request, &body)?;
+    may_close(&server, &caller, "admin.closures.retry", "closures")?;
+    let wanted: RetryRequest = if body.is_empty() {
+        RetryRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|error| ServerError::BadRequest(format!("the body is not valid: {error}")))?
+    };
+    if let Some(id) = &wanted.id {
+        let Some(closure) = server.closures.get(id) else {
+            return Err(ServerError::NotFound("no such closure".into()).into());
+        };
+        // Not for an account that is open here: it would close an account someone enabled.
+        let open_here = closure.owner_kind == super::closures::OwnerKind::Account
+            && server.accounts.get(&closure.owner_id).is_some_and(|a| !a.disabled);
+        if open_here {
+            return Err(ServerError::Conflict(
+                "this closure belongs to an account that is open here: disable or delete the account instead".into(),
+            )
+            .into());
+        }
+        // A failed closure named by its id is sent again (billing is idempotent per owner).
+        server.closures.requeue_failed(id)?;
+    }
+    server.record(caller.event("admin.closures.retry").target(wanted.id.clone().unwrap_or_else(|| "all".into())));
+    // On its own task, and each answer goes to the audit log as it comes: a caller that goes
+    // away does not cut the pass off, nor lose what billing answered.
+    let running = Arc::clone(&server);
+    let task = tokio::spawn(async move {
+        running.closures.send(wanted.id.as_deref(), true, |closure| running.record_closure(closure)).await
+    });
+    let outcomes = task.await.map_err(|error| ServerError::Internal(format!("the retry stopped: {error}")))?;
+    let items: Vec<Value> = outcomes.iter().map(|outcome| super::admin::closure_json(&outcome.closure)).collect();
+    ok(json!({ "billing_configured": server.closures.enabled(), "sent": items }))
+}
+
 async fn admin_workspace(State(server): State<Arc<Server>>, Path(ws): Path<String>, request: Request) -> ApiResult {
     let caller = admin_caller(&server, &request)?;
     if !is_id(&ws, "ws_") {
@@ -1833,11 +2145,7 @@ impl super::workspaces::Workspaces {
 
 /// Close every session of `account` (an account disabled by the server's admin).
 pub fn disconnect(server: &Server, account: &str) {
-    for (workspace, _) in server.workspaces.all() {
-        for room in server.rooms.of_workspace(&workspace) {
-            room.notify(Some(account), &Outgoing::Close("this account was disabled".into()));
-        }
-    }
+    server.close_sessions_of(account, "this account was disabled");
 }
 
 #[cfg(test)]

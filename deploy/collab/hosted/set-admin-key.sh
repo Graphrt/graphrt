@@ -4,14 +4,15 @@
 # goes to the server on stdin, and never appears in a file here, a log or a
 # command line. Run it again with a new value to rotate the key.
 #
-# Usage: DEPLOY_HOST=root@<server> deploy/collab/hosted/set-admin-key.sh hq
+# Usage: DEPLOY_HOST=root@<server> deploy/collab/hosted/set-admin-key.sh hq|ops
 set -euo pipefail
 
 : "${DEPLOY_HOST:?Set DEPLOY_HOST, e.g. root@203.0.113.10}"
-client="${1:?hq}"
+client="${1:?hq or ops}"
 case "$client" in
   hq) variable=GRAPHRT_COLLAB_ADMIN_HQ_KEY ;;
-  *) echo "unknown admin client $client (hq)" >&2; exit 2 ;;
+  ops) variable=GRAPHRT_COLLAB_ADMIN_OPS_KEY ;;
+  *) echo "unknown admin client $client (hq, ops)" >&2; exit 2 ;;
 esac
 read -r -s -p "key of admin client $client: " key
 echo
