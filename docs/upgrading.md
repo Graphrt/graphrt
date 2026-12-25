@@ -5,8 +5,10 @@ the breaking changes, with what to do about each. It also lists the data
 Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
-0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.18.0, 1.0.0, 1.1.0 and 2.0.0 (each heading names
-the version), so moving to 2.0.0 applies them. 1.2.0 was tagged but never released; what it had is in 2.0.0.
+0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.18.0, 1.0.0, 1.1.0, 2.0.0 and 2.1.1 (each heading names
+the version), so moving to 2.1.1 applies them. Move to 2.1.1, not an older
+release: it fixes RUSTSEC-2026-0709 in the JavaScript engine of `code` steps (see
+[SECURITY.md](../SECURITY.md#supported-versions)). 1.2.0 was tagged but never released; what it had is in 2.0.0.
 Where this page says 0.6, it means 0.6.5 and older.
 
 Workflow files, bundles and plugin manifests of 0.6 work in 1.0 unchanged,
@@ -262,6 +264,20 @@ the failures that were `connection` are now `dns`, `connection_refused` or
 `connect_timeout` (`connection` stays for any other connect failure). An `on
 error` branch that matched `connection`, or the text of these errors, must
 match the new kinds.
+
+### JavaScript `code` cannot catch an engine `InternalError` (2.1.1)
+
+The JavaScript engine of `code` steps is rquickjs 0.15 from 2.1.1. An engine
+`InternalError` can no longer be caught by JavaScript `code`: running out of
+memory, a string grown too long (`s += s`) or `throw new InternalError(...)`
+now fail the step (kind `out_of_memory`, or `code_error` with the message
+without the `InternalError: ` prefix) instead of reaching a `catch`. The
+`RangeError` of a stack overflow still reaches a `catch` (see
+[security.md](security.md)). A too long `"x".repeat(n)` now throws
+`RangeError: string too long` (was `invalid string length`).
+
+Agents that are already deployed keep the old engine until they are deployed
+again with 2.1.1.
 
 ## Stores and their formats
 

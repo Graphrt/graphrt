@@ -85,9 +85,10 @@ not the Graphrt Desktop plugin catalog (that is [Graphrt/graphrt-plugins](https:
 ### Not done yet, on purpose
 
 - **Studio MCP server.** Every Studio team has its own address (`https://<team>.studio.graphrt.com/mcp`), so it is
-  not bundled: a plugin with a fixed address would point at nobody's team. Add it as a second plugin in this
-  marketplace once Studio's MCP endpoint is released (Claude Code asks for the team address at install with
-  `userConfig`), or connect it by hand with `claude mcp add --transport http graphrt-studio <address>`.
+  not bundled: a plugin with a fixed address would point at nobody's team. It can be added as a second plugin in
+  this marketplace (Claude Code asks for the team address at install with `userConfig`). Until then, connect it by
+  hand with `claude mcp add --transport http graphrt-studio <address>`. The address and the steps are in Studio
+  under **AI apps**.
 - **Official directories.** Not submitted. The owner submits by hand:
   - Claude: sign in at <https://claude.ai/directory/manage>, choose **Submit new**, then **Plugin bundle** (the
     repository must be public, and `claude plugin validate --strict` must pass; the icon is `agent-plugin/.claude-plugin/icon.png`). A remote MCP server is submitted separately as a **MCP connector**.
