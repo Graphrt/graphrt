@@ -5,16 +5,14 @@ plugins, often with access to secrets. We take security reports seriously.
 
 ## Supported versions
 
-From 1.0, the latest 1.x minor release receives fixes, and the minor release
-before it receives security fixes. When 1.1.0 is released, 1.0.x moves to
-security fixes only and 0.18.x is no longer supported. Fixes ship as patch
-releases of each supported line.
+The latest release line, 2.1.x, receives fixes, as patch releases. Older lines
+get no further releases: if you run any version before 2.1.1, move to 2.1.1
+(it fixes RUSTSEC-2026-0709 in the JavaScript engine of `code` steps).
 
 | Version | Supported |
 | --- | --- |
-| 1.0.x | yes |
-| 0.18.x | security fixes only, until 1.1.0 is released |
-| < 0.18 | no |
+| 2.1.x | yes |
+| < 2.1 | no, move to 2.1.1 |
 
 A release candidate (`1.0.0-rc.N`) is not a supported line: move to the
 release it led to. Surfaces marked preview (listed in
