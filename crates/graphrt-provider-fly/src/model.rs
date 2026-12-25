@@ -333,31 +333,6 @@ pub struct ApiErrorBody {
     pub status: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_a_machine_and_ignores_unknown_fields() {
-        let machine: Machine = serde_json::from_str(
-            r#"{"id":"148e","name":"a","state":"suspended","region":"ams","private_ip":"fdaa:0:1::2",
-                "instance_id":"01H","image_ref":{"x":1},"events":[],
-                "config":{"image":"img","metadata":{"graphrt_pool":"1","graphrt_deployment":"chat","graphrt_version":"v3"},"auto_destroy":false}}"#,
-        )
-        .unwrap();
-        assert_eq!(machine.state, MachineState::Suspended);
-        assert!(machine.belongs_to("chat", "v3"));
-        assert!(!machine.belongs_to("chat", "v2"));
-    }
-
-    #[test]
-    fn unknown_state_does_not_fail_parsing() {
-        let machine: Machine = serde_json::from_str(r#"{"id":"1","state":"hibernating"}"#).unwrap();
-        assert_eq!(machine.state, MachineState::Unknown);
-        assert!(!machine.state.is_startable());
-    }
-}
-
 /// Body of `POST /apps/{app}/machines/{id}/exec`.
 #[derive(Debug, Serialize)]
 pub struct ExecRequest<'a> {
@@ -393,4 +368,29 @@ pub struct ExtendVolumeResponse {
     /// The Machine must restart before its filesystem sees the new size.
     #[serde(default)]
     pub needs_restart: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_machine_and_ignores_unknown_fields() {
+        let machine: Machine = serde_json::from_str(
+            r#"{"id":"148e","name":"a","state":"suspended","region":"ams","private_ip":"fdaa:0:1::2",
+                "instance_id":"01H","image_ref":{"x":1},"events":[],
+                "config":{"image":"img","metadata":{"graphrt_pool":"1","graphrt_deployment":"chat","graphrt_version":"v3"},"auto_destroy":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(machine.state, MachineState::Suspended);
+        assert!(machine.belongs_to("chat", "v3"));
+        assert!(!machine.belongs_to("chat", "v2"));
+    }
+
+    #[test]
+    fn unknown_state_does_not_fail_parsing() {
+        let machine: Machine = serde_json::from_str(r#"{"id":"1","state":"hibernating"}"#).unwrap();
+        assert_eq!(machine.state, MachineState::Unknown);
+        assert!(!machine.state.is_startable());
+    }
 }
