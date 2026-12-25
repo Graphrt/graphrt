@@ -61,9 +61,20 @@ limits:                                      # the free plan
 audit:
   retention_days: 365
 # The operator's admin API (preview, /v1/admin/*): read only numbers and lists for
-# Catalyst Labs HQ, the internal dashboard. The key is in collab.env on the host
-# (hosted/set-admin-key.sh hq), never here.
+# Catalyst Labs HQ, the internal dashboard, and the operators' `ops` client, which may
+# also disable, enable and delete accounts (docs/collab.md, "Closing accounts and
+# teams"). The keys are in collab.env on the host (hosted/set-admin-key.sh hq|ops),
+# never here.
 admin:
   clients:
     - id: hq
       key_env: GRAPHRT_COLLAB_ADMIN_HQ_KEY
+    - id: ops
+      key_env: GRAPHRT_COLLAB_ADMIN_OPS_KEY
+      access: close
+# Graphrt billing is told when an account is disabled or deleted, or a team's
+# workspace is deleted (closures). The token is in collab.env on the host
+# (hosted/set-billing-token.sh), never here.
+billing:
+  url: https://billing.graphrt.com
+  token_env: GRAPHRT_COLLAB_BILLING_TOKEN
