@@ -169,24 +169,44 @@ pub(crate) fn run(code: &str, input: &str, limits: &CodeLimits) -> Result<serde_
     });
     setup.map_err(classify)?;
 
-    // Phase 2: drive the promise chain to completion.
+    // Phase 2: drive the promise chain to completion, in turns, checking the time limit
+    // between turns. The interrupt handler alone is not enough: QuickJS asks it only once
+    // per 10,000 calls (a job of a few slow native calls may never reach that), and a
+    // promise turns an interrupt into an ordinary rejection that code can handle and go on.
+    //
+    // A turn is every job queued when it starts. `Promise::finish` runs jobs until its
+    // promise is settled; the marker promise is settled by a job queued behind all of
+    // them, so the turn ends there. Jobs queued during a turn run in the next one.
     loop {
-        // Each job is interruptible on its own; this also bounds a long chain of short jobs.
         if past_deadline() {
             interrupted.store(true, Ordering::Relaxed);
             return Err(classify(String::new()));
         }
-        match runtime.execute_pending_job() {
-            Ok(true) => continue,
-            Ok(false) => break,
-            Err(job_error) => {
-                let message = job_error.0.with(|ctx| exception_text(&ctx));
-                return Err(classify(message));
-            }
+        if !runtime.is_job_pending() {
+            break;
         }
+        let turn: Result<(), String> = context.with(|ctx| {
+            let run_turn = || -> rquickjs::Result<()> {
+                let (marker, settle_marker, _) = ctx.promise()?;
+                settle_marker.defer(())?;
+                marker.finish::<()>()
+            };
+            match run_turn() {
+                Ok(()) => Ok(()),
+                // A job threw (or the marker could not be created): its exception is pending.
+                Err(rquickjs::Error::Exception) => Err(exception_text(&ctx)),
+                Err(e) => Err(e.to_string()),
+            }
+        });
+        turn.map_err(classify)?;
     }
 
-    // Phase 3: read the outcome.
+    // Phase 3: read the outcome. Nothing counts as a result once the time limit was hit,
+    // even if the code handled the interrupt and settled `main` afterwards.
+    if interrupted.load(Ordering::Relaxed) || past_deadline() {
+        interrupted.store(true, Ordering::Relaxed);
+        return Err(classify(String::new()));
+    }
     let outcome: Result<(bool, Option<String>, Option<String>), String> = context.with(|ctx| {
         let globals = ctx.globals();
         let done: bool = globals.get("__graphrt_done").map_err(|e| e.to_string())?;

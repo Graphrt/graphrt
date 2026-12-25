@@ -24,8 +24,8 @@ a new runtime and context, so nothing carries over between runs or nodes.
 
 | Limit | Default | Behaviour when hit |
 | --- | --- | --- |
-| Wall-clock time | 10 s, further capped by the node timeout / run deadline | An interrupt handler stops the script, including inside a regex (ReDoS) and inside promise jobs. A `try/catch` cannot swallow it. Error kind `timeout`, not retried. |
-| Heap | 64 MiB | Allocation fails and the script gets `out of memory`. Error kind `out_of_memory`, not retried. |
+| Wall-clock time | 10 s, further capped by the node timeout / run deadline | An interrupt handler stops the script, including inside a regex (ReDoS) and inside promise jobs, and the limit is also checked between rounds of promise jobs. Neither a `try/catch` nor a promise handler can swallow it: once the limit is hit the step fails, even if `main` settles afterwards. Error kind `timeout`, not retried. |
+| Heap | 64 MiB | Allocation fails and the step fails; the script cannot catch it. Error kind `out_of_memory`, not retried. |
 | Stack | 1 MiB | A `RangeError: Maximum call stack size exceeded` that the script can catch. The engine runs on its own thread, sized from this limit plus 2 MiB of headroom, so the native stack never overflows. |
 | Result size | 4 MiB of JSON | `invalid_output`. |
 | Result depth | 32 levels | `invalid_output`. |

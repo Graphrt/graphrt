@@ -73,7 +73,7 @@ graphrt-bundle = { workspace = true, features = ["wasm"] }
 graphrt-code = { workspace = true, optional = true, features = ["js", "tokio"] }
 graphrt-mcp = { workspace = true, optional = true, features = ["http"] }
 # Only to switch on rquickjs' `bindgen` feature (see `mobile-js`); not used directly.
-rquickjs = { version = "0.14", optional = true, default-features = false, features = ["bindgen"] }
+rquickjs = { version = "0.15", optional = true, default-features = false, features = ["bindgen"] }
 graphrt-doc = { workspace = true, optional = true, features = ["pdf", "office", "spreadsheet", "epub", "email", "tokio"] }
 graphrt-rag = { workspace = true, optional = true, features = ["http", "qdrant", "fs", "sqlite", "yaml"] }
 graphrt-skill = { workspace = true, optional = true }

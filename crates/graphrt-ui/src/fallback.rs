@@ -420,7 +420,7 @@ fn chart_lines(chart: &Json, options: &TextOptions, lines: &mut Vec<String>) {
         })
         .collect();
     let is_round = matches!(chart.get("type").and_then(Json::as_str), Some("pie" | "donut"));
-    let cell = |value: Option<f64>| value.map_or_else(|| "-".to_owned(), &number);
+    let cell = |value: Option<f64>| value.map_or_else(|| "-".to_owned(), number);
 
     if is_round {
         let values = series.first().map(|(_, values)| values.as_slice()).unwrap_or_default();
