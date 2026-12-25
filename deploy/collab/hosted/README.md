@@ -132,13 +132,15 @@ the server sends nothing to billing and the `hq` client stays read only.
    `deploy.sh services` again: a restart is not enough). Merging the billing version bump
    deploys to production at once: nothing asks for an approval, so create the parameter first
    and merge when you are ready.
-2. This server runs a version with closures, a release after 2.1.0
+2. This server runs a **release** with closures: the first release whose changelog has
+   "graphrt collab: the operator disables, enables and deletes accounts" (2.1.0 and 2.1.1 do not)
    (`curl -s https://collab.graphrt.com/v1/info | jq -r .version`), and the release run of that
    version is **finished**, including its job `Deploy collab.graphrt.com`
    (`gh run list -R Graphrt/graphrt --workflow release.yml -L 3`). That job deploys the
    `collab-hosted.yaml` of the commit the run started on, so a release still running would put
-   the config of step 5 back to the old one. The config check (`collab-config.yml`) tests a
-   config with the live image, so the new fields can only go in once such a version runs there.
+   the config of step 5 back to the old one. A build of `main` alone is not enough: it reports
+   the version of the last release, and the config check (`collab-config.yml`) then also tests
+   that release's `-collab` image, which refuses the new fields.
 3. The keys go to `collab.env` on the host, each read without echo:
 
    ```sh
@@ -223,8 +225,9 @@ graphrt() {
 }
 ```
 
-Every `graphrt collab admin ...` below then runs in that image. A build with
-`cargo install --path crates/graphrt-cli --features collab` works too.
+Every `graphrt collab admin ...` below then runs in that image. It must be a release with
+closures (the tag `<version>-collab` of a release older than closures has no `collab admin`). A
+build with `cargo install --path crates/graphrt-cli --features collab` works too.
 
 ### Close an account
 
@@ -297,17 +300,17 @@ by hand with billing's ops token (graphrt-billing docs/owner-closures.md).
 
 ### Roll back with the new config live
 
-Once `ops` or `billing` is in `collab-hosted.yaml`, the documented rollback from `main` gives
-2.1.0 a config it refuses (exit 3, the current version keeps running). Run it from the old tag,
-so the config of that release goes with it:
+Once `ops` or `billing` is in `collab-hosted.yaml`, the documented rollback from `main` gives a
+release without closures a config it refuses (exit 3, the current version keeps running). Run it
+from that release's tag, so its config goes with it (here the release before closures, 2.1.1):
 
 ```sh
 graphrt collab admin closures --state pending      # note what still waits
-gh workflow run collab-deploy.yml -R Graphrt/graphrt --ref v2.1.0 -f version=2.1.0
+gh workflow run collab-deploy.yml -R Graphrt/graphrt --ref v2.1.1 -f version=2.1.1
 ```
 
-2.1.0 ignores `data_dir/closures/`: waiting closures go out when a version with closures runs
-again, but teams removed while 2.1.0 ran leave no closure. After coming back, close those by hand
+A version without closures ignores `data_dir/closures/`: waiting closures go out when a version
+with closures runs again, but teams removed in between leave no closure. After coming back, close those by hand
 as in step 7 (their `workspace.delete` entries in the audit log).
 
 ## Logs and alarms
