@@ -5,11 +5,11 @@ you full control over services, persistence and transport.
 
 ```toml
 [dependencies]
-graphrt-core = "0.6"
-graphrt-llm = "0.6"      # optional: llm / agent / classifier / extractor nodes
-graphrt-http = "0.6"     # optional: http-request node
-graphrt-code = "0.6"     # optional: code node
-graphrt-mcp = "0.6"      # optional: MCP tools
+graphrt-core = "2.1.1"
+graphrt-llm = "2.1.1"    # optional: llm / agent / classifier / extractor nodes
+graphrt-http = "2.1.1"   # optional: http-request node
+graphrt-code = "2.1.1"   # optional: code node
+graphrt-mcp = "2.1.1"    # optional: MCP tools
 futures = "0.3"
 tokio = { version = "1", features = ["rt", "macros"] }
 ```
@@ -219,11 +219,11 @@ use graphrt_core::tool_node::NativeTools;
 use serde_json::json;
 
 let tools = NativeTools::new().with(
-    ToolSpec {
-        name: "add".into(),
-        description: "Add two numbers".into(),
-        parameters: json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}),
-    },
+    ToolSpec::new(
+        "add",
+        "Add two numbers",
+        json!({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}),
+    ),
     |args| async move {
         let sum = args["a"].as_f64().unwrap_or(0.0) + args["b"].as_f64().unwrap_or(0.0);
         Ok(ToolOutput::text(sum.to_string()))
