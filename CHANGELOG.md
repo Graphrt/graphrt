@@ -9,6 +9,35 @@ change) until it is cut; `scripts/changelog.py preview` shows them together.
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-25
+
+A security release: the JavaScript engine of `code` steps had memory bugs that ordinary JavaScript could reach,
+a possible escape from the sandbox (RUSTSEC-2026-0709). Everybody who runs JavaScript `code` steps, through the CLI,
+`graphrt serve`, the images, the crates or the mobile SDK, should update to 2.1.1. Code that caught engine errors
+such as running out of memory with `try`/`catch` no longer can: the step fails instead. Agents that are already
+deployed keep the old engine until they are deployed again with 2.1.1.
+
+### Changed
+
+- `graphrt-code`: with rquickjs 0.15 an engine `InternalError` can no longer
+  be caught by JavaScript `code`: running out of memory, a string grown too
+  long (`s += s`) or `throw new InternalError(...)` now fail the step (kind
+  `out_of_memory`, or `code_error` with the message without the
+  `InternalError: ` prefix) instead of reaching a `catch`. A too long
+  `"x".repeat(n)` now throws `RangeError: string too long` (was `invalid
+  string length`). Number, date and JSON formatting, regular expressions and
+  async ordering are unchanged.
+
+### Security
+
+- `graphrt-code`: the JavaScript engine is rquickjs 0.15 (a quickjs-ng snapshot
+  after 0.18.0), which fixes RUSTSEC-2026-0709: use after free and
+  out-of-bounds bugs in the bundled QuickJS that untrusted `code` steps could
+  reach, a possible escape from the sandbox. `graphrt-ffi` with `mobile-js`
+  uses the same version. The time limit is checked between rounds of promise
+  jobs, and a step that hit it fails with `timeout` even if its code handled
+  the interrupt and returned a value afterwards.
+
 ## [2.1.0] - 2026-12-21
 
 A deployed agent can now write with Graphrt Credit: a server that has a Graphrt Studio team's router token, the team

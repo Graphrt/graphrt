@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "graphrt-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "futures",
  "indexmap",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "graphrt-llm"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "futures",
  "graphrt-core",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "graphrt-util"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "reqwest",
  "rustls",
