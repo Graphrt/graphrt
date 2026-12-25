@@ -9,6 +9,8 @@ how many runs and served requests they handle per day.
 
 ## Features
 
+- `GET /v1/summary` answers signed, aggregate counts for a dashboard, and only once its
+  secrets are set (see [Summary for a dashboard](#summary-for-a-dashboard)).
 - `POST /v1/report` accepts exactly the documented payload; any other field,
   oversized body (8 KiB), future date or malformed value is refused with `400`.
 - Stores one row per install per UTC day it reported, plus per-day counts.
@@ -60,6 +62,26 @@ GRAPHRT_TELEMETRY=1 GRAPHRT_TELEMETRY_URL=http://localhost:8787/v1/report \
   graphrt serve examples/hello.yaml               # sends a report at startup
 wrangler d1 execute graphrt-telemetry --local --command "SELECT * FROM reports"
 ```
+
+## Summary for a dashboard
+
+`GET /v1/summary?days=7|14|30|90&exclude=<install id>,...` answers counts only: weekly active
+installs of the last 12 weeks, active installs of 7 and 30 days, the versions, builds and
+operating systems of the last 7 days (the version an install reported last), and runs, serve
+requests and reporting installs per day. It never answers an install id or a single report.
+`exclude` (at most 50 ids) leaves out the maintainers' own installs; it is not stored.
+
+The route is signed like the admin API of the collaboration server (`hmac-v1`,
+[docs/collab.md](../../docs/collab.md)), and it exists only once the Worker has its two
+secrets; without them it answers `404`:
+
+```sh
+wrangler secret put SUMMARY_CLIENT     # the id the dashboard signs as, e.g. hq
+wrangler secret put SUMMARY_KEY        # 32 characters or more, the dashboard has the same
+```
+
+This is how the Catalyst Labs HQ dashboard reads the telemetry without a Cloudflare API token
+(a token that may read D1 reads every D1 database of the account).
 
 ## Usage
 
