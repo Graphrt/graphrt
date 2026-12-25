@@ -396,7 +396,7 @@ Why it is built this way:
 ## For hosts: the `graphrt-channel` crate
 
 ```toml
-graphrt-channel = { version = "2.1.1", features = ["telegram", "whatsapp", "client"] }
+graphrt-channel = { version = "2.2.0", features = ["telegram", "whatsapp", "client"] }
 ```
 
 | Item | What |

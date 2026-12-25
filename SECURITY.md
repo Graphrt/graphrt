@@ -5,14 +5,14 @@ plugins, often with access to secrets. We take security reports seriously.
 
 ## Supported versions
 
-The latest release line, 2.1.x, receives fixes, as patch releases. Older lines
-get no further releases: if you run any version before 2.1.1, move to 2.1.1
-(it fixes RUSTSEC-2026-0709 in the JavaScript engine of `code` steps).
+The latest release line, 2.2.x, receives fixes, as patch releases. Older lines
+get no further releases: if you run any version before 2.1.1, move to 2.2.0
+(2.1.1 fixed RUSTSEC-2026-0709 in the JavaScript engine of `code` steps).
 
 | Version | Supported |
 | --- | --- |
-| 2.1.x | yes |
-| < 2.1 | no, move to 2.1.1 |
+| 2.2.x | yes |
+| < 2.2 | no, move to 2.2.0 |
 
 A release candidate (`1.0.0-rc.N`) is not a supported line: move to the
 release it led to. Surfaces marked preview (listed in

@@ -123,7 +123,7 @@ the workflow has loaded.
 On screen, under the buttons:
 
 ```text
-graphrt 2.1.1 loaded workflow 'hello'
+graphrt 2.2.0 loaded workflow 'hello'
 Result
 status: succeeded
 greeting: Hello, Grace.
