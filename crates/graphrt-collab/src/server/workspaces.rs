@@ -751,6 +751,66 @@ pub fn clean_name(name: &str) -> ServerResult<String> {
     Ok(name.to_owned())
 }
 
+/// How long nothing in a leftover folder has changed before [`leftover_folders`] lists it.
+pub const LEFTOVER_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// The folders under `data_dir/workspaces` that are no workspace: named like one (`ws_...`), with
+/// no `workspace.json`, and nothing in them changed for `min_age`. Up to 2.2.0 a project that was
+/// open while its workspace was deleted was saved again about 30 seconds later, which left such a
+/// folder (`projects/<id>/` with `state.bin`, `updates.log` and `versions/`). The server never
+/// reads them. Nothing else is listed: not a folder with a `workspace.json`, not one changed
+/// within `min_age`, not one whose age cannot be read.
+///
+/// @throws ServerError::Io - When `data_dir/workspaces` exists but cannot be read.
+pub fn leftover_folders(data_dir: &Path, min_age: std::time::Duration) -> ServerResult<Vec<PathBuf>> {
+    let dir = data_dir.join("workspaces");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(ServerError::Io(format!("cannot read {}: {error}", dir.display()))),
+    };
+    let mut leftovers: Vec<PathBuf> =
+        entries.flatten().map(|entry| entry.path()).filter(|path| is_leftover(path, min_age)).collect();
+    leftovers.sort();
+    Ok(leftovers)
+}
+
+/// Remove `folder` when it is still one of [`leftover_folders`] (checked again just before).
+///
+/// @throws ServerError::Conflict - When it is not (any more) a leftover folder, `Io` when it cannot be removed.
+pub fn remove_leftover_folder(data_dir: &Path, folder: &Path, min_age: std::time::Duration) -> ServerResult<()> {
+    let under_workspaces = folder.parent() == Some(data_dir.join("workspaces").as_path());
+    if !under_workspaces || !is_leftover(folder, min_age) {
+        return Err(ServerError::Conflict(format!("{} is not a leftover folder", folder.display())));
+    }
+    std::fs::remove_dir_all(folder)
+        .map_err(|error| ServerError::Io(format!("cannot remove {}: {error}", folder.display())))
+}
+
+fn is_leftover(folder: &Path, min_age: std::time::Duration) -> bool {
+    let named_like_a_workspace =
+        folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| is_id(name, "ws_"));
+    let is_dir = std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
+    if !named_like_a_workspace || !is_dir || std::fs::symlink_metadata(folder.join("workspace.json")).is_ok() {
+        return false;
+    }
+    let Some(newest) = newest_change(folder) else { return false };
+    std::time::SystemTime::now().duration_since(newest).is_ok_and(|age| age >= min_age)
+}
+
+/// The latest modification time of `path` and everything under it (links are not followed),
+/// `None` when one cannot be read.
+fn newest_change(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let mut newest = meta.modified().ok()?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).ok()? {
+            newest = newest.max(newest_change(&entry.ok()?.path())?);
+        }
+    }
+    Some(newest)
+}
+
 /// Hours an invite lasts unless its maker says otherwise.
 pub const DEFAULT_INVITE_HOURS: u64 = 7 * 24;
 const _: () = assert!(DEFAULT_INVITE_HOURS * 60 * 60 * 1000 < 31 * MS_PER_DAY);
@@ -764,6 +824,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Set the modification time of `path` and everything under it to `age` ago (a directory
+    /// opens as a file on Unix only).
+    #[cfg(unix)]
+    fn age(path: &Path, age: std::time::Duration) {
+        let at = std::time::SystemTime::now() - age;
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                self::age(&entry.unwrap().path(), age);
+            }
+        }
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(at).unwrap();
+    }
+
+    #[test]
+    fn a_folder_changed_within_the_age_is_no_leftover() {
+        let data = temp_dir("leftovers-fresh");
+        let fresh = data.join("workspaces").join("ws_00000000000000000000000e");
+        std::fs::create_dir_all(fresh.join("projects")).unwrap();
+        assert!(leftover_folders(&data, LEFTOVER_MIN_AGE).unwrap().is_empty());
+        assert!(remove_leftover_folder(&data, &fresh, LEFTOVER_MIN_AGE).is_err());
+        assert_eq!(leftover_folders(&data, std::time::Duration::ZERO).unwrap(), vec![fresh.clone()]);
+        assert!(leftover_folders(&temp_dir("leftovers-none"), LEFTOVER_MIN_AGE).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_old_workspace_folders_without_workspace_json_are_leftovers() {
+        let data = temp_dir("leftovers");
+        let all = Workspaces::open(&data, 30, None).unwrap();
+        let kept = all.create("Kept", "acct_a").unwrap();
+        let root = data.join("workspaces");
+        // A deleted workspace whose open project was saved again: no workspace.json.
+        let old = root.join("ws_00000000000000000000000a");
+        std::fs::create_dir_all(old.join("projects/pr_00000000000000000000000b/versions")).unwrap();
+        std::fs::write(old.join("projects/pr_00000000000000000000000b/state.bin"), b"x").unwrap();
+        // The same, but something in it changed within the day.
+        let recent = root.join("ws_00000000000000000000000c");
+        std::fs::create_dir_all(recent.join("projects/pr_00000000000000000000000d")).unwrap();
+        std::fs::write(recent.join("projects/pr_00000000000000000000000d/state.bin"), b"x").unwrap();
+        // Not named like a workspace.
+        let other = root.join("backup");
+        std::fs::create_dir_all(&other).unwrap();
+        let day = LEFTOVER_MIN_AGE + std::time::Duration::from_secs(60);
+        for path in [&old, &recent, &other, &root.join(&kept.id)] {
+            age(path, day);
+        }
+        std::fs::write(recent.join("projects/pr_00000000000000000000000d/updates.log"), b"").unwrap();
+
+        assert_eq!(leftover_folders(&data, LEFTOVER_MIN_AGE).unwrap(), vec![old.clone()]);
+        // Only a listed folder is removed, and nothing else.
+        for refused in [&recent, &other, &root.join(&kept.id)] {
+            assert!(matches!(remove_leftover_folder(&data, refused, LEFTOVER_MIN_AGE), Err(ServerError::Conflict(_))));
+            assert!(refused.exists());
+        }
+        remove_leftover_folder(&data, &old, LEFTOVER_MIN_AGE).unwrap();
+        assert!(!old.exists());
+        assert!(leftover_folders(&data, LEFTOVER_MIN_AGE).unwrap().is_empty());
+        assert!(Workspaces::open(&data, 30, None).unwrap().get(&kept.id).is_some());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

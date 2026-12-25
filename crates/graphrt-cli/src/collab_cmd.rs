@@ -5,6 +5,8 @@
 //!   owner invite of a new server (works without the server running).
 //! - `graphrt collab check --config collab.yaml`: check a config and print a summary.
 //! - `graphrt collab key`: a new random key for `GRAPHRT_COLLAB_SIGNING_KEY` or the secrets key.
+//! - `graphrt collab cleanup --config collab.yaml --dry-run`: list (then remove, without
+//!   `--dry-run`) the folders of deleted workspaces that a server up to 2.2.0 wrote again.
 //! - `graphrt collab admin disable acct_... --confirm ana@example.com --reason "..."`: the
 //!   operator's admin API of a running server (signed requests, see docs/collab.md): show,
 //!   disable, enable and delete accounts, and the closures waiting for billing.
@@ -74,6 +76,16 @@ pub enum CollabCommand {
     },
     /// Print a new random 32 byte key (hex).
     Key,
+    /// Remove the folders of deleted workspaces that a server up to 2.2.0 wrote again (a project
+    /// that was open while its workspace was deleted): folders `workspaces/ws_...` of `data_dir`
+    /// with no `workspace.json` and nothing changed for a day. Nothing else is touched.
+    Cleanup {
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// Only list what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The operator's admin API of a running server (preview): accounts and closures. The key
     /// comes from $GRAPHRT_COLLAB_ADMIN_KEY only.
     Admin(AdminArgs),
@@ -253,6 +265,7 @@ pub fn collab(args: CollabArgs) -> Result<u8, CliError> {
             Ok(0)
         }
         CollabCommand::Admin(admin) => admin_command(admin),
+        CollabCommand::Cleanup { config, dry_run } => cleanup(&config_path(config)?, dry_run),
         CollabCommand::Check { config } => {
             let server = open(&config_path(config)?, None)?;
             print_line(&server.describe())?;
@@ -292,6 +305,40 @@ pub fn collab(args: CollabArgs) -> Result<u8, CliError> {
             result.map(|()| 0).map_err(|error| CliError::failed(format!("collab: {error}")))
         }
     }
+}
+
+/// `graphrt collab cleanup`: list, and unless `dry_run` remove, the leftover folders of deleted
+/// workspaces.
+///
+/// @returns 0, or 1 when a folder could not be removed.
+/// @throws CliError - On a bad config or an unreadable data directory.
+fn cleanup(config: &std::path::Path, dry_run: bool) -> Result<u8, CliError> {
+    use graphrt_collab::server::workspaces::{LEFTOVER_MIN_AGE, leftover_folders, remove_leftover_folder};
+    let config = CollabConfig::load(config).map_err(|error| CliError::usage(format!("collab: {error}")))?;
+    let data_dir = &config.data_dir;
+    let folders =
+        leftover_folders(data_dir, LEFTOVER_MIN_AGE).map_err(|error| CliError::failed(format!("collab: {error}")))?;
+    let mut failed = 0usize;
+    for folder in &folders {
+        if dry_run {
+            print_line(&format!("would remove {}", folder.display()))?;
+            continue;
+        }
+        match remove_leftover_folder(data_dir, folder, LEFTOVER_MIN_AGE) {
+            Ok(()) => print_line(&format!("removed {}", folder.display()))?,
+            Err(error) => {
+                failed += 1;
+                eprintln!("collab: {error}");
+            }
+        }
+    }
+    let workspaces = data_dir.join("workspaces");
+    if dry_run {
+        eprintln!("{} leftover folder(s) to remove in {} (dry run)", folders.len(), workspaces.display());
+    } else {
+        eprintln!("removed {} leftover folder(s) in {}", folders.len() - failed, workspaces.display());
+    }
+    Ok(u8::from(failed > 0))
 }
 
 /// One signed request of the admin API.

@@ -341,7 +341,9 @@ invite --config collab.yaml --workspace NAME` makes the first owner's invite,
 `graphrt collab check` checks a config, `graphrt collab key` prints a new key.
 `graphrt collab admin` calls the operator's admin API of a running server (show,
 disable, enable and delete accounts, closures waiting for billing), see
-[collab.md](collab.md#closing-accounts-and-teams). The command is not in the release binaries (archives, `install.sh`, npm,
+[collab.md](collab.md#closing-accounts-and-teams). `graphrt collab cleanup --dry-run` lists the
+folders of deleted workspaces a server up to 2.2.0 left behind (removed without `--dry-run`), see
+[collab.md](collab.md#operations). The command is not in the release binaries (archives, `install.sh`, npm,
 Homebrew). It is in the `:<version>-collab` image and in a build with
 `--features collab`, see [collab.md](collab.md#quick-start-local).
 

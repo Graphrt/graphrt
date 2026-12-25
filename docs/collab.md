@@ -741,6 +741,18 @@ ones stay until they end.
 - **Backups**: copy `data_dir` (plain files). A copy taken while the server
   runs is consistent per project: `state.bin` is replaced atomically and the
   log is append only.
+- **Deleting**: deleting a project or a workspace removes its folder. People who
+  have the project open are told to leave, and nothing they still send is
+  stored: the folder stays gone, also when the server stops right after. A
+  server up to 2.2.0 saved such a project once more about 30 seconds later, which
+  left a folder `workspaces/<ws>/projects/<project>/` behind (a deleted
+  workspace's then has no `workspace.json`). The server never reads these.
+  `graphrt collab cleanup --config collab.yaml --dry-run` lists the folders
+  `workspaces/ws_...` that have no `workspace.json` and in which nothing changed
+  for a day; without `--dry-run` it removes them, and nothing else. It works next
+  to a running server. The folder of a deleted project of a workspace that still
+  exists is not removed by it: it is a folder under `projects/` whose id is not
+  in the workspace's `workspace.json`, and you can remove it by hand.
 - **Logs**: stderr. Sign ins and workspace changes are in `data_dir/audit/`,
   everything of a workspace in `workspaces/<id>/audit/`.
 - **Limits**: see [Config](#config). A full project refuses edits with a
