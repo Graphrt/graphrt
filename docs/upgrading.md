@@ -6,8 +6,8 @@ Graphrt keeps on disk, with its format version and how it moves to 1.0.
 
 The breaking changes and the store version marks below already ship in 0.7.0,
 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0, 0.12.1, 0.13.0, 0.14.0, 0.15.0, 0.16.0, 0.17.0, 0.18.0, 1.0.0, 1.1.0, 2.0.0 and 2.1.1 (each heading names
-the version), so moving to 2.1.1 applies them. Move to 2.1.1, not an older
-release: it fixes RUSTSEC-2026-0709 in the JavaScript engine of `code` steps (see
+the version), so moving to 2.2.0 applies them. Move to 2.2.0 (or at least 2.1.1), not an older
+release: 2.1.1 fixes RUSTSEC-2026-0709 in the JavaScript engine of `code` steps (see
 [SECURITY.md](../SECURITY.md#supported-versions)). 1.2.0 was tagged but never released; what it had is in 2.0.0.
 Where this page says 0.6, it means 0.6.5 and older.
 

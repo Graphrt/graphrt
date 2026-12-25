@@ -5,11 +5,11 @@ you full control over services, persistence and transport.
 
 ```toml
 [dependencies]
-graphrt-core = "2.1.1"
-graphrt-llm = "2.1.1"    # optional: llm / agent / classifier / extractor nodes
-graphrt-http = "2.1.1"   # optional: http-request node
-graphrt-code = "2.1.1"   # optional: code node
-graphrt-mcp = "2.1.1"    # optional: MCP tools
+graphrt-core = "2.2.0"
+graphrt-llm = "2.2.0"    # optional: llm / agent / classifier / extractor nodes
+graphrt-http = "2.2.0"   # optional: http-request node
+graphrt-code = "2.2.0"   # optional: code node
+graphrt-mcp = "2.2.0"    # optional: MCP tools
 futures = "0.3"
 tokio = { version = "1", features = ["rt", "macros"] }
 ```
