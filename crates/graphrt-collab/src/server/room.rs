@@ -13,6 +13,11 @@
 //! An update is checked before anyone else sees it: it must decode, apply
 //! and keep the project under its size limit. Only then is it appended to
 //! the log and sent to the others.
+//!
+//! A room whose project is deleted is discarded ([`Rooms::close_now`]): from
+//! then on it writes nothing into its folder, whoever still holds it (a
+//! session that is still sending, the idle close, a save at shutdown), so the
+//! folder stays gone.
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -111,6 +116,8 @@ struct State {
     last_version_ms: u64,
     /// A change since the last compaction.
     dirty: bool,
+    /// The project was deleted: nothing is written into its folder any more.
+    discarded: bool,
 }
 
 /// The live document of one project.
@@ -161,6 +168,7 @@ impl Room {
                 editors_since_version: Vec::new(),
                 last_version_ms,
                 dirty: false,
+                discarded: false,
             }),
         })
     }
@@ -391,6 +399,7 @@ impl Room {
     }
 
     fn save_version_locked(&self, state: &mut State, label: &str, auto: bool) -> ServerResult<VersionInfo> {
+        refuse_when_discarded(state)?;
         let dir = self.dir.join("versions");
         ensure_dir(&dir)?;
         let index_path = dir.join("index.json");
@@ -428,8 +437,12 @@ impl Room {
     }
 
     /// Save an automatic version when something changed since the last one.
+    /// A discarded room saves nothing.
     pub fn checkpoint(&self) -> ServerResult<()> {
         let mut state = self.lock();
+        if state.discarded {
+            return Ok(());
+        }
         if !state.editors_since_version.is_empty() {
             self.save_version_locked(&mut state, "", true)?;
         }
@@ -438,6 +451,24 @@ impl Room {
         }
         Ok(())
     }
+
+    /// Mark the room's project deleted: from now on the room writes nothing into its folder.
+    /// A write that holds the room's lock now finishes first, so once this returns the folder
+    /// can be removed for good.
+    fn discard(&self) {
+        self.lock().discarded = true;
+    }
+}
+
+/// Refuses a write into the folder of a discarded room. Every write of a room
+/// (the update log, `state.bin`, versions) passes here.
+///
+/// @throws ServerError::NotFound - When the project was deleted.
+fn refuse_when_discarded(state: &State) -> ServerResult<()> {
+    if state.discarded {
+        return Err(ServerError::NotFound("the project was deleted".into()));
+    }
+    Ok(())
 }
 
 /// Whether an update holds no deletions (an update of only known insertions changes nothing).
@@ -496,6 +527,7 @@ fn load_doc(dir: &Path) -> ServerResult<(ProjectDoc, u64)> {
 }
 
 fn append_log(state: &mut State, update: &[u8], dir: &Path) -> ServerResult<()> {
+    refuse_when_discarded(state)?;
     let len = u32::try_from(update.len()).map_err(|_| ServerError::BadRequest("update too large".into()))?;
     let mut record = Vec::with_capacity(update.len() + 4);
     record.extend_from_slice(&len.to_le_bytes());
@@ -511,6 +543,7 @@ fn append_log(state: &mut State, update: &[u8], dir: &Path) -> ServerResult<()> 
 
 /// Write the document to `state.bin` and empty the log.
 fn compact(state: &mut State, dir: &Path) -> ServerResult<()> {
+    refuse_when_discarded(state)?;
     let bytes = state.doc.encode_state();
     replace_file(&dir.join("state.bin"), &bytes)?;
     let log_path = dir.join("updates.log");
@@ -619,10 +652,14 @@ impl Rooms {
         }
     }
 
-    /// Close a room now (its project is being deleted): everyone is sent `reason`.
+    /// Close a room now because its project is being deleted: everyone is sent `reason`, and the
+    /// room is discarded, so nothing writes into the project's folder again (not the sessions that
+    /// are still open, not the idle close, not a save at shutdown). Call it before the folder is
+    /// removed.
     pub fn close_now(&self, workspace: &str, project: &str, reason: &str) {
         let room = self.lock().remove(&(workspace.to_owned(), project.to_owned()));
         if let Some(room) = room {
+            room.discard();
             room.notify(None, &Outgoing::Close(reason.to_owned()));
         }
     }
@@ -723,6 +760,85 @@ mod tests {
         assert_eq!(room.presence(2, &person("b"), vec![Presence { client_id: 12, clock: 1, state: big }]), 1);
         room.leave(1);
         assert!(room.all_presence().is_empty());
+    }
+
+    /// A session in a room: its connection and what it is sent.
+    fn session(room: &Room, conn: u64) -> mpsc::Receiver<Outgoing> {
+        let (tx, rx) = mpsc::channel(PEER_QUEUE);
+        room.join(conn, person("a"), "acct_a", Role::Operator, tx);
+        rx
+    }
+
+    /// Whether `rx` was told to leave.
+    fn told_to_leave(rx: &mut mpsc::Receiver<Outgoing>) -> bool {
+        std::iter::from_fn(|| rx.try_recv().ok()).any(|message| matches!(message, Outgoing::Close(_)))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_project_is_not_written_again_by_a_session_still_open() {
+        let dir = temp_dir("discard");
+        let rooms = Arc::new(Rooms::new(limits()));
+        let room = rooms.get_or_open("ws", "pr", dir.clone()).unwrap();
+        let mut rx = session(&room, 1);
+        let (doc, update) = edit(json!({"name": "Before"}));
+        room.apply(Some(1), "a", &update).unwrap();
+
+        // The project is deleted: the room is closed now, then the folder goes.
+        rooms.close_now("ws", "pr", "the project was deleted");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(told_to_leave(&mut rx));
+
+        // The session has not read its close yet and still sends: an edit and a version.
+        let update = doc.apply_json(json!({"name": "After"}).as_object().unwrap()).unwrap().unwrap();
+        let edit = room.apply(Some(1), "a", &update);
+        let version = room.save_version("by hand", "a");
+        // Then it ends, and the room closes when idle (30 s later).
+        if room.leave(1) {
+            rooms.close_when_idle(&room);
+        }
+        tokio::time::sleep(IDLE_CLOSE + Duration::from_secs(1)).await;
+        rooms.checkpoint_all();
+        room.checkpoint().unwrap();
+        assert!(!dir.exists(), "the deleted project's folder came back: {:?}", std::fs::read_dir(&dir));
+        assert!(matches!(edit, Err(ServerError::NotFound(_))), "{edit:?}");
+        assert!(matches!(version, Err(ServerError::NotFound(_))), "{version:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_room_closed_when_idle_still_saves_its_last_state() {
+        let dir = temp_dir("idle");
+        let rooms = Arc::new(Rooms::new(limits()));
+        let room = rooms.get_or_open("ws", "pr", dir.clone()).unwrap();
+        let _rx = session(&room, 1);
+        let (_, update) = edit(json!({"name": "Kept"}));
+        room.apply(Some(1), "a", &update).unwrap();
+        if room.leave(1) {
+            rooms.close_when_idle(&room);
+        }
+        tokio::time::sleep(IDLE_CLOSE + Duration::from_secs(1)).await;
+        assert!(rooms.get("ws", "pr").is_none(), "closed");
+        // Compacted into state.bin, with an automatic version of the edit.
+        assert_eq!(std::fs::metadata(dir.join("updates.log")).unwrap().len(), 0);
+        let state = std::fs::read(dir.join("state.bin")).unwrap();
+        assert_eq!(ProjectDoc::from_state(&state).unwrap().to_json(), json!({"name": "Kept"}));
+        let saved = versions(&dir).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].auto);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_room_saved_at_shutdown_keeps_its_edits() {
+        let dir = temp_dir("shutdown");
+        let rooms = Arc::new(Rooms::new(limits()));
+        let room = rooms.get_or_open("ws", "pr", dir.clone()).unwrap();
+        let mut rx = session(&room, 1);
+        let (_, update) = edit(json!({"name": "Kept"}));
+        room.apply(Some(1), "a", &update).unwrap();
+        rooms.checkpoint_all();
+        assert!(told_to_leave(&mut rx));
+        let reopened = Room::open("ws", "pr", dir.clone(), limits()).unwrap();
+        assert_eq!(reopened.json(), json!({"name": "Kept"}));
+        assert_eq!(std::fs::metadata(dir.join("updates.log")).unwrap().len(), 0, "compacted");
     }
 
     #[test]

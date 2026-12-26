@@ -2180,6 +2180,163 @@ mod tests {
         assert_eq!(sync_token(&headers).as_deref(), Some("t2"));
     }
 
+    /// Deleting a workspace or a project while someone has a project open: its folder must stay
+    /// gone. The session is a connection in the room, as `sync::run` makes it.
+    mod delete_with_an_open_session {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        use tokio::sync::mpsc;
+        use tower::ServiceExt as _;
+
+        use super::super::super::room::{Outgoing, PEER_QUEUE, Room};
+        use super::super::super::{CollabConfig, Options, ServiceKeys};
+        use super::*;
+        use crate::ProjectDoc;
+        use crate::protocol::Person;
+
+        /// Longer than a room stays open once empty.
+        const PAST_IDLE: Duration = Duration::from_secs(31);
+
+        struct Setup {
+            dir: std::path::PathBuf,
+            server: Arc<Server>,
+            owner: Account,
+            token: String,
+            ws: String,
+            project: String,
+        }
+
+        fn setup(name: &str) -> Setup {
+            let dir =
+                graphrt_core::private_fs::create_fresh_temp_dir(&format!("graphrt-collab-delete-{name}")).unwrap();
+            let yaml = format!("public_url: http://127.0.0.1:8790\ndata_dir: {}\n", dir.display());
+            let config: CollabConfig = graphrt_core::yaml::from_str(&yaml, true).unwrap();
+            let options = Options {
+                config,
+                signing_key: Some("ab".repeat(32)),
+                secrets_key: None,
+                client_ids: BTreeMap::new(),
+                client_secrets: BTreeMap::new(),
+                verifiers: None,
+            };
+            let server = Server::open_with_keys(options, &ServiceKeys::default()).unwrap();
+            let owner = server
+                .accounts
+                .upsert(NewIdentity {
+                    kind: AccountKind::Oidc,
+                    subject: "owner".into(),
+                    email: None,
+                    name: "Owner".into(),
+                    groups: Vec::new(),
+                })
+                .unwrap();
+            let ws = server.workspaces.create("Team", &owner.id).unwrap().id;
+            let project = server.workspaces.add_project(&ws, "Bot", &owner.id, 10).unwrap();
+            let now = now_ms() / 1000;
+            let claims = AccessClaims { sub: owner.id.clone(), ws: Some(ws.clone()), iat: now, exp: now + 3600 };
+            let token = server.signing.sign(&claims).unwrap();
+            Setup { dir, server, owner, token, ws, project }
+        }
+
+        impl Setup {
+            fn workspace_dir(&self) -> std::path::PathBuf {
+                self.dir.join("workspaces").join(&self.ws)
+            }
+
+            fn project_dir(&self) -> std::path::PathBuf {
+                self.workspace_dir().join("projects").join(&self.project)
+            }
+
+            /// Open the project and join it as a session that edits.
+            fn open_session(&self) -> (Arc<Room>, mpsc::Receiver<Outgoing>, ProjectDoc) {
+                let room = self.server.rooms.get_or_open(&self.ws, &self.project, self.project_dir()).unwrap();
+                let (tx, rx) = mpsc::channel(PEER_QUEUE);
+                let person = Person {
+                    id: self.owner.id.clone(),
+                    name: "Owner".into(),
+                    role: "owner".into(),
+                    color: "#000".into(),
+                };
+                room.join(1, person, &self.owner.id, Role::Owner, tx);
+                let doc = ProjectDoc::new();
+                let update = doc.apply_json(json!({"name": "Before"}).as_object().unwrap()).unwrap().unwrap();
+                room.apply(Some(1), "Owner", &update).unwrap();
+                (room, rx, doc)
+            }
+
+            async fn delete(&self, path: &str) -> StatusCode {
+                let request = axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                router(&self.server).oneshot(request).await.unwrap().status()
+            }
+        }
+
+        /// What the session does after the delete: it has not read its close yet and sends one
+        /// more edit and a version, then it ends and the room closes when idle.
+        async fn keep_editing_then_leave(
+            setup: &Setup,
+            room: &Arc<Room>,
+            rx: &mut mpsc::Receiver<Outgoing>,
+            doc: &ProjectDoc,
+        ) {
+            let told = std::iter::from_fn(|| rx.try_recv().ok()).any(|m| matches!(m, Outgoing::Close(_)));
+            assert!(told, "the session is told to leave");
+            let update = doc.apply_json(json!({"name": "After"}).as_object().unwrap()).unwrap().unwrap();
+            // Refused once the project is deleted (`room.rs` tests what each answers); the folder
+            // is what is checked here.
+            let _edit = room.apply(Some(1), "Owner", &update);
+            let _version = room.save_version("by hand", "Owner");
+            if room.leave(1) {
+                setup.server.rooms.close_when_idle(room);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_deleted_project_stays_gone() {
+            let setup = setup("project");
+            let (room, mut rx, doc) = setup.open_session();
+            let path = format!("/v1/workspaces/{}/projects/{}", setup.ws, setup.project);
+            assert_eq!(setup.delete(&path).await, StatusCode::OK);
+            assert!(!setup.project_dir().exists());
+            keep_editing_then_leave(&setup, &room, &mut rx, &doc).await;
+            tokio::time::sleep(PAST_IDLE).await;
+            assert!(!setup.project_dir().exists(), "the deleted project was written again");
+            assert!(setup.workspace_dir().join("workspace.json").exists(), "the workspace stays");
+            let _ = std::fs::remove_dir_all(&setup.dir);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_deleted_workspace_stays_gone() {
+            let setup = setup("workspace");
+            let (room, mut rx, doc) = setup.open_session();
+            assert_eq!(setup.delete(&format!("/v1/workspaces/{}", setup.ws)).await, StatusCode::OK);
+            assert!(!setup.workspace_dir().exists());
+            keep_editing_then_leave(&setup, &room, &mut rx, &doc).await;
+            tokio::time::sleep(PAST_IDLE).await;
+            assert!(!setup.workspace_dir().exists(), "the deleted workspace's project was written again");
+            let _ = std::fs::remove_dir_all(&setup.dir);
+        }
+
+        /// The server stops inside the 30 seconds (an app that mounts the router keeps its runtime).
+        #[tokio::test(start_paused = true)]
+        async fn a_deleted_workspace_stays_gone_when_the_server_stops() {
+            let setup = setup("stop");
+            let (room, mut rx, doc) = setup.open_session();
+            assert_eq!(setup.delete(&format!("/v1/workspaces/{}", setup.ws)).await, StatusCode::OK);
+            keep_editing_then_leave(&setup, &room, &mut rx, &doc).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            setup.server.shutdown();
+            tokio::time::sleep(PAST_IDLE).await;
+            assert!(!setup.workspace_dir().exists(), "the deleted workspace's project was written again");
+            let _ = std::fs::remove_dir_all(&setup.dir);
+        }
+    }
+
     #[test]
     fn escapes_html_and_forms() {
         assert_eq!(html_escape("<a href=\"x\">&"), "&lt;a href=&quot;x&quot;&gt;&amp;");

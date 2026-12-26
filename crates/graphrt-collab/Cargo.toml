@@ -47,7 +47,8 @@ tokio-tungstenite = { version = "0.29", optional = true, default-features = fals
 rustls-platform-verifier = { version = "0.7", optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+# test-util: the idle close of a room (30 s) runs on a paused clock in the tests.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
 graphrt-console = { workspace = true }
 graphrt-core = { workspace = true, features = ["yaml"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
