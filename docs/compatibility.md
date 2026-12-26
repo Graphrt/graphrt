@@ -12,16 +12,16 @@ stable.
 | Container images (agent, gateway, collab) | `ghcr.io/graphrt/graphrt` | 2.2.0 | the runtime tag |
 | Browser package | npm `@graphrt-dev/graphrt` (`web/`) | 2.2.0 | the runtime tag |
 | Mobile SDK | Android AAR on Maven, Swift package | 2.2.0 | the runtime tag |
-| Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 1.0.0 | its own number, published by `sdk-publish.yml` |
-| Graphrt Desktop | Graphrt/graphrt-builder-desktop | 0.4.12 | its own number |
+| Plugin SDK for TypeScript and Python | `graphrt-plugin` (`sdk/typescript`, `sdk/python`) | 0.2.0 on npm and PyPI (1.0.0 is in the repository and not published yet) | its own number, published by `sdk-publish.yml` |
+| Graphrt Desktop | Graphrt/graphrt-builder-desktop | 0.4.13 | its own number |
 | Plugins | Graphrt/graphrt-plugins, one version per plugin | per plugin | its own number |
 
 How the pieces depend on each other:
 
 - **Desktop** builds against the graphrt crates pinned to a release tag (all
-  crates share the same `tag` in `src-tauri/Cargo.toml`, `v1.1.0` in Desktop
-  0.4.12), and downloads one pinned `graphrt` CLI release (with checksums) for
-  **Put it online** (`scripts/graphrt-cli-version`, 1.1.0 in Desktop 0.4.12).
+  crates share the same `tag` in `src-tauri/Cargo.toml`, `v2.1.1` in Desktop
+  0.4.13), and downloads one pinned `graphrt` CLI release (with checksums) for
+  **Put it online** (`scripts/graphrt-cli-version`, 2.1.1 in Desktop 0.4.13).
 - **Plugins** declare `protocol_version: 1` in `graphrt-plugin.json`. Every
   runtime release since the format was frozen loads them (see
   [plugin-manifest.md](plugin-manifest.md#compatibility-policy)). The catalog
