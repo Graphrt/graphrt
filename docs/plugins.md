@@ -293,6 +293,13 @@ data or tool results is not looked at.
 
 The SDKs read and return files:
 
+The Python and TypeScript functions below come with `graphrt-plugin` 1.0.0.
+That version is in this repository and not on npm and PyPI yet, and the
+published 0.2.0 does not have them. Until 1.0.0 is published, install the SDK
+from this repository (`pip install ./sdk/python`, see
+[sdk/python/README.md](../sdk/python/README.md)), or return the `$file_out`
+object shown above yourself.
+
 | SDK | Read | Return |
 | --- | --- | --- |
 | Python | `read_file(req.config["image"])` (bytes) | `file_out(req.output_path("cut.png"), mime="image/png")` or `file_out(data=png, name="cut.png")` |

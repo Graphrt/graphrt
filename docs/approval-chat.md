@@ -1,10 +1,8 @@
 # Approvals on WhatsApp and Slack
 
-**Ringkasan.** Sebuah workflow bisa berhenti di titik keputusan (misalnya "bayar invoice ini?"),
-mengirim pertanyaan ke orang yang berwenang lewat WhatsApp atau Slack, dan lanjut setelah
-orang itu mengetuk tombol *Setuju* atau *Tolak*. Kalau tidak ada yang menjawab sampai batas
-waktu, workflow mengambil jalan keluarnya sendiri (misalnya *Tolak*). Tidak perlu kode tambahan:
-semuanya ditulis di file YAML.
+A workflow can stop at a decision, ask the right person on WhatsApp or Slack, and go on after
+they tap a button. If nobody answers in time, the workflow takes the way out you chose, for
+example Reject. You write all of it in the YAML file, with no extra code.
 
 This page is for the people who own the process, not only the developers. The technical
 reference is in [channels.md](channels.md) and [slack-teams.md](slack-teams.md).
