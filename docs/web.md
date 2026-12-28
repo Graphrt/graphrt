@@ -300,7 +300,7 @@ The workflow reads it:
 ```yaml
 - id: answer
   type: llm
-  model: { provider: openai, name: gpt-4o-mini }
+  model: { provider: openai, name: gpt-6-luna }
   prompt_template:
     - role: system
       text: "The visitor looks at {{#sys.context.product_name#}} ({{#sys.context.product_id#}})."
@@ -328,7 +328,7 @@ product shown, and the listener is removed with the component:
 
 ```tsx
 import { useEffect } from "react";
-import type { GraphrtChatApi, GraphrtChatStub } from "graphrt/chat";
+import type { GraphrtChatApi, GraphrtChatStub } from "@graphrt-dev/graphrt/chat";
 
 declare global {
   interface Window {
@@ -360,19 +360,19 @@ export function ProductPage({ product }: { product: { id: string; name: string }
 
 The types (`GraphrtChatApi`, `GraphrtChatInitOptions`, `ChatEventMap`,
 `ChatContext` and the `detail` of each event) come with the npm package
-[`graphrt`](../web/packages/graphrt) as `graphrt/chat`. Only the types are
+[`@graphrt-dev/graphrt`](../web/packages/graphrt) as `@graphrt-dev/graphrt/chat`. Only the types are
 needed for the script tag. They are strict, without `any`.
 
 ### The same in the components
 
-`<graphrt-chat>` and `<graphrt-chat-widget>` of `graphrt/chat` have the same
+`<graphrt-chat>` and `<graphrt-chat-widget>` of `@graphrt-dev/graphrt/chat` have the same
 methods (`send`, `setContext`, `reset`, the widget also `open`, `close`,
 `toggle`) and fire the events as DOM events named `graphrt-chat-<event>`,
 with the payload in `detail`. They leave the shadow tree, so a listener on
 the element or on `document` gets them:
 
 ```ts
-import { defineGraphrtChat, type GraphrtChatElement } from "graphrt/chat";
+import { defineGraphrtChat, type GraphrtChatElement } from "@graphrt-dev/graphrt/chat";
 
 defineGraphrtChat();
 const chat = document.querySelector("graphrt-chat") as GraphrtChatElement;
@@ -504,8 +504,8 @@ pick it up again after a lost connection:
 | `POST /v1/runs/{id}/abort` | Stops their own run |
 | `POST /v1/runs/{id}/resume` | Only with `--user-resume`, see below |
 
-A run of someone else answers `404`. Run lists and deletes stay with the API
-key. The full table is in [serving.md](serving.md#what-a-user-token-may-do).
+A run of someone else answers `404`. A verified user can list their own runs,
+a chat guest cannot. Deletes stay with the API key. The full table is in [serving.md](serving.md#what-a-user-token-may-do).
 
 **`--user-resume`** lets a user answer the questions of their own paused runs.
 It is off by default because a pause is not always a question to the person

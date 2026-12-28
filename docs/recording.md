@@ -113,7 +113,7 @@ lookup
 
 agent
   calls:  model x2, tool x1, tools x1
-  models: openai/gpt-4o-mini
+  models: openai/gpt-6-luna
   called: tool orders/search_orders, tools orders
   tokens: 210/45 (in/out)
   time:   1.8 s

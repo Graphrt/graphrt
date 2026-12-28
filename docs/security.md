@@ -239,8 +239,12 @@ They honour standard proxy environment variables, except the OTel exporter and
 ## `graphrt serve`
 
 - **Auth.** Set `GRAPHRT_API_KEY` (or `--api-key-env VAR`). Every `/v1/*` route
-  then needs `Authorization: Bearer <key>`, compared in constant time. Only
-  `/healthz` is public.
+  then needs `Authorization: Bearer <key>`, compared in constant time. Public
+  without a key: `/healthz` and `/readyz`, and only when you turn them on, the
+  chat and monitoring pages with `/v1/chat/config` and `/v1/monitor/config`
+  (they hold no data) and guest sessions. Signed webhooks and channel
+  deliveries are checked by their signature or secret instead, and a file
+  shared in a chat opens with its own link.
 - **No key on loopback.** Without a key on a loopback address, only loopback
   `Host` names are accepted, which blocks DNS-rebinding pages.
 - **No key on another address.** Without a key on a non-loopback address the

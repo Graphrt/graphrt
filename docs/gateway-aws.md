@@ -143,7 +143,7 @@ gateway.
 ## AWS Lambda (`provider-lambda`)
 
 Lambda runs **synchronous runs of at most 14 minutes** (`max_run_secs ≤ 840`,
-under Lambda's 15-minute cap). The gateway calls
+under the 15 minute function timeout Graphrt allows). The gateway calls
 `POST /2021-11-15/functions/{function}/response-streaming-invocations`
 (`InvokeWithResponseStream`, SigV4, no Function URL) and holds the stream.
 Inside the function, [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter)

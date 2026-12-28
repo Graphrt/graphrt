@@ -4,7 +4,7 @@ Model-backed nodes (`llm`, `question-classifier`, `parameter-extractor`,
 `agent`) name a provider and a model:
 
 ```yaml
-model: { provider: openai, name: gpt-4o-mini }
+model: { provider: openai, name: gpt-6-luna }
 ```
 
 The provider name is resolved in the `ModelRegistry` host service. Providers
@@ -182,7 +182,7 @@ break startup.
   credentials are read: there is no instance-metadata, SSO or profile-file
   credential chain. For temporary credentials, pass the session token.
 - Model ids are inference profile or model ids such as
-  `us.anthropic.claude-sonnet-4-5-20250929-v1:0` or `amazon.nova-pro-v1:0`.
+  `global.anthropic.claude-haiku-4-5-20251001-v1:0` or `amazon.nova-pro-v1:0`.
 - Images must be inline `data:` URLs (PNG, JPEG, GIF, WebP).
 - JSON output is requested with a system instruction.
 - `tool_choice: none` keeps the tool definitions but cannot forbid tool use
@@ -251,7 +251,7 @@ Fields:
 | `api_key_env`, `api_key_optional` | all | Variable holding the key (Gemini key or token, Bedrock API key). |
 | `headers` | all | Extra headers (`${VAR}` allowed). |
 | `aliases`, `models`, `defaults` | all | Extra provider names, model-name aliases, default parameters. |
-| `prices` | all | Price per model name, `{gpt-5: {input_per_million: 1.25, output_per_million: 10}}`, in any unit (a currency). The run's cost budget (`--max-cost-per-run`) is charged with it after every model response. Under a cost budget, a model without a price is refused (`price_missing`) before it is called. The `input_per_million` of an embedding model prices the embedding of the knowledge nodes ([workflow-format.md](workflow-format.md#what-embedding-costs)). |
+| `prices` | all | Price per model name, `{gpt-6-luna: {input_per_million: 0.1, output_per_million: 0.5}}`, in any unit (a currency). The run's cost budget (`--max-cost-per-run`) is charged with it after every model response. Under a cost budget, a model without a price is refused (`price_missing`) before it is called. The `input_per_million` of an embedding model prices the embedding of the knowledge nodes ([workflow-format.md](workflow-format.md#what-embedding-costs)). |
 | `auth_header`, `query` | `openai` | Custom key header, query parameters. |
 | `auth` | `gemini` | `api-key` (default) or `bearer`. |
 | `region`, `access_key_id_env`, `secret_access_key_env`, `session_token_env` | `bedrock` | Region and SigV4 credentials. |
@@ -268,7 +268,7 @@ the `openai` of `OPENAI_API_KEY`. A file may carry only prices:
 providers: []
 prices:
   openai:
-    gpt-5-mini: { input_per_million: 0.25, output_per_million: 2 }
+    gpt-6-luna: { input_per_million: 0.1, output_per_million: 0.5 }
 ```
 
 A price for a provider the host does not have is not used, and the host says
@@ -282,7 +282,7 @@ prices:
   gemini:
     gemini-3.1-flash-image: { per_image: 0.067 }
   openai:
-    gpt-image-2: { per_image: { 1024x1024: 0.04, default: 0.06 } }
+    gpt-image-2.6-flare: { per_image: { 1024x1024: 0.04, default: 0.06 } }
 ```
 
 See [files-and-images.md](files-and-images.md#prices-and-the-cost-budget).
@@ -376,8 +376,8 @@ table above and pick their models as follows.
 | Kind | Default model | Override |
 | --- | --- | --- |
 | fast and cheap (budgets, context guard, provider matrix) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `GRAPHRT_LIVE_BEDROCK_MODEL` |
-| quality (memory, subagents) | `us.anthropic.claude-sonnet-4-6` | `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` |
-| use cases | `global.anthropic.claude-haiku-4-5-20251001-v1:0`, the research agent `us.anthropic.claude-sonnet-4-6` | `GRAPHRT_LIVE_USE_CASES_MODEL`, `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL` |
+| quality (memory, subagents) | `us.anthropic.claude-haiku-4-5-20251001-v1:0` (set the variable to `us.anthropic.claude-sonnet-4-6` for a final check) | `GRAPHRT_LIVE_BEDROCK_QUALITY_MODEL` |
+| use cases | `global.anthropic.claude-haiku-4-5-20251001-v1:0`, the research agent too | `GRAPHRT_LIVE_USE_CASES_MODEL`, `GRAPHRT_LIVE_USE_CASES_QUALITY_MODEL` |
 
 ```sh
 GRAPHRT_LIVE_PROVIDERS=1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \

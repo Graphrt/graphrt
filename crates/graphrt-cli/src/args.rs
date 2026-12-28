@@ -622,8 +622,8 @@ pub enum SkillCommand {
     /// edit and then install with `graphrt skill install`.
     ///
     /// Examples:
-    ///   graphrt skill draft --model openai/gpt-4.1 --describe "When a customer asks for a refund, check the order date first"
-    ///   graphrt skill draft --model anthropic/claude-sonnet-4-5 --conversation chat.json --tool orders/lookup
+    ///   graphrt skill draft --model openai/gpt-6-luna --describe "When a customer asks for a refund, check the order date first"
+    ///   graphrt skill draft --model anthropic/claude-haiku-4-5 --conversation chat.json --tool orders/lookup
     #[command(verbatim_doc_comment)]
     Draft {
         /// The model that writes the draft (`provider/name`).

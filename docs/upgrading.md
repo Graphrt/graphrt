@@ -299,7 +299,7 @@ store of an older version is brought forward when it is opened.
 | Skills | `graphrt skill --dir` (`$GRAPHRT_SKILLS_DIR`, `~/.graphrt/skills`) | 1 | `schema` of `index.json` | Unchanged |
 | Knowledge base (SQLite vector store) | `path:` of a `sqlite` store in the knowledge config | 1 | `schema_version` row of `graphrt_meta` | Unchanged |
 | Conversations | `DIR/conversations` of the run store | 1 | Follows the run store | Unchanged |
-| Collaboration server data directory | `data_dir` of `graphrt collab` | 1 | `data_dir/format` (a number) | Not in 0.6. Servers up to 0.18 wrote no `format` file, and the next release writes it when it opens the directory |
+| Collaboration server data directory | `data_dir` of `graphrt collab` | 1 | `data_dir/format` (a number) | Not in 0.6. Servers up to 0.18 wrote no `format` file, and 1.0 writes it when it opens the directory |
 
 ### What happens on the first start of 1.0
 

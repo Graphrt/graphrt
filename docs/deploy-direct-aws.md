@@ -326,8 +326,8 @@ graphrt deploy flows/report.yaml --target lambda --direct --deployment report \
 
 ## Limits
 
-- One request runs at most 15 minutes (Lambda's maximum function timeout,
-  which the deploy sets). Streams are cut there.
+- One request runs at most 15 minutes, the function timeout the deploy sets
+  (AWS allows up to 30). Streams are cut there.
 - The API keys and the secrets share Lambda's 4 KB of environment variables. A key takes about 80 bytes, so a function holds up to 20 keys. A plain `--secret` takes its name and value, a reference only its name and ARN (about 120 bytes), whatever the size of the secret. A deploy that goes over the limit is refused with the number of bytes used.
 - A new AWS account can run 10 instances at the same time. Ask for more in
   Service Quotas (AWS Lambda, Concurrent executions) for busy agents.

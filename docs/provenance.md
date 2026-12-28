@@ -31,8 +31,9 @@ graphrt run examples/provenance/crm-report.yaml \
 
 `node` is the node the value was read from, `kind` its node kind (filled in the trace file),
 `at` when the `fact-set` node collected it. `query`, `file`, `row` and `column` are what the
-workflow author says the value is; Graphrt cannot know what a SQL plugin ran, so the data nodes
-of a report give it (`query: "{{#sql.query#}}"` reads it from the node that ran it).
+workflow author says the value is. For the SQL plugins it knows, Graphrt records the query by
+itself (see [The query of a SQL node](#the-query-of-a-sql-node)). For any other node the workflow
+gives it (`query: "{{#node.query#}}"` reads it from the node that ran it).
 
 ## A table as facts
 

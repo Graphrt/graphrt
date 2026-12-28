@@ -155,8 +155,8 @@ gateway's own cloud identity, plug into the same hook: any
 | GKE | Google OAuth access token (metadata server or service account JWT) | `auth-gcp` |
 | AKS | Entra ID token for the AKS server application (`6dae42f8-4368-4678-94ff-3960e28e3630/.default`) | `auth-azure` |
 
-These are the `gw-eks`, `gw-gke` and `gw-aks` features. They land once the
-shared cloud auth modules are merged.
+No release has the `gw-eks`, `gw-gke` and `gw-aks` features yet. Until then,
+use the exec plugin of your cloud, or set the token source in code.
 
 ## Optional: KEDA instead of the gateway's scaler
 

@@ -44,7 +44,7 @@ native tool call (`examples/subagents_bench.rs`).
 - id: lead
   type: agent
   data:
-    model: {provider: openai, name: gpt-5}
+    model: {provider: openai, name: gpt-6-luna, completion_params: {reasoning_effort: none}}
     subagents:
       - workflow: research          # a workflow this host serves or bundles
         description: Researches one question on the web and returns a cited answer.

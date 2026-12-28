@@ -63,7 +63,7 @@ All in the given project and region, labelled `managed-by=graphrt`,
 | Cloud Storage bucket | `<project>-<service>` | `agents/<sha>/` the agent of each version, `store/` the store (`graphrt serve --store`) |
 | Service account | `graphrt-<service>@<project>.iam.gserviceaccount.com` | what the service runs as: it may read its secrets and use its bucket, nothing else |
 | Secret Manager secrets | `<service>-graphrt-api-key`, `<service>-<name>` per `--secret` | the API key and the `--secret` values |
-| Artifact Registry remote repository | `graphrt-ghcr`, one per region, shared | a pull through cache of `ghcr.io`, which Cloud Run cannot pull from |
+| Artifact Registry remote repository | `graphrt-ghcr`, one per region, shared | a pull through cache of `ghcr.io`, as Google recommends for images from there |
 
 The service is public: invoker IAM is turned off on it (`invokerIamDisabled`),
 so no `allUsers` binding is needed, which organizations with domain restricted

@@ -63,7 +63,7 @@ graphrt skill install ./refund-policy --grant orders/lookup
 ```yaml
 - id: support
   type: agent
-  model: { provider: anthropic, name: claude-sonnet-4-5 }
+  model: { provider: anthropic, name: claude-haiku-4-5 }
   instruction: "You are the support agent of {{#env.COMPANY#}}."
   skills: [refund-policy, shipping-times]
 ```
@@ -85,9 +85,9 @@ Nobody has to write `SKILL.md` by hand. A model drafts it from a description,
 or from a conversation that shows how the task is done:
 
 ```sh
-graphrt skill draft --model openai/gpt-4.1 \
+graphrt skill draft --model openai/gpt-6-luna \
   --describe "When a customer asks for a refund, look the order up first. Orders older than 30 days get store credit."
-graphrt skill draft --model openai/gpt-4.1 --conversation chat.json --tool orders/lookup
+graphrt skill draft --model openai/gpt-6-luna --conversation chat.json --tool orders/lookup
 ```
 
 The draft's description says when to use the skill ("Use when a customer asks
@@ -116,7 +116,8 @@ The latest 60 turns and about 24,000 characters are used.
 ```sh
 graphrt skill search refund
 graphrt skill install kebijakan-refund            # the latest version
-graphrt skill install kebijakan-refund@1.0.0 --grant shopify/get_order
+graphrt skill install kebijakan-refund@1.0.0     # one version
+graphrt skill install <name>@<version> --grant <provider>/<tool>   # only a tool the skill asks for
 ```
 
 A name instead of a directory installs from the

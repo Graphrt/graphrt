@@ -294,6 +294,7 @@ graph:
 ```sh
 curl -N http://localhost:8080/v1/workflows/chat/runs \
   -H 'Authorization: Bearer change-me' \
+  -H 'Content-Type: application/json' \
   -H "X-User-Authorization: Bearer $SUPABASE_JWT" \
   -d '{"stream": true, "sys": {"query": "What is my balance?"}}'
 ```

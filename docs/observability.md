@@ -32,7 +32,7 @@ Spans follow the [OpenTelemetry GenAI semantic conventions](https://github.com/o
 invoke_workflow support-triage          (one span per run)
 ├── Start
 ├── retrieval                           (knowledge-retrieval)
-├── chat gpt-4o                         (llm, question-classifier, parameter-extractor, system-one)
+├── chat gpt-6-luna                     (llm, question-classifier, parameter-extractor, system-one)
 ├── invoke_agent Researcher             (agent)
 │   ├── execute_tool search             (one span per tool call)
 │   └── execute_tool fetch_page

@@ -148,7 +148,7 @@ parsed on the way, so `output.score` works when the output is JSON text.
 instead of its output, with any assertion type:
 
 ```yaml
-vars: { out_dir: out/{{id}} }
+vars: { out_dir: out/north }
 assert:
   - { type: numbers, file: "{{out_dir}}/summary.csv", value: "North 1,234,567 13.19%" }
   - { type: icontains-all, file: "{{out_dir}}/report.md", value: [Revenue, Orders] }
@@ -162,8 +162,10 @@ assert:
 - A file that is missing, larger than 16 MiB, not UTF-8 text (a `.xlsx`), or
   that was last changed before the run started fails the assertion, a `not-`
   one too: a file left by an earlier run is never tested as this run's.
-- Give each test its own path (as `out/{{id}}` above) when tests run in
-  parallel or with `--trials`, so they do not write over each other.
+- Give each test its own path (as `out/north` above) when tests run in
+  parallel, so they do not write over each other. `{{id}}` is filled in only
+  inside assertions, not in `vars`. The trials of one test share its path, so
+  run them with `-j 1`.
 
 ### Output
 

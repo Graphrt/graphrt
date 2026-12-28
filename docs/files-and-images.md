@@ -54,7 +54,7 @@ uses `provider_id: files`.
 ```yaml
 - id: agent
   type: agent
-  model: { provider: anthropic, name: claude-sonnet-4-5 }
+  model: { provider: anthropic, name: claude-haiku-4-5 }
   tools: [files/*]
   require_approval: [files/delete]
 ```
@@ -543,7 +543,7 @@ Model nodes take images through `vision`:
 ```yaml
 - id: describe
   type: llm
-  model: { provider: anthropic, name: claude-sonnet-4-5 }
+  model: { provider: anthropic, name: claude-haiku-4-5 }
   prompt_template:
     - { role: user, text: "{{#sys.query#}}" }
   vision: { enabled: true, variable_selector: [sys, files] }
@@ -618,14 +618,14 @@ and writes a thumbnail.
 ```sh
 export OPENAI_API_KEY=...
 graphrt run examples/vision-agent.yaml --workspace ./workspace --image-tools \
-  --image-model gpt-image-2 --input query="Draw a logo for a bike shop and save it as logo.png"
+  --image-model gpt-image-2.6-flare --input query="Draw a logo for a bike shop and save it as logo.png"
 ```
 
 `--image-model` adds `image/generate` and picks the provider by a prefix:
 
 | `--image-model` | Provider | Key | Endpoint |
 | --- | --- | --- | --- |
-| `NAME` or `openai/NAME` (`gpt-image-2`) | OpenAI images API, `POST .../images/generations`, and any server that implements it | `OPENAI_API_KEY` | `OPENAI_BASE_URL`, default `https://api.openai.com/v1` |
+| `NAME` or `openai/NAME` (`gpt-image-2.6-flare`) | OpenAI images API, `POST .../images/generations`, and any server that implements it | `OPENAI_API_KEY` | `OPENAI_BASE_URL`, default `https://api.openai.com/v1` |
 | `gemini/NAME` (`gemini/gemini-3.1-flash-image`) | Gemini API, `POST .../models/NAME:generateContent` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `GEMINI_BASE_URL`, default `https://generativelanguage.googleapis.com/v1beta` |
 | `gemini/NAME` with `GOOGLE_GENAI_USE_VERTEXAI=true` | Vertex AI, the same request in `GOOGLE_CLOUD_PROJECT` | Google credentials, no key ([providers.md](providers.md#gemini-on-vertex-ai)) | `GOOGLE_CLOUD_LOCATION`, default `global` |
 
@@ -699,7 +699,7 @@ prices:
   gemini:
     gemini-3.1-flash-image: { per_image: 0.067 }
   openai:
-    gpt-image-2: { per_image: { 1024x1024: 0.04, 1536x1024: 0.06, default: 0.06 } }
+    gpt-image-2.6-flare: { per_image: { 1024x1024: 0.04, 1536x1024: 0.06, default: 0.06 } }
 ```
 
 One number prices every size. A map prices sizes (`WIDTHxHEIGHT`, as the

@@ -164,7 +164,7 @@ context_window:
   max_tokens: 60000        # input tokens allowed (default: none)
   keep_tool_results: 4     # the newest tool results are never replaced (default 4)
   keep_turns: 2            # the newest turns are never removed (default 2, at least 1)
-  summarize: true          # or { model: { provider: openai, name: gpt-4o-mini } }
+  summarize: true          # or { model: { provider: openai, name: gpt-6-luna } }
 ```
 
 - Trimming goes in steps, each only while the conversation is still too
@@ -888,8 +888,8 @@ and in an `agent` node, and a call without a price fails the node with
 ```yaml
 model:
   provider: openai               # a ModelRegistry provider name
-  name: gpt-4o-mini
-  completion_params: { temperature: 0.2, max_tokens: 800 }
+  name: gpt-6-luna
+  completion_params: { reasoning_effort: none, temperature: 0.2, max_tokens: 800 }
 prompt_template:
   - { role: system, text: "You are helpful. Context: {{#context#}}" }
   - { role: user, text: "{{#sys.query#}}" }
@@ -1247,7 +1247,7 @@ feature. The small agent builds leave it out, and a document that sets it there 
 ### `agent`
 
 ```yaml
-model: { provider: anthropic, name: claude-sonnet-4-5 }
+model: { provider: anthropic, name: claude-haiku-4-5 }
 instruction: "You are a support agent for {{#env.COMPANY#}}."
 query: "{{#sys.query#}}"
 tools: [crm/*, mcp:github/create_issue]   # or [{provider, name}]
@@ -1474,7 +1474,7 @@ default build.
 ### `question-classifier` (branch)
 
 ```yaml
-model: { provider: openai, name: gpt-4o-mini }
+model: { provider: openai, name: gpt-6-luna }
 query_variable_selector: [sys, query]
 classes:
   - { id: billing, name: Billing questions }
@@ -1488,7 +1488,7 @@ Selects the class id as the branch handle. Outputs `class_id`, `class_name`, `us
 ### `parameter-extractor`
 
 ```yaml
-model: { provider: openai, name: gpt-4o-mini }
+model: { provider: openai, name: gpt-6-luna, completion_params: { reasoning_effort: none } }
 query: [sys, query]
 parameters:
   - { name: city, type: string, description: Destination city, required: true }
@@ -1782,7 +1782,7 @@ down:
 ```yaml
 model:
   provider: openai
-  name: gpt-4o-mini
+  name: gpt-6-luna
   fallbacks:
     - { provider: azure-openai, name: gpt-4o-mini-prod }   # deployment name
     - { provider: anthropic, name: claude-haiku-4-5 }
@@ -1793,7 +1793,7 @@ model:
   provider sends no response within 30 s. A rate limit (429) moves on only on
   the node's last attempt, after its `retry` attempts. Authentication errors,
   invalid requests, context length and content filtering never move on: the
-  node fails with that error, naming the model (`openai/gpt-4o-mini: ...`).
+  node fails with that error, naming the model (`openai/gpt-6-luna: ...`).
 - Once a model streamed its first token the call stays with it: an error after
   that is the node's error, so nothing is answered twice.
 - Circuit breaker: after 3 such failures in a row a provider is skipped for
