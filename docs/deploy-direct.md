@@ -51,7 +51,7 @@ Asset names carry the target but **not** the version:
 | macOS x86_64 | `graphrt-x86_64-apple-darwin.tar.gz` | `graphrt-gateway-x86_64-apple-darwin.tar.gz` |
 | Linux x86_64 (static musl) | `graphrt-x86_64-unknown-linux-musl.tar.gz` | `graphrt-gateway-x86_64-unknown-linux-musl.tar.gz` |
 | Linux arm64 (static musl) | `graphrt-aarch64-unknown-linux-musl.tar.gz` | `graphrt-gateway-aarch64-unknown-linux-musl.tar.gz` |
-| Windows x86_64 | `graphrt-x86_64-pc-windows-msvc.zip` | – |
+| Windows x86_64 | `graphrt-x86_64-pc-windows-msvc.zip` | `graphrt-gateway-x86_64-pc-windows-msvc.zip` |
 
 Each archive holds one directory named like the archive without extension
 (`graphrt-aarch64-apple-darwin/`) with `graphrt` (`graphrt.exe`), `LICENSE`,
@@ -585,10 +585,11 @@ is never printed; `FlyV1 fm2_…` macaroons are sent with the `FlyV1` scheme.
 
 ## Limits
 
-- Agent file: at most 1 MiB, shipped inline in the Machine config (base64).
-  Fly documents no limit for `files`; the cap keeps the request small.
-  Bundles needing process or HTTP plugins require Node.js etc. that the
-  distroless image does not have: only WebAssembly plugins work.
+- Agent file: up to 1 MiB travels inline in the Machine config (base64). A
+  larger one is kept on the store volume (see
+  [Large agents](#large-agents-and-their-knowledge)).
+- WebAssembly plugins work, and Python plugins with an environment (preview,
+  see [Python plugins](#python-plugins)). Plugins that need Node.js do not.
 - One Machine per version; no horizontal scaling or custom domains yet (add
   them with `fly` on the same app). The only volume is
   [the store](#the-store-volume).
@@ -604,7 +605,6 @@ is never printed; `FlyV1 fm2_…` macaroons are sent with the `FlyV1` scheme.
 - `<app>.fly.dev` can take a minute to resolve after the IPs of a new app
   are allocated; the deploy reports success once the Machine's own
   `/readyz` check passes.
-- Only Fly.io is a direct target so far.
 
 ## Tested on real Fly
 

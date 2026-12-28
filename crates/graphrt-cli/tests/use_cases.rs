@@ -851,7 +851,7 @@ fn vision_agent_sees_the_image_without_its_metadata_and_resizes_it() {
 
     let bodies = model.bodies();
     assert_eq!(bodies.len(), 3);
-    assert_eq!(bodies[0]["model"], "claude-sonnet-4-5");
+    assert_eq!(bodies[0]["model"], "claude-haiku-4-5");
     let tools: Vec<&str> = bodies[0]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(tools, ["list", "read", "info", "view", "resize", "convert", "thumbnail"]);
     // The image the model saw: in the result of image/view.

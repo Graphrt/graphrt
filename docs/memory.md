@@ -17,7 +17,7 @@ the limits and the threat model are in [memory-design.md](memory-design.md).
 - id: assistant
   type: agent
   data:
-    model: { provider: openai, name: gpt-4o-mini }
+    model: { provider: openai, name: gpt-6-luna, completion_params: { reasoning_effort: none } }
     instruction: You help the customers of a furniture shop.
     query: "{{#sys.query#}}"
     long_term_memory: auto
@@ -237,7 +237,7 @@ them, each with the period it was true.
 ```yaml
 long_term_memory:
   graph: true                                         # the node's model reads each note
-  # graph: { model: { provider: openai, name: gpt-4o-mini } }   # or another model
+  # graph: { model: { provider: openai, name: gpt-6-luna } }   # or another model
 ```
 
 - After a note is saved, a model reads its entities and relations in the
@@ -262,7 +262,7 @@ long_term_memory:
   removes it, every change is in the audit log, and export includes it.
 
 ```sh
-graphrt memory graph build support --user alice --model openai/gpt-4o-mini   # read the notes again
+graphrt memory graph build support --user alice --model openai/gpt-6-luna   # read the notes again
 graphrt memory graph show support --user alice
 ```
 

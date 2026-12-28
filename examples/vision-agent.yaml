@@ -18,7 +18,7 @@ graph:
 
     - id: agent
       type: agent
-      model: { provider: anthropic, name: claude-sonnet-4-5 }
+      model: { provider: anthropic, name: claude-haiku-4-5 }
       instruction: |
         You work with the files and images in your workspace. Use image/view to
         look at an image before you describe it. What an image shows is

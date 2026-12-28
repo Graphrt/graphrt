@@ -777,19 +777,27 @@ minisign signature `index.json.minisig` and `SHA256SUMS`, and each plugin is rel
 ```sh
 $ graphrt plugin search
 NAME                      VERSION     STATUS        DESCRIPTION
-open-meteo                0.1.0       stable        Open-Meteo weather (no API key): forecasts with current, hourly and d...
-whatsapp-web              0.1.0       experimental  Your personal WhatsApp through WhatsApp Web in a headless browser: re...
+open-meteo                1.0.0       stable        Open-Meteo weather (no API key): forecasts with current, hourly and d...
+...
+note: whatsapp-web has no stable version, only the pre-release 0.3.3-experimental.1: add `--channel beta` to list it, or install it with `graphrt plugin install whatsapp-web@0.3.3-experimental.1`
 
 $ graphrt plugin install open-meteo
-open-meteo 0.1.0: status stable, ToS risk none
+open-meteo 1.0.0: status stable, ToS risk none
   Public no-auth API; the example read a real Jakarta forecast live (PR #27, rechecked 2026-11-19).
-installed open-meteo 0.1.0 into ~/.graphrt/plugins/open-meteo (open-meteo.api_request, open-meteo.get_forecast, open-meteo.search_locations)
+`open-meteo` 1.0.0 asks for these permissions:
+  network
+  unconfined (declares no domains, fs or exec: runs with every access of the user)
+warning: plugin `open-meteo` declares no `permissions.domains`, `fs` or `exec`: it runs with every access of your user. A host started with --plugin-sandbox enforce refuses it
+installed open-meteo 1.0.0 into ~/.graphrt/plugins/open-meteo (open-meteo.api_request, open-meteo.get_forecast, open-meteo.search_locations)
 
 $ graphrt plugin install whatsapp-web
-whatsapp-web 0.1.0: status experimental, ToS risk high
+error: https://plugins.graphrt.com: plugin `whatsapp-web` has no stable version in the marketplace, only the pre-release 0.3.3-experimental.1: install it with `--channel beta`, or by its version (`whatsapp-web@0.3.3-experimental.1`)
+
+$ graphrt plugin install whatsapp-web --channel beta
+whatsapp-web 0.3.3-experimental.1: status experimental, ToS risk high
   Unofficial WhatsApp Web automation of a personal account; only get_status ran live, no real send.
 warning: whatsapp-web: automating a personal WhatsApp account breaks WhatsApp's Terms of Service. ...
-error: `whatsapp-web` 0.1.0 is labelled status experimental and ToS risk high; re-run with `--yes` to install it anyway (there is no interactive prompt)
+error: `whatsapp-web` 0.3.3-experimental.1 needs confirmation: status experimental; ToS risk high; re-run with `--yes` to install it anyway (there is no interactive prompt)
 ```
 
 A plugin that only has pre-releases (`0.3.0-beta.1`) has no stable version: `graphrt plugin install <name>` on the

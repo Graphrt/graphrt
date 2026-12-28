@@ -69,7 +69,7 @@ run ends, user gives feedback        (request path: one appended line)
 ```yaml
 - id: support
   type: agent
-  model: { provider: anthropic, name: claude-sonnet-4-5 }
+  model: { provider: anthropic, name: claude-haiku-4-5 }
   instruction: "You are the support agent of {{#env.COMPANY#}}."
   learning:
     agent: support-bot            # whose lessons
@@ -138,7 +138,7 @@ describe how to do a task (kinds `procedure` and `correction`), a model can
 write them up as one skill the agent loads when that task comes up:
 
 ```sh
-graphrt learn skill support-bot --model openai/gpt-4.1 --out drafts
+graphrt learn skill support-bot --model openai/gpt-6-luna --out drafts
 graphrt skill install drafts/<name>
 ```
 
@@ -314,7 +314,7 @@ learner.observe(Observation {
 
 // Later, when idle: propose. A `ModelDistiller` lets a model suggest lessons too
 // (any `graphrt_core::text_model::TextModel`, e.g. `graphrt_llm::text_model::ChatTextModel`).
-let distiller = ModelDistiller::new(Arc::new(ChatTextModel::new(chat_model, "gpt-4.1")));
+let distiller = ModelDistiller::new(Arc::new(ChatTextModel::new(chat_model, "gpt-6-luna")));
 let report = learner.distill("support-bot", Some(&distiller)).await?;
 
 // The review screen.

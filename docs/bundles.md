@@ -34,13 +34,18 @@ cannot spawn processes (phones) refuse such bundles.
 
 ```sh
 graphrt bundle build triage.yaml \
-  --plugins ./plugins \                 # where to look for WebAssembly plugins
-  --knowledge kb.yaml \                 # ships the config and its memory-store file
-  --providers providers.yaml \          # prices only; inline keys are rejected
-  --include ./prompts \                 # copied under assets/prompts
+  --plugins ./plugins \
+  --knowledge kb.yaml \
+  --providers providers.yaml \
+  --include ./prompts \
   --bundle-version 1.2.0 \
   -o triage.grt
 ```
+
+- `--plugins`: where to look for WebAssembly plugins.
+- `--knowledge`: ships the config and its memory-store file.
+- `--providers`: prices only. Inline keys are rejected.
+- `--include`: copied under `assets/prompts`.
 
 ## Subagents and budgets
 

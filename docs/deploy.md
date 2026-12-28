@@ -31,7 +31,7 @@ The image is the binary plus the distroless base (about 2 MB). Static musl
 `min-size` binaries of agent builds measure 7.4 MiB on x86_64 and 6.2 MiB on
 aarch64 for `FEATURES=slim` (`serve,llm,plugins`), 4.4 / 3.7 MiB for `FEATURES=serve`
 ([bench/baseline/linux-musl.md](../bench/baseline/linux-musl.md)); the default
-feature set is larger (see the README's Binary size). CI keeps these within the budgets of
+feature set is larger. CI keeps these within the budgets of
 [bench/budgets.toml](../bench/budgets.toml).
 
 | Build argument | Default | Meaning |
@@ -89,7 +89,7 @@ grace period, Fly's 5 s.
 | Azure Container Apps | SIGTERM | `terminationGracePeriodSeconds`: 30 s / 600 s | `terminationGracePeriodSeconds: 60`, `--drain-timeout 55s` |
 | Amazon ECS (Fargate, EC2) | SIGTERM | `stopTimeout`: 30 s / 120 s | `stopTimeout: 60`, `--drain-timeout 55s` |
 | Docker / Compose | SIGTERM | `docker stop -t`, `stop_grace_period`: 10 s | `stop_grace_period: 30s`, `--drain-timeout 25s` |
-| AWS Lambda | none without an extension | 0 ms; 500 ms (internal extension); 2 s (external extensions) | not suited to `graphrt serve`: short synchronous runs only |
+| AWS Lambda | none without an extension | 0 ms; 500 ms (internal extension); 2 s (external extensions) | use `graphrt deploy --target lambda --direct`, which holds the instance until the run is stored (at most 15 minutes) |
 
 Notes:
 

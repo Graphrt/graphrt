@@ -280,8 +280,11 @@ pub trait Notifier: Send + Sync + std::fmt::Debug {
 ```
 
 A `Notice` has the kind (`approval_needed` or `run_failed`), the run, the
-workflow, a title and a body. A bridge to Telegram, Slack or Teams is another
-`Notifier` handed to the same `Notifications`. None ships with graphrt yet.
+workflow, a title and a body. A bridge to a chat is another `Notifier` handed
+to the same `Notifications`. Slack, Teams and Telegram ship with graphrt: list
+people or channels under `notify` in the channels file (see
+[slack-teams.md](slack-teams.md#notifications)). WhatsApp takes `notify` for
+approvers only.
 [Completion callbacks](serving.md#completion-callbacks) of webhooks remain the
 way to tell another system about every run.
 

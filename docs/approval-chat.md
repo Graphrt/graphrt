@@ -79,6 +79,8 @@ is created by graphrt. Prepare once:
 WhatsApp bills template messages, so the question is sent as a template only when the
 approver has not written to the number during the last 24 hours. After they tap or write,
 the next question reaches them as plain buttons for the next 24 hours, at no template cost.
+Since 1 October 2026 such a message counts as a service message: the first 1,000 a month for
+each business number are free, after that Meta bills it.
 An answer that has more than the template's buttons (or a question with a form) is written
 in the message as numbered choices, and the approver answers by typing the number.
 
@@ -189,8 +191,8 @@ The approvals inbox keeps working for every form. See
 
 ## What this does not do
 
-- Replying to a message is read as "answer this request" on WhatsApp and Slack only. On the other
-  channels use the code or the buttons.
+- Replying to a message is read as "answer this request" on WhatsApp, Telegram and Slack. On Teams
+  use the code or the buttons.
 - A question is shown in the chat only to the people in `approvers` that are also in `notify`
   (or to approvers of a customer channel). Everybody can still answer in the inbox with the API key.
 - Several approvers get the same question. The first valid answer wins, and the others see

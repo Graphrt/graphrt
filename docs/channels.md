@@ -120,7 +120,9 @@ Such an answer is not sent as text. It stays in the conversation, and the
 server says so in its log. To let the customer know, name an approved template
 in the [channels file](#the-channels-file) (`reengage_template`). The server
 sends it instead, and the customer's reply opens the window again. Meta bills
-template messages.
+template messages. Since 1 October 2026 it also bills normal answers inside the
+24 hours, after the first 1,000 a month for each business number. Add a payment
+method in Meta's Billing Hub, or answers stop after those 1,000.
 
 ### The unofficial WhatsApp route
 
@@ -355,8 +357,10 @@ sentences in either language. The table shows the English ones:
 - **Restarts.** With `--store`, conversations, paused runs and the question a
   customer still has to answer survive a restart. A run that a shutdown
   interrupted is resumed by the next server, and its answer still goes out.
-  Approvals that approvers were shown in the channel are kept in memory: after
-  a restart they are answered in the inbox.
+  With `--store`, a button of an approval still answers after a restart, and
+  so does a reply to the question message on WhatsApp, Telegram and Slack. A
+  typed code works after a restart only on a channel that handles approvals
+  alone.
 - **Several replicas.** Use webhooks: with long polling, two processes would
   take each other's messages. The order of one customer's turns is kept inside
   one process, so route a customer to the same replica where order matters.
