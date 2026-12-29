@@ -26,7 +26,7 @@ graph:
       type: start
     - id: agent
       type: agent
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       instruction: |
         You are the support agent of {{#env.COMPANY#}}.
         Answer from tool results only. Say so when you do not know.

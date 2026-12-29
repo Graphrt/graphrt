@@ -38,7 +38,7 @@ graph:
         - { variable: question, type: paragraph, required: true }
     - id: agent
       type: agent
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       instruction: "Answer one research question in a short paragraph."
       query: "{{#start.question#}}"
     - id: end
@@ -60,7 +60,7 @@ graph:
       type: start
     - id: lead
       type: agent
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       instruction: "Split the request into questions and research each one."
       query: "{{#sys.query#}}"
       long_term_memory: auto

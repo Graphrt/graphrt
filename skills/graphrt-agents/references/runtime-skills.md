@@ -69,7 +69,7 @@ graph:
       type: start
     - id: agent
       type: agent
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       instruction: "You are the support agent of the shop."
       query: "{{#sys.query#}}"
       skills: [refund-policy]

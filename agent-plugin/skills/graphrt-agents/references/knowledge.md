@@ -83,7 +83,7 @@ graph:
       multiple_retrieval_config: { top_k: 3, score_threshold: 0.1 }
     - id: answer_llm
       type: llm
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       context: { enabled: true, variable_selector: [retrieve, result] }
       prompt_template:
         - role: system

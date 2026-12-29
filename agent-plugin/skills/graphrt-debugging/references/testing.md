@@ -103,7 +103,7 @@ graph:
         - { variable: text, type: paragraph, required: true }
     - id: write
       type: llm
-      model: { provider: openai, name: gpt-4o-mini, completion_params: { temperature: 0 } }
+      model: { provider: openai, name: gpt-5.4-mini, completion_params: { temperature: 0 } }
       prompt_template:
         - { role: system, text: "Summarize in one sentence." }
         - { role: user, text: "{{#start.text#}}" }

@@ -44,7 +44,7 @@ graph:
         - { variable: topic, type: paragraph, required: true }
     - id: agent
       type: agent
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       instruction: "Read sources with the fetch tool and cite every URL."
       query: "Research {{#start.topic#}} and write a short brief."
       tools: [fetch/*, filesystem/write_file, filesystem/read_file]

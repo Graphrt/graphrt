@@ -121,7 +121,7 @@ graph:
 
     - id: classify
       type: question-classifier
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       query_variable_selector: [start, ticket]
       classes: [{ id: billing, name: Billing }, { id: bug, name: Bug report }]
 
