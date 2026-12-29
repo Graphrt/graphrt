@@ -13,6 +13,17 @@ export GRAPHRT_ROUTER_TOKEN=...            # read from the environment, never fr
 `--router-url URL` does the same as `$GRAPHRT_ROUTER_URL`. Nothing here holds credit or calls a
 model by itself.
 
+With a recording, `estimate` (also `run --estimate --replay`) and `savings` send the whole recording
+file to that router: the prompts, the answers, what the tools gave back and the text of documents.
+`savings --yes` also sends the recording of each candidate it tried, and `--judge` sends the prompts
+the router wrote from each doubtful pair of answers to the judge model through the router, then the
+recordings once more with the verdicts. Without a recording `estimate` sends, per model node, the
+node id, the model, the length of the prompt's literal text, its `max_tokens` and how often it may
+be called. When a recording is written only credentials are taken out (fields such as
+`authorization`, `token` or `password`, `Bearer` and `Basic` credentials, `?api_key=` parameters,
+the values of secret environment variables and the fields you name with `--redact`, see
+[recording.md](recording.md#what-is-kept-out-of-the-file)), and everything else stays in.
+
 ## `graphrt estimate`
 
 ```sh
