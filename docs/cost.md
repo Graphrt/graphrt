@@ -121,6 +121,32 @@ a way the check cannot tell apart from other text) nothing is written and the er
 set by hand. A switch is a statement about the recorded run, so commit or copy the file first and
 try the changed workflow on more than one recording.
 
+## In Graphrt Desktop
+
+The desktop app has the same tools for a recorded run: **Estimate the cost**, **See which cheaper
+models to try** and **Try them on this run**. From Desktop 0.4.14 they send less than the commands
+above:
+
+- **Estimate the cost** sends, per model call of the newest recorded run, only the model name, its
+  output limit and its token counts. A call without token counts is sent as text of the same length
+  made of the letter x. Without a recorded run it sends, per step that calls a model, the model, how
+  long the instructions are, the most the model may write and how often it may be called.
+  Instructions, answers, inputs, files, tool results and step names are not sent.
+- **See which cheaper models to try** sends the same names and sizes, with the most the test may
+  cost and how many models to try.
+- **Try them on this run** asks first, every time, and nothing runs or is sent until you agree. The
+  question says what is sent and to whom. The recorded run is then played again on each model,
+  through the AI provider of the first model call of the recording. Steps that send or save can run
+  for real again, for example an email or a message, and helper agents always run for real with
+  their own AI provider. After the test the router gets only what the comparison reads: the AI
+  answers, the tools the AI asked for with what it filled in, the step names, the model names, and
+  the token counts or the size of the call when there are none.
+
+Desktop 0.4.6 to 0.4.13 sent the whole recording of the run with each of these. Hosted Graphrt
+Studio runs older code and gets these changes when its server is updated. The full list of what the
+app sends is in
+[privacy.md of Graphrt Desktop](https://github.com/Graphrt/graphrt-builder-desktop/blob/v0.4.14/docs/privacy.md#what-a-run-costs-and-cheaper-models).
+
 ## Not covered yet
 
 A price source other than a router (the `prices` of a providers file). `graphrt heal
