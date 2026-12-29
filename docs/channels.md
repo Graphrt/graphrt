@@ -219,7 +219,7 @@ team needs to confirm this." The request is in the approvals inbox
 `approvers` in the channels file it also goes to those people in the channel:
 
 ```text
-Approval needed (support, customer Sari)
+Approval needed (support, customer Sari) (code a3f2)
 
 The agent asks to run:
 - refund {"order":"1042","amount":250000}
@@ -233,14 +233,20 @@ Whoever answers first, in the chat or in the inbox, releases the run, and its
 answer goes to the customer.
 
 Every button of an approval carries a token of its request, so a tap answers the request
-it was sent for, only once, and still does after a restart with `--store`. Typed numbers
-answer the oldest request still open for that approver.
+it was sent for, only once, and still does after a restart with `--store`. A typed number answers
+the request when only one waits for that approver. When several wait, a plain number
+answers none and the bot sends the list with their codes. Write the code first, for
+example `a3f2 1`, or on WhatsApp, Telegram and Slack reply to the message of the
+question. See [approval-chat.md](approval-chat.md#typing-an-answer-instead-of-tapping).
 
 To ask approvers for a decision on a run nobody chatted in (started by a webhook, a
 schedule or the API), a channel with `notify` and `approvers` asks them. A WhatsApp channel
 does it through an approved template: see [approval-chat.md](approval-chat.md).
 
-A form with several fields to fill in has no chat form. It waits in the inbox.
+Approvers fill in a form with several fields in their chat, one field at a time: see
+[Forms with several fields](approval-chat.md#forms-with-several-fields). Without
+`approvers`, or with `--user-resume` (a customer cannot fill in such a form), answer it
+in the inbox.
 
 With `--expire-approvals`, a question nobody answered in time is closed as its
 node says (`on_expire`), and the customer is told.

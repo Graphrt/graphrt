@@ -31,7 +31,7 @@ yet. What is in place, and what is missing before it can be called stable:
 | The API is checked against the last release | The public items of `graphrt-ffi`, which the bindings export, are checked by `cargo semver-checks` in the release workflow. Between 0.12.0 and 0.18.0 they had no breaking change |
 | Kotlin and Swift tests and the guide's snippets | Run on every pull request on Linux (`mobile.yml`, job `sdk`) |
 | Android sample in an emulator (API 34, x86_64) | Run on every pull request, and passes on `main` |
-| iOS sample in a simulator | Runs on `main` and on pull requests with the `macos` label. It last passed on `main` on 2026-12-25. A run can be cancelled before its first step when no macOS runner is free, as on 2026-12-26 |
+| iOS sample in a simulator | Runs on `main` and on pull requests with the `macos` label. It passed on `main` on 2026-12-28. A run can be cancelled before its first step when no macOS runner is free, as on 2026-12-26 |
 | Real devices | Not tested by anyone yet, see [Testing on devices](#testing-on-devices) |
 | Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed. Releases publish it by themselves (the upload is `AUTOMATIC`). On Maven Central: 0.6.3 to 0.8.0 and 0.13.0 to 0.18.0 (checked 2026-12-16). 0.9.0 to 0.12.0 were never uploaded: their release runs failed before the Maven job, and a version is only published by a release. The Swift package has no git URL to add |
 
