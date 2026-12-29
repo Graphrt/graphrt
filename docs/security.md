@@ -242,7 +242,10 @@ They honour standard proxy environment variables, except the OTel exporter and
   then needs `Authorization: Bearer <key>`, compared in constant time. Public
   without a key: `/healthz` and `/readyz`, and only when you turn them on, the
   chat and monitoring pages with `/v1/chat/config` and `/v1/monitor/config`
-  (they hold no data) and guest sessions. Signed webhooks and channel
+  (they hold no data), guest sessions, and the admin console's page and sign
+  in under `/console/` with `/v1/console/session` (without a sign in it gives
+  only the names of the environments, the sign in address and whether a
+  secrets key is set). Signed webhooks and channel
   deliveries are checked by their signature or secret instead, and a file
   shared in a chat opens with its own link.
 - **No key on loopback.** Without a key on a loopback address, only loopback

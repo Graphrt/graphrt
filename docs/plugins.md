@@ -772,7 +772,8 @@ checks. From Rust, the same is `graphrt_plugin::install_from_git_subdir`.
 a catalog: its `catalog` release carries `index.json` (every published plugin
 with its version, tarball URL, sha256, size, status and ToS risk), its
 minisign signature `index.json.minisig` and `SHA256SUMS`, and each plugin is released as `<name>-<version>.tar.gz`.
-`graphrt plugin install <name>` and `<name>@<version>` install from it:
+`graphrt plugin install <name>` and `<name>@<version>` install from the marketplace at
+`https://plugins.graphrt.com`, and from this catalog when the marketplace is not available:
 
 ```sh
 $ graphrt plugin search
@@ -811,8 +812,18 @@ How a name is resolved and installed:
    the form `name` or `name@MAJOR.MINOR.PATCH[-pre]` (plugin names are
    `[a-z0-9_-]{1,64}`). A directory of the same name in the current directory
    wins; write `./name` to make a local install explicit.
-2. The index is read from `--index <url|path>`, else `$GRAPHRT_PLUGIN_INDEX`,
-   else `https://github.com/Graphrt/graphrt-plugins/releases/download/catalog/index.json`.
+2. The name is looked up in the marketplace at `https://plugins.graphrt.com`.
+   What it sends is checked against the same catalog key, and an answer that
+   does not verify is an error. `--marketplace <url>` or `$GRAPHRT_MARKETPLACE`
+   names another marketplace, and a marketplace you name is never replaced by
+   the static index. The static index, which steps 2 to 4 describe, is read
+   instead with `--index <url|path>`, `$GRAPHRT_PLUGIN_INDEX` or
+   `GRAPHRT_MARKETPLACE=off`, and when the default marketplace is not available
+   (it cannot be reached, answers with an error, or what it sends has expired).
+   `--marketplace` wins over all of these, and `--index` or
+   `$GRAPHRT_PLUGIN_INDEX` wins over `$GRAPHRT_MARKETPLACE`. The index is read
+   from `--index <url|path>`, else `$GRAPHRT_PLUGIN_INDEX`, else
+   `https://github.com/Graphrt/graphrt-plugins/releases/download/catalog/index.json`.
    It may be an `https://` URL, a `file://` URL (`file:///C:/catalog/index.json`
    on Windows) or a local path; plain
    `http://` is refused because the index carries the checksums.
@@ -827,9 +838,11 @@ How a name is resolved and installed:
 4. Catalogs with a `schema` other than 1 are refused (upgrade graphrt). An
    index older than the newest one already accepted from the same place and
    key is refused as a rollback.
-5. Without a version, the highest version by semver precedence is picked,
-   skipping prereleases (`1.1.0-rc.1`) unless the plugin has nothing else;
-   ask for a prerelease with `name@1.1.0-rc.1`.
+5. Without a version, the marketplace gives its stable version, and the
+   install stops when there is none, as in the sample above (use
+   `--channel beta`). From the static index the highest version by semver
+   precedence is picked, skipping prereleases (`1.1.0-rc.1`) unless the plugin
+   has nothing else. Ask for a prerelease with `name@1.1.0-rc.1`.
    Entries with an invalid plugin name or a non-semver version are skipped,
    and every index string graphrt prints (descriptions, labels, reasons,
    warnings, URLs) has its control and bidirectional formatting characters

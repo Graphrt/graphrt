@@ -481,7 +481,7 @@ one broken plugin never blocks unrelated workflows.
 | --- | --- |
 | `graphrt plugin list [--json]` | Every plugin found: name, version, runtime, node kinds, tools, and load errors. |
 | `graphrt plugin install <dir\|git-url> [--rev R] [--subdir P] [--dir D]` | Copy a plugin into `~/.graphrt/plugins/<name>` (or `D`), verify its checksums and check that it loads. Git sources (`https://…`, `git@…`, `*.git`) are cloned with the `git` executable; `--rev` picks a branch or tag. |
-| `graphrt plugin install <name>[@version] [--marketplace URL] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`, `off` turns it off; with `--index` the static signed index is used). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
+| `graphrt plugin install <name>[@version] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`, `off` turns it off; with `--index` the static signed index is used). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
 | `graphrt plugin search [query] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K]` | Catalog plugins whose name or description contains `query`: name, latest version, status and a one-line description. |
 | `graphrt plugin remove <name> [--dir D]` | Delete an installed plugin. |
 | `graphrt plugin info <name> [--json]` | Manifest summary and node descriptors. |
@@ -647,9 +647,12 @@ Old graphrt versions show the yank as an ordinary one: they refuse a new install
 
 ### The plugin catalog
 
-`graphrt plugin install <name>` and `graphrt plugin search` read the
+`graphrt plugin install <name>` and `graphrt plugin search` read the marketplace
+at `https://plugins.graphrt.com` first. `--marketplace URL` or `$GRAPHRT_MARKETPLACE`
+names another one. When the default marketplace is not available, when you name an
+index, or with `GRAPHRT_MARKETPLACE=off`, they read the static index of the
 [graphrt-plugins](https://github.com/Graphrt/graphrt-plugins) catalog
-(`index.json` of its `catalog` release). A source that is not an existing
+(`index.json` of its `catalog` release). `--marketplace` wins over an index. A source that is not an existing
 directory and looks like `name` or `name@1.2.3` is a catalog name.
 
 The index is used only when its minisign signature (`index.json.minisig`,
@@ -662,6 +665,7 @@ signature is an error (exit code 1) and nothing is listed or installed.
 | `--index URL\|PATH` | Catalog index: an `https://` URL, a `file://` URL or a local path. Overrides `$GRAPHRT_PLUGIN_INDEX`; the default is the graphrt-plugins `catalog` release. Plain `http://` is refused. |
 | `--index-key KEY\|PATH` | The minisign public key the index must be signed with, instead of the built in graphrt-plugins key: the base64 key or the path of a `.pub` file. For a catalog of another publisher. Overrides `$GRAPHRT_PLUGIN_INDEX_KEY`. A note on stderr names the key in use. |
 | `--allow-unsigned-index` | Use a local index file that has no signature, with a warning on stderr. For testing a catalog before it is published. Refused for `https://` indexes and together with an index key. |
+| `--channel stable\|beta` | Marketplace channel when no version is given, `stable` by default. `beta` takes the beta version of a plugin that has one, else its stable version. The static index has no channels. |
 | `--allow-yanked` | Install a pinned `name@version` that the marketplace yanked for an ordinary reason, with a warning. It never installs a version yanked as malware. |
 | `--allow-malware NAME@VERSION` | Install that one version although the marketplace yanked it as **malware** (its reason starts with `security:malware: `). Name it exactly (`--allow-malware acme@1.2.0`): anything else, and `--allow-yanked`, is refused. It prints a loud warning and installs on your own risk. There is no interactive prompt in graphrt, so the exact name and version in the flag is the confirmation. |
 | `--yes`, `-y` | Install a plugin that is not labelled status `stable`/`beta` with ToS risk `none`/`low`/`medium`: `experimental`, ToS risk `high`, an unrecognised label, or no label at all. Without it such installs stop with exit code 2 (graphrt has no interactive prompt). |
@@ -675,7 +679,7 @@ reads no catalog and needs no signature.
 graphrt plugin search weather
 graphrt plugin install open-meteo           # latest version
 graphrt plugin install open-meteo@0.1.0     # exact version
-graphrt plugin install whatsapp-web --yes   # experimental, ToS risk high (or unlabelled)
+graphrt plugin install whatsapp-web --channel beta --yes   # only a pre-release, experimental, ToS risk high
 GRAPHRT_PLUGIN_INDEX=/srv/mirror/index.json graphrt plugin install open-meteo   # a mirror: index.json.minisig next to it
 graphrt plugin install acme-crm --index https://plugins.acme.example/index.json --index-key acme.pub
 graphrt plugin install open-meteo --index ./dist/index.json --allow-unsigned-index   # a catalog under development

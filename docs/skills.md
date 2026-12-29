@@ -122,7 +122,12 @@ graphrt skill install <name>@<version> --grant <provider>/<tool>   # only a tool
 
 A name instead of a directory installs from the
 [graphrt-plugins](https://github.com/Graphrt/graphrt-plugins) catalog (builds
-with the `skills` and `plugins` features):
+with the `skills` and `plugins` features).
+
+The marketplace at `https://plugins.graphrt.com` is read first
+(`$GRAPHRT_MARKETPLACE` names another one), and its answers are checked against
+the same catalog key. When the default marketplace is not available, when you
+name an index, or with `GRAPHRT_MARKETPLACE=off`, the static index is used:
 
 1. `index-v2.json` and its minisign signature are read, and the signature is
    checked against the catalog key **before the index is parsed**. An index
