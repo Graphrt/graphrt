@@ -41,10 +41,10 @@ providers:
     api_key_env: OLLAMA_KEY
     api_key_optional: true
     aliases: [openai]
-    models: { gpt-4o-mini: "qwen2.5:14b" }
+    models: { gpt-5.4-mini: "qwen2.5:14b" }
 prices:
   openai:
-    gpt-4o-mini: { input_per_million: 0.15, output_per_million: 0.6 }
+    gpt-5.4-mini: { input_per_million: 0.75, output_per_million: 4.5 }
 ```
 
 <!-- check: workflow noop.yaml -->
@@ -92,7 +92,7 @@ OPENROUTER_API_KEY=placeholder ANTHROPIC_API_KEY=placeholder graphrt run noop.ya
 ```yaml
 model:
   provider: openai
-  name: gpt-4o-mini
+  name: gpt-5.4-mini
   fallbacks:
     - { provider: anthropic, name: claude-haiku-4-5 }
 ```

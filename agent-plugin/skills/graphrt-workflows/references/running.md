@@ -82,7 +82,7 @@ plugins: [plugins]               # like --plugins
 default_plugins: false           # like --no-default-plugins
 env_file: { path: .env, optional: true }
 providers: providers.yaml        # like --providers
-model: openai/gpt-4o-mini        # like --model
+model: openai/gpt-5.4-mini       # like --model
 run:
   timeout_ms: 300000
   max_tokens_per_run: 200000

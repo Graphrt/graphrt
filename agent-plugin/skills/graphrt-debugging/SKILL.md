@@ -63,7 +63,7 @@ graph:
     - { id: start, type: start }
     - id: agent
       type: agent
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       query: "{{#sys.query#}}"
       tools: [crm/find_customer]
     - { id: answer, type: answer, answer: "{{#agent.text#}}" }

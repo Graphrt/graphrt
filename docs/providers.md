@@ -353,6 +353,9 @@ GRAPHRT_LIVE_PROVIDERS=1 OPENAI_API_KEY=... \
 | `typesafe` | `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`) | `jev-latest` (`GRAPHRT_LIVE_TYPESAFE_MODEL`) |
 | `azure-openai` | `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` | every deployment in `GRAPHRT_LIVE_AZURE_OPENAI_DEPLOYMENTS` (comma-separated, default `gpt-4.1-mini`); the tool result is answered with `tool_choice: auto` |
 
+OpenAI shuts down gpt-4o-mini on 14 January 2027. From then on set
+`GRAPHRT_LIVE_OPENAI_MODEL` to a model that stays open, for example `gpt-5.4-mini`.
+
 Azure OpenAI embeddings the way a host fills a bundle's `azure-openai` embedder:
 `cargo test -p graphrt-rag --test live_azure_embeddings` with the same switch and
 variables (deployment `GRAPHRT_LIVE_AZURE_OPENAI_EMBEDDING_DEPLOYMENT`, default

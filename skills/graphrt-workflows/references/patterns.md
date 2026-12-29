@@ -1,7 +1,7 @@
 # Workflow patterns
 
 Each example is a whole workflow that `graphrt validate` accepts. Copy the
-part you need. Model nodes name `openai/gpt-4o-mini` as a placeholder: use
+part you need. Model nodes name `openai/gpt-5.4-mini` as a placeholder: use
 the provider and model the project already uses, or ask.
 
 ## Route by a value (`if-else`)
@@ -72,7 +72,7 @@ graph:
         - { variable: message, type: paragraph, required: true }
     - id: classify
       type: question-classifier
-      model: { provider: openai, name: gpt-4o-mini }
+      model: { provider: openai, name: gpt-5.4-mini }
       query_variable_selector: [start, message]
       classes:
         - { id: billing, name: Billing questions }
@@ -105,7 +105,7 @@ graph:
       type: llm
       model:
         provider: openai
-        name: gpt-4o-mini
+        name: gpt-5.4-mini
         completion_params: { temperature: 0 }
       prompt_template:
         - { role: system, text: "Extract the order number and the issue from the email." }

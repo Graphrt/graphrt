@@ -175,14 +175,14 @@ providers:
     api_key_env: AZURE_OPENAI_KEY
     auth_header: api-key
     query: { api-version: "2024-06-01" }
-  # Run workflows written for `openai/gpt-4o-mini` on a local model:
+  # Run workflows written for `openai/gpt-5.4-mini` on a local model:
   - name: local
     kind: openai
     base_url: http://localhost:11434/v1
     api_key_env: OLLAMA_KEY
     api_key_optional: true
     aliases: [openai]                # `provider: openai` now resolves here
-    models: { gpt-4o-mini: "qwen2.5:14b" }   # model-name aliases
+    models: { gpt-5.4-mini: "qwen2.5:14b" }  # model-name aliases
 ```
 
 Providers from the file win over environment providers with the same name,

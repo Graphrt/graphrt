@@ -4,9 +4,9 @@
 # (pass / fail), and the report adds agreement, TPR, TNR, Cohen's kappa and the
 # confusion matrix. Offline: the judge's verdicts are replayed from cassettes.
 #   graphrt eval examples/evals/calibration/faithfulness.eval.yaml
-# Compare a cheaper judge model (re-records the cassettes it misses):
+# Compare another judge model (re-records the cassettes it misses):
 #   GRAPHRT_REPLAY_MODE=auto OPENAI_API_KEY=sk-... graphrt eval \
-#     examples/evals/calibration/faithfulness.eval.yaml --judge-model openai/gpt-4.1-nano
+#     examples/evals/calibration/faithfulness.eval.yaml --judge-model openai/gpt-5.4-mini
 description: The faithfulness judge agrees with human labels.
 workflow: ../judges/faithfulness.yaml
 providers: providers.replay.yaml

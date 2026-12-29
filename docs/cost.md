@@ -38,6 +38,8 @@ estimated cost of support.yaml, from the tokens of the recording
 total: Rp 20 - Rp 120 (expected Rp 45; $0.0012 - $0.0072)
 ```
 
+The samples on this page use gpt-4o-mini, which OpenAI shuts down on 14 January 2027.
+
 Rupiah and dollars, each as `low - high` with the middle guess. `--json` prints the router's answer.
 `--model PROVIDER/NAME` prices every call as if that model made it.
 
@@ -147,16 +149,26 @@ above:
   cost and how many models to try.
 - **Try them on this run** asks first, every time, and nothing runs or is sent until you agree. The
   question says what is sent and to whom. The recorded run is then played again on each model,
-  through the AI provider of the first model call of the recording. Steps that send or save can run
-  for real again, for example an email or a message, and helper agents always run for real with
-  their own AI provider. After the test the router gets only what the comparison reads: the AI
-  answers, the tools the AI asked for with what it filled in, the step names, the model names, and
+  through the AI provider of the first model call of the recording. From Desktop 0.4.15 only the AI
+  model that is tried is really called. Every other step uses what the recorded run got, or does not
+  run: plugin steps, web requests, code, documents, Knowledge search, tools and MCP tools, other
+  agents used as tools, helper agents, chat and notification output and files in the agent's folder.
+  No step sends, saves or changes anything. Notes in the agent's memory are read as they are now and
+  go to that AI provider with the instructions, and no note is saved.
+- When a step needs something the recording does not have, for example because the cheaper model
+  wrote something else, the test of that model stops at that step. It is not tried again and no
+  error path of the agent runs. A step that waits for your approval and a helper agent stop it the
+  same way. The result says for each model how far it came. A model whose test had a step fail that
+  did not fail in the recorded run, or that a limit stopped before its end, is not compared and never
+  advised.
+- After the test the router gets only what the comparison reads: the AI answers up to where the test
+  stopped, the tools the AI asked for with what it filled in, the step names, the model names, and
   the token counts or the size of the call when there are none.
 
-Desktop 0.4.6 to 0.4.13 sent the whole recording of the run with each of these. Hosted Graphrt
-Studio runs older code and gets these changes when its server is updated. The full list of what the
-app sends is in
-[privacy.md of Graphrt Desktop](https://github.com/Graphrt/graphrt-builder-desktop/blob/v0.4.14/docs/privacy.md#what-a-run-costs-and-cheaper-models).
+Older versions did more: 0.4.6 to 0.4.13 sent the whole recording of the run with each of these,
+and up to 0.4.14 the test could run a step that sends or saves for real. Hosted Graphrt Studio runs older code and gets these changes when its server is updated. The
+full list of what the app sends is in
+[privacy.md of Graphrt Desktop](https://github.com/Graphrt/graphrt-builder-desktop/blob/v0.4.15/docs/privacy.md#what-a-run-costs-and-cheaper-models).
 
 ## Not covered yet
 
