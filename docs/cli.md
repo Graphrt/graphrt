@@ -106,7 +106,7 @@ plugin_env:                          # settings of process plugins, by plugin na
 recording:                           # like --record / --replay, for every run
   file: recordings/{workflow}.jsonl  # {workflow}: the workflow file's name without its extension
   mode: replay                       # record | replay | auto (replay and add what is missing)
-  redact: [customer.email]           # like --redact
+  redact: [email]                    # like --redact
   ignore: [request_id]               # like --ignore
 run:
   timeout_ms: 900000                 # like --timeout-ms
@@ -481,7 +481,7 @@ one broken plugin never blocks unrelated workflows.
 | --- | --- |
 | `graphrt plugin list [--json]` | Every plugin found: name, version, runtime, node kinds, tools, and load errors. |
 | `graphrt plugin install <dir\|git-url> [--rev R] [--subdir P] [--dir D]` | Copy a plugin into `~/.graphrt/plugins/<name>` (or `D`), verify its checksums and check that it loads. Git sources (`https://…`, `git@…`, `*.git`) are cloned with the `git` executable; `--rev` picks a branch or tag. |
-| `graphrt plugin install <name>[@version] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`, `off` turns it off; with `--index` the static signed index is used). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
+| `graphrt plugin install <name>[@version] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`. Only `GRAPHRT_MARKETPLACE=off` turns it off, because the flag takes `off` as an address. With `--index` and no `--marketplace` the static signed index is used.). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
 | `graphrt plugin search [query] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K]` | Catalog plugins whose name or description contains `query`: name, latest version, status and a one-line description. |
 | `graphrt plugin remove <name> [--dir D]` | Delete an installed plugin. |
 | `graphrt plugin info <name> [--json]` | Manifest summary and node descriptors. |
@@ -662,6 +662,7 @@ signature is an error (exit code 1) and nothing is listed or installed.
 
 | Option | Description |
 | --- | --- |
+| `--marketplace URL` | The marketplace for plugin names, instead of `$GRAPHRT_MARKETPLACE` and `https://plugins.graphrt.com`. It wins over `--index`. A marketplace you name is never replaced by the static index: when it cannot be reached, the command fails. The flag has no `off` value. Use `GRAPHRT_MARKETPLACE=off` for the static index. |
 | `--index URL\|PATH` | Catalog index: an `https://` URL, a `file://` URL or a local path. Overrides `$GRAPHRT_PLUGIN_INDEX`; the default is the graphrt-plugins `catalog` release. Plain `http://` is refused. |
 | `--index-key KEY\|PATH` | The minisign public key the index must be signed with, instead of the built in graphrt-plugins key: the base64 key or the path of a `.pub` file. For a catalog of another publisher. Overrides `$GRAPHRT_PLUGIN_INDEX_KEY`. A note on stderr names the key in use. |
 | `--allow-unsigned-index` | Use a local index file that has no signature, with a warning on stderr. For testing a catalog before it is published. Refused for `https://` indexes and together with an index key. |

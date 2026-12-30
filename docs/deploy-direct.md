@@ -141,7 +141,7 @@ before the first step (only the `error` line is printed). `rollback` and
 
 | Command | Final line |
 | --- | --- |
-| deploy | `{"type":"result","action":"deploy","url":"https://support-bot.fly.dev","version":"v1","app":"support-bot","workflow":"support","serve":{…},"store":null,"image":"ghcr.io/graphrt/graphrt:0.7.0","api_key":"grk_…"}` |
+| deploy | `{"type":"result","action":"deploy","url":"https://support-bot.fly.dev","version":"v1","app":"support-bot","workflow":"support","serve":{…},"store":null,"image":"ghcr.io/graphrt/graphrt:2.2.0","api_key":"grk_…"}` |
 | status | see [status](#status-and-list-versions) |
 | list-versions | see [list-versions](#status-and-list-versions) |
 | rollback | `{"type":"result","action":"rollback","app":…,"url":…,"version":"v1","workflow":"support"}` |
@@ -225,8 +225,8 @@ On success there is no `api_key` line: the key is in the result's
   "current_version": "v2",
   "workflow": "support",
   "mode": "scale-to-zero",
-  "last_deployed_at": "2026-11-24T16:00:00.123Z",
-  "image": "ghcr.io/graphrt/graphrt:0.7.0",
+  "last_deployed_at": "2026-12-28T16:00:00.123Z",
+  "image": "ghcr.io/graphrt/graphrt:2.2.0",
   "store": null,
   "machines": [
     {"id": "148e…", "name": "graphrt-v2-1a2b3c4d", "state": "stopped", "region": "ams",
@@ -257,9 +257,9 @@ On success there is no `api_key` line: the key is in the result's
   "url": "https://support-bot.fly.dev",
   "current_version": "v2",
   "versions": [
-    {"label": "v2", "deployed_at": "2026-11-24T16:00:00.123Z", "current": true, "role": "current",
+    {"label": "v2", "deployed_at": "2026-12-28T16:00:00.123Z", "current": true, "role": "current",
      "mode": "scale-to-zero", "workflow": "support", "state": "stopped"},
-    {"label": "v1", "deployed_at": "2026-11-23T09:12:00.000Z", "current": false, "role": "standby",
+    {"label": "v1", "deployed_at": "2026-12-27T09:12:00.000Z", "current": false, "role": "standby",
      "mode": "scale-to-zero", "workflow": "support", "state": "stopped"}
   ]
 }

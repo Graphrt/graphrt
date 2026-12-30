@@ -1494,10 +1494,17 @@ parameters:
   - { name: city, type: string, description: Destination city, required: true }
   - { name: nights, type: number }
   - { name: class, type: select, options: [economy, business] }
-reasoning_mode: function_call  # or prompt
+reasoning_mode: function_call  # the default, `prompt` for Claude Opus and Sonnet 5.5 and later (see below)
 ```
 
 Outputs each parameter plus `__is_success` and `__reason`.
+
+`function_call` makes the model call one named tool. Claude Opus 5.5 and 5.6,
+Sonnet 5.5 and 5.6, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 refuse a forced
+tool call, so the node fails with `model_bad_request`. Set
+`reasoning_mode: prompt` for these models, also when one of them is only a
+fallback. Claude Haiku 4.5 and 5.5 take both modes, but `function_call` fails
+together with `thinking: { type: enabled }`.
 
 ### `http-request`
 
@@ -1803,7 +1810,8 @@ model:
   answered; under a cost budget the output limit is fitted to the dearest of
   the models, and a fallback without a price is left out.
 - `temperature`, `top_p`, `max_tokens` and `stop` reach every fallback under
-  its provider's own names. Other `completion_params` belong to one API: a
+  its provider's own names, also when the fallback's model refuses them (see
+  the next point). Other `completion_params` belong to one API: a
   fallback of another API (OpenAI -> Bedrock, Gemini or Anthropic, for
   example) gets only those it has an equivalent for (`seed` for Gemini,
   `top_k` as Gemini `topK`, `top_k` and `thinking` for Claude on Bedrock) and
@@ -1812,9 +1820,18 @@ model:
   OpenAI and Anthropic fallbacks; Gemini and Bedrock fallbacks get the request
   without it and a warning. The primary model
   and fallbacks of the same API (OpenAI -> Azure OpenAI) get them all.
-- Claude 4.1 and later (Anthropic API and Bedrock) refuse `temperature` and
-  `top_p` together. With both set, they get the temperature only and the
-  step's `warnings` name `top_p`, as the primary model and as a fallback.
+- Claude 4.7 and later (Opus 4.7 and 4.8 and every Claude 5 model, such as
+  `claude-sonnet-5-5` and `claude-haiku-5-5`, on the Anthropic API and
+  Bedrock) refuse `temperature`, `top_p` and `top_k`, also a `top_p` of 1.
+  graphrt sends them on (only a `top_p` set next to a `temperature` is left
+  out), so the call fails with `model_bad_request` and does not move on to a
+  fallback. For these models
+  leave the three out of `completion_params`, also when the model is only a
+  fallback of the node, and out of the provider's `defaults` in the providers
+  file. Steer the answer in the prompt instead.
+- Claude 4.1 to 4.6 take `temperature` or `top_p`, not both. With both set,
+  they get the temperature only and the step's `warnings` name `top_p`, as
+  the primary model and as a fallback.
 - `model_failover` progress names the model that answered and why each one
   before it was left (`{provider, model, failed: [{provider, model, reason}]}`),
   or the fallbacks that could not be used (`{skipped: [...]}`, e.g. a

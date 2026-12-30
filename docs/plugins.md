@@ -804,7 +804,8 @@ error: `whatsapp-web` 0.3.3-experimental.1 needs confirmation: status experiment
 A plugin that only has pre-releases (`0.3.0-beta.1`) has no stable version: `graphrt plugin install <name>` on the
 marketplace says so, names the pre-release and how to get it (`--channel beta`, or `<name>@<version>`), and
 `graphrt plugin search` notes the names it did not list for the same reason. `--channel beta` lists and installs
-the newest of each plugin, pre-release or not.
+the version the marketplace marks as beta, and the stable version of a plugin that has no beta. That is
+not always the newest version.
 
 How a name is resolved and installed:
 

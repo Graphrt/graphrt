@@ -44,7 +44,7 @@ explains each one.
 | `llm` | `model`, `prompt_template`, `context`, `memory`, `vision`, `structured_output_enabled`, `structured_output` | `text`, `structured_output`, `usage`, `finish_reason` |
 | `agent` | `model`, `instruction`, `query`, `tools`, `max_iterations`, `require_approval`, `skills`, `subagents` | `text`, `tool_calls`, `files`, `usage` (see the `graphrt-agents` skill) |
 | `question-classifier` | `model`, `query_variable_selector`, `classes: [{id, name}]`, `fallback_class` | `class_id`, `class_name`, branches by class id |
-| `parameter-extractor` | `model`, `query`, `parameters: [{name, type, description, required}]` | one per parameter, `__is_success`, `__reason` |
+| `parameter-extractor` | `model`, `query`, `parameters: [{name, type, description, required}]`, `reasoning_mode` (`function_call` by default, `prompt` for Claude Opus and Sonnet 5.5 and later and Fable and Mythos 5.1 and later, which refuse a forced tool) | one per parameter, `__is_success`, `__reason` |
 
 `model` is `{ provider, name, completion_params, fallbacks }`.
 

@@ -21,8 +21,25 @@ recordings once more with the verdicts. Without a recording `estimate` sends, pe
 node id, the model, the length of the prompt's literal text, its `max_tokens` and how often it may
 be called. When a recording is written only credentials are taken out (fields such as
 `authorization`, `token` or `password`, `Bearer` and `Basic` credentials, `?api_key=` parameters,
-the values of secret environment variables and the fields you name with `--redact`, see
-[recording.md](recording.md#what-is-kept-out-of-the-file)), and everything else stays in.
+the values of secret environment variables of 8 characters or more and the fields you name with
+`--redact`, see [recording.md](recording.md#what-is-kept-out-of-the-file)), and everything else
+stays in.
+
+`savings --yes` does not know a `--redact` or `--ignore` you gave on the command line when you
+recorded. A tool or data call that holds such a field is then made again for real, and a redacted
+value you pass again with `--input` is written to the candidate's recording in the clear and sent
+to the router. Before the test, name the fields in the `recording:` block of the `graphrt.yaml`
+next to the workflow, which the test does read:
+
+```yaml
+recording:
+  file: recordings/{workflow}.jsonl   # required
+  redact: [email]                     # a field name, at any depth
+```
+
+The block applies to every other `graphrt run` of the project too, and replays from `file` unless
+you set another `mode` (see [recording.md](recording.md#modes)). Run with `--no-config` when you do
+not want that.
 
 ## `graphrt estimate`
 
@@ -38,7 +55,12 @@ estimated cost of support.yaml, from the tokens of the recording
 total: Rp 20 - Rp 120 (expected Rp 45; $0.0012 - $0.0072)
 ```
 
-The samples on this page use gpt-4o-mini, which OpenAI shuts down on 14 January 2027.
+The samples on this page show gpt-4o-mini (which OpenAI shuts down on 14 January 2027) and gpt-5.4
+only as an illustration. The router prices only the models in its own table, and neither the table
+that ships with graphrt-router now nor the one of the hosted router has a model of OpenAI's own API.
+One model without a price stops the command with `model_not_priced`, before anything is spent. On
+your own router, add the model with its price to `models` in the routing file. For `estimate` you
+can also pass `--model claude-haiku-5-5` to see what the run would cost on a model the router knows.
 
 Rupiah and dollars, each as `low - high` with the middle guess. `--json` prints the router's answer.
 `--model PROVIDER/NAME` prices every call as if that model made it.
@@ -51,7 +73,9 @@ Rupiah and dollars, each as `low - high` with the middle guess. `--json` prints 
   A node whose model is a variable cannot be priced and is listed.
 
 It is an estimate at the router's price table. The charge follows billing's price book and the
-provider's usage report, so the real cost can differ a little.
+provider's usage report, so the real cost can differ. The table has one price per model, while long
+prompts cost more: a call with more than 100,000 prompt tokens on Claude Haiku 5.5 can cost up to 5
+times the estimate, and one with more than 200,000 on Gemini 3.1 Pro up to 2 times.
 
 `graphrt run --estimate` prints the same and does **not** run the workflow.
 
@@ -110,9 +134,10 @@ not judged: add --judge to settle them with that model
 `--judge` sends them to a cheap model, through the router, so your own credit pays. Only those pairs
 are judged, at most ten and at most `--max-judge-cost-idr` (Rp 500 by default) at the high end of the
 cost; the rest stay undecided. `--judge-model MODEL` picks another model than the router's lite one.
-Each call has a small output limit and a temperature of 0. The judge's `same` makes the pair
-equivalent (the node then says `(judged)`), anything else makes it different. The token in
-`$GRAPHRT_ROUTER_TOKEN` has to be able to spend credit (an API key of the wallet that pays).
+Each call has a small output limit and a temperature of 0. Do not name Claude 4.7 or later (Haiku
+5.5 included) as the judge: it refuses temperature 0 and the command stops with an error. The
+judge's `same` makes the pair equivalent (the node then says `(judged)`), anything else makes it
+different. The token in `$GRAPHRT_ROUTER_TOKEN` has to be able to spend credit (an API key of the wallet that pays).
 
 A judge is a model reading another model's text, so a judged switch is weaker than a locally checked
 one. Applying it as routing is in the router's docs: the advice carries a `jev.hint_bias` patch that

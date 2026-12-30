@@ -1,6 +1,6 @@
 {
   "name": "graphrt",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Skills for building with Graphrt: workflows, plugins, agents and debugging.",
   "author": { "name": "Graphrt", "url": "https://graphrt.com" },
   "homepage": "https://graphrt.com",

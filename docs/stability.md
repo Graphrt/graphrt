@@ -9,7 +9,7 @@ From 1.0, Graphrt has two kinds of surface: **stable** and **preview**.
   under **Changed** in the changelog with how to upgrade.
 - **Preview** surfaces work and are tested, but **may change in a minor
   release**. A change is listed in the changelog, without a deprecation
-  period. Pin the minor version (`graphrt 1.2.x`) when you build on one.
+  period. Pin the minor version (for example `graphrt 2.2.x`) when you build on one.
 
 Anything not listed as stable below is preview, including every Rust API of a
 crate that is not listed under [Rust crates](#rust-crates).

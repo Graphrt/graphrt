@@ -67,8 +67,14 @@ through a providers file entry (below), one entry per deployment.
 | --- | --- |
 | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_BASE_URL` | `anthropic` |
 
-Extended thinking is enabled through extra request parameters; signed thinking
-blocks are kept and replayed automatically during tool use.
+Thinking: Claude 5 models think by default, and `effort` (below) sets how
+much. Claude Opus 4.6, 4.7 and 4.8 and Sonnet 4.6 think only when asked, with
+`completion_params: { thinking: { type: adaptive } }`. Claude 4.5 models, such
+as `claude-haiku-4-5`, take extended thinking with a fixed budget instead:
+`completion_params: { thinking: { type: enabled, budget_tokens: 2048 } }`. The
+budget is at least 1024 and below `max_tokens` (4096 when not set). Claude 4.7
+and later answer `type: enabled` with a 400 error. Signed thinking blocks are
+kept and replayed automatically during tool use.
 
 - Structured output: a node's JSON Schema is sent as native structured output
   (`output_config: {format: {type: json_schema, schema}}`), so the answer is

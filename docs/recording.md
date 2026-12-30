@@ -58,7 +58,7 @@ workflow.yaml` needs no flags:
 recording:
   file: recordings/{workflow}.jsonl   # {workflow} is the workflow file's name without its extension
   mode: replay                        # record | replay | auto
-  redact: [customer.email]
+  redact: [email]
   ignore: [request_id]
 ```
 
@@ -184,9 +184,11 @@ when a replay compares, so a replay matches without the secrets.
   do not matter) at any depth, in inputs and in outputs.
 * `Authorization: ...` style header lines in text, `Bearer` and `Basic`
   credentials, and `?api_key=` style parameters of URLs.
-* Every value the host knows is secret: the variables of the env file or the
-  process environment whose names contain `KEY`, `TOKEN`, `SECRET`, `PASSWORD`
-  or `CREDENTIAL`, wherever they appear in a text.
+* Every value of 8 characters or more that the host knows is secret: the
+  variables of the env file or the process environment whose names contain
+  `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL`, wherever they appear in
+  a text. A shorter value stays in the text, unless another rule in this list
+  removes it.
 * Values of type `secret` are written as their mask. The secrets of a
   `tool_context` are not part of a recorded call at all.
 * Fields you name with `--redact` or `redact:`. Redacted fields are replaced by

@@ -33,7 +33,7 @@ yet. What is in place, and what is missing before it can be called stable:
 | Android sample in an emulator (API 34, x86_64) | Run on every pull request, and passes on `main` |
 | iOS sample in a simulator | Runs on `main` and on pull requests with the `macos` label. It passed on `main` on 2026-12-28. A run can be cancelled before its first step when no macOS runner is free, as on 2026-12-26 |
 | Real devices | Not tested by anyone yet, see [Testing on devices](#testing-on-devices) |
-| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed. Releases publish it by themselves (the upload is `AUTOMATIC`). On Maven Central: 0.6.3 to 0.8.0 and 0.13.0 to 0.18.0 (checked 2026-12-16). 0.9.0 to 0.12.0 were never uploaded: their release runs failed before the Maven job, and a version is only published by a release. The Swift package has no git URL to add |
+| Distribution | The AAR and the Swift package are files of each GitHub release. `com.graphrt:graphrt-android` is on Maven Central, signed. Releases publish it by themselves (the upload is `AUTOMATIC`). On Maven Central: 0.6.3 to 0.8.0 and every release from 0.13.0 to 2.2.0 (checked 2026-12-30). 0.9.0 to 0.12.0 were never uploaded: their release runs failed before the Maven job, and a version is only published by a release. 0.12.1 is not there either. The Swift package has no git URL to add |
 
 ## Install
 
@@ -55,7 +55,7 @@ dependencies {
 
 The AAR carries R8 rules for JNA and the binding, so minified release builds
 keep working. The AAR is also on Maven Central as
-`com.graphrt:graphrt-android`, up to the version the owner published last
+`com.graphrt:graphrt-android`, published with each release since 0.13.0
 (see [Publishing](#publishing)).
 
 ### iOS
