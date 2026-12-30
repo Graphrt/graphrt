@@ -139,6 +139,12 @@ name an index, or with `GRAPHRT_MARKETPLACE=off`, the static index is used:
 4. The normal install runs: validation, the scan, and only the tools you
    grant. The catalog grants nothing.
 
+Skills have no `--channel`: `graphrt skill install <name>` takes the stable
+version from the marketplace. A skill that has only pre-releases
+(`1.0.0-beta.1`) fails to install by name, and `graphrt skill search` does not
+list it. The error names `--channel beta`, which `skill install` does not have.
+Install it by its version instead: `<name>@1.0.0-beta.1`.
+
 `--index` and `$GRAPHRT_PLUGIN_INDEX` point at another catalog (a plugin
 `index.json` location works: the `index-v2.json` next to it is read).
 `--index-key` and `$GRAPHRT_PLUGIN_INDEX_KEY` name the key a catalog of another

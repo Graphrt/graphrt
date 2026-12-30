@@ -124,8 +124,9 @@ event, the API response and `graphrt eval` results).
 | `timeout_no_response` | An `http-request` connected, but the site sent no response in time (often the site blocks the server's address) | Check from another network, ask the site to allow the address, add `retry` |
 | `connect_timeout`, `connection_refused`, `dns` | An `http-request` could not connect in time, was refused, or the name did not resolve | Check the host and port; the message ends with `Detail teknis:` and the original error |
 | `model_context_length` | The conversation is too large for the model even after trimming | Lower `memory.window.size`, set `context_window` |
+| `model_bad_request` | The provider refused the request, for example `temperature`, `top_p` or `top_k` on Claude 4.7 and later, or a `parameter-extractor` in `function_call` mode on Claude Opus or Sonnet 5.5 and later, or Fable or Mythos 5.1 and later | Remove the parameter, or set `reasoning_mode: prompt`. Not retried, and it never moves on to a fallback |
 | `content_filter` | The provider refused the content | Change the prompt, not retried |
-| `structured_output`, `model_decode` | The model's answer did not match the schema or could not be read | Simplify the schema, lower the temperature, add `retry` |
+| `structured_output`, `model_decode` | The model's answer did not match the schema or could not be read | Simplify the schema, add `retry`. Lower the temperature only on a model that takes one: Claude 4.7 and later (every Claude 5 model too) refuse it |
 | `http_client`, `egress_blocked` | An HTTP error, or a private address without `--allow-private-network` | Check the URL and the flag |
 | `plugin_start`, `plugin_crashed`, `plugin_protocol` | A process plugin did not start, exited, or wrote something that is not protocol to stdout | Read the stderr tail in the message, run the plugin's own tests |
 | `missing_service` | A node needs a host service this run lacks (a knowledge base, a sandbox) | Pass `--knowledge`, or `--allow-python-subprocess` for trusted `python3` code |

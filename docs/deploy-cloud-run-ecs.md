@@ -45,7 +45,7 @@ gcloud services enable run.googleapis.com artifactregistry.googleapis.com secret
 
 # Image
 gcloud artifacts repositories create graphrt --repository-format=docker --location=$R --project $P
-IMG=$R-docker.pkg.dev/$P/graphrt/graphrt:0.6.2
+IMG=$R-docker.pkg.dev/$P/graphrt/graphrt:2.2.0
 docker build -t $IMG . && docker push $IMG
 
 # Secrets and the identity the service runs as

@@ -79,7 +79,8 @@ Start a new session afterwards. The files that make this work:
 | `.claude-plugin/marketplace.json` (repository root), `agent-plugin/.claude-plugin/plugin.json` | Claude Code. Check with `claude plugin validate . --strict` and `claude plugin validate agent-plugin --strict` |
 | `.agents/plugins/marketplace.json` (repository root), `agent-plugin/.codex-plugin/plugin.json` | Codex |
 
-Keep `version` in the two `plugin.json` files equal to each other. This is a marketplace for coding agents. It is
+Raise `version` in both `plugin.json` files, to the same number, with every change of a skill: Claude Code keeps an
+installed copy until that number changes. This is a marketplace for coding agents. It is
 not the Graphrt Desktop plugin catalog (that is [Graphrt/graphrt-plugins](https://github.com/Graphrt/graphrt-plugins)).
 
 ### Not done yet, on purpose
