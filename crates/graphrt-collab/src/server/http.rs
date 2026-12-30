@@ -414,15 +414,44 @@ Open the link you received without changes.",
         );
         return html_page(StatusCode::BAD_REQUEST, body);
     }
-    let body = JOIN_PAGE
-        .replace("{style}", JOIN_STYLE)
-        .replace("{logo}", JOIN_LOGO)
-        .replace("{api}", &html_escape(&server.public.join("")))
-        .replace("{page}", &html_escape(&server.join_page_url()))
-        .replace("{return_to}", &html_escape(&return_to))
-        .replace("{script}", &html_escape(&server.public.join("/join.js")))
-        .replace("{server_url}", &html_escape(&server.public.join("")));
+    let body = join_page_html(
+        server.config.mode,
+        &JoinPageValues {
+            api: &server.public.join(""),
+            page: &server.join_page_url(),
+            return_to: &return_to,
+            script: &server.public.join("/join.js"),
+            server_url: &server.public.join(""),
+        },
+    );
     html_page(StatusCode::OK, body)
+}
+
+/// What [`join_page_html`] puts in the page, as text (it escapes them).
+struct JoinPageValues<'a> {
+    api: &'a str,
+    page: &'a str,
+    return_to: &'a str,
+    script: &'a str,
+    server_url: &'a str,
+}
+
+/// The invite page. `{legal}` and `{style}` go first, before any value from the
+/// config or the request: a value that holds such a placeholder stays text.
+fn join_page_html(mode: Mode, values: &JoinPageValues<'_>) -> String {
+    let (legal, style) = match mode {
+        Mode::Hosted => (format!("\n{}", JOIN_LEGAL.trim_end()), format!("{JOIN_STYLE}{JOIN_LEGAL_STYLE}")),
+        Mode::SelfHosted => (String::new(), JOIN_STYLE.to_owned()),
+    };
+    JOIN_PAGE
+        .replace("{legal}", &legal)
+        .replace("{style}", &style)
+        .replace("{logo}", JOIN_LOGO)
+        .replace("{api}", &html_escape(values.api))
+        .replace("{page}", &html_escape(values.page))
+        .replace("{return_to}", &html_escape(values.return_to))
+        .replace("{script}", &html_escape(values.script))
+        .replace("{server_url}", &html_escape(values.server_url))
 }
 
 #[derive(Debug, Deserialize)]
@@ -438,6 +467,13 @@ const JOIN_STYLE: &str = include_str!("join/join.css");
 /// The Graphrt mark, as in the landing page.
 const JOIN_LOGO: &str = include_str!("join/logo.svg");
 const JOIN_SCRIPT: &str = include_str!("join/join.js");
+/// Links to Graphrt's privacy policy and terms, on the invite page of the hosted
+/// server only: a self hosted server belongs to another organization, whose
+/// terms are not Graphrt's. The page sends no referrer (`html_page`) and the
+/// links say `noreferrer` too, so the page address never reaches graphrt.com.
+const JOIN_LEGAL: &str = include_str!("join/legal.html");
+/// The look of [`JOIN_LEGAL`], added to the page's style only with the links.
+const JOIN_LEGAL_STYLE: &str = include_str!("join/legal.css");
 
 async fn join_script() -> Response {
     let mut response = (StatusCode::OK, JOIN_SCRIPT).into_response();
@@ -2168,6 +2204,76 @@ mod tests {
     fn codes_from_links() {
         assert_eq!(extract_code("https://collab.example.com/join#gci1.ws_x.y"), "gci1.ws_x.y");
         assert_eq!(extract_code(" gci1.ws_x.y "), "gci1.ws_x.y");
+    }
+
+    fn join_values(return_to: &str) -> JoinPageValues<'_> {
+        JoinPageValues {
+            api: "https://collab.example.com",
+            page: "https://collab.example.com/join",
+            return_to,
+            script: "https://collab.example.com/join.js",
+            server_url: "https://collab.example.com",
+        }
+    }
+
+    /// Links to the privacy policy and the terms, in English and Indonesian, on the hosted
+    /// server's invite page, opened without a referrer.
+    #[test]
+    fn the_hosted_invite_page_links_the_privacy_policy_and_the_terms() {
+        let html = join_page_html(Mode::Hosted, &join_values(""));
+        for (href, text) in [
+            ("https://graphrt.com/privacy/", "Privacy policy"),
+            ("https://graphrt.com/terms/", "Terms"),
+            ("https://graphrt.com/id/privacy/", "Kebijakan privasi"),
+            ("https://graphrt.com/id/terms/", "Ketentuan"),
+        ] {
+            let link = format!("<a href=\"{href}\" target=\"_blank\" rel=\"noopener noreferrer\">{text}</a>");
+            assert_eq!(html.matches(&link).count(), 1, "{link} in {html}");
+        }
+        assert_eq!(html.matches("<a ").count(), 4, "{html}");
+        assert!(html.contains("<p lang=\"id\"><a href=\"https://graphrt.com/id/"), "{html}");
+        // Below the actions, at the end of the card, and styled.
+        let actions = html.find("<div id=\"actions\">").unwrap();
+        let legal = html.find("<footer class=\"legal\">").unwrap();
+        assert!(actions < legal && html.contains("</details>\n<footer class=\"legal\">"), "{html}");
+        assert!(html.contains("</footer>\n</main>"), "{html}");
+        assert!(html.contains(".legal{"), "{html}");
+        assert!(!html.contains("{legal}") && !html.contains("{style}"), "{html}");
+    }
+
+    /// A self hosted server's invite page is the page without the placeholder, and names
+    /// nothing of graphrt.com.
+    #[test]
+    fn the_self_hosted_invite_page_has_no_legal_links() {
+        let values = join_values("https://studio.example.com/");
+        let html = join_page_html(Mode::SelfHosted, &values);
+        let expected = JOIN_PAGE
+            .replace("</details>{legal}\n", "</details>\n")
+            .replace("{style}", JOIN_STYLE)
+            .replace("{logo}", JOIN_LOGO)
+            .replace("{api}", values.api)
+            .replace("{page}", values.page)
+            .replace("{return_to}", values.return_to)
+            .replace("{script}", values.script)
+            .replace("{server_url}", values.server_url);
+        assert_eq!(html, expected);
+        assert!(!html.contains("graphrt.com") && !html.contains("legal"), "{html}");
+        assert!(html.contains("</details>\n</main>"), "{html}");
+    }
+
+    /// A value from the config or the request that holds the placeholder stays text: it adds
+    /// no links on a self hosted server, and no second set on the hosted one.
+    #[test]
+    fn the_legal_placeholder_in_a_value_stays_text() {
+        let tricky = "https://studio.example.com/?a={legal}&b=\"<x>\"";
+        let escaped = "https://studio.example.com/?a={legal}&amp;b=&quot;&lt;x&gt;&quot;";
+        let own = join_page_html(Mode::SelfHosted, &join_values(tricky));
+        assert!(own.contains(&format!("data-return-to=\"{escaped}\"")), "{own}");
+        assert!(!own.contains("graphrt.com") && !own.contains("<footer"), "{own}");
+        let hosted = join_page_html(Mode::Hosted, &join_values(tricky));
+        assert!(hosted.contains(&format!("data-return-to=\"{escaped}\"")), "{hosted}");
+        assert_eq!(hosted.matches("<footer class=\"legal\">").count(), 1, "{hosted}");
+        assert_eq!(hosted.matches("https://graphrt.com/").count(), 4, "{hosted}");
     }
 
     #[test]
