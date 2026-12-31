@@ -40,7 +40,7 @@ Workflows can be YAML (`.yaml`, `.yml`) or JSON.
 | `--mcp FILE` | MCP servers (`{"mcpServers": {...}}`) available to `tool` and `agent` nodes. |
 | `--allow-private-network` | Allow `http-request` to reach private / loopback addresses. |
 | `--providers FILE` | Model providers file (YAML/JSON), layered over the environment providers. Defaults to `$GRAPHRT_PROVIDERS`. See below. |
-| `--model PROVIDER/NAME` | Use this model for every `llm`, `question-classifier`, `parameter-extractor` and `agent` node, e.g. `--model ollama/qwen2.5:14b`. The name may contain `/`. |
+| `--model PROVIDER/NAME` | Use this model for every `llm`, `question-classifier`, `parameter-extractor` and `agent` node, e.g. `--model ollama/qwen2.5:14b`. The name may contain `/`. Each node keeps its `completion_params`, so a value the new model refuses makes the call fail. For `openai/gpt-6-luna`, steps with tools must set `reasoning_effort: none` in the workflow (see [providers](providers.md#tools-and-reasoning-on-openai-models)). |
 | `--allow-python-subprocess` | Run `python3` code nodes in a local subprocess (isolated interpreter, empty environment, temp working dir, CPU/memory/file-size `ulimit`s, timeout). **Not a security sandbox** — only for trusted workflows. |
 | `--workspace DIR` | Give agents a file workspace in `DIR` (created when missing, or `s3://bucket/prefix` in a build with the `files-s3` feature, see [object storage](files-and-images.md#object-storage)): registers the `files` tools (`files/list`, `read`, `search`, `write`, `info`, `delete`), which work inside it and nowhere else. See [files and images](files-and-images.md). |
 | `--workspace-read-only` | No `files/write` and no `files/delete`. Needs `--workspace`. |
@@ -98,7 +98,7 @@ providers: providers.yaml            # like --providers
 mcp: mcp.json                        # like --mcp
 knowledge: kb.yaml                   # like --knowledge
 workflows: workflows                 # like run --workflows
-model: openai/gpt-6-luna             # like --model
+model: openai/gpt-5.4-mini           # like --model
 plugin_env:                          # settings of process plugins, by plugin name
   pptx-template:
     PPTX_TEMPLATE_INPUT_DIRS: ./data,./templates
@@ -481,7 +481,7 @@ one broken plugin never blocks unrelated workflows.
 | --- | --- |
 | `graphrt plugin list [--json]` | Every plugin found: name, version, runtime, node kinds, tools, and load errors. |
 | `graphrt plugin install <dir\|git-url> [--rev R] [--subdir P] [--dir D]` | Copy a plugin into `~/.graphrt/plugins/<name>` (or `D`), verify its checksums and check that it loads. Git sources (`https://…`, `git@…`, `*.git`) are cloned with the `git` executable; `--rev` picks a branch or tag. |
-| `graphrt plugin install <name>[@version] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`. Only `GRAPHRT_MARKETPLACE=off` turns it off, because the flag takes `off` as an address. With `--index` and no `--marketplace` the static signed index is used.). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
+| `graphrt plugin install <name>[@version] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K] [--yes] [--approve-permissions[=GRANT]] [--dir D]` | Install from the plugin catalog (`--marketplace` names the marketplace for plugin names, default `$GRAPHRT_MARKETPLACE`, else `https://plugins.graphrt.com`. The flag has no `off` value, it takes `off` as an address. Without `--marketplace`, the static signed index is used with `--index`, `$GRAPHRT_PLUGIN_INDEX` or `GRAPHRT_MARKETPLACE=off`.). A version that asks for more permissions than the installed one was approved for stops with what is added, and `--approve-permissions` (alone: every line shown, or `="domain api.acme.com"` for one line, repeatable) approves it: the latest version, or the exact one. The index must carry a valid minisign signature of the catalog key. The tarball is downloaded over https, checked against the sha256 in that verified index, extracted safely and installed like a directory. Plugins not labelled stable/beta with a none/low/medium ToS risk (including unlabelled ones) need `--yes`. |
 | `graphrt plugin search [query] [--marketplace URL] [--channel stable\|beta] [--index I] [--index-key K]` | Catalog plugins whose name or description contains `query`: name, latest version, status and a one-line description. |
 | `graphrt plugin remove <name> [--dir D]` | Delete an installed plugin. |
 | `graphrt plugin info <name> [--json]` | Manifest summary and node descriptors. |

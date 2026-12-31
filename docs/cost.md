@@ -193,7 +193,7 @@ above:
 Older versions did more: 0.4.6 to 0.4.13 sent the whole recording of the run with each of these,
 and up to 0.4.14 the test could run a step that sends or saves for real. Hosted Graphrt Studio runs older code and gets these changes when its server is updated. The
 full list of what the app sends is in
-[privacy.md of Graphrt Desktop](https://github.com/Graphrt/graphrt-builder-desktop/blob/v0.4.15/docs/privacy.md#what-a-run-costs-and-cheaper-models).
+[privacy.md of Graphrt Desktop](https://github.com/Graphrt/graphrt-builder-desktop/blob/v0.4.16/docs/privacy.md#what-a-run-costs-and-cheaper-models).
 
 ## Not covered yet
 

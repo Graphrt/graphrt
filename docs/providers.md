@@ -4,11 +4,14 @@ Model-backed nodes (`llm`, `question-classifier`, `parameter-extractor`,
 `agent`) name a provider and a model:
 
 ```yaml
-model: { provider: openai, name: gpt-6-luna }
+model: { provider: openai, name: gpt-6-luna, completion_params: { reasoning_effort: none } }
 ```
 
 The provider name is resolved in the `ModelRegistry` host service. Providers
 come from environment variables, from a providers file, or from code.
+
+OpenAI takes tools on gpt-6-luna only with `reasoning_effort: none`, see
+[Tools and reasoning on OpenAI models](#tools-and-reasoning-on-openai-models).
 
 | Kind | Protocol | Cargo feature (`graphrt-llm`) |
 | --- | --- | --- |
@@ -18,7 +21,8 @@ come from environment variables, from a providers file, or from code.
 | `bedrock` | AWS Bedrock Converse API (`converse-stream`) | `bedrock` |
 
 All providers stream, support tool calling (parallel calls are assembled by
-index), report token usage, map provider errors to typed errors (rate limits
+index, some OpenAI and DeepSeek models take tools only with reasoning off, see
+[OpenAI-compatible](#openai-compatible)), report token usage, map provider errors to typed errors (rate limits
 carry the provider's retry delay, so the engine waits the right amount before
 retrying), and never print keys in `Debug` output or error messages.
 
@@ -61,6 +65,49 @@ The older per-deployment URLs
 (`/openai/deployments/<name>/chat/completions?api-version=...`) still work
 through a providers file entry (below), one entry per deployment.
 
+### Tools and reasoning on OpenAI models
+
+graphrt calls OpenAI and Azure OpenAI through Chat Completions, which limits
+what a model takes while it reasons:
+
+- Tools (an `agent` with tools, and a `parameter-extractor` in its default
+  mode): gpt-5.5, the gpt-5.6 models, gpt-6-sol and gpt-6-luna reason by
+  default. Set `completion_params: { reasoning_effort: none }` for them,
+  otherwise OpenAI refuses the request and the step fails with
+  `model_bad_request`. gpt-5.4 and gpt-5.4-mini do not reason by default, so
+  they take tools as long as the step sets no `effort` and no other
+  `reasoning_effort`.
+- GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.3 Astra take
+  no tools in Chat Completions. OpenAI says the same about GPT-6.1 Terra,
+  while Azure OpenAI takes tools on it with `reasoning_effort: none`. Use
+  another model for these steps.
+- `temperature` and `top_p`: gpt-5.4, gpt-5.4-mini, gpt-6-luna and gpt-6-sol
+  take them only without reasoning. Set `reasoning_effort: none`, or leave
+  both out of the step and out of the provider's `defaults`.
+- On `azure-openai` the rules belong to the model behind the deployment,
+  whatever the deployment is called.
+
+### DeepSeek
+
+deepseek-flash and deepseek-v4-pro think by default, and that breaks tools:
+
+- A step that uses tools needs `completion_params: { reasoning_effort: none }`,
+  which turns thinking off. While the model thinks, DeepSeek wants its earlier
+  thinking (`reasoning_content`) back in every request with tools, and graphrt
+  does not send it. An `agent` then fails with `model_bad_request` after its
+  first tool call, and an `agent` with `memory` can fail as soon as the
+  history holds an earlier answer.
+- DeepSeek also refuses a forced tool call while the model thinks, so a
+  `parameter-extractor` in its default mode fails at once. Use the same
+  setting or `reasoning_mode: prompt`.
+- DeepSeek ignores `temperature` while the model thinks.
+- Structured output: DeepSeek has a JSON mode but takes no JSON Schema, so a
+  structured `llm` step fails with `model_bad_request`. Set
+  `completion_params: { response_format: { type: json_object } }`, which
+  replaces the schema in the request, and describe the fields in the prompt
+  with the word JSON and an example. The step still checks the answer against
+  the schema.
+
 ## Anthropic
 
 | Variables | Provider |
@@ -75,6 +122,11 @@ as `claude-haiku-4-5`, take extended thinking with a fixed budget instead:
 budget is at least 1024 and below `max_tokens` (4096 when not set). Claude 4.7
 and later answer `type: enabled` with a 400 error. Signed thinking blocks are
 kept and replayed automatically during tool use.
+
+With `thinking` on, Claude Opus 4.5, Haiku 4.5, Opus 4.6 and Sonnet 4.6 take
+only `temperature` 1 or a `top_p` from 0.95 to 1, and no `top_k`. graphrt does
+not change other values, so the call fails with `model_bad_request` and does
+not move on to a fallback. Leave the three out when you turn thinking on.
 
 - Structured output: a node's JSON Schema is sent as native structured output
   (`output_config: {format: {type: json_schema, schema}}`), so the answer is
