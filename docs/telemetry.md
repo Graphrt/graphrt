@@ -129,4 +129,6 @@ arm64); it needs the `http` feature, whose HTTP client it reuses.
 `tools/telemetry-collector/` is a Cloudflare Worker with a D1 database that
 accepts reports, validates them strictly and stores them without IP
 addresses. Its README covers deployment and the weekly-active-installs and
-daily-runs queries.
+daily-runs queries. The maintainer's dashboard reads only aggregate counts from
+it (`GET /v1/summary`, signed): no install id and no single report leave the
+collector.
