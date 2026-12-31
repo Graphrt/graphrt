@@ -81,7 +81,7 @@ rustix = { version = "1", optional = true, default-features = false, features = 
 
 [dev-dependencies]
 # Signs test catalogs with throwaway keys (`catalog_signature` tests).
-minisign = "0.10"
+minisign = "0.11"
 graphrt-core = { workspace = true, features = ["tokio", "jinja", "yaml"] }
 graphrt-plugin-sdk = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "io-util", "net", "process"] }
