@@ -272,7 +272,22 @@ async fn the_invite_page_signs_in_and_redeems_in_the_browser() {
     assert_eq!(shown.status().as_u16(), 200);
     let policy = shown.headers()["content-security-policy"].to_str().unwrap().to_owned();
     assert!(policy.contains("script-src 'self'") && policy.contains("connect-src 'self'"), "{policy}");
+    assert_eq!(
+        policy,
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    // The address holds the invite: no referrer, also not to the links of the hosted server.
+    assert_eq!(shown.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(shown.headers()["x-frame-options"], "DENY");
+    assert_eq!(shown.headers()["cache-control"], "no-store");
     let html = shown.text().await.unwrap();
+    assert!(
+        html.contains(
+            "<a href=\"https://graphrt.com/privacy/\" target=\"_blank\" rel=\"noopener noreferrer\">Privacy policy</a>"
+        ),
+        "{html}"
+    );
     assert!(html.contains(&format!("data-return-to=\"{RETURN_URL}\"")), "{html}");
     assert!(html.contains(&format!("data-page=\"{page}\"")), "{html}");
     assert!(html.contains(&format!("src=\"{public}/join.js\"")), "{html}");

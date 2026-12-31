@@ -280,6 +280,9 @@ with that address, and an invite works once.
   400 page, so the page is no open redirect.
 - On a server without an identity provider the page tells how to join with
   Desktop (the invite makes an account there, `invite_accounts`).
+- In `mode: hosted` the page ends with links to Graphrt's privacy policy and
+  terms, in English and Indonesian. A self hosted server's page has none. The
+  page sends no referrer, so its address never reaches graphrt.com.
 
 Sessions: a sign in lasts `refresh_token_days` without use. Access tokens last
 `access_token_minutes` and are renewed by the app. A refresh token rotates on
