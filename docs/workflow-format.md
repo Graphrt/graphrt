@@ -910,9 +910,16 @@ The schema reaches the model in the provider's own structured output mode
 where it has one (OpenAI `response_format`, Gemini `responseSchema`, Claude
 `output_config.format`; see [providers](providers.md)), otherwise in the
 system prompt; either way the answer is checked against the schema.
+DeepSeek takes no schema, so a structured step there needs its JSON mode, see
+[providers](providers.md#deepseek).
 `completion_params.effort` (`low`, `medium`, `high`, `xhigh`, `max`) sets how
 much the model thinks: Anthropic sends it as `output_config.effort`, OpenAI as
-`reasoning_effort`; Gemini and Bedrock refuse it.
+`reasoning_effort`. Gemini and Bedrock refuse it. gpt-5.4 and gpt-5.4-mini take
+no `max`, and Chat Completions, which graphrt uses, can refuse it on newer
+OpenAI models too. Use `xhigh` there. To turn reasoning off on an OpenAI model
+that allows it, set `reasoning_effort: none` instead of `effort`. In a step
+with tools OpenAI models from gpt-5.4 on refuse `low` to `max`, see
+[providers](providers.md#tools-and-reasoning-on-openai-models).
 
 #### Personal data in the model input (`pii_guard`)
 
@@ -1003,6 +1010,12 @@ a sentence out: the facts go numbered, the model names the fact that says each
 doubted sentence, and a sentence is kept only when that fact shares a word, a
 number or an address with it. Numbers, days, addresses and premises are never
 left to the model. Its tokens are part of the node's `usage`.
+This call always asks with temperature 0 and a small output limit. A model
+that refuses temperature 0 makes the node fail with `model_bad_request`. For
+gpt-6-luna set `completion_params: { reasoning_effort: none }` in the step, and
+do not use `confirm: model` with Claude 4.7 or later. Set
+`reasoning_effort: none` for DeepSeek too: it accepts the call, but its
+thinking can use up the output limit, and then the sentence stays left out.
 
 Outputs with `grounding`: `grounded` (bool), `unknown` (the answer says it does
 not know something), `draft` (the answer as the model wrote it), `unsupported`
@@ -1505,6 +1518,10 @@ tool call, so the node fails with `model_bad_request`. Set
 `reasoning_mode: prompt` for these models, also when one of them is only a
 fallback. Claude Haiku 4.5 and 5.5 take both modes, but `function_call` fails
 together with `thinking: { type: enabled }`.
+OpenAI models that reason by default (such as gpt-6-luna) and the DeepSeek
+models take `function_call` only with `reasoning_effort: none`, as in the
+sample, see [providers](providers.md#tools-and-reasoning-on-openai-models).
+Without it use `reasoning_mode: prompt`.
 
 ### `http-request`
 
@@ -1790,10 +1807,15 @@ down:
 model:
   provider: openai
   name: gpt-6-luna
+  completion_params: { reasoning_effort: none }   # gpt-6-luna takes tools only without reasoning
   fallbacks:
-    - { provider: azure-openai, name: gpt-4o-mini-prod }   # deployment name
+    - { provider: azure-openai, name: gpt-5.4-mini-prod }   # deployment name
     - { provider: anthropic, name: claude-haiku-4-5 }
 ```
+
+`reasoning_effort: none` is needed in steps with tools (`agent`, and
+`parameter-extractor` in its default mode), see
+[providers](providers.md#tools-and-reasoning-on-openai-models).
 
 - A call moves on to the next model on a server error (5xx), a network error
   (connection refused, TLS, a stream cut before its first token), or when the
@@ -1820,6 +1842,10 @@ model:
   OpenAI and Anthropic fallbacks; Gemini and Bedrock fallbacks get the request
   without it and a warning. The primary model
   and fallbacks of the same API (OpenAI -> Azure OpenAI) get them all.
+- A Claude step with tools can fall back to gpt-5.4 or gpt-5.4-mini only when
+  it sets no `effort`, because OpenAI refuses tools together with it. It
+  cannot fall back to gpt-6-luna or gpt-6-sol: they need
+  `reasoning_effort: none`, which is not sent to a fallback of another API.
 - Claude 4.7 and later (Opus 4.7 and 4.8 and every Claude 5 model, such as
   `claude-sonnet-5-5` and `claude-haiku-5-5`, on the Anthropic API and
   Bedrock) refuse `temperature`, `top_p` and `top_k`, also a `top_p` of 1.
@@ -1831,7 +1857,9 @@ model:
   file. Steer the answer in the prompt instead.
 - Claude 4.1 to 4.6 take `temperature` or `top_p`, not both. With both set,
   they get the temperature only and the step's `warnings` name `top_p`, as
-  the primary model and as a fallback.
+  the primary model and as a fallback. With `thinking` on, Claude Opus and Haiku
+  4.5 and Opus and Sonnet 4.6 limit them further, see
+  [providers](providers.md#anthropic).
 - `model_failover` progress names the model that answered and why each one
   before it was left (`{provider, model, failed: [{provider, model, reason}]}`),
   or the fallbacks that could not be used (`{skipped: [...]}`, e.g. a

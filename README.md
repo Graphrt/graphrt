@@ -160,8 +160,10 @@ prints a JSON Schema for editors. The format is in
   checks.
   See [docs/workflow-format.md](docs/workflow-format.md).
 - **Models**: any OpenAI compatible API (OpenAI, Azure OpenAI, Ollama, vLLM
-  and others), Anthropic, Google Gemini, AWS Bedrock and TypeSafe, with each
-  API's native structured output (JSON Schema) and an `effort` parameter. See
+  and others), Anthropic, Google Gemini, AWS Bedrock and TypeSafe. OpenAI,
+  Anthropic and Gemini get a JSON Schema in their own structured output mode
+  where the model has one, and OpenAI and Anthropic take an `effort`
+  parameter. See
   [docs/providers.md](docs/providers.md) and, for keys on user devices,
   [docs/credentials.md](docs/credentials.md).
 - **Files and images**: a sandboxed file workspace for agents, and vision
