@@ -135,8 +135,11 @@ not judged: add --judge to settle them with that model
 are judged, at most ten and at most `--max-judge-cost-idr` (Rp 500 by default) at the high end of the
 cost; the rest stay undecided. `--judge-model MODEL` picks another model than the router's lite one.
 Each call has a small output limit and a temperature of 0. Do not name Claude 4.7 or later (Haiku
-5.5 included) as the judge: it refuses temperature 0 and the command stops with an error. The
-judge's `same` makes the pair equivalent (the node then says `(judged)`), anything else makes it
+5.5 included) as the judge. These models take no temperature, so the hosted router leaves it out and
+the verdict on the same pair can change from one run to the next. Claude 5 models also think by
+default, which can use up the small output limit, and a pair whose answer cannot be read stays
+undecided. A graphrt-router you run yourself from before 31 December 2026 passes the temperature on,
+and the command then stops with an error. The judge's `same` makes the pair equivalent (the node then says `(judged)`), anything else makes it
 different. The token in `$GRAPHRT_ROUTER_TOKEN` has to be able to spend credit (an API key of the wallet that pays).
 
 A judge is a model reading another model's text, so a judged switch is weaker than a locally checked
