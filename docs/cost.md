@@ -194,7 +194,7 @@ above:
   the token counts or the size of the call when there are none.
 
 Older versions did more: 0.4.6 to 0.4.13 sent the whole recording of the run with each of these,
-and up to 0.4.14 the test could run a step that sends or saves for real. Hosted Graphrt Studio runs older code and gets these changes when its server is updated. The
+and up to 0.4.14 the test could run a step that sends or saves for real. Hosted Graphrt Studio has these changes since 1 January 2027. A Studio on your own servers, up to self host release 0.1.1, runs the code of Desktop 0.4.8, so it still sends the whole recording and its test can still run a step that sends or saves for real. The
 full list of what the app sends is in
 [privacy.md of Graphrt Desktop](https://github.com/Graphrt/graphrt-builder-desktop/blob/v0.4.16/docs/privacy.md#what-a-run-costs-and-cheaper-models).
 
